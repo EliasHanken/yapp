@@ -57,6 +57,8 @@ impl Env {
             server_origin: origin,
             data_dir: self.dir.path().join(name),
             request_timeout: Duration::from_secs(1),
+            token_store: yapp_client_core::TokenStore::File,
+            client_name: "YAPP test".into(),
         }
     }
 

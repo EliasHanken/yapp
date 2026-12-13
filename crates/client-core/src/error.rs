@@ -17,10 +17,16 @@ pub enum ClientError {
     UnsupportedOrigin(String),
     #[error("wrong username or password")]
     InvalidCredentials,
+    #[error("the current password is wrong")]
+    WrongPassword,
+    #[error("{0}")]
+    InvalidPassword(String),
     #[error("too many attempts; retry in {retry_after_s} s")]
     RateLimited { retry_after_s: u64 },
     #[error("invalid message: {0}")]
     InvalidMessage(String),
+    #[error("keychain error: {0}")]
+    Keychain(String),
     #[error("{0}")]
     Network(String),
     #[error("server error: {0}")]
@@ -29,8 +35,17 @@ pub enum ClientError {
 
 impl From<crate::api::ApiError> for ClientError {
     fn from(e: crate::api::ApiError) -> Self {
+        use crate::api::ApiError;
+        use yapp_protocol::http::ErrorCode;
         match e {
-            crate::api::ApiError::Transport(t) => ClientError::Network(t),
+            ApiError::Transport(t) => ClientError::Network(t),
+            ApiError::Status {
+                code: ErrorCode::RateLimited,
+                retry_after_s,
+                ..
+            } => ClientError::RateLimited {
+                retry_after_s: retry_after_s.unwrap_or(60),
+            },
             other => ClientError::Server(other.to_string()),
         }
     }

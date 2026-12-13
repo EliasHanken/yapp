@@ -1,13 +1,19 @@
-//! The saved session file (`session.token`, user-only permissions).
+//! The saved session: one per server origin, kept either in a user-only file or in a
+//! credential store (the OS keychain in the desktop app).
 
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use keyring_core::{CredentialStore, Entry};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_protocol::http::UserDto;
 
 use crate::error::{ClientError, Result};
+
+/// Credential-store service name; the account is the server origin.
+const SERVICE: &str = "YAPP";
 
 /// What a client needs to resume without asking for the password. Deliberately not
 /// `Debug`: it holds the bearer token.
@@ -19,7 +25,124 @@ pub(crate) struct SavedSession {
     pub(crate) expires_at: OffsetDateTime,
 }
 
-pub(crate) fn save(path: &Path, s: &SavedSession) -> Result<()> {
+/// Where a client keeps its saved session.
+#[derive(Clone)]
+pub enum TokenStore {
+    /// `session.token` next to the cache, readable by the user only (CLI, tests).
+    File,
+    /// A credential store: the OS keychain ([`TokenStore::os_keychain`]) or, in tests,
+    /// `keyring_core::mock`.
+    Credentials(Arc<CredentialStore>),
+}
+
+impl TokenStore {
+    /// The platform's keychain: macOS Keychain, Windows Credential Manager, or the
+    /// Secret Service on Linux.
+    pub fn os_keychain() -> Result<TokenStore> {
+        #[cfg(target_os = "macos")]
+        let store = apple_native_keyring_store::keychain::Store::new();
+        #[cfg(target_os = "windows")]
+        let store = windows_native_keyring_store::Store::new();
+        #[cfg(target_os = "linux")]
+        let store = zbus_secret_service_keyring_store::Store::new();
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        let store: keyring_core::Result<Arc<CredentialStore>> = Err(
+            keyring_core::Error::NotSupportedByStore("no keychain on this platform".into()),
+        );
+        let store: Arc<CredentialStore> = store.map_err(keychain_error)?;
+        Ok(TokenStore::Credentials(store))
+    }
+}
+
+impl std::fmt::Debug for TokenStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TokenStore::File => f.write_str("File"),
+            TokenStore::Credentials(store) => write!(f, "Credentials({})", store.vendor()),
+        }
+    }
+}
+
+fn keychain_error(e: keyring_core::Error) -> ClientError {
+    ClientError::Keychain(e.to_string())
+}
+
+/// The saved-session slot for one server origin.
+pub(crate) enum SessionStorage {
+    File(PathBuf),
+    Credentials {
+        store: Arc<CredentialStore>,
+        account: String,
+    },
+}
+
+impl SessionStorage {
+    /// `file` is where the [`TokenStore::File`] backend keeps it; `origin` names the
+    /// credential-store entry.
+    pub(crate) fn new(store: &TokenStore, file: PathBuf, origin: &url::Url) -> SessionStorage {
+        match store {
+            TokenStore::File => SessionStorage::File(file),
+            TokenStore::Credentials(store) => SessionStorage::Credentials {
+                store: store.clone(),
+                account: origin.origin().ascii_serialization(),
+            },
+        }
+    }
+
+    fn entry(store: &Arc<CredentialStore>, account: &str) -> Result<Entry> {
+        Entry::new_in_store(store, SERVICE, account).map_err(keychain_error)
+    }
+
+    pub(crate) fn save(&self, session: &SavedSession) -> Result<()> {
+        let json = serde_json::to_vec(session).map_err(|e| ClientError::Corrupt(e.to_string()))?;
+        match self {
+            SessionStorage::File(path) => save_file(path, &json),
+            SessionStorage::Credentials { store, account } => Self::entry(store, account)?
+                .set_secret(&json)
+                .map_err(keychain_error),
+        }
+    }
+
+    /// The saved session, or `None` if there is none.
+    pub(crate) fn load(&self) -> Result<Option<SavedSession>> {
+        let bytes = match self {
+            SessionStorage::File(path) => match std::fs::read(path) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e.into()),
+            },
+            SessionStorage::Credentials { store, account } => {
+                match Self::entry(store, account)?.get_secret() {
+                    Ok(b) => b,
+                    Err(keyring_core::Error::NoEntry) => return Ok(None),
+                    Err(e) => return Err(keychain_error(e)),
+                }
+            }
+        };
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| ClientError::Corrupt("unreadable saved session".into()))
+    }
+
+    /// Forget the saved session. Missing is fine.
+    pub(crate) fn delete(&self) -> Result<()> {
+        match self {
+            SessionStorage::File(path) => match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            },
+            SessionStorage::Credentials { store, account } => {
+                match Self::entry(store, account)?.delete_credential() {
+                    Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+                    Err(e) => Err(keychain_error(e)),
+                }
+            }
+        }
+    }
+}
+
+/// Write atomically with user-only permissions (dir 0700, file 0600 on Unix).
+fn save_file(path: &Path, json: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         let mut b = std::fs::DirBuilder::new();
         b.recursive(true);
@@ -40,21 +163,9 @@ pub(crate) fn save(path: &Path, s: &SavedSession) -> Result<()> {
         o.mode(0o600);
     }
     let mut f = o.open(&tmp)?;
-    let json = serde_json::to_vec(s).map_err(|e| ClientError::Corrupt(e.to_string()))?;
-    f.write_all(&json)?;
+    f.write_all(json)?;
     f.sync_all()?;
     drop(f);
     std::fs::rename(&tmp, path)?;
     Ok(())
-}
-
-pub(crate) fn load(path: &Path) -> Result<Option<SavedSession>> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|_| ClientError::Corrupt("unreadable session file".into()))
 }

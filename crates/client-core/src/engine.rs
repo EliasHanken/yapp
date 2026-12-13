@@ -20,6 +20,7 @@ use crate::api::{Api, ApiError, Page, code_name};
 use crate::cache::{Cache, OutboxItem};
 use crate::client::{ClientEvent, ConnectionState};
 use crate::error::ClientError;
+use crate::session::SessionStorage;
 
 /// The server pings every 20 s; silence for this long means the link is dead.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(50);
@@ -40,7 +41,8 @@ pub(crate) struct Shared {
     pub(crate) cancel: CancellationToken,
     pub(crate) request_timeout: Duration,
     pub(crate) cache_path: PathBuf,
-    pub(crate) session_path: PathBuf,
+    /// The saved-session slot; `None` for an offline handle, which has no session.
+    pub(crate) storage: Option<SessionStorage>,
     /// Opened with `open_offline`: no server session, no background tasks.
     pub(crate) offline: bool,
 }

@@ -14,3 +14,4 @@ mod session;
 
 pub use client::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
 pub use error::ClientError;
+pub use session::TokenStore;

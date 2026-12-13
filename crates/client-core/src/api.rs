@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use reqwest::{Response, StatusCode};
 use url::Url;
-use yapp_domain::{ChannelId, ClientMessageId, Seq};
+use yapp_domain::{ChannelId, ClientMessageId, Seq, SessionId};
 use yapp_protocol::http::{
-    ErrorBody, ErrorCode, HistoryResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
-    MessageDto, PostMessageRequest, WorkspaceDto,
+    ChangePasswordRequest, ErrorBody, ErrorCode, HistoryResponse, ListSessionsResponse,
+    ListWorkspacesResponse, LoginRequest, LoginResponse, MessageDto, PostMessageRequest,
+    SessionDto, WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -80,8 +81,15 @@ pub(crate) enum Page {
 
 pub(crate) const PAGE_LIMIT: u32 = 100;
 
-pub(crate) fn http_client(timeout: Duration) -> reqwest::Client {
+/// The User-Agent the server labels this client's sessions with, e.g.
+/// `YAPP desktop (macos)`.
+pub(crate) fn user_agent(client_name: &str) -> String {
+    format!("{client_name} ({})", std::env::consts::OS)
+}
+
+pub(crate) fn http_client(timeout: Duration, user_agent: &str) -> reqwest::Client {
     reqwest::Client::builder()
+        .user_agent(user_agent)
         .timeout(timeout)
         .connect_timeout(timeout)
         // Never route bearer tokens through an environment proxy or follow redirects.
@@ -226,6 +234,44 @@ impl Api {
             .await
             .map_err(transport)?;
         check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn sessions(&self) -> Result<Vec<SessionDto>, ApiError> {
+        let resp = self
+            .http
+            .get(join(&self.base, "/v1/sessions"))
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        let body: ListSessionsResponse = check(resp).await?.json().await.map_err(transport)?;
+        Ok(body.sessions)
+    }
+
+    pub(crate) async fn revoke_session(&self, id: SessionId) -> Result<(), ApiError> {
+        let resp = self
+            .http
+            .delete(join(&self.base, &format!("/v1/sessions/{id}")))
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await.map(drop)
+    }
+
+    pub(crate) async fn change_password(&self, current: &str, new: &str) -> Result<(), ApiError> {
+        let resp = self
+            .http
+            .post(join(&self.base, "/v1/account/password"))
+            .bearer_auth(self.token.expose())
+            .json(&ChangePasswordRequest {
+                current_password: current.to_owned(),
+                new_password: new.to_owned(),
+            })
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await.map(drop)
     }
 
     pub(crate) async fn logout(&self) -> Result<(), ApiError> {

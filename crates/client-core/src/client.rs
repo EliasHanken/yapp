@@ -10,15 +10,15 @@ use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
-use yapp_domain::{ChannelId, ClientMessageId, MessageBody, UserId};
-use yapp_protocol::http::{ErrorCode, UserDto};
+use yapp_domain::{ChannelId, ClientMessageId, MessageBody, NewPassword, SessionId, UserId};
+use yapp_protocol::http::{ErrorCode, SessionDto, UserDto};
 
 use crate::api::{self, Api, ApiError, Page, Token};
 use crate::cache::{Cache, ChannelView, MessageView, SearchHit, WorkspaceView};
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result};
 use crate::paths::{cache_path, instance_dir};
-use crate::session::{self, SavedSession};
+use crate::session::{SavedSession, SessionStorage, TokenStore};
 
 /// How to reach a server and where to keep local data.
 #[derive(Debug, Clone)]
@@ -27,6 +27,11 @@ pub struct ClientConfig {
     pub server_origin: Url,
     pub data_dir: PathBuf,
     pub request_timeout: Duration,
+    /// Where the saved session lives. [`ClientConfig::new`] uses a file.
+    pub token_store: TokenStore,
+    /// Names this client in the User-Agent, which labels its sessions in the session
+    /// list, e.g. `YAPP desktop`. The OS is appended.
+    pub client_name: String,
 }
 
 impl ClientConfig {
@@ -35,6 +40,8 @@ impl ClientConfig {
             server_origin,
             data_dir,
             request_timeout: Duration::from_secs(10),
+            token_store: TokenStore::File,
+            client_name: "YAPP".into(),
         }
     }
 }
@@ -82,8 +89,9 @@ fn check_origin(origin: &Url) -> Result<()> {
     Ok(())
 }
 
-fn session_path(config: &ClientConfig) -> PathBuf {
-    instance_dir(&config.data_dir, &config.server_origin).join("session.token")
+fn session_storage(config: &ClientConfig) -> SessionStorage {
+    let file = instance_dir(&config.data_dir, &config.server_origin).join("session.token");
+    SessionStorage::new(&config.token_store, file, &config.server_origin)
 }
 
 fn remove_if_exists(path: &Path) -> Result<()> {
@@ -102,16 +110,16 @@ fn remove_cache_files(cache_path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn http_client(config: &ClientConfig) -> reqwest::Client {
+    api::http_client(
+        config.request_timeout,
+        &api::user_agent(&config.client_name),
+    )
+}
+
 fn login_error(e: ApiError) -> ClientError {
     match e {
         ApiError::Status { status: 401, .. } => ClientError::InvalidCredentials,
-        ApiError::Status {
-            code: ErrorCode::RateLimited,
-            retry_after_s,
-            ..
-        } => ClientError::RateLimited {
-            retry_after_s: retry_after_s.unwrap_or(60),
-        },
         other => other.into(),
     }
 }
@@ -124,7 +132,7 @@ impl ClientHandle {
         password: &str,
     ) -> Result<ClientHandle> {
         check_origin(&config.server_origin)?;
-        let http = api::http_client(config.request_timeout);
+        let http = http_client(&config);
         let resp = api::login(&http, &config.server_origin, username, password)
             .await
             .map_err(login_error)?;
@@ -135,7 +143,7 @@ impl ClientHandle {
         };
         Self::retire_previous_session(&config, &http, saved.user.id).await?;
         let handle = Self::start(&config, http, &saved)?;
-        session::save(&session_path(&config), &saved)?;
+        session_storage(&config).save(&saved)?;
         Ok(handle)
     }
 
@@ -146,7 +154,7 @@ impl ClientHandle {
         http: &reqwest::Client,
         new_user: UserId,
     ) -> Result<()> {
-        let Ok(Some(prev)) = session::load(&session_path(config)) else {
+        let Ok(Some(prev)) = session_storage(config).load() else {
             return Ok(());
         };
         let api = Api::new(
@@ -171,13 +179,13 @@ impl ClientHandle {
     /// immediately; syncing starts in the background.
     pub async fn restore(config: ClientConfig) -> Result<Option<ClientHandle>> {
         check_origin(&config.server_origin)?;
-        let Some(saved) = session::load(&session_path(&config))? else {
+        let Some(saved) = session_storage(&config).load()? else {
             return Ok(None);
         };
         if saved.expires_at <= OffsetDateTime::now_utc() {
             return Ok(None);
         }
-        let http = api::http_client(config.request_timeout);
+        let http = http_client(&config);
         Self::start(&config, http, &saved).map(Some)
     }
 
@@ -200,7 +208,7 @@ impl ClientHandle {
             ConnectionState::Connecting,
             config.request_timeout,
             cache_file,
-            session_path(config),
+            Some(session_storage(config)),
             false,
         );
         let tasks = vec![
@@ -222,7 +230,7 @@ impl ClientHandle {
         initial: ConnectionState,
         request_timeout: Duration,
         cache_path: PathBuf,
-        session_path: PathBuf,
+        storage: Option<SessionStorage>,
         offline: bool,
     ) -> Arc<Shared> {
         let (events, _) = broadcast::channel(1024);
@@ -237,7 +245,7 @@ impl ClientHandle {
             cancel: CancellationToken::new(),
             request_timeout,
             cache_path,
-            session_path,
+            storage,
             offline,
         })
     }
@@ -254,7 +262,7 @@ impl ClientHandle {
         let nowhere = Url::parse("http://offline.invalid")
             .map_err(|e| ClientError::Corrupt(e.to_string()))?;
         let api = Api::new(
-            api::http_client(Duration::from_secs(1)),
+            api::http_client(Duration::from_secs(1), &api::user_agent("YAPP")),
             nowhere,
             Token::new(String::new()),
         );
@@ -265,7 +273,7 @@ impl ClientHandle {
             ConnectionState::Offline { retry_in_ms: 0 },
             Duration::from_secs(1),
             cache_path.to_path_buf(),
-            cache_path.with_extension("offline-session"),
+            None,
             true,
         );
         Ok(ClientHandle {
@@ -364,19 +372,52 @@ impl ClientHandle {
         self.shared.state.borrow().clone()
     }
 
+    /// This account's signed-in sessions, newest first; the one this client uses is
+    /// marked `current`.
+    pub async fn sessions(&self) -> Result<Vec<SessionDto>> {
+        Ok(self.shared.api.sessions().await?)
+    }
+
+    /// Sign out one of this account's other sessions (its live connections close).
+    pub async fn revoke_session(&self, id: SessionId) -> Result<()> {
+        Ok(self.shared.api.revoke_session(id).await?)
+    }
+
+    /// Change the password. Every other session is signed out; this one stays.
+    pub async fn change_password(&self, current: &str, new: &str) -> Result<()> {
+        let new =
+            NewPassword::parse(new).map_err(|e| ClientError::InvalidPassword(e.to_string()))?;
+        self.shared
+            .api
+            .change_password(current, new.as_str())
+            .await
+            .map_err(|e| match e {
+                ApiError::Status {
+                    code: ErrorCode::WrongPassword,
+                    ..
+                } => ClientError::WrongPassword,
+                other => other.into(),
+            })
+    }
+
     /// Revoke the session on the server (best effort), then delete all local data for
-    /// this account: cache rows, cache files and the saved token.
+    /// this account: cache rows, cache files and the saved session. An offline handle
+    /// (a fixture or benchmark cache) has no session and owns no files: it only closes.
     pub async fn logout(self) -> Result<()> {
         if self.shared.offline {
-            // Nothing to revoke: this handle never had a server session.
-        } else if let Err(e) = self.shared.api.logout().await {
+            self.shutdown().await;
+            return Ok(());
+        }
+        if let Err(e) = self.shared.api.logout().await {
             tracing::warn!(error = %e, "server logout failed; deleting local data anyway");
         }
         self.stop().await;
         let sh = &self.shared;
         let wiped = sh.cache.delete_all().await;
         sh.cache.close().await;
-        remove_if_exists(&sh.session_path)?;
+        if let Some(storage) = &sh.storage {
+            storage.delete()?;
+        }
         remove_cache_files(&sh.cache_path)?;
         wiped
     }

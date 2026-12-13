@@ -95,6 +95,7 @@ fn config(cli: &Cli) -> Result<ClientConfig> {
     };
     let mut c = ClientConfig::new(cli.server.clone(), data_dir);
     c.request_timeout = Duration::from_secs(cli.wait_s.clamp(1, 60));
+    c.client_name = "YAPP CLI".into();
     Ok(c)
 }
 
