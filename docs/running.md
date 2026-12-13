@@ -1,0 +1,110 @@
+# Running YAPP locally (M0)
+
+M0 is a development build. Its server binds to loopback only and speaks plain HTTP/WS,
+and its clients refuse any server that is not `http://` on a loopback address. Do not
+expose it on a network.
+
+## Prerequisites
+
+- Rust: the version pinned in `rust-toolchain.toml` (rustup installs it automatically).
+- Docker, for the development PostgreSQL.
+- `curl` and `jq` for the smoke test and the demo script.
+- `cargo-deny` for `scripts/check.sh` (`cargo install cargo-deny`).
+
+## Database
+
+```sh
+docker compose -f deployment/compose.dev.yaml up -d --wait
+export DATABASE_URL=postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp
+```
+
+PostgreSQL 18 listens on `127.0.0.1:55532`. The credentials are development-only.
+
+## Server
+
+```sh
+cargo run -p yapp-server -- serve --migrate            # http://127.0.0.1:7171
+cargo run -p yapp-server -- seed --profile demo         # idempotent
+cargo run -p yapp-server -- admin create-user --username dana   # password on stdin
+```
+
+- `serve --bind ADDR` changes the address. A non-loopback address is refused unless you
+  pass `--insecure-dev-allow-nonlocal`, which prints a warning (threat model T7).
+- The demo seed creates `alice`, `bob` and `carol`, with passwords
+  `password-<name>-dev`.
+  - Workspace "Dev Collective" has channels `general`, `development` and `private`
+    (`private` is alice only).
+  - Workspace "Studio North" belongs to carol.
+- `seed --profile load --users N --emit-tokens FILE` creates load-test users and writes
+  their session tokens to `FILE` (mode 0600). See `docs/benchmarks/`.
+- Logs go to stderr. `RUST_LOG=debug` adds detail. Tokens, passwords and message bodies
+  are never logged.
+
+## CLI client
+
+`yapp-cli` is a headless client built on the same `yapp-client-core` sync engine and
+SQLite cache that the desktop prototypes use.
+
+```sh
+alias yc='cargo run -q -p yapp-cli --'
+YAPP_PASSWORD=password-alice-dev yc login alice   # or omit YAPP_PASSWORD to be prompted
+yc channels
+yc send "Dev Collective/general" "hello from the CLI"
+yc tail "Dev Collective/general"                   # live; Ctrl-C to stop
+yc history "Dev Collective/general" --json --all
+yc logout                                          # revokes the session, deletes local data
+```
+
+Global options:
+
+- `--server URL`: default `http://127.0.0.1:7171`, or the `YAPP_SERVER` environment
+  variable.
+- `--data-dir DIR`: default is the platform data directory plus `yapp`, or
+  `YAPP_DATA_DIR`. Each (server, user) pair gets its own cache file under
+  `DIR/instances/<hash of origin>/`.
+- `--wait-s N`: how long to wait for the server.
+
+`send` exits with:
+
+- `0` once the server acknowledges the message (it prints the seq);
+- `1` if the server rejects it;
+- `2` if it is still queued when `--wait-s` runs out. A queued message is delivered the
+  next time this account runs.
+
+## Two-client demo
+
+```sh
+scripts/demo-m0.sh
+```
+
+The script uses a throwaway database and data directory, runs two clients against a
+server that it `kill -9`s and restarts mid-conversation, and checks that the receiving
+client has seqs 1 to 20 exactly once, both live and from history. It prints `PASS` or
+`FAIL`. A recorded run is in `docs/benchmarks/raw/mac-m5pro/2026-12-13-demo-m0.txt`.
+
+## curl smoke test
+
+```sh
+S=http://127.0.0.1:7171
+TOKEN=$(curl -fsS -X POST $S/v1/sessions -H 'content-type: application/json' \
+  -d '{"username":"alice","password":"password-alice-dev"}' | jq -r .token)
+CH=$(curl -fsS $S/v1/workspaces -H "authorization: Bearer $TOKEN" \
+  | jq -r '.workspaces[] | select(.name=="Dev Collective") | .channels[] | select(.name=="general") | .id')
+curl -fsS -X POST $S/v1/channels/$CH/messages -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d "{\"client_message_id\":\"$(uuidgen | tr A-Z a-z)\",\"body\":\"hi\"}" | jq .
+curl -fsS "$S/v1/channels/$CH/messages?limit=5" -H "authorization: Bearer $TOKEN" | jq .
+curl -fsS -X DELETE $S/v1/sessions/current -H "authorization: Bearer $TOKEN" -o /dev/null -w '%{http_code}\n'
+```
+
+`client_message_id` is the idempotency key: posting the same key again returns the
+original message (HTTP 200 instead of 201) and does not create a duplicate.
+
+## Quality gate
+
+```sh
+scripts/check.sh   # fmt, clippy -D warnings, cargo deny, all tests (needs the database)
+```
+
+Windows and Linux runs use `scripts/xplat/` (added in M0 Task 16). There is no hosted CI
+(see `docs/roadmap.md`).

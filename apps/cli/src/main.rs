@@ -1,0 +1,337 @@
+//! `yapp-cli`: a headless YAPP client for scripts, demos and debugging.
+//!
+//! Each command is one short-lived process over the same local cache that a desktop
+//! client would use, so it exercises the real sync engine (ADR-0005).
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use clap::{Parser, Subcommand};
+use serde::Serialize;
+use tokio::sync::broadcast::error::RecvError;
+use url::Url;
+use yapp_client_core::cache::{DeliveryState, MessageView};
+use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
+use yapp_domain::ChannelId;
+
+#[derive(Parser)]
+#[command(name = "yapp-cli", version, about = "Headless YAPP client")]
+struct Cli {
+    /// Server origin. M0 accepts only http:// loopback addresses.
+    #[arg(long, env = "YAPP_SERVER", default_value = "http://127.0.0.1:7171")]
+    server: Url,
+    /// Where accounts' caches and sessions live (default: the platform data directory).
+    #[arg(long, env = "YAPP_DATA_DIR")]
+    data_dir: Option<PathBuf>,
+    /// How long to wait for the server before giving up or using cached data.
+    #[arg(long, default_value_t = 10)]
+    wait_s: u64,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Log in (password from YAPP_PASSWORD or an interactive prompt) and sync.
+    Login { username: String },
+    /// List visible workspaces and channels.
+    Channels,
+    /// Send a message to `<workspace>/<channel>`; waits for the server's ack.
+    Send { channel: String, text: String },
+    /// Print new messages in `<workspace>/<channel>` until interrupted.
+    Tail { channel: String },
+    /// Print the cached history of `<workspace>/<channel>` after syncing.
+    History {
+        channel: String,
+        /// Machine-readable output.
+        #[arg(long)]
+        json: bool,
+        /// Fetch older pages until the history is complete.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Revoke the session and delete this account's local data.
+    Logout,
+}
+
+#[derive(Serialize)]
+struct JsonMessage<'a> {
+    seq: Option<i64>,
+    author: &'a str,
+    body: &'a str,
+    state: &'static str,
+    created_at_ms: i64,
+}
+
+fn state_name(s: &DeliveryState) -> &'static str {
+    match s {
+        DeliveryState::Pending => "pending",
+        DeliveryState::Sent => "sent",
+        DeliveryState::Failed { .. } => "failed",
+    }
+}
+
+fn config(cli: &Cli) -> Result<ClientConfig> {
+    let data_dir = match &cli.data_dir {
+        Some(d) => d.clone(),
+        None => dirs::data_dir()
+            .context("no platform data directory; pass --data-dir")?
+            .join("yapp"),
+    };
+    let mut c = ClientConfig::new(cli.server.clone(), data_dir);
+    c.request_timeout = Duration::from_secs(cli.wait_s.clamp(1, 60));
+    Ok(c)
+}
+
+async fn restore(cli: &Cli) -> Result<ClientHandle> {
+    ClientHandle::restore(config(cli)?)
+        .await?
+        .ok_or_else(|| anyhow!("not logged in; run `yapp-cli login <username>`"))
+}
+
+/// Wait until connected and every channel's contiguous cursor has caught up with the
+/// latest seq the server reported. Returns false on timeout (cached data may be stale).
+async fn wait_synced(c: &ClientHandle, wait: Duration) -> Result<bool> {
+    let deadline = Instant::now() + wait;
+    loop {
+        match c.connection() {
+            ConnectionState::AuthExpired => {
+                bail!("session expired; run `yapp-cli login <username>`")
+            }
+            ConnectionState::Online => {
+                let ws = c.workspaces()?;
+                if ws
+                    .iter()
+                    .flat_map(|w| &w.channels)
+                    .all(|ch| ch.contiguous_seq >= ch.latest_seq)
+                {
+                    return Ok(true);
+                }
+            }
+            _ => {}
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn resolve(c: &ClientHandle, path: &str) -> Result<ChannelId> {
+    let (ws_name, ch_name) = path
+        .rsplit_once('/')
+        .ok_or_else(|| anyhow!("expected <workspace>/<channel>, got {path:?}"))?;
+    let ws = c.workspaces()?;
+    ws.iter()
+        .filter(|w| w.name.eq_ignore_ascii_case(ws_name))
+        .flat_map(|w| &w.channels)
+        .find(|ch| ch.name.eq_ignore_ascii_case(ch_name))
+        .map(|ch| ch.id)
+        .ok_or_else(|| {
+            let known: Vec<String> = ws
+                .iter()
+                .flat_map(|w| {
+                    w.channels
+                        .iter()
+                        .map(move |ch| format!("{}/{}", w.name, ch.name))
+                })
+                .collect();
+            anyhow!("no channel {path:?}; known: {}", known.join(", "))
+        })
+}
+
+fn all_rows(c: &ClientHandle, channel: ChannelId) -> Result<Vec<MessageView>> {
+    let v = c.open_channel(channel)?;
+    Ok(v.rows(0..v.len())?)
+}
+
+fn print_row(r: &MessageView) {
+    let seq = r
+        .seq
+        .map_or_else(|| "-".to_owned(), |s| s.get().to_string());
+    let mark = match &r.state {
+        DeliveryState::Sent => String::new(),
+        DeliveryState::Pending => " (pending)".into(),
+        DeliveryState::Failed { reason } => format!(" (failed: {reason})"),
+    };
+    println!("{seq} {}: {}{mark}", r.author.username, r.body);
+}
+
+async fn run(cli: Cli) -> Result<ExitCode> {
+    let wait = Duration::from_secs(cli.wait_s);
+    match &cli.cmd {
+        Cmd::Login { username } => {
+            let password = match std::env::var("YAPP_PASSWORD") {
+                Ok(p) => p,
+                Err(_) => rpassword::prompt_password("password: ")?,
+            };
+            let c = ClientHandle::login(config(&cli)?, username, &password).await?;
+            let synced = wait_synced(&c, wait).await?;
+            println!("logged in as {}", c.user().username);
+            if !synced {
+                eprintln!(
+                    "warning: initial sync did not finish within {} s",
+                    cli.wait_s
+                );
+            }
+            c.shutdown().await;
+        }
+        Cmd::Channels => {
+            let c = restore(&cli).await?;
+            if !wait_synced(&c, wait).await? {
+                eprintln!("warning: offline; showing cached channels");
+            }
+            for w in c.workspaces()? {
+                for ch in &w.channels {
+                    println!(
+                        "{}/{}\t{:?}\tlatest_seq={}",
+                        w.name,
+                        ch.name,
+                        ch.kind,
+                        ch.latest_seq.get()
+                    );
+                }
+            }
+            c.shutdown().await;
+        }
+        Cmd::Send { channel, text } => {
+            let c = restore(&cli).await?;
+            let id = resolve(&c, channel)?;
+            let key = c.send_message(id, text).await?;
+            let deadline = Instant::now() + wait;
+            let code = loop {
+                match c.sent_message(key)?.map(|r| (r.state, r.seq)) {
+                    Some((DeliveryState::Sent, Some(seq))) => {
+                        println!("sent seq {}", seq.get());
+                        break ExitCode::SUCCESS;
+                    }
+                    Some((DeliveryState::Failed { reason }, _)) => {
+                        eprintln!("rejected: {reason}");
+                        break ExitCode::FAILURE;
+                    }
+                    _ if Instant::now() >= deadline => {
+                        eprintln!(
+                            "queued: not acknowledged yet; it will be sent the next time this account runs"
+                        );
+                        break ExitCode::from(2);
+                    }
+                    _ => tokio::time::sleep(Duration::from_millis(25)).await,
+                }
+            };
+            c.shutdown().await;
+            return Ok(code);
+        }
+        Cmd::Tail { channel } => {
+            let c = restore(&cli).await?;
+            let mut events = c.events();
+            let id = resolve(&c, channel)?;
+            let mut last = all_rows(&c, id)?
+                .iter()
+                .filter_map(|r| r.seq)
+                .map(|s| s.get())
+                .max()
+                .unwrap_or(0);
+            eprintln!("[{:?}] tailing {channel}", c.connection());
+            let stop = shutdown_signal();
+            tokio::pin!(stop);
+            loop {
+                let ev = tokio::select! {
+                    ev = events.recv() => ev,
+                    () = &mut stop => break,
+                };
+                let rescan = match ev {
+                    Ok(ClientEvent::Connection(s)) => {
+                        eprintln!("[{s:?}]");
+                        false
+                    }
+                    Ok(ClientEvent::MessagesChanged { channel_id }) => channel_id == id,
+                    Ok(ClientEvent::ChannelsChanged) => false,
+                    Err(RecvError::Lagged(_)) => true,
+                    Err(RecvError::Closed) => break,
+                };
+                if rescan {
+                    for r in all_rows(&c, id)? {
+                        if let Some(s) = r.seq.filter(|s| s.get() > last) {
+                            print_row(&r);
+                            last = s.get();
+                        }
+                    }
+                }
+            }
+            c.shutdown().await;
+        }
+        Cmd::History { channel, json, all } => {
+            let c = restore(&cli).await?;
+            if !wait_synced(&c, wait).await? {
+                eprintln!(
+                    "warning: not synced within {} s; showing cached history",
+                    cli.wait_s
+                );
+            }
+            let id = resolve(&c, channel)?;
+            if *all {
+                while c.load_older(id).await? > 0 {}
+            }
+            let rows = all_rows(&c, id)?;
+            if *json {
+                let out: Vec<JsonMessage<'_>> = rows
+                    .iter()
+                    .map(|r| JsonMessage {
+                        seq: r.seq.map(|s| s.get()),
+                        author: &r.author.username,
+                        body: &r.body,
+                        state: state_name(&r.state),
+                        created_at_ms: r.created_at_ms,
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            } else {
+                rows.iter().for_each(print_row);
+            }
+            c.shutdown().await;
+        }
+        Cmd::Logout => match ClientHandle::restore(config(&cli)?).await? {
+            Some(c) => {
+                c.logout().await?;
+                println!("logged out; local data deleted");
+            }
+            None => println!("not logged in"),
+        },
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Ctrl-C, or SIGTERM on Unix (background jobs of non-interactive shells ignore SIGINT).
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+        )
+        .init();
+    match run(Cli::parse()).await {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -14,7 +14,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use yapp_domain::{ChannelId, ChannelKind, ClientMessageId, MessageBody, Role, Seq, WorkspaceId};
+use yapp_domain::{
+    ChannelId, ChannelKind, ClientMessageId, MessageBody, Role, Seq, UserId, WorkspaceId,
+};
 use yapp_protocol::http::{MessageDto, UserDto, WorkspaceDto};
 
 use crate::error::{ClientError, Result};
@@ -594,6 +596,26 @@ impl Cache {
                 [],
                 |r| r.get(0),
             )?)
+        })
+    }
+
+    /// A message by its author and idempotency key, e.g. to follow a send's delivery.
+    pub fn message_by_client_id(
+        &self,
+        author: UserId,
+        key: ClientMessageId,
+    ) -> Result<Option<MessageView>> {
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(&format!(
+                "{} WHERE m.author_id = ?1 AND m.client_message_id = ?2",
+                view::SELECT_ROWS
+            ))?;
+            Ok(stmt
+                .query_row(
+                    params![blob(author.as_uuid()), blob(key.as_uuid())],
+                    view::map_row,
+                )
+                .optional()?)
         })
     }
 

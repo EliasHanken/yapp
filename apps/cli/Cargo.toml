@@ -1,0 +1,29 @@
+[package]
+name = "yapp-cli"
+version = "0.0.1"
+description = "Headless YAPP client for scripting, demos and debugging."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "yapp-cli"
+path = "src/main.rs"
+
+[dependencies]
+yapp-client-core = { path = "../../crates/client-core" }
+yapp-domain = { path = "../../crates/domain" }
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+dirs = "7"
+rpassword = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"] }
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+url = "2"
+
+[lints]
+workspace = true

@@ -52,11 +52,11 @@ pub struct ChannelView {
     max_seq: i64,
 }
 
-const SELECT_ROWS: &str = "SELECT m.local_id, m.id, m.seq, m.author_id, coalesce(u.username, ''), \
+pub(super) const SELECT_ROWS: &str = "SELECT m.local_id, m.id, m.seq, m.author_id, coalesce(u.username, ''), \
      coalesce(u.display_name, ''), m.body, m.created_at_ms, m.state, m.fail_reason \
      FROM messages m LEFT JOIN users u ON u.id = m.author_id ";
 
-fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
+pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
     let state: String = r.get(8)?;
     let seq: Option<i64> = r.get(2)?;
     Ok(MessageView {

@@ -14,7 +14,7 @@ use yapp_domain::{ChannelId, ClientMessageId, MessageBody};
 use yapp_protocol::http::{ErrorCode, UserDto};
 
 use crate::api::{self, Api, ApiError, Page, Token};
-use crate::cache::{Cache, ChannelView, SearchHit, WorkspaceView};
+use crate::cache::{Cache, ChannelView, MessageView, SearchHit, WorkspaceView};
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result};
 use crate::paths::{cache_path, instance_dir};
@@ -218,6 +218,13 @@ impl ClientHandle {
         self.shared.messages_changed(channel);
         self.shared.outbox_wake.notify_one();
         Ok(key)
+    }
+
+    /// The current state of one of this user's sends (pending, sent with a seq, or failed).
+    pub fn sent_message(&self, key: ClientMessageId) -> Result<Option<MessageView>> {
+        self.shared
+            .cache
+            .message_by_client_id(self.shared.user.id, key)
     }
 
     /// Queue a failed message again.

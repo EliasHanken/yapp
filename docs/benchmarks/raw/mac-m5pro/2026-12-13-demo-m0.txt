@@ -1,0 +1,22 @@
+[demo 03:16:59] postgres up
+ Container yapp-dev-postgres-1 Running 
+ Container yapp-dev-postgres-1 Waiting 
+ Container yapp-dev-postgres-1 Healthy 
+[demo 03:17:00] build
+[demo 03:17:01] serve on http://127.0.0.1:7181, seed demo data
+[2m2026-12-13T02:17:01.644043Z[0m [32m INFO[0m [2msqlx::postgres::notice[0m[2m:[0m relation "_sqlx_migrations" already exists, skipping
+seeded
+[demo 03:17:02] log in alice and bob (separate data dirs)
+logged in as alice
+logged in as bob
+[demo 03:17:03] bob tails Dev Collective/general
+[demo 03:17:04] alice sends 10
+[demo 03:17:04] kill -9 the server and restart it on the same port
+[demo 03:17:04] alice sends 10 more
+[demo 03:17:05] wait for bob's tail to show 20 messages
+[demo 03:17:05] tail saw seqs: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 
+[demo 03:17:05] tail connection log: [Connecting] tailing Dev Collective/general [Online] [Offline { retry_in_ms: 186 }] [Online] 
+[demo 03:17:05] bob history --json
+[demo 03:17:05] bob has seqs 1..=20 exactly once, live and from history
+PASS
+scripts/demo-m0.sh  2.15s user 1.01s system 53% cpu 5.917 total

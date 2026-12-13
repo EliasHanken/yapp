@@ -578,3 +578,27 @@ async fn cache_from_a_newer_build_is_refused() {
         Err(yapp_client_core::ClientError::IncompatibleCache { version: 99 })
     ));
 }
+
+#[tokio::test]
+async fn message_by_client_id_tracks_delivery_for_its_author_only() {
+    let f = fixture().await;
+    let k = ClientMessageId::new();
+    assert!(f.cache.message_by_client_id(f.me.id, k).unwrap().is_none());
+    f.cache
+        .enqueue_send(f.x, k, MessageBody::parse("hi").unwrap(), f.me.clone(), 1)
+        .await
+        .unwrap();
+    let row = f.cache.message_by_client_id(f.me.id, k).unwrap().unwrap();
+    assert_eq!((row.state, row.seq), (DeliveryState::Pending, None));
+    let mut m = msg(f.x, 7, &f.me, "hi");
+    m.client_message_id = k;
+    f.cache.apply_messages(vec![m]).await.unwrap();
+    let row = f.cache.message_by_client_id(f.me.id, k).unwrap().unwrap();
+    assert_eq!((row.state, row.seq), (DeliveryState::Sent, Some(seq(7))));
+    assert!(
+        f.cache
+            .message_by_client_id(user("other").id, k)
+            .unwrap()
+            .is_none()
+    );
+}
