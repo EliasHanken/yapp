@@ -89,11 +89,20 @@ pub(crate) fn random_token(prefix: &str) -> anyhow::Result<String> {
 
 /// Verify credentials and create a session. Unknown users and wrong passwords produce
 /// the same error and comparable timing.
+/// What a new session records about where it came from.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SessionMeta<'a> {
+    /// Shown in the session list (from the User-Agent).
+    pub label: Option<&'a str>,
+    /// The client network ([`login_standing`] trusts it later).
+    pub client: Option<&'a str>,
+}
+
 pub async fn login(
     pool: &PgPool,
     username: &Username,
     password: &str,
-    label: Option<&str>,
+    meta: SessionMeta<'_>,
 ) -> Result<(String, SessionRow, UserDto), AppError> {
     let row: Option<(Uuid, String, String, String)> = sqlx::query_as(
         "SELECT id, username, display_name, password_hash FROM users WHERE lower(username) = $1",
@@ -120,8 +129,7 @@ pub async fn login(
         username: uname,
         display_name,
     };
-    let session =
-        create_session_if_password_unchanged(pool, user.id, label, &verified_hash).await?;
+    let session = create_session_if_password_unchanged(pool, user.id, meta, &verified_hash).await?;
     Ok((session.0, session.1, user))
 }
 
@@ -131,7 +139,11 @@ pub async fn create_session(
     user: UserId,
     label: Option<&str>,
 ) -> Result<(String, SessionRow), AppError> {
-    insert_session(pool, user, label).await
+    let meta = SessionMeta {
+        label,
+        client: None,
+    };
+    insert_session(pool, user, meta).await
 }
 
 /// Create a login's session only if the user's password hash is still the one the login
@@ -141,7 +153,7 @@ pub async fn create_session(
 pub async fn create_session_if_password_unchanged(
     pool: &PgPool,
     user: UserId,
-    label: Option<&str>,
+    meta: SessionMeta<'_>,
     verified_hash: &str,
 ) -> Result<(String, SessionRow), AppError> {
     let mut tx = pool.begin().await?;
@@ -153,7 +165,7 @@ pub async fn create_session_if_password_unchanged(
     if current.is_none_or(|(hash,)| hash != verified_hash) {
         return Err(AppError::Unauthorized);
     }
-    let session = insert_session(&mut *tx, user, label).await?;
+    let session = insert_session(&mut *tx, user, meta).await?;
     tx.commit().await?;
     Ok(session)
 }
@@ -161,20 +173,21 @@ pub async fn create_session_if_password_unchanged(
 pub(crate) async fn insert_session<'e>(
     db: impl sqlx::PgExecutor<'e>,
     user: UserId,
-    label: Option<&str>,
+    meta: SessionMeta<'_>,
 ) -> Result<(String, SessionRow), AppError> {
     let token = random_token(TOKEN_PREFIX)?;
     let id = SessionId::new();
     let expires_at = OffsetDateTime::now_utc() + SESSION_TTL;
     sqlx::query(
-        "INSERT INTO sessions (id, user_id, token_hash, expires_at, label) \
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO sessions (id, user_id, token_hash, expires_at, label, client_key) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(id.as_uuid())
     .bind(user.as_uuid())
     .bind(token_hash(&token))
     .bind(expires_at)
-    .bind(label)
+    .bind(meta.label)
+    .bind(meta.client)
     .execute(db)
     .await?;
     Ok((
@@ -328,96 +341,133 @@ pub async fn change_password(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryAfter(pub u64);
 
-/// A delay per account that grows with consecutive failed logins (threat model T4).
-/// The first `free` failures cost nothing; after that each attempt must wait 2^k seconds
-/// after the last failure (1, 2, 4, …), capped at `max`. A success resets it, and so does
-/// an hour without failures. It slows password guessing against one account from many
+/// A delay per account that grows with login attempts since the last success (threat
+/// model T4). The first `free` attempts cost nothing; after that each one must wait 2^k
+/// seconds after the last (1, 2, 4, …), capped at `max`. A success resets it, and so does
+/// an hour without attempts. It slows password guessing against one account from many
 /// addresses.
 ///
-/// So that guessing cannot lock the owner out, the delay never applies to a client (an
-/// IPv4 address or IPv6 /64) that has signed in to the account in the last 30 days. The
-/// state is in memory: one server process (M1), forgotten on restart.
+/// An attempt counts when it starts, under the lock, so parallel requests cannot all pass
+/// through one opening. Callers skip the delay for clients that have signed in to the
+/// account before ([`signed_in_from`]), so guessing cannot lock the owner out of their
+/// usual networks. Unknown usernames get the same delay, so it does not reveal which
+/// accounts exist, but in their own bounded table: flooding made-up names can never
+/// evict a real account's entry. State is in memory (one server process in M1).
 #[derive(Debug)]
 pub struct LoginBackoff {
     free: u32,
     max: Duration,
-    failures: Mutex<HashMap<String, (u32, Instant)>>,
-    /// (account, client) pairs that signed in successfully, and when.
-    trusted: Mutex<HashMap<(String, String), Instant>>,
+    /// Real accounts: at most one entry each.
+    accounts: Mutex<HashMap<String, Attempts>>,
+    /// Unknown usernames; emptied when it reaches `unknown_capacity`.
+    unknown: Mutex<HashMap<String, Attempts>>,
+    unknown_capacity: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Attempts {
+    count: u32,
+    last: Instant,
 }
 
 const BACKOFF_FORGET_AFTER: Duration = Duration::from_secs(3600);
-const TRUST_FOR: Duration = Duration::from_secs(30 * 24 * 3600);
-const MAX_TRACKED: usize = 100_000;
+const UNKNOWN_CAPACITY: usize = 100_000;
+const PRUNE_ACCOUNTS_ABOVE: usize = 100_000;
 
 impl LoginBackoff {
     pub fn new(free: u32, max: Duration) -> Self {
+        Self::with_unknown_capacity(free, max, UNKNOWN_CAPACITY)
+    }
+
+    pub fn with_unknown_capacity(free: u32, max: Duration, unknown_capacity: usize) -> Self {
         Self {
             free,
             max,
-            failures: Mutex::new(HashMap::new()),
-            trusted: Mutex::new(HashMap::new()),
+            accounts: Mutex::new(HashMap::new()),
+            unknown: Mutex::new(HashMap::new()),
+            unknown_capacity: unknown_capacity.max(1),
         }
     }
 
-    fn is_trusted(&self, account: &str, client: &str, now: Instant) -> bool {
-        let trusted = self.trusted.lock().unwrap_or_else(|p| p.into_inner());
-        trusted
-            .get(&(account.to_owned(), client.to_owned()))
-            .is_some_and(|at| now.duration_since(*at) < TRUST_FOR)
-    }
-
-    fn delay(&self, failures: u32) -> Duration {
-        if failures < self.free {
+    fn delay(&self, count: u32) -> Duration {
+        if count < self.free {
             return Duration::ZERO;
         }
-        let exp = (failures - self.free).min(20);
+        let exp = (count - self.free).min(20);
         Duration::from_secs(1u64 << exp).min(self.max)
     }
 
-    /// May `client` try to log in to `account` at `now`?
-    pub fn check(&self, account: &str, client: &str, now: Instant) -> Result<(), RetryAfter> {
-        if self.is_trusted(account, client, now) {
-            return Ok(());
+    /// Start a login attempt for `account` (`known`: the username exists). Counts it, or
+    /// says how long to wait first.
+    pub fn attempt(&self, account: &str, known: bool, now: Instant) -> Result<(), RetryAfter> {
+        let table = if known { &self.accounts } else { &self.unknown };
+        let mut table = table.lock().unwrap_or_else(|p| p.into_inner());
+        if !table.contains_key(account) {
+            if !known && table.len() >= self.unknown_capacity {
+                table.clear();
+            } else if known && table.len() > PRUNE_ACCOUNTS_ABOVE {
+                table.retain(|_, a| now.duration_since(a.last) < BACKOFF_FORGET_AFTER);
+            }
         }
-        let failures = self.failures.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(&(count, last)) = failures.get(account) else {
-            return Ok(());
-        };
-        let ready = last + self.delay(count);
-        if now >= ready {
-            return Ok(());
+        let entry = table.entry(account.to_owned()).or_insert(Attempts {
+            count: 0,
+            last: now,
+        });
+        if now.duration_since(entry.last) >= BACKOFF_FORGET_AFTER {
+            entry.count = 0;
         }
-        let wait = ready - now;
-        Err(RetryAfter(wait.as_secs_f64().ceil().max(1.0) as u64))
+        let ready = entry.last + self.delay(entry.count);
+        if entry.count >= self.free && now < ready {
+            let wait = ready - now;
+            return Err(RetryAfter(wait.as_secs_f64().ceil().max(1.0) as u64));
+        }
+        entry.count += 1;
+        entry.last = now;
+        Ok(())
     }
 
+    /// The attempt failed at `now`: the next delay runs from here (verification takes time).
     pub fn failed(&self, account: &str, now: Instant) {
-        let mut failures = self.failures.lock().unwrap_or_else(|p| p.into_inner());
-        if failures.len() > MAX_TRACKED {
-            failures.retain(|_, (_, last)| now.duration_since(*last) < BACKOFF_FORGET_AFTER);
+        for table in [&self.accounts, &self.unknown] {
+            if let Some(a) = table
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get_mut(account)
+            {
+                a.last = a.last.max(now);
+            }
         }
-        let entry = failures.entry(account.to_owned()).or_insert((0, now));
-        if now.duration_since(entry.1) >= BACKOFF_FORGET_AFTER {
-            entry.0 = 0;
-        }
-        *entry = (entry.0 + 1, now);
     }
 
-    /// `client` signed in to `account`: clear its failures and trust that client.
-    pub fn succeeded(&self, account: &str, client: &str, now: Instant) {
-        self.failures
+    pub fn succeeded(&self, account: &str) {
+        self.accounts
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(account);
-        let mut trusted = self.trusted.lock().unwrap_or_else(|p| p.into_inner());
-        if trusted.len() >= MAX_TRACKED {
-            trusted.retain(|_, at| now.duration_since(*at) < TRUST_FOR);
-        }
-        if trusted.len() < MAX_TRACKED {
-            trusted.insert((account.to_owned(), client.to_owned()), now);
-        }
     }
+}
+
+/// How long a successful sign-in from a client exempts it from the account's delay.
+pub const TRUST_DAYS: i32 = 30;
+
+/// Does `username` exist, and has it signed in from `client` in the last [`TRUST_DAYS`]?
+pub async fn login_standing(
+    pool: &PgPool,
+    username: &Username,
+    client: &str,
+) -> Result<(bool, bool), AppError> {
+    let row: (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE lower(username) = $1), \
+                EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id \
+                        WHERE lower(u.username) = $1 AND s.client_key = $2 \
+                          AND s.created_at > now() - make_interval(days => $3))",
+    )
+    .bind(username.as_str())
+    .bind(client)
+    .bind(TRUST_DAYS)
+    .fetch_one(pool)
+    .await?;
+    Ok(row)
 }
 
 /// Sliding-window attempt limiter, keyed by an arbitrary string (username or IP).

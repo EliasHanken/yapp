@@ -2,6 +2,7 @@
 //! functions; handlers only authenticate, validate and translate.
 
 use std::net::SocketAddr;
+use std::time::Instant;
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
@@ -100,24 +101,29 @@ pub async fn login(
     state.login_limiter.check(&keys[1]).map_err(limited)?;
     let account = username.as_str();
     let client = client_key(peer.ip());
-    state
-        .login_backoff
-        .check(account, &client, std::time::Instant::now())
-        .map_err(limited)?;
+    let (known, trusted) = auth::login_standing(&state.pool, &username, &client).await?;
+    if !trusted {
+        state
+            .login_backoff
+            .attempt(account, known, Instant::now())
+            .map_err(limited)?;
+    }
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
     let label = auth::session_label(user_agent);
+    let meta = auth::SessionMeta {
+        label: label.as_deref(),
+        client: Some(&client),
+    };
     let (token, session, user) =
-        match auth::login(&state.pool, &username, &req.password, label.as_deref()).await {
+        match auth::login(&state.pool, &username, &req.password, meta).await {
             Ok(ok) => {
-                (state.login_backoff).succeeded(account, &client, std::time::Instant::now());
+                state.login_backoff.succeeded(account);
                 ok
             }
             Err(AppError::Unauthorized) => {
-                state
-                    .login_backoff
-                    .failed(account, std::time::Instant::now());
+                state.login_backoff.failed(account, Instant::now());
                 return Err(AppError::Unauthorized);
             }
             Err(e) => return Err(e),
@@ -265,8 +271,12 @@ pub async fn register(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
     let label = auth::session_label(user_agent);
-    let (token, session, user) =
-        invites::register(&state.pool, registration, label.as_deref()).await?;
+    let client = client_key(peer.ip());
+    let meta = auth::SessionMeta {
+        label: label.as_deref(),
+        client: Some(&client),
+    };
+    let (token, session, user) = invites::register(&state.pool, registration, meta).await?;
     Ok(Json(LoginResponse {
         token,
         expires_at: session.expires_at,

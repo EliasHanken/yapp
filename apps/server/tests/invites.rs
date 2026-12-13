@@ -280,3 +280,20 @@ async fn failed_logins_slow_down_per_account(pool: PgPool) {
     // Other accounts are unaffected.
     c.login("bob").await;
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_network_that_signed_in_before_is_not_slowed_by_failed_logins(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    c.login("alice").await; // trusted from here on (all test clients are 127.0.0.1)
+    for _ in 0..7 {
+        let r = c
+            .http
+            .post(c.url("/v1/sessions"))
+            .json(&json!({"username": "alice", "password": "wrong"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+    c.login("alice").await;
+}

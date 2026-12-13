@@ -10,7 +10,7 @@ use uuid::Uuid;
 use yapp_domain::{DisplayName, InviteId, NewPassword, UserId, Username, WorkspaceId};
 use yapp_protocol::http::{CreateInviteRequest, InviteDto, UserDto};
 
-use crate::auth::{self, SessionRow};
+use crate::auth::{self, SessionMeta, SessionRow};
 use crate::error::AppError;
 
 use yapp_protocol::invite::CODE_PREFIX;
@@ -145,7 +145,7 @@ pub struct Registration<'a> {
 pub async fn register(
     pool: &PgPool,
     r: Registration<'_>,
-    label: Option<&str>,
+    meta: SessionMeta<'_>,
 ) -> Result<(String, SessionRow, UserDto), AppError> {
     let hash = auth::token_hash(r.invite);
     // Cheap check first, so a bad code costs no password hashing.
@@ -203,7 +203,7 @@ pub async fn register(
         .execute(&mut *tx)
         .await?;
     }
-    let (token, session) = auth::insert_session(&mut *tx, id, label).await?;
+    let (token, session) = auth::insert_session(&mut *tx, id, meta).await?;
     tx.commit().await?;
     let user = UserDto {
         id,

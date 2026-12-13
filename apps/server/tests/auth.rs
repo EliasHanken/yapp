@@ -7,8 +7,8 @@ use std::time::Duration;
 use sqlx::PgPool;
 use yapp_domain::Username;
 use yapp_server::auth::{
-    LoginLimiter, MAX_LABEL_CHARS, authenticate, hash_password, login, revoke, session_label,
-    verify_password,
+    LoginLimiter, MAX_LABEL_CHARS, SessionMeta, authenticate, hash_password, login, revoke,
+    session_label, verify_password,
 };
 use yapp_server::config::check_bind;
 use yapp_server::error::AppError;
@@ -35,9 +35,14 @@ fn password_hash_roundtrip_uses_argon2id() {
 #[sqlx::test(migrations = "./migrations")]
 async fn login_succeeds_and_token_authenticates(pool: PgPool) {
     let s = seeded(&pool).await;
-    let (token, session, user) = login(&pool, &name("Alice"), "correct horse", None)
-        .await
-        .unwrap();
+    let (token, session, user) = login(
+        &pool,
+        &name("Alice"),
+        "correct horse",
+        SessionMeta::default(),
+    )
+    .await
+    .unwrap();
     assert!(token.starts_with("yapp_s_"));
     assert_eq!(token.len(), "yapp_s_".len() + 43); // 32 bytes base64url, no padding
     assert_eq!(user.id, s.alice);
@@ -49,12 +54,17 @@ async fn login_succeeds_and_token_authenticates(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn wrong_password_and_unknown_user_same_error(pool: PgPool) {
     seeded(&pool).await;
-    let a = login(&pool, &name("alice"), "wrong", None)
+    let a = login(&pool, &name("alice"), "wrong", SessionMeta::default())
         .await
         .unwrap_err();
-    let b = login(&pool, &name("nobody"), "correct horse", None)
-        .await
-        .unwrap_err();
+    let b = login(
+        &pool,
+        &name("nobody"),
+        "correct horse",
+        SessionMeta::default(),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(a, AppError::Unauthorized));
     assert!(matches!(b, AppError::Unauthorized));
     assert_eq!(a.to_string(), b.to_string());
@@ -63,9 +73,14 @@ async fn wrong_password_and_unknown_user_same_error(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn expired_and_revoked_tokens_rejected(pool: PgPool) {
     seeded(&pool).await;
-    let (t1, s1, _) = login(&pool, &name("alice"), "correct horse", None)
-        .await
-        .unwrap();
+    let (t1, s1, _) = login(
+        &pool,
+        &name("alice"),
+        "correct horse",
+        SessionMeta::default(),
+    )
+    .await
+    .unwrap();
     sqlx::query("UPDATE sessions SET expires_at = now() - interval '1 second' WHERE id = $1")
         .bind(s1.id.as_uuid())
         .execute(&pool)
@@ -76,9 +91,14 @@ async fn expired_and_revoked_tokens_rejected(pool: PgPool) {
         Err(AppError::Unauthorized)
     ));
 
-    let (t2, s2, _) = login(&pool, &name("alice"), "correct horse", None)
-        .await
-        .unwrap();
+    let (t2, s2, _) = login(
+        &pool,
+        &name("alice"),
+        "correct horse",
+        SessionMeta::default(),
+    )
+    .await
+    .unwrap();
     revoke(&pool, s2.id).await.unwrap();
     assert!(matches!(
         authenticate(&pool, &t2).await,
@@ -97,9 +117,14 @@ async fn expired_and_revoked_tokens_rejected(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn token_is_not_stored_in_plaintext(pool: PgPool) {
     seeded(&pool).await;
-    let (token, session, _) = login(&pool, &name("alice"), "correct horse", None)
-        .await
-        .unwrap();
+    let (token, session, _) = login(
+        &pool,
+        &name("alice"),
+        "correct horse",
+        SessionMeta::default(),
+    )
+    .await
+    .unwrap();
     let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM sessions WHERE id = $1")
         .bind(session.id.as_uuid())
         .fetch_one(&pool)
@@ -156,9 +181,14 @@ async fn logs_never_contain_token(pool: PgPool) {
         .with_writer(move || writer.clone())
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
-    let (token, _, _) = login(&pool, &name("alice"), "correct horse", None)
-        .await
-        .unwrap();
+    let (token, _, _) = login(
+        &pool,
+        &name("alice"),
+        "correct horse",
+        SessionMeta::default(),
+    )
+    .await
+    .unwrap();
     authenticate(&pool, &token).await.unwrap();
     let _ = authenticate(&pool, "yapp_s_bad").await;
     let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
@@ -173,9 +203,14 @@ async fn seed_demo_is_idempotent_and_passwords_work(pool: PgPool) {
     assert_eq!(seed_demo(&pool).await.unwrap(), SeedOutcome::Seeded);
     assert_eq!(seed_demo(&pool).await.unwrap(), SeedOutcome::AlreadySeeded);
     assert!(
-        login(&pool, &name("bob"), "password-bob-dev", None)
-            .await
-            .is_ok()
+        login(
+            &pool,
+            &name("bob"),
+            "password-bob-dev",
+            SessionMeta::default()
+        )
+        .await
+        .is_ok()
     );
 }
 
@@ -243,56 +278,62 @@ async fn a_login_verified_against_a_since_changed_password_gets_no_session(pool:
     change_password(&pool, s.alice, keep.id, "correct horse", &new)
         .await
         .unwrap();
-    let late = create_session_if_password_unchanged(&pool, s.alice, None, &verified).await;
+    let late =
+        create_session_if_password_unchanged(&pool, s.alice, SessionMeta::default(), &verified)
+            .await;
     assert!(matches!(late, Err(AppError::Unauthorized)), "{late:?}");
 }
 
 #[test]
-fn failed_logins_add_a_growing_capped_delay_until_a_success() {
+fn login_attempts_add_a_growing_capped_delay_until_a_success() {
     use std::time::Instant;
     use yapp_server::auth::LoginBackoff;
     let b = LoginBackoff::new(3, Duration::from_secs(8));
     let t0 = Instant::now();
     let at = |s: u64| t0 + Duration::from_secs(s);
-    let ip = "203.0.113.9";
     for _ in 0..3 {
         assert!(
-            b.check("alice", ip, t0).is_ok(),
-            "the first failures are free"
+            b.attempt("alice", true, t0).is_ok(),
+            "the first attempts are free"
         );
-        b.failed("alice", t0);
     }
-    // 3 failures: wait 1 s; then 2, 4, and capped at 8.
-    assert_eq!(b.check("alice", ip, t0).unwrap_err().0, 1);
-    assert!(b.check("alice", ip, at(1)).is_ok());
-    b.failed("alice", at(1));
-    assert_eq!(b.check("alice", ip, at(1)).unwrap_err().0, 2);
-    b.failed("alice", at(3));
-    b.failed("alice", at(7));
-    b.failed("alice", at(15));
-    assert_eq!(b.check("alice", ip, at(15)).unwrap_err().0, 8, "capped");
-    assert!(b.check("bob", ip, at(15)).is_ok(), "per account");
-    b.succeeded("alice", ip, at(15));
-    assert!(b.check("alice", ip, at(15)).is_ok(), "a success resets it");
+    // Then 1 s after the last attempt, 2, 4, and capped at 8.
+    assert_eq!(b.attempt("alice", true, t0).unwrap_err().0, 1);
+    assert!(b.attempt("alice", true, at(1)).is_ok());
+    // An attempt counts when it starts: a second one at the same moment must wait,
+    // so parallel requests cannot all slip through one opening.
+    assert_eq!(b.attempt("alice", true, at(1)).unwrap_err().0, 2);
+    assert!(b.attempt("alice", true, at(3)).is_ok());
+    assert!(b.attempt("alice", true, at(7)).is_ok());
+    assert_eq!(b.attempt("alice", true, at(7)).unwrap_err().0, 8, "capped");
+    assert!(b.attempt("bob", true, at(7)).is_ok(), "per account");
+    b.succeeded("alice");
+    assert!(
+        b.attempt("alice", true, at(7)).is_ok(),
+        "a success resets it"
+    );
 }
 
 #[test]
-fn guessing_from_elsewhere_never_delays_the_owner_on_a_network_they_signed_in_from() {
+fn unknown_usernames_are_delayed_alike_but_cannot_crowd_out_real_accounts() {
     use std::time::Instant;
     use yapp_server::auth::LoginBackoff;
-    let b = LoginBackoff::new(3, Duration::from_secs(300));
+    let b = LoginBackoff::with_unknown_capacity(2, Duration::from_secs(60), 2);
     let t0 = Instant::now();
-    b.succeeded("alice", "home", t0);
-    for _ in 0..10 {
-        b.failed("alice", t0); // an attacker guessing from elsewhere
+    for _ in 0..2 {
+        b.attempt("alice", true, t0).unwrap();
+        b.attempt("ghost", false, t0).unwrap();
     }
-    assert!(b.check("alice", "attacker", t0).is_err());
     assert!(
-        b.check("alice", "home", t0).is_ok(),
-        "the owner is not locked out"
+        b.attempt("ghost", false, t0).is_err(),
+        "no hint that ghost doesn't exist"
     );
+    // Flooding made-up names overflows only their own table.
+    for i in 0..10 {
+        let _ = b.attempt(&format!("made-up-{i}"), false, t0);
+    }
     assert!(
-        b.check("alice", "cafe", t0).is_err(),
-        "only networks that signed in before"
+        b.attempt("alice", true, t0).is_err(),
+        "alice's delay survives the flood"
     );
 }
