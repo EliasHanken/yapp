@@ -34,13 +34,16 @@ AI, games). Nothing in M0 is suitable for public exposure.
 | T6 | Resource exhaustion by one client (huge messages, flooding, slow reads) | Body ≤ 4000 Unicode scalar values and ≤ 16 KiB; request body limit; bounded per-connection queues, with slow consumers disconnected; replay cap; per-user send rate limit (20/10 s across all sessions) | Slow-consumer and oversize tests |
 | T7 | Accidental public exposure of dev server | Loopback bind by default; non-loopback without TLS is refused unless `--insecure-dev-allow-nonlocal` is passed, and that prints a warning | Startup test |
 | T8 | Local cache disclosure (another OS user, backups) | Cache is in the per-user app data directory with user-only permissions. **Not encrypted at rest in M0** (known limitation) | Permission check on Unix |
-| T9 | Account mixing in a shared client (multi-instance) | Cache database is keyed by `(instance origin, user id)`; separate files; logout deletes that file | client-core test |
+| T9 | Account mixing in a shared client (multi-instance) | Cache database is keyed by `(instance origin, user id)`; separate files; logout deletes that file and the saved token; cache and `session.token` are created `0600` in `0700` directories (Unix) | client-core tests `cache_path_is_per_origin_and_user`, `logout_deletes_cache` |
 | T10 | Webview injection (Tauri) | Message text rendered as text nodes, never HTML; strict CSP; minimal IPC allowlist; no remote content loaded | Fixture with HTML/script payloads renders inert |
 | T11 | Supply chain | Locked dependencies; licence and advisory check (`cargo deny`) before adoption; provenance check for republished crates such as `gpui-pre` | `cargo deny check` in the local check script |
 
 ## Known M0 limitations (accepted)
 
-- Plain HTTP and WS on loopback; TLS arrives with deployment work in M1.
+- Plain HTTP and WS on loopback; TLS arrives with deployment work in M1. Until then the
+  client core refuses any origin that is not `http://` on a loopback address, so a bearer
+  token never crosses a network in cleartext. It also ignores proxy environment variables
+  and does not follow redirects.
 - Local cache is unencrypted at rest; session token is in a dev file, not the OS keychain.
 - No membership revocation flow (no admin API yet), so revocation-while-connected is
   untested. M1 must add revoke → disconnect or unsubscribe → cache purge, with tests.

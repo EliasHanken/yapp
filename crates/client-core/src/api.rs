@@ -1,0 +1,248 @@
+//! Typed HTTP calls to a YAPP server.
+
+use std::fmt;
+use std::time::Duration;
+
+use reqwest::{Response, StatusCode};
+use url::Url;
+use yapp_domain::{ChannelId, ClientMessageId, Seq};
+use yapp_protocol::http::{
+    ErrorBody, ErrorCode, HistoryResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
+    MessageDto, PostMessageRequest, WorkspaceDto,
+};
+
+/// A session token. Its `Debug` output is redacted so it cannot leak into logs.
+#[derive(Clone)]
+pub(crate) struct Token(String);
+
+impl Token {
+    pub(crate) fn new(s: String) -> Self {
+        Self(s)
+    }
+
+    pub(crate) fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Token(<redacted>)")
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum ApiError {
+    /// Connection failure or timeout: the request may or may not have reached the server.
+    Transport(String),
+    Status {
+        status: u16,
+        code: ErrorCode,
+        message: String,
+        retry_after_s: Option<u64>,
+    },
+}
+
+impl fmt::Display for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ApiError::Transport(e) => write!(f, "network error: {e}"),
+            ApiError::Status {
+                status,
+                code,
+                message,
+                ..
+            } => {
+                write!(f, "{}: {message} (HTTP {status})", code_name(*code))
+            }
+        }
+    }
+}
+
+/// The wire name of an error code, e.g. `invalid_request`.
+pub(crate) fn code_name(code: ErrorCode) -> String {
+    serde_json::to_value(code)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn transport(e: reqwest::Error) -> ApiError {
+    // reqwest errors carry the URL but never headers, so the token cannot appear here.
+    ApiError::Transport(e.without_url().to_string())
+}
+
+pub(crate) enum Page {
+    Latest,
+    Before(Seq),
+    After(Seq),
+}
+
+pub(crate) const PAGE_LIMIT: u32 = 100;
+
+pub(crate) fn http_client(timeout: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(timeout)
+        // Never route bearer tokens through an environment proxy or follow redirects.
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+async fn check(resp: Response) -> Result<Response, ApiError> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
+    }
+    let retry_after_s = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse().ok());
+    let (code, message) = match resp.json::<ErrorBody>().await {
+        Ok(b) => (b.error.code, b.error.message),
+        Err(_) => (
+            ErrorCode::Unknown,
+            status.canonical_reason().unwrap_or("error").to_owned(),
+        ),
+    };
+    Err(ApiError::Status {
+        status: status.as_u16(),
+        code,
+        message,
+        retry_after_s,
+    })
+}
+
+pub(crate) async fn login(
+    http: &reqwest::Client,
+    base: &Url,
+    username: &str,
+    password: &str,
+) -> Result<LoginResponse, ApiError> {
+    let resp = http
+        .post(join(base, "/v1/sessions"))
+        .json(&LoginRequest {
+            username: username.to_owned(),
+            password: password.to_owned(),
+        })
+        .send()
+        .await
+        .map_err(transport)?;
+    check(resp).await?.json().await.map_err(transport)
+}
+
+fn join(base: &Url, path: &str) -> Url {
+    let mut u = base.clone();
+    u.set_path(path);
+    u.set_query(None);
+    u
+}
+
+/// An authenticated API client.
+pub(crate) struct Api {
+    http: reqwest::Client,
+    base: Url,
+    token: Token,
+}
+
+impl Api {
+    pub(crate) fn new(http: reqwest::Client, base: Url, token: Token) -> Self {
+        Self { http, base, token }
+    }
+
+    pub(crate) fn token(&self) -> &Token {
+        &self.token
+    }
+
+    pub(crate) fn gateway_url(&self) -> Url {
+        let mut u = join(&self.base, "/v1/gateway");
+        // http → ws is a permitted special-scheme change.
+        let _ = u.set_scheme("ws");
+        u
+    }
+
+    pub(crate) async fn workspaces(&self) -> Result<Vec<WorkspaceDto>, ApiError> {
+        let resp = self
+            .http
+            .get(join(&self.base, "/v1/workspaces"))
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        let body: ListWorkspacesResponse = check(resp).await?.json().await.map_err(transport)?;
+        Ok(body.workspaces)
+    }
+
+    pub(crate) async fn history(
+        &self,
+        channel: ChannelId,
+        page: Page,
+    ) -> Result<HistoryResponse, ApiError> {
+        let mut url = join(&self.base, &format!("/v1/channels/{channel}/messages"));
+        {
+            let mut q = url.query_pairs_mut();
+            q.append_pair("limit", &PAGE_LIMIT.to_string());
+            match page {
+                Page::Latest => {}
+                Page::Before(s) => {
+                    q.append_pair("before_seq", &s.get().to_string());
+                }
+                Page::After(s) => {
+                    q.append_pair("after_seq", &s.get().to_string());
+                }
+            }
+        }
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn post_message(
+        &self,
+        channel: ChannelId,
+        client_message_id: ClientMessageId,
+        body: &str,
+    ) -> Result<MessageDto, ApiError> {
+        let resp = self
+            .http
+            .post(join(
+                &self.base,
+                &format!("/v1/channels/{channel}/messages"),
+            ))
+            .bearer_auth(self.token.expose())
+            .json(&PostMessageRequest {
+                client_message_id,
+                body: body.to_owned(),
+            })
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn logout(&self) -> Result<(), ApiError> {
+        let resp = self
+            .http
+            .delete(join(&self.base, "/v1/sessions/current"))
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        match check(resp).await {
+            Ok(_) => Ok(()),
+            // Already invalid: the goal of logging out is met.
+            Err(ApiError::Status { status, .. }) if status == StatusCode::UNAUTHORIZED.as_u16() => {
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+}

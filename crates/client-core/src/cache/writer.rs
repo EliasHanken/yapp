@@ -9,18 +9,33 @@ use crate::error::{ClientError, Result};
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
+enum Msg {
+    Job(Job),
+    Close(tokio::sync::oneshot::Sender<()>),
+}
+
 pub(crate) struct Writer {
-    tx: mpsc::Sender<Job>,
+    tx: mpsc::Sender<Msg>,
 }
 
 impl Writer {
-    pub(crate) fn spawn(mut conn: Connection) -> Result<Writer> {
-        let (tx, rx) = mpsc::channel::<Job>();
+    pub(crate) fn spawn(conn: Connection) -> Result<Writer> {
+        let (tx, rx) = mpsc::channel::<Msg>();
         thread::Builder::new()
             .name("yapp-cache-writer".into())
             .spawn(move || {
-                for job in rx {
-                    job(&mut conn);
+                let mut conn = conn;
+                for msg in rx {
+                    match msg {
+                        Msg::Job(job) => job(&mut conn),
+                        Msg::Close(done) => {
+                            if let Err((_, e)) = conn.close() {
+                                tracing::warn!(error = %e, "closing cache writer failed");
+                            }
+                            let _ = done.send(());
+                            return;
+                        }
+                    }
                 }
             })?;
         Ok(Writer { tx })
@@ -34,10 +49,19 @@ impl Writer {
     {
         let (otx, orx) = tokio::sync::oneshot::channel();
         self.tx
-            .send(Box::new(move |conn| {
+            .send(Msg::Job(Box::new(move |conn| {
                 let _ = otx.send(f(conn));
-            }))
+            })))
             .map_err(|_| ClientError::Closed)?;
         orx.await.map_err(|_| ClientError::Closed)?
+    }
+
+    /// Close the write connection after queued jobs finish. Later jobs fail with
+    /// `Closed`.
+    pub(crate) async fn close(&self) {
+        let (done, wait) = tokio::sync::oneshot::channel();
+        if self.tx.send(Msg::Close(done)).is_ok() {
+            let _ = wait.await;
+        }
     }
 }

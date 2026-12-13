@@ -2599,19 +2599,27 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 name = "yapp-client-core"
 version = "0.0.1"
 dependencies = [
+ "fastrand",
+ "futures-util",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2",
+ "sqlx",
  "tempfile",
  "thiserror",
  "time",
  "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tokio-util",
  "tracing",
  "url",
  "uuid",
+ "yapp-client-core",
  "yapp-domain",
  "yapp-protocol",
+ "yapp-server",
 ]
 
 [[package]]

@@ -1,0 +1,298 @@
+//! The public client API that UIs and the CLI use.
+
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use time::OffsetDateTime;
+use tokio::sync::{Notify, broadcast, watch};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use url::{Host, Url};
+use yapp_domain::{ChannelId, ClientMessageId, MessageBody};
+use yapp_protocol::http::{ErrorCode, UserDto};
+
+use crate::api::{self, Api, ApiError, Page, Token};
+use crate::cache::{Cache, ChannelView, SearchHit, WorkspaceView};
+use crate::engine::{self, Shared, now_ms};
+use crate::error::{ClientError, Result};
+use crate::paths::{cache_path, instance_dir};
+use crate::session::{self, SavedSession};
+
+/// How to reach a server and where to keep local data.
+#[derive(Debug, Clone)]
+pub struct ClientConfig {
+    /// e.g. `http://127.0.0.1:7171`. M0 accepts only plain-HTTP loopback origins.
+    pub server_origin: Url,
+    pub data_dir: PathBuf,
+    pub request_timeout: Duration,
+}
+
+impl ClientConfig {
+    pub fn new(server_origin: Url, data_dir: PathBuf) -> Self {
+        Self {
+            server_origin,
+            data_dir,
+            request_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+/// Gateway connection state as a UI shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionState {
+    Connecting,
+    Online,
+    Offline {
+        retry_in_ms: u64,
+    },
+    /// The session is no longer valid; the user must log in again.
+    AuthExpired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientEvent {
+    Connection(ConnectionState),
+    MessagesChanged { channel_id: ChannelId },
+    ChannelsChanged,
+}
+
+/// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
+#[derive(Clone)]
+pub struct ClientHandle {
+    shared: Arc<Shared>,
+    tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
+}
+
+/// M0 has no TLS, so it refuses anything but plain HTTP to this machine: a bearer
+/// token must never cross a network in cleartext.
+fn check_origin(origin: &Url) -> Result<()> {
+    let loopback = match origin.host() {
+        Some(Host::Ipv4(a)) => IpAddr::V4(a).is_loopback(),
+        Some(Host::Ipv6(a)) => IpAddr::V6(a).is_loopback(),
+        Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => false,
+    };
+    if origin.scheme() != "http" || !loopback {
+        return Err(ClientError::UnsupportedOrigin(
+            "this M0 build only connects to http:// loopback servers (no TLS yet)".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn session_path(config: &ClientConfig) -> PathBuf {
+    instance_dir(&config.data_dir, &config.server_origin).join("session.token")
+}
+
+fn remove_if_exists(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+fn login_error(e: ApiError) -> ClientError {
+    match e {
+        ApiError::Status { status: 401, .. } => ClientError::InvalidCredentials,
+        ApiError::Status {
+            code: ErrorCode::RateLimited,
+            retry_after_s,
+            ..
+        } => ClientError::RateLimited {
+            retry_after_s: retry_after_s.unwrap_or(60),
+        },
+        other => other.into(),
+    }
+}
+
+impl ClientHandle {
+    /// Log in with a password, save the session, and start syncing.
+    pub async fn login(
+        config: ClientConfig,
+        username: &str,
+        password: &str,
+    ) -> Result<ClientHandle> {
+        check_origin(&config.server_origin)?;
+        let http = api::http_client(config.request_timeout);
+        let resp = api::login(&http, &config.server_origin, username, password)
+            .await
+            .map_err(login_error)?;
+        let saved = SavedSession {
+            token: resp.token,
+            user: resp.user,
+            expires_at: resp.expires_at,
+        };
+        let handle = Self::start(&config, http, &saved)?;
+        session::save(&session_path(&config), &saved)?;
+        Ok(handle)
+    }
+
+    /// Resume the saved session, if there is a current one. Cached data is readable
+    /// immediately; syncing starts in the background.
+    pub async fn restore(config: ClientConfig) -> Result<Option<ClientHandle>> {
+        check_origin(&config.server_origin)?;
+        let Some(saved) = session::load(&session_path(&config))? else {
+            return Ok(None);
+        };
+        if saved.expires_at <= OffsetDateTime::now_utc() {
+            return Ok(None);
+        }
+        let http = api::http_client(config.request_timeout);
+        Self::start(&config, http, &saved).map(Some)
+    }
+
+    fn start(
+        config: &ClientConfig,
+        http: reqwest::Client,
+        saved: &SavedSession,
+    ) -> Result<ClientHandle> {
+        let cache_file = cache_path(&config.data_dir, &config.server_origin, saved.user.id);
+        let cache = Cache::open(&cache_file)?;
+        let (events, _) = broadcast::channel(1024);
+        let (state, _) = watch::channel(ConnectionState::Connecting);
+        let shared = Arc::new(Shared {
+            api: Api::new(
+                http,
+                config.server_origin.clone(),
+                Token::new(saved.token.clone()),
+            ),
+            cache,
+            user: saved.user.clone(),
+            events,
+            state,
+            outbox_wake: Notify::new(),
+            cancel: CancellationToken::new(),
+            request_timeout: config.request_timeout,
+            cache_path: cache_file,
+            session_path: session_path(config),
+        });
+        let tasks = vec![
+            tokio::spawn(engine::gateway_loop(shared.clone())),
+            tokio::spawn(engine::outbox_loop(shared.clone())),
+            tokio::spawn(engine::hole_filler(shared.clone())),
+        ];
+        Ok(ClientHandle {
+            shared,
+            tasks: Arc::new(Mutex::new(tasks)),
+        })
+    }
+
+    pub fn user(&self) -> &UserDto {
+        &self.shared.user
+    }
+
+    pub fn workspaces(&self) -> Result<Vec<WorkspaceView>> {
+        self.shared.cache.workspaces()
+    }
+
+    pub fn open_channel(&self, channel: ChannelId) -> Result<ChannelView> {
+        self.shared.cache.open_channel(channel)
+    }
+
+    /// Queue a message. Returns once it is durably in the outbox (shown as pending),
+    /// not when the server acknowledges it.
+    pub async fn send_message(&self, channel: ChannelId, text: &str) -> Result<ClientMessageId> {
+        let body =
+            MessageBody::parse(text).map_err(|e| ClientError::InvalidMessage(e.to_string()))?;
+        self.enqueue(channel, body.as_str().to_owned()).await
+    }
+
+    /// Send a body that skips client-side validation, to exercise server rejection.
+    #[cfg(feature = "testing")]
+    pub async fn send_unchecked_for_tests(
+        &self,
+        channel: ChannelId,
+        text: &str,
+    ) -> Result<ClientMessageId> {
+        self.enqueue(channel, text.to_owned()).await
+    }
+
+    async fn enqueue(&self, channel: ChannelId, body: String) -> Result<ClientMessageId> {
+        let key = ClientMessageId::new();
+        self.shared
+            .cache
+            .enqueue_text(channel, key, body, self.shared.user.clone(), now_ms())
+            .await?;
+        self.shared.messages_changed(channel);
+        self.shared.outbox_wake.notify_one();
+        Ok(key)
+    }
+
+    /// Queue a failed message again.
+    pub async fn retry(&self, local_id: i64) -> Result<()> {
+        self.shared.cache.requeue(local_id, now_ms()).await?;
+        self.shared.outbox_wake.notify_one();
+        Ok(())
+    }
+
+    /// Fetch one page of older history. Returns how many messages arrived (0 once the
+    /// channel's history is complete).
+    pub async fn load_older(&self, channel: ChannelId) -> Result<usize> {
+        let sh = &self.shared;
+        let n = if !sh.cache.has_sent_messages(channel)? {
+            let page = sh.api.history(channel, Page::Latest).await?;
+            let n = page.messages.len();
+            sh.cache.adopt_latest_page(channel, page.messages).await?;
+            n
+        } else if let Some(before) = sh.cache.older_cursor(channel)? {
+            let page = sh.api.history(channel, Page::Before(before)).await?;
+            let n = page.messages.len();
+            sh.cache.apply_messages(page.messages).await?;
+            n
+        } else {
+            0
+        };
+        if n > 0 {
+            sh.messages_changed(channel);
+        }
+        Ok(n)
+    }
+
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        self.shared.cache.search(query, limit)
+    }
+
+    pub fn events(&self) -> broadcast::Receiver<ClientEvent> {
+        self.shared.events.subscribe()
+    }
+
+    pub fn connection(&self) -> ConnectionState {
+        self.shared.state.borrow().clone()
+    }
+
+    /// Revoke the session on the server (best effort), then delete all local data for
+    /// this account: cache rows, cache files and the saved token.
+    pub async fn logout(self) -> Result<()> {
+        if let Err(e) = self.shared.api.logout().await {
+            tracing::warn!(error = %e, "server logout failed; deleting local data anyway");
+        }
+        self.stop().await;
+        let sh = &self.shared;
+        let wiped = sh.cache.delete_all().await;
+        sh.cache.close().await;
+        remove_if_exists(&sh.session_path)?;
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut p = sh.cache_path.clone().into_os_string();
+            p.push(suffix);
+            remove_if_exists(Path::new(&p))?;
+        }
+        wiped
+    }
+
+    /// Stop syncing and close the cache. Pending sends stay queued on disk.
+    pub async fn shutdown(self) {
+        self.stop().await;
+        self.shared.cache.close().await;
+    }
+
+    async fn stop(&self) {
+        self.shared.cancel.cancel();
+        let tasks: Vec<_> =
+            std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|p| p.into_inner()));
+        for t in tasks {
+            let _ = t.await;
+        }
+    }
+}

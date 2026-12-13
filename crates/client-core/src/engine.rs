@@ -1,0 +1,430 @@
+//! Background sync: gateway connection, outbox delivery and hole backfill (ADR-0004).
+
+use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use futures_util::{SinkExt as _, StreamExt as _};
+use tokio::sync::{Notify, broadcast, watch};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_util::sync::CancellationToken;
+use yapp_domain::{ChannelId, Seq};
+use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, close};
+use yapp_protocol::http::UserDto;
+use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION};
+
+use crate::api::{Api, ApiError, Page, code_name};
+use crate::cache::{Cache, OutboxItem};
+use crate::client::{ClientEvent, ConnectionState};
+use crate::error::ClientError;
+
+/// The server pings every 20 s; silence for this long means the link is dead.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(50);
+const RECONNECT_BASE_MS: u64 = 250;
+const RECONNECT_CAP_MS: u64 = 30_000;
+const SEND_RETRY_BASE_MS: i64 = 500;
+const SEND_RETRY_CAP_MS: i64 = 30_000;
+const HOLE_TICK: Duration = Duration::from_secs(2);
+const HOLE_MIN_AGE: Duration = Duration::from_secs(2);
+
+pub(crate) struct Shared {
+    pub(crate) api: Api,
+    pub(crate) cache: Cache,
+    pub(crate) user: UserDto,
+    pub(crate) events: broadcast::Sender<ClientEvent>,
+    pub(crate) state: watch::Sender<ConnectionState>,
+    pub(crate) outbox_wake: Notify,
+    pub(crate) cancel: CancellationToken,
+    pub(crate) request_timeout: Duration,
+    pub(crate) cache_path: PathBuf,
+    pub(crate) session_path: PathBuf,
+}
+
+impl Shared {
+    fn set_state(&self, s: ConnectionState) {
+        let old = self.state.send_replace(s.clone());
+        if old != s {
+            let _ = self.events.send(ClientEvent::Connection(s));
+        }
+    }
+
+    fn auth_expired(&self) -> bool {
+        *self.state.borrow() == ConnectionState::AuthExpired
+    }
+
+    pub(crate) fn messages_changed(&self, channel_id: ChannelId) {
+        let _ = self
+            .events
+            .send(ClientEvent::MessagesChanged { channel_id });
+    }
+}
+
+pub(crate) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+enum Outcome {
+    Retry,
+    AuthExpired,
+}
+
+// ---- gateway --------------------------------------------------------------------------
+
+pub(crate) async fn gateway_loop(sh: Arc<Shared>) {
+    let mut attempt: u32 = 0;
+    loop {
+        if !matches!(*sh.state.borrow(), ConnectionState::Offline { .. }) {
+            sh.set_state(ConnectionState::Connecting);
+        }
+        let outcome = tokio::select! {
+            o = run_connection(&sh, &mut attempt) => o,
+            () = sh.cancel.cancelled() => return,
+        };
+        if let Outcome::AuthExpired = outcome {
+            sh.set_state(ConnectionState::AuthExpired);
+            return;
+        }
+        // Full jitter: uniform in [0, min(cap, base * 2^attempt)].
+        let ceiling = RECONNECT_BASE_MS
+            .saturating_mul(1 << attempt.min(8))
+            .min(RECONNECT_CAP_MS);
+        let delay = fastrand::u64(0..=ceiling);
+        attempt = attempt.saturating_add(1);
+        sh.set_state(ConnectionState::Offline { retry_in_ms: delay });
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_millis(delay)) => {}
+            () = sh.cancel.cancelled() => return,
+        }
+    }
+}
+
+async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
+    // Refresh the channel list first, so the resume map covers every visible channel.
+    match sh.api.workspaces().await {
+        Ok(ws) => {
+            if let Err(e) = sh.cache.upsert_workspaces(ws).await {
+                tracing::warn!(error = %e, "storing workspaces failed");
+                return Outcome::Retry;
+            }
+            let _ = sh.events.send(ClientEvent::ChannelsChanged);
+        }
+        Err(ApiError::Status { status: 401, .. }) => return Outcome::AuthExpired,
+        Err(e) => {
+            tracing::debug!(error = %e, "workspace refresh failed");
+            return Outcome::Retry;
+        }
+    }
+    let resume = match sh.cache.resume_map() {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "reading resume cursors failed");
+            return Outcome::Retry;
+        }
+    };
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_FRAME_BYTES))
+        .max_frame_size(Some(MAX_FRAME_BYTES));
+    let url = sh.api.gateway_url();
+    let connect = tokio_tungstenite::connect_async_with_config(url.as_str(), Some(config), false);
+    let mut ws = match tokio::time::timeout(sh.request_timeout, connect).await {
+        Ok(Ok((ws, _))) => ws,
+        Ok(Err(e)) => {
+            tracing::debug!(error = %e, "gateway connect failed");
+            return Outcome::Retry;
+        }
+        Err(_) => return Outcome::Retry,
+    };
+    let hello = ClientFrame::Hello(Hello {
+        protocol: PROTOCOL_VERSION,
+        token: sh.api.token().expose().to_owned(),
+        features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
+        resume,
+    });
+    let Ok(text) = serde_json::to_string(&hello) else {
+        return Outcome::Retry;
+    };
+    if ws.send(Message::Text(text.into())).await.is_err() {
+        return Outcome::Retry;
+    }
+    loop {
+        let next = tokio::select! {
+            n = tokio::time::timeout(IDLE_TIMEOUT, ws.next()) => n,
+            () = sh.cancel.cancelled() => {
+                let _ = ws.close(None).await;
+                return Outcome::Retry;
+            }
+        };
+        let msg = match next {
+            Ok(Some(Ok(m))) => m,
+            Ok(Some(Err(e))) => {
+                tracing::debug!(error = %e, "gateway read failed");
+                return Outcome::Retry;
+            }
+            Ok(None) => return Outcome::Retry,
+            Err(_) => {
+                tracing::debug!("gateway idle timeout");
+                return Outcome::Retry;
+            }
+        };
+        match msg {
+            Message::Text(t) => match ServerFrame::decode(&t) {
+                Ok(Some(frame)) => {
+                    if let Some(o) = handle_frame(sh, frame, attempt).await {
+                        return o;
+                    }
+                }
+                Ok(None) => tracing::debug!("ignoring unknown gateway frame"),
+                Err(e) => {
+                    tracing::warn!(error = %e, "malformed gateway frame");
+                    return Outcome::Retry;
+                }
+            },
+            Message::Close(frame) => {
+                let code = frame.map(|f| u16::from(f.code));
+                return match code {
+                    Some(close::AUTH_FAILED | close::SESSION_REVOKED) => Outcome::AuthExpired,
+                    _ => Outcome::Retry,
+                };
+            }
+            // Pings are answered by tungstenite while reading.
+            _ => {}
+        }
+    }
+}
+
+async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -> Option<Outcome> {
+    match frame {
+        ServerFrame::Ready(ready) => {
+            if ready.user.id != sh.user.id {
+                tracing::warn!("gateway session belongs to another user");
+                return Some(Outcome::AuthExpired);
+            }
+            *attempt = 0;
+            sh.set_state(ConnectionState::Online);
+            if let Err(e) = sh.cache.make_outbox_due(now_ms()).await {
+                tracing::warn!(error = %e, "rescheduling outbox failed");
+            }
+            sh.outbox_wake.notify_one();
+        }
+        ServerFrame::MessageCreated { message } => {
+            let channel = message.channel_id;
+            match sh.cache.apply_messages(vec![message]).await {
+                Ok(d) if !d.channels.is_empty() => sh.messages_changed(channel),
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "storing message failed");
+                    return Some(Outcome::Retry);
+                }
+            }
+        }
+        ServerFrame::ChannelReset {
+            channel_id,
+            latest_seq,
+        } => {
+            if let Err(e) = reset_channel(sh, channel_id, latest_seq).await {
+                tracing::warn!(error = %e, "channel reset failed");
+                return Some(Outcome::Retry);
+            }
+        }
+        ServerFrame::ChannelUnavailable { channel_id } => {
+            if let Err(e) = sh.cache.remove_channel(channel_id).await {
+                tracing::warn!(error = %e, "removing channel failed");
+            }
+            let _ = sh.events.send(ClientEvent::ChannelsChanged);
+        }
+        // The server closes with RESYNC_REQUIRED next; reconnecting resumes from cursors.
+        ServerFrame::ResyncRequired {} => {}
+    }
+    None
+}
+
+async fn reset_channel(
+    sh: &Arc<Shared>,
+    channel: ChannelId,
+    latest: Seq,
+) -> Result<(), ClientError> {
+    let ours = sh
+        .cache
+        .resume_map()?
+        .get(&channel)
+        .copied()
+        .unwrap_or(Seq::ZERO);
+    if latest < ours {
+        // The server's history is behind our cache (e.g. restored from backup).
+        sh.cache.purge_channel_history(channel).await?;
+    }
+    let page = sh.api.history(channel, Page::Latest).await?;
+    sh.cache.adopt_latest_page(channel, page.messages).await?;
+    sh.messages_changed(channel);
+    Ok(())
+}
+
+// ---- outbox ---------------------------------------------------------------------------
+
+pub(crate) async fn outbox_loop(sh: Arc<Shared>) {
+    let mut state_rx = sh.state.subscribe();
+    loop {
+        if sh.auth_expired() {
+            // Sends stay queued; a new login will deliver them.
+            sh.cancel.cancelled().await;
+            return;
+        }
+        let items = match sh.cache.next_outbox(now_ms()) {
+            Ok(items) => items,
+            Err(ClientError::Closed) => return,
+            Err(e) => {
+                tracing::warn!(error = %e, "reading outbox failed");
+                Vec::new()
+            }
+        };
+        if !items.is_empty() {
+            // One head per channel: channels proceed in parallel, each in FIFO order.
+            let sends = items.into_iter().map(|it| send_one(&sh, it));
+            tokio::select! {
+                _ = futures_util::future::join_all(sends) => {}
+                () = sh.cancel.cancelled() => return,
+            }
+            continue;
+        }
+        let wait = match sh.cache.next_outbox_due() {
+            Ok(Some(due)) => {
+                Duration::from_millis(u64::try_from(due - now_ms()).unwrap_or(0).max(10))
+            }
+            _ => Duration::from_secs(60),
+        };
+        tokio::select! {
+            () = sh.outbox_wake.notified() => {}
+            () = tokio::time::sleep(wait) => {}
+            r = state_rx.changed() => if r.is_err() { return },
+            () = sh.cancel.cancelled() => return,
+        }
+    }
+}
+
+fn send_backoff_ms(attempts: i64) -> i64 {
+    let ceiling = SEND_RETRY_BASE_MS
+        .saturating_mul(1 << attempts.clamp(0, 6))
+        .min(SEND_RETRY_CAP_MS);
+    fastrand::i64(0..=ceiling)
+}
+
+async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
+    let result = sh
+        .api
+        .post_message(it.channel_id, it.client_message_id, &it.body)
+        .await;
+    let stored = match result {
+        Ok(message) => sh.cache.apply_messages(vec![message]).await.map(|_| ()),
+        Err(ApiError::Status {
+            status: 400 | 404 | 413,
+            code,
+            message,
+            ..
+        }) => {
+            sh.cache
+                .mark_failed(it.local_id, format!("{}: {message}", code_name(code)))
+                .await
+        }
+        Err(ApiError::Status { status: 401, .. }) => {
+            sh.set_state(ConnectionState::AuthExpired);
+            Ok(())
+        }
+        Err(ApiError::Status {
+            status: 429,
+            retry_after_s,
+            ..
+        }) => {
+            let wait = i64::try_from(retry_after_s.unwrap_or(1))
+                .unwrap_or(60)
+                .saturating_mul(1000);
+            sh.cache
+                .schedule_retry(it.local_id, now_ms() + wait, "rate_limited".into())
+                .await
+        }
+        Err(e) => {
+            tracing::debug!(error = %e, attempts = it.attempts, "send failed; will retry");
+            let reason = match e {
+                ApiError::Transport(_) => "network".to_owned(),
+                ApiError::Status { status, .. } => format!("http_{status}"),
+            };
+            sh.cache
+                .schedule_retry(it.local_id, now_ms() + send_backoff_ms(it.attempts), reason)
+                .await
+        }
+    };
+    match stored {
+        Ok(()) => sh.messages_changed(it.channel_id),
+        Err(e) => tracing::warn!(error = %e, "updating outbox failed"),
+    }
+}
+
+// ---- hole filler ----------------------------------------------------------------------
+
+pub(crate) async fn hole_filler(sh: Arc<Shared>) {
+    let mut first_seen: HashMap<(ChannelId, i64), Instant> = HashMap::new();
+    let mut tick = tokio::time::interval(HOLE_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {}
+            () = sh.cancel.cancelled() => return,
+        }
+        if *sh.state.borrow() != ConnectionState::Online {
+            continue;
+        }
+        let Ok(channels) = sh.cache.resume_map() else {
+            continue;
+        };
+        let mut present = HashSet::new();
+        for channel in channels.into_keys() {
+            let Ok(holes) = sh.cache.holes(channel) else {
+                continue;
+            };
+            for hole in holes {
+                let key = (channel, hole.start().get());
+                present.insert(key);
+                // A hole younger than HOLE_MIN_AGE is usually a frame still in flight.
+                let since = *first_seen.entry(key).or_insert_with(Instant::now);
+                if since.elapsed() >= HOLE_MIN_AGE {
+                    fill_hole(&sh, channel, hole).await;
+                }
+            }
+        }
+        first_seen.retain(|k, _| present.contains(k));
+    }
+}
+
+async fn fill_hole(sh: &Arc<Shared>, channel: ChannelId, hole: RangeInclusive<Seq>) {
+    let mut after = hole.start().get() - 1;
+    while after < hole.end().get() {
+        let Ok(cursor) = Seq::try_from(after) else {
+            return;
+        };
+        let page = match sh.api.history(channel, Page::After(cursor)).await {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::debug!(error = %e, "hole fill failed");
+                return;
+            }
+        };
+        let Some(last) = page.messages.last().map(|m| m.seq.get()) else {
+            return;
+        };
+        let has_more = page.has_more;
+        if let Err(e) = sh.cache.apply_messages(page.messages).await {
+            tracing::warn!(error = %e, "storing backfill failed");
+            return;
+        }
+        sh.messages_changed(channel);
+        after = last;
+        if !has_more {
+            return;
+        }
+    }
+}

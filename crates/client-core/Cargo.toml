@@ -19,15 +19,32 @@ serde_json = "1"
 sha2 = "0.11"
 thiserror = "2"
 time = "0.3"
-tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
+tokio = { version = "1", features = ["sync", "rt", "macros", "time", "fs"] }
+tokio-util = "0.7"
+# M0 speaks plain HTTP/WS to loopback servers only; TLS (rustls + ring, licence-vetted)
+# arrives with the first non-loopback deployment (see docs/plans ledger ruling).
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+fastrand = "2"
 tracing = "0.1"
 url = "2"
 uuid = "1"
 
+[features]
+# Test-only hooks (e.g. sending a body that skips client-side validation).
+testing = []
+
 [dev-dependencies]
+# AGPL server used only to run end-to-end tests; dev-dependencies are not part of this
+# crate's distributed form, so its Apache-2.0 OR MIT licence is unaffected (ADR-0001).
+yapp-server = { path = "../../apps/server", features = ["testing"] }
+yapp-client-core = { path = ".", features = ["testing"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
 rusqlite = "0.43"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
 
 [lints]
 workspace = true

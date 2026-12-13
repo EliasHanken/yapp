@@ -285,6 +285,25 @@ impl Cache {
         author: UserDto,
         now_ms: i64,
     ) -> Result<i64> {
+        self.enqueue_text(
+            channel,
+            client_message_id,
+            body.as_str().to_owned(),
+            author,
+            now_ms,
+        )
+        .await
+    }
+
+    /// `enqueue_send` without body validation (the public API always validates).
+    pub(crate) async fn enqueue_text(
+        &self,
+        channel: ChannelId,
+        client_message_id: ClientMessageId,
+        body: String,
+        author: UserDto,
+        now_ms: i64,
+    ) -> Result<i64> {
         self.inner
             .writer
             .run(move |conn| {
@@ -300,7 +319,7 @@ impl Cache {
                         blob(channel.as_uuid()),
                         blob(author.id.as_uuid()),
                         blob(client_message_id.as_uuid()),
-                        body.as_str(),
+                        body,
                         now_ms
                     ],
                 )?;
@@ -375,6 +394,41 @@ impl Cache {
             .await
     }
 
+    /// Forget a channel the user can no longer read, with its cached and queued messages.
+    pub async fn remove_channel(&self, channel: ChannelId) -> Result<()> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                conn.execute(
+                    "DELETE FROM channels WHERE id = ?1",
+                    [blob(channel.as_uuid())],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Make every queued send due now (on reconnect), except rate-limited ones.
+    pub async fn make_outbox_due(&self, now_ms: i64) -> Result<()> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                conn.execute(
+                    "UPDATE outbox SET next_attempt_ms = ?1
+                     WHERE next_attempt_ms > ?1 AND coalesce(last_error, '') != 'rate_limited'",
+                    [now_ms],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Close every connection. Later calls fail with `ClientError::Closed`.
+    pub async fn close(&self) {
+        self.inner.reads.close();
+        self.inner.writer.close().await;
+    }
+
     /// Delete every row (before deleting the file on logout).
     pub async fn delete_all(&self) -> Result<()> {
         self.inner
@@ -435,12 +489,11 @@ impl Cache {
         })
     }
 
-    /// The gateway resume map: contiguous cursor per channel that has cached history.
+    /// The gateway resume map: the contiguous cursor of every known channel (0 when
+    /// nothing is cached, so the server replays a short channel or resets a long one).
     pub fn resume_map(&self) -> Result<BTreeMap<ChannelId, Seq>> {
         self.inner.reads.with(|conn| {
-            let mut stmt = conn.prepare_cached(
-                "SELECT id, contiguous_seq FROM channels WHERE contiguous_seq > 0",
-            )?;
+            let mut stmt = conn.prepare_cached("SELECT id, contiguous_seq FROM channels")?;
             let rows = stmt.query_map([], |r| Ok((uuid_at(r, 0)?, r.get::<_, i64>(1)?)))?;
             let mut out = BTreeMap::new();
             for row in rows {
@@ -529,6 +582,32 @@ impl Cache {
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// When the earliest queued channel head becomes due, if anything is queued.
+    pub fn next_outbox_due(&self) -> Result<Option<i64>> {
+        self.inner.reads.with(|conn| {
+            Ok(conn.query_row(
+                "SELECT MIN(next_attempt_ms) FROM outbox
+                 WHERE local_id IN (SELECT MIN(local_id) FROM outbox GROUP BY channel_id)",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    /// Whether any server-sequenced message of the channel is cached.
+    pub fn has_sent_messages(&self, channel: ChannelId) -> Result<bool> {
+        self.inner.reads.with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT 1 FROM messages WHERE channel_id = ?1 AND seq IS NOT NULL LIMIT 1",
+                    [blob(channel.as_uuid())],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some())
         })
     }
 

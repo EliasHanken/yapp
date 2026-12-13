@@ -4,8 +4,13 @@
 //! sync engine. UIs consume typed state and commands from here and never touch the
 //! wire protocol or storage directly.
 
+mod api;
 pub mod cache;
+mod client;
+mod engine;
 pub mod error;
 pub mod paths;
+mod session;
 
+pub use client::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
 pub use error::ClientError;

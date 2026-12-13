@@ -1,0 +1,112 @@
+//! A TCP proxy that can cut connections, refuse new ones, or silently drop the
+//! server→client direction (to lose responses after the server committed).
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+
+pub struct FaultProxy {
+    addr: SocketAddr,
+    state: Arc<State>,
+}
+
+struct State {
+    blackhole_downstream: AtomicBool,
+    accepting: AtomicBool,
+    conns: Mutex<Vec<CancellationToken>>,
+}
+
+impl FaultProxy {
+    pub async fn start(upstream: SocketAddr) -> FaultProxy {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(State {
+            blackhole_downstream: AtomicBool::new(false),
+            accepting: AtomicBool::new(true),
+            conns: Mutex::new(Vec::new()),
+        });
+        let st = state.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((client, _)) = listener.accept().await else {
+                    return;
+                };
+                if !st.accepting.load(Ordering::SeqCst) {
+                    drop(client);
+                    continue;
+                }
+                let Ok(server) = TcpStream::connect(upstream).await else {
+                    continue;
+                };
+                let token = CancellationToken::new();
+                st.conns.lock().await.push(token.clone());
+                let st2 = st.clone();
+                tokio::spawn(async move { pipe(client, server, token, st2).await });
+            }
+        });
+        FaultProxy { addr, state }
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Drop every open connection.
+    pub async fn cut_all(&self) {
+        for t in self.state.conns.lock().await.drain(..) {
+            t.cancel();
+        }
+    }
+
+    /// Refuse (close immediately) new connections while false.
+    pub fn set_accepting(&self, on: bool) {
+        self.state.accepting.store(on, Ordering::SeqCst);
+    }
+
+    /// Forward client→server but discard server→client bytes while true.
+    pub fn set_blackhole_downstream(&self, on: bool) {
+        self.state.blackhole_downstream.store(on, Ordering::SeqCst);
+    }
+}
+
+async fn pipe(client: TcpStream, server: TcpStream, token: CancellationToken, st: Arc<State>) {
+    let (mut cr, mut cw) = client.into_split();
+    let (mut sr, mut sw) = server.into_split();
+    let up = async {
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            let n = match cr.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => n,
+            };
+            if sw.write_all(&buf[..n]).await.is_err() {
+                return;
+            }
+        }
+    };
+    let down = async {
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            let n = match sr.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => n,
+            };
+            if st.blackhole_downstream.load(Ordering::SeqCst) {
+                continue;
+            }
+            if cw.write_all(&buf[..n]).await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        () = up => {}
+        () = down => {}
+        () = token.cancelled() => {}
+    }
+}
