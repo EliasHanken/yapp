@@ -540,3 +540,41 @@ async fn foreign_message_reusing_my_client_message_id_is_not_reconciled() {
         "my pending send is still queued"
     );
 }
+
+#[tokio::test]
+async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.sqlite3");
+    {
+        // Shape of the unreleased v1 schema: client_message_id globally unique.
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "CREATE TABLE messages (local_id INTEGER PRIMARY KEY, client_message_id BLOB UNIQUE, body TEXT);
+             INSERT INTO messages VALUES (1, x'00', 'stale');
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+    let cache = Cache::open(&path).unwrap();
+    let version: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 2);
+    assert!(cache.workspaces().unwrap().is_empty());
+    assert!(cache.search("stale", 10).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn cache_from_a_newer_build_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.sqlite3");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("PRAGMA user_version = 99;")
+        .unwrap();
+    assert!(matches!(
+        Cache::open(&path),
+        Err(yapp_client_core::ClientError::IncompatibleCache { version: 99 })
+    ));
+}

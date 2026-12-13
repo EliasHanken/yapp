@@ -21,7 +21,9 @@ use crate::error::{ClientError, Result};
 use codec::{blob, unix_ms, uuid_at};
 pub use view::{ChannelView, DeliveryState, MessageView};
 
-const SCHEMA_VERSION: i64 = 1;
+/// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
+/// unique per author. Pre-release versions are rebuilt from the server, not migrated.
+const SCHEMA_VERSION: i64 = 2;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -117,8 +119,39 @@ fn migrate(conn: &Connection) -> Result<()> {
             Ok(())
         }
         SCHEMA_VERSION => Ok(()),
+        1 => {
+            // No released build wrote v1, and no v1 build had a sync engine, so there
+            // are no unsent messages worth keeping: start over.
+            drop_all(conn)?;
+            conn.execute_batch(include_str!("schema.sql"))?;
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
         other => Err(ClientError::IncompatibleCache { version: other }),
     }
+}
+
+fn drop_all(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
+    // Virtual tables first: dropping one also drops its shadow tables.
+    for virtual_only in [true, false] {
+        let names: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+                 AND (sql LIKE 'CREATE VIRTUAL%') = ?1",
+            )?;
+            stmt.query_map([virtual_only], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for name in names {
+            conn.execute_batch(&format!(
+                "DROP TABLE IF EXISTS \"{}\"",
+                name.replace('"', "\"\"")
+            ))?;
+        }
+    }
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    Ok(())
 }
 
 impl Cache {
