@@ -1,9 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(unix)]
 use std::process::Command;
+#[cfg(unix)]
 use std::time::Duration;
 
 use yapp_bench::marks::parse_mark;
+#[cfg(unix)]
 use yapp_bench::proc_tree::{Attribution, snapshot};
 use yapp_bench::stats::summarize;
 
