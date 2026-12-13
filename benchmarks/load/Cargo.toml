@@ -1,0 +1,36 @@
+[package]
+name = "yapp-load"
+version = "0.0.1"
+description = "YAPP server load generator: gateway connections, paced posts, delivery latency, loss and duplicate accounting."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "yapp-load"
+path = "src/main.rs"
+
+[dependencies]
+yapp-domain = { path = "../../crates/domain" }
+yapp-protocol = { path = "../../crates/protocol" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+fastrand = "2"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sysinfo = "0.40"
+time = "0.3"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[lints]
+workspace = true

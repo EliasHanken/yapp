@@ -1,0 +1,57 @@
+{
+  "channel_resets": 0,
+  "commit_to_delivery": {
+    "max_ms": 309.857,
+    "n": 120010,
+    "p50_ms": 2.233,
+    "p95_ms": 2.6,
+    "p99_ms": 4.529
+  },
+  "connect_all_ms": 274.94183300000003,
+  "connections": 1000,
+  "deliveries": 120010,
+  "deliveries_per_s": 1999.8638345190463,
+  "duplicates": 0,
+  "duration_s": 60.009085583,
+  "gateway_connects": 2000,
+  "host": {
+    "arch": "aarch64",
+    "cpus": 15,
+    "os": "macos"
+  },
+  "lost": 0,
+  "post_ack": {
+    "max_ms": 193.059,
+    "n": 12001,
+    "p50_ms": 2.807,
+    "p95_ms": 3.327,
+    "p99_ms": 5.962
+  },
+  "posts_acked": 12001,
+  "posts_failed": 0,
+  "posts_ok_first_try": 12001,
+  "posts_retried": 0,
+  "rate_limited": 0,
+  "reconnect_all_ready_ms": 378.70916700000004,
+  "reconnect_all_resumed_ms": 379.68316699999997,
+  "scenario": "reconnect_burst",
+  "schema": 1,
+  "send_to_delivery": {
+    "max_ms": 379.749,
+    "n": 120010,
+    "p50_ms": 2.812,
+    "p95_ms": 3.316,
+    "p99_ms": 6.037
+  },
+  "server": "http://127.0.0.1:7191",
+  "server_resources": {
+    "cpu_pct_max": 44.18687241574622,
+    "cpu_pct_mean": 14.970023826259194,
+    "rss_mb_last": 186.140625,
+    "rss_mb_max": 214.0,
+    "samples": 60
+  },
+  "target_rate_msg_s": 200.0,
+  "throughput_msg_s": 199.98638345190463,
+  "wire_redeliveries": 81
+}

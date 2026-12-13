@@ -1,0 +1,878 @@
+//! `yapp-load`: drive a YAPP server with real gateway connections and paced posts.
+//!
+//! Every client connects with the seeded session tokens (`yapp-server seed --profile load
+//! --emit-tokens FILE`), resumes from the channels' current seq (so old history is not
+//! replayed), and records every `message_created` it receives. Senders post
+//! `load n=<nonce> t=<unix ns>` and retry with the same client message id until acked,
+//! as a real client's outbox does. Sender and receivers share this host's clock, so:
+//!
+//! - `post_ack`: HTTP post → 201/200, first attempts only;
+//! - `send_to_delivery`: the body's send time → receipt on each member's socket;
+//! - `commit_to_delivery`: the message's `created_at` → receipt. `created_at` is Postgres
+//!   `now()`, i.e. the inserting transaction's start on the database's clock (here the
+//!   Docker VM, synced to the host), so this slightly over-states commit → delivery and
+//!   inherits any VM clock offset.
+//!
+//! At the end, every connected member must have received every acked seq of its
+//! channels, and no send may be stored twice: `lost` and `duplicates` (one nonce
+//! under two seqs, i.e. a double commit) must be 0. `wire_redeliveries` counts the
+//! same seq arriving again on one socket; the protocol allows it while a resume
+//! replay overlaps live delivery (the server registers for live messages before
+//! replaying, ADR-0004) and clients dedupe by seq, so it is reported, not failed.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, ValueEnum};
+use futures_util::{SinkExt, StreamExt};
+use serde::Serialize;
+use tokio::sync::{Mutex, Semaphore, watch};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use uuid::Uuid;
+use yapp_domain::{ChannelId, ClientMessageId, Seq};
+use yapp_load::deliveries::Deliveries;
+use yapp_load::stats::Latencies;
+use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame};
+use yapp_protocol::http::{ListWorkspacesResponse, MessageDto, PostMessageRequest};
+use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION};
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Debug)]
+#[serde(rename_all = "snake_case")]
+#[value(rename_all = "snake_case")]
+enum Scenario {
+    /// Every user posts to its 10-member private channel; 200 msg/s in aggregate.
+    Small,
+    /// Everyone is in `hot`; 20 msg/s there (each message fans out to every client).
+    Hot,
+    /// `small` traffic; mid-run every client drops and reconnects at the same moment.
+    ReconnectBurst,
+    /// `small` plus 10 extra sessions that never read their socket.
+    SlowConsumer,
+    /// `small`; mid-run `--restart-cmd` kills and restarts the server.
+    Restart,
+}
+
+#[derive(Parser)]
+#[command(name = "yapp-load", version, about = "YAPP server load generator")]
+struct Args {
+    /// e.g. http://127.0.0.1:7181 (loopback only: tokens are sent in cleartext).
+    #[arg(long)]
+    server: String,
+    /// Session tokens, one per line (from `yapp-server seed --profile load`).
+    #[arg(long)]
+    tokens: PathBuf,
+    #[arg(long, value_enum)]
+    scenario: Scenario,
+    /// Traffic duration, e.g. 60s or 2m.
+    #[arg(long, default_value = "60s", value_parser = parse_duration)]
+    duration: Duration,
+    #[arg(long)]
+    out: PathBuf,
+    /// Server pid for RSS/CPU sampling.
+    #[arg(long)]
+    server_pid: Option<u32>,
+    /// File holding the server pid, re-read every sample (the `restart` scenario changes it).
+    #[arg(long)]
+    server_pid_file: Option<PathBuf>,
+    /// Shell command that kills and restarts the server (`restart` scenario).
+    #[arg(long)]
+    restart_cmd: Option<String>,
+    /// A `small` result to compare against (`slow_consumer`: p95 within +20%).
+    #[arg(long)]
+    baseline: Option<PathBuf>,
+    /// Gateway connections (one per token, in token order).
+    #[arg(long, default_value_t = 1000)]
+    connections: usize,
+}
+
+fn parse_duration(s: &str) -> Result<Duration, String> {
+    let (num, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
+    let n: u64 = num.parse().map_err(|_| format!("bad duration {s:?}"))?;
+    match unit {
+        "" | "s" => Ok(Duration::from_secs(n)),
+        "m" => Ok(Duration::from_secs(n * 60)),
+        "ms" => Ok(Duration::from_millis(n)),
+        _ => Err(format!("bad duration unit in {s:?}")),
+    }
+}
+
+fn now_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+const SMALL_RATE: f64 = 200.0;
+const HOT_RATE: f64 = 20.0;
+const SLOW_CONSUMERS: usize = 10;
+const BACKOFF_MIN: Duration = Duration::from_millis(250);
+const BACKOFF_MAX: Duration = Duration::from_secs(5);
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
+const POST_GIVE_UP: Duration = Duration::from_secs(60);
+
+struct User {
+    token: String,
+    private: ChannelId,
+    hot: ChannelId,
+    /// Channel → latest seq at setup (resume cursor, so history is not replayed).
+    start: BTreeMap<ChannelId, Seq>,
+}
+
+#[derive(Default)]
+struct ClientState {
+    cursor: BTreeMap<ChannelId, Seq>,
+    got: Deliveries<ChannelId>,
+    resets: u64,
+    send_to_delivery: Latencies,
+    commit_to_delivery: Latencies,
+    /// Generation of the last `ready` (bumped by the reconnect burst).
+    ready_generation: u64,
+    connects: u64,
+}
+
+struct Shared {
+    base: String,
+    acked: Mutex<HashMap<ChannelId, HashSet<i64>>>,
+    post_ack: Mutex<Latencies>,
+    posts_ok: AtomicU64,
+    posts_retried: AtomicU64,
+    posts_failed: AtomicU64,
+    rate_limited: AtomicU64,
+    ready: AtomicUsize,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    let base = args.server.trim_end_matches('/').to_string();
+    let url = reqwest::Url::parse(&base).context("--server")?;
+    let loopback = match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(d)) => d == "localhost",
+        None => false,
+    };
+    if url.scheme() != "http" || !loopback {
+        bail!("--server must be plain http on loopback (session tokens travel in cleartext)");
+    }
+    let tokens: Vec<String> = std::fs::read_to_string(&args.tokens)
+        .context("reading --tokens")?
+        .lines()
+        .filter(|l| !l.is_empty())
+        .take(args.connections)
+        .map(str::to_string)
+        .collect();
+    if tokens.len() < args.connections {
+        bail!(
+            "{} tokens for {} connections",
+            tokens.len(),
+            args.connections
+        );
+    }
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .pool_max_idle_per_host(256)
+        .timeout(Duration::from_secs(15))
+        .build()?;
+
+    eprintln!("setup: {} users", tokens.len());
+    let users = Arc::new(setup_users(&http, &base, tokens).await?);
+    let shared = Arc::new(Shared {
+        base: base.clone(),
+        acked: Mutex::new(HashMap::new()),
+        post_ack: Mutex::new(Latencies::default()),
+        posts_ok: AtomicU64::new(0),
+        posts_retried: AtomicU64::new(0),
+        posts_failed: AtomicU64::new(0),
+        rate_limited: AtomicU64::new(0),
+        ready: AtomicUsize::new(0),
+    });
+
+    // Connect everyone and wait for all `ready` before traffic starts.
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let (gen_tx, gen_rx) = watch::channel(0u64);
+    let states: Vec<Arc<Mutex<ClientState>>> = users
+        .iter()
+        .map(|u| {
+            Arc::new(Mutex::new(ClientState {
+                cursor: u.start.clone(),
+                ..Default::default()
+            }))
+        })
+        .collect();
+    let connect_started = Instant::now();
+    let gate = Arc::new(Semaphore::new(128)); // keep under the accept backlog during setup
+    let mut client_tasks = Vec::new();
+    for (i, st) in states.iter().enumerate() {
+        client_tasks.push(tokio::spawn(client(
+            base.clone(),
+            users.clone(),
+            i,
+            st.clone(),
+            shared.clone(),
+            stop_rx.clone(),
+            gen_rx.clone(),
+            Some(gate.clone()),
+        )));
+    }
+    wait_until(Duration::from_secs(120), || {
+        shared.ready.load(Ordering::Relaxed) >= users.len()
+    })
+    .await?;
+    let connect_all_ms = connect_started.elapsed().as_secs_f64() * 1000.0;
+    eprintln!("connected: {} in {:.0} ms", users.len(), connect_all_ms);
+
+    let mut slow = Vec::new();
+    if args.scenario == Scenario::SlowConsumer {
+        for u in users.iter().take(SLOW_CONSUMERS) {
+            slow.push(slow_consumer(&base, u).await?);
+        }
+    }
+
+    let sampler = Sampler::start(args.server_pid, args.server_pid_file.clone());
+    let rate = if args.scenario == Scenario::Hot {
+        HOT_RATE
+    } else {
+        SMALL_RATE
+    };
+    let traffic_started = Instant::now();
+    let sender = tokio::spawn(send_loop(
+        http.clone(),
+        users.clone(),
+        shared.clone(),
+        args.scenario,
+        rate,
+        args.duration,
+    ));
+
+    let mut extra = serde_json::Map::new();
+    let mid = args.duration / 2;
+    match args.scenario {
+        Scenario::ReconnectBurst => {
+            tokio::time::sleep(mid).await;
+            let acked_before = shared.acked.lock().await.clone();
+            let t = Instant::now();
+            gen_tx.send_replace(1);
+            wait_until(Duration::from_secs(120), || {
+                states.iter().all(|s| {
+                    s.try_lock()
+                        .map(|s| s.ready_generation >= 1)
+                        .unwrap_or(false)
+                })
+            })
+            .await?;
+            extra.insert(
+                "reconnect_all_ready_ms".into(),
+                (t.elapsed().as_secs_f64() * 1000.0).into(),
+            );
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                if missing(&users, &states, &acked_before, false).await.0 == 0 {
+                    break;
+                }
+                if Instant::now() > deadline {
+                    bail!("clients did not catch up within 60 s of the reconnect burst");
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            extra.insert(
+                "reconnect_all_resumed_ms".into(),
+                (t.elapsed().as_secs_f64() * 1000.0).into(),
+            );
+        }
+        Scenario::Restart => {
+            let cmd = args
+                .restart_cmd
+                .clone()
+                .context("--restart-cmd is required for restart")?;
+            tokio::time::sleep(mid).await;
+            let t = Instant::now();
+            let status = tokio::process::Command::new("sh")
+                .arg("-c")
+                .arg(&cmd)
+                .status()
+                .await?;
+            if !status.success() {
+                bail!("--restart-cmd exited with {status}");
+            }
+            extra.insert(
+                "restart_cmd_ms".into(),
+                (t.elapsed().as_secs_f64() * 1000.0).into(),
+            );
+        }
+        _ => {}
+    }
+    sender.await??;
+    let traffic_s = traffic_started.elapsed().as_secs_f64();
+
+    // Drain: wait until every acked message reached every member (or time out).
+    let acked = shared.acked.lock().await.clone();
+    let drain_started = Instant::now();
+    let (lost, duplicates) = loop {
+        let (lost, dups) = missing(&users, &states, &acked, true).await;
+        if lost == 0 || drain_started.elapsed() > DRAIN_TIMEOUT {
+            break (lost, dups);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let resources = sampler.stop().await;
+    stop_tx.send_replace(true);
+    for t in client_tasks {
+        let _ = tokio::time::timeout(Duration::from_secs(5), t).await;
+    }
+
+    // How each non-reading session ended: read what the server buffered for it.
+    let mut slow_outcomes: BTreeMap<String, u64> = BTreeMap::new();
+    for s in slow {
+        *slow_outcomes.entry(s.outcome().await).or_default() += 1;
+    }
+
+    // Aggregate.
+    let mut s2d = Latencies::default();
+    let mut c2d = Latencies::default();
+    let (mut resets, mut connects, mut redeliveries) = (0u64, 0u64, 0u64);
+    for st in &states {
+        let mut st = st.lock().await;
+        s2d.merge(std::mem::take(&mut st.send_to_delivery));
+        c2d.merge(std::mem::take(&mut st.commit_to_delivery));
+        resets += st.resets;
+        redeliveries += st.got.redeliveries;
+        connects += st.connects;
+    }
+    let acked_total: usize = acked.values().map(HashSet::len).sum();
+    let post_ack = shared.post_ack.lock().await.summary();
+    let s2d_summary = s2d.summary();
+    let mut report = serde_json::json!({
+        "schema": 1,
+        "scenario": args.scenario,
+        "server": base,
+        "connections": users.len(),
+        "duration_s": traffic_s,
+        "target_rate_msg_s": rate,
+        "connect_all_ms": connect_all_ms,
+        "posts_acked": acked_total,
+        "posts_ok_first_try": shared.posts_ok.load(Ordering::Relaxed),
+        "posts_retried": shared.posts_retried.load(Ordering::Relaxed),
+        "posts_failed": shared.posts_failed.load(Ordering::Relaxed),
+        "rate_limited": shared.rate_limited.load(Ordering::Relaxed),
+        "throughput_msg_s": acked_total as f64 / traffic_s,
+        "deliveries": s2d.len(),
+        "deliveries_per_s": s2d.len() as f64 / traffic_s,
+        "lost": lost,
+        "duplicates": duplicates,
+        "wire_redeliveries": redeliveries,
+        "channel_resets": resets,
+        "gateway_connects": connects,
+        "post_ack": post_ack,
+        "send_to_delivery": s2d_summary,
+        "commit_to_delivery": c2d.summary(),
+        "server_resources": resources,
+        "host": host_info(),
+    });
+    if let Some(obj) = report.as_object_mut() {
+        obj.extend(extra);
+        if !slow_outcomes.is_empty() {
+            obj.insert("slow_consumers".into(), SLOW_CONSUMERS.into());
+            obj.insert(
+                "slow_consumer_outcomes".into(),
+                serde_json::to_value(&slow_outcomes)?,
+            );
+        }
+        if let Some(path) = &args.baseline {
+            let base: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+            let before = base["send_to_delivery"]["p95_ms"].as_f64();
+            let after = s2d_summary.as_ref().map(|s| s.p95_ms);
+            if let (Some(b), Some(a)) = (before, after) {
+                obj.insert("baseline_p95_ms".into(), b.into());
+                obj.insert("p95_regression_pct".into(), ((a - b) / b * 100.0).into());
+                obj.insert("p95_within_20pct".into(), (a <= b * 1.2).into());
+            }
+        }
+    }
+    let text = serde_json::to_string_pretty(&report)?;
+    std::fs::write(&args.out, &text)?;
+    println!("{text}");
+    if lost > 0 || duplicates > 0 {
+        bail!("lost {lost}, duplicates {duplicates}");
+    }
+    Ok(())
+}
+
+async fn setup_users(http: &reqwest::Client, base: &str, tokens: Vec<String>) -> Result<Vec<User>> {
+    let gate = Arc::new(Semaphore::new(32));
+    let mut jobs = Vec::new();
+    for token in tokens {
+        let (http, base, gate) = (http.clone(), base.to_string(), gate.clone());
+        jobs.push(tokio::spawn(async move {
+            let _p = gate.acquire_owned().await?;
+            let resp: ListWorkspacesResponse = http
+                .get(format!("{base}/v1/workspaces"))
+                .bearer_auth(&token)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            let chans: Vec<_> = resp
+                .workspaces
+                .into_iter()
+                .flat_map(|w| w.channels)
+                .collect();
+            let hot = chans
+                .iter()
+                .find(|c| c.name == "hot")
+                .context("no hot channel (seed --profile load?)")?;
+            let private = chans
+                .iter()
+                .find(|c| c.name.starts_with('c'))
+                .context("no private channel")?;
+            Ok::<_, anyhow::Error>(User {
+                hot: hot.id,
+                private: private.id,
+                start: chans.iter().map(|c| (c.id, c.latest_seq)).collect(),
+                token,
+            })
+        }));
+    }
+    let mut users = Vec::with_capacity(jobs.len());
+    for j in jobs {
+        users.push(j.await??);
+    }
+    Ok(users)
+}
+
+fn gateway_url(base: &str) -> String {
+    format!("{}/v1/gateway", base.replacen("http://", "ws://", 1))
+}
+
+fn ws_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(MAX_FRAME_BYTES))
+        .max_frame_size(Some(MAX_FRAME_BYTES))
+}
+
+/// One gateway connection, reconnecting with backoff, resuming from its cursors.
+#[allow(clippy::too_many_arguments)]
+async fn client(
+    base: String,
+    users: Arc<Vec<User>>,
+    idx: usize,
+    state: Arc<Mutex<ClientState>>,
+    shared: Arc<Shared>,
+    mut stop: watch::Receiver<bool>,
+    mut generation: watch::Receiver<u64>,
+    setup_gate: Option<Arc<Semaphore>>,
+) {
+    let user = &users[idx];
+    let mut backoff = BACKOFF_MIN;
+    let mut first = true;
+    let mut gate = setup_gate;
+    loop {
+        if *stop.borrow() {
+            return;
+        }
+        let mut permit = match &gate {
+            Some(g) => g.clone().acquire_owned().await.ok(),
+            None => None,
+        };
+        let conn = tokio_tungstenite::connect_async_with_config(
+            gateway_url(&base),
+            Some(ws_config()),
+            false,
+        )
+        .await;
+        let Ok((mut ws, _)) = conn else {
+            drop(permit);
+            let jitter = fastrand::u64(0..=backoff.as_millis() as u64);
+            tokio::time::sleep(Duration::from_millis(jitter)).await;
+            backoff = (backoff * 2).min(BACKOFF_MAX);
+            continue;
+        };
+        let resume = state.lock().await.cursor.clone();
+        let hello = ClientFrame::Hello(Hello {
+            protocol: PROTOCOL_VERSION,
+            token: user.token.clone(),
+            features: FEATURES.iter().map(|s| s.to_string()).collect(),
+            resume,
+        });
+        let Ok(text) = serde_json::to_string(&hello) else {
+            return;
+        };
+        if ws.send(WsMessage::Text(text.into())).await.is_err() {
+            continue;
+        }
+        state.lock().await.connects += 1;
+        let my_gen = *generation.borrow_and_update();
+        let mut reconnect_now = false;
+        loop {
+            tokio::select! {
+                _ = stop.changed() => {
+                    let _ = ws.close(None).await;
+                    return;
+                }
+                _ = generation.changed() => {
+                    // Reconnect burst: drop the socket without a close handshake.
+                    reconnect_now = true;
+                    break;
+                }
+                frame = ws.next() => {
+                    let Some(Ok(frame)) = frame else { break };
+                    let WsMessage::Text(text) = frame else { continue };
+                    match ServerFrame::decode(&text) {
+                        Ok(Some(ServerFrame::Ready(_))) => {
+                            backoff = BACKOFF_MIN;
+                            let mut st = state.lock().await;
+                            st.ready_generation = my_gen;
+                            drop(st);
+                            drop(permit.take()); // setup pacing ends at `ready`
+                            if first {
+                                first = false;
+                                shared.ready.fetch_add(1, Ordering::Relaxed);
+                                gate = None; // setup pacing only
+                            }
+                        }
+                        Ok(Some(ServerFrame::MessageCreated { message })) => {
+                            on_message(&state, message).await;
+                        }
+                        Ok(Some(ServerFrame::ChannelReset { .. })) => state.lock().await.resets += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        drop(permit);
+        drop(ws);
+        if !reconnect_now {
+            let jitter = fastrand::u64(0..=backoff.as_millis() as u64);
+            tokio::time::sleep(Duration::from_millis(jitter)).await;
+            backoff = (backoff * 2).min(BACKOFF_MAX);
+        }
+    }
+}
+
+async fn on_message(state: &Mutex<ClientState>, m: MessageDto) {
+    let now = now_ns();
+    let seq = m.seq.get();
+    let mut st = state.lock().await;
+    if !st.got.record(m.channel_id, seq, parse_field(&m.body, "n=")) {
+        return;
+    }
+    // Advance the contiguous cursor (resume point) through everything received.
+    let from = st.cursor.get(&m.channel_id).map_or(0, |s| s.get());
+    let cur = st.got.contiguous(m.channel_id, from);
+    if let Ok(s) = Seq::try_from(cur) {
+        st.cursor.insert(m.channel_id, s);
+    }
+    if let Some(t) = parse_field(&m.body, "t=") {
+        st.send_to_delivery.record_us(now.saturating_sub(t) / 1000);
+    }
+    let created = m.created_at.unix_timestamp_nanos();
+    if created > 0 {
+        st.commit_to_delivery
+            .record_us(now.saturating_sub(created as u64) / 1000);
+    }
+}
+
+/// `n=` (nonce) or `t=` (send time, unix ns) from a `load n=… t=…` body.
+fn parse_field(body: &str, key: &str) -> Option<u64> {
+    body.strip_prefix("load ")?
+        .split_whitespace()
+        .find_map(|kv| kv.strip_prefix(key))?
+        .parse()
+        .ok()
+}
+
+/// Missing deliveries over every client and its channels for `acked`, and the number
+/// of distinct sends seen stored under two seqs (double commits).
+async fn missing(
+    users: &[User],
+    states: &[Arc<Mutex<ClientState>>],
+    acked: &HashMap<ChannelId, HashSet<i64>>,
+    count_dups: bool,
+) -> (u64, u64) {
+    let mut lost = 0u64;
+    let mut doubles: HashSet<(ChannelId, u64)> = HashSet::new();
+    for (u, st) in users.iter().zip(states) {
+        let st = st.lock().await;
+        for ch in [u.private, u.hot] {
+            if let Some(want) = acked.get(&ch) {
+                lost += st.got.missing(ch, want);
+            }
+        }
+        if count_dups {
+            doubles.extend(st.got.double_commits.iter().copied());
+        }
+    }
+    (lost, doubles.len() as u64)
+}
+
+async fn send_loop(
+    http: reqwest::Client,
+    users: Arc<Vec<User>>,
+    shared: Arc<Shared>,
+    scenario: Scenario,
+    rate: f64,
+    duration: Duration,
+) -> Result<()> {
+    let start = Instant::now();
+    let period = Duration::from_secs_f64(1.0 / rate);
+    let mut tick = tokio::time::interval(period);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
+    let mut posts = Vec::new();
+    let mut nonce = 0u64;
+    while start.elapsed() < duration {
+        tick.tick().await;
+        nonce += 1;
+        let u = fastrand::usize(..users.len());
+        let channel = if scenario == Scenario::Hot {
+            users[u].hot
+        } else {
+            users[u].private
+        };
+        posts.push(tokio::spawn(post(
+            http.clone(),
+            users.clone(),
+            u,
+            channel,
+            nonce,
+            shared.clone(),
+        )));
+    }
+    for p in posts {
+        p.await?;
+    }
+    Ok(())
+}
+
+/// Post until acked, retrying network errors and 5xx with the same client message id
+/// (an outbox's behaviour); honour 429 Retry-After.
+async fn post(
+    http: reqwest::Client,
+    users: Arc<Vec<User>>,
+    u: usize,
+    channel: ChannelId,
+    nonce: u64,
+    shared: Arc<Shared>,
+) {
+    let req = PostMessageRequest {
+        client_message_id: ClientMessageId::from_uuid(Uuid::new_v4()),
+        body: format!("load n={nonce} t={}", now_ns()),
+    };
+    let url = format!("{}/v1/channels/{}/messages", shared.base, channel.as_uuid());
+    let started = Instant::now();
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        let t = Instant::now();
+        let resp = http
+            .post(&url)
+            .bearer_auth(&users[u].token)
+            .json(&req)
+            .send()
+            .await;
+        match resp {
+            Ok(r) if r.status().is_success() => {
+                if let Ok(m) = r.json::<MessageDto>().await {
+                    shared
+                        .acked
+                        .lock()
+                        .await
+                        .entry(channel)
+                        .or_default()
+                        .insert(m.seq.get());
+                    if attempt == 1 {
+                        shared.posts_ok.fetch_add(1, Ordering::Relaxed);
+                        shared
+                            .post_ack
+                            .lock()
+                            .await
+                            .record_us(t.elapsed().as_micros() as u64);
+                    } else {
+                        shared.posts_retried.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return;
+                }
+            }
+            Ok(r) if r.status().as_u16() == 429 => {
+                shared.rate_limited.fetch_add(1, Ordering::Relaxed);
+                let wait = r
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+                    .unwrap_or(1);
+                tokio::time::sleep(Duration::from_secs(wait.min(10))).await;
+                continue;
+            }
+            Ok(r) if r.status().is_client_error() => {
+                shared.posts_failed.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            _ => {}
+        }
+        if started.elapsed() > POST_GIVE_UP {
+            shared.posts_failed.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100 + fastrand::u64(0..200))).await;
+    }
+}
+
+/// A session that says hello and then never reads its socket.
+struct SlowConsumer {
+    ws: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+}
+
+async fn slow_consumer(base: &str, u: &User) -> Result<SlowConsumer> {
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async_with_config(gateway_url(base), Some(ws_config()), false)
+            .await?;
+    let hello = ClientFrame::Hello(Hello {
+        protocol: PROTOCOL_VERSION,
+        token: u.token.clone(),
+        features: FEATURES.iter().map(|s| s.to_string()).collect(),
+        resume: u.start.clone(),
+    });
+    ws.send(WsMessage::Text(serde_json::to_string(&hello)?.into()))
+        .await?;
+    Ok(SlowConsumer { ws })
+}
+
+impl SlowConsumer {
+    /// Drain what the server buffered and say how the session ended, e.g.
+    /// `"open"`, `"close 1000"`, `"resync_required, close 4003"` (queue overflow) or
+    /// `"eof"`. The server also closes sessions that answer no ping for its idle timeout,
+    /// and a client that never reads never answers a ping.
+    async fn outcome(mut self) -> String {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut resync = false;
+        let prefix = |resync: bool| if resync { "resync_required, " } else { "" };
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match tokio::time::timeout(left, self.ws.next()).await {
+                Err(_) => return format!("{}open", prefix(resync)),
+                Ok(None) | Ok(Some(Err(_))) => return format!("{}eof", prefix(resync)),
+                Ok(Some(Ok(WsMessage::Close(frame)))) => {
+                    let code = frame.map_or(1005, |f| u16::from(f.code));
+                    return format!("{}close {code}", prefix(resync));
+                }
+                Ok(Some(Ok(WsMessage::Text(t)))) => {
+                    if matches!(
+                        ServerFrame::decode(&t),
+                        Ok(Some(ServerFrame::ResyncRequired { .. }))
+                    ) {
+                        resync = true;
+                    }
+                }
+                Ok(Some(Ok(_))) => {}
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Resources {
+    samples: usize,
+    rss_mb_max: f64,
+    rss_mb_last: f64,
+    cpu_pct_mean: f64,
+    cpu_pct_max: f64,
+}
+
+struct Sampler {
+    stop: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<Option<Resources>>,
+}
+
+impl Sampler {
+    fn start(pid: Option<u32>, pid_file: Option<PathBuf>) -> Sampler {
+        let (stop, mut rx) = watch::channel(false);
+        let task = tokio::spawn(async move {
+            let read_pid = || -> Option<u32> {
+                match &pid_file {
+                    Some(f) => std::fs::read_to_string(f).ok()?.trim().parse().ok(),
+                    None => pid,
+                }
+            };
+            read_pid()?;
+            let mut sys = sysinfo::System::new().ok()?;
+            let mut last: Option<(u32, u64, Instant)> = None;
+            let (mut rss, mut cpu) = (Vec::new(), Vec::new());
+            loop {
+                if let Some(p) = read_pid() {
+                    let spid = sysinfo::Pid::from_u32(p);
+                    sys.refresh_processes_specifics(
+                        sysinfo::ProcessesToUpdate::Some(&[spid]),
+                        true,
+                        sysinfo::ProcessRefreshKind::nothing()
+                            .with_memory()
+                            .with_cpu(),
+                    );
+                    if let Some(proc_) = sys.process(spid) {
+                        let now = Instant::now();
+                        let cpu_ms = proc_.accumulated_cpu_time();
+                        rss.push(proc_.memory() as f64 / 1_048_576.0);
+                        if let Some((lp, lc, lt)) = last
+                            && lp == p
+                        {
+                            let wall = now.duration_since(lt).as_secs_f64() * 1000.0;
+                            if wall > 0.0 {
+                                cpu.push(cpu_ms.saturating_sub(lc) as f64 / wall * 100.0);
+                            }
+                        }
+                        last = Some((p, cpu_ms, now));
+                    }
+                }
+                tokio::select! {
+                    _ = rx.changed() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
+            }
+            let max = |v: &[f64]| v.iter().cloned().fold(0.0, f64::max);
+            Some(Resources {
+                samples: rss.len(),
+                rss_mb_max: max(&rss),
+                rss_mb_last: rss.last().copied().unwrap_or(0.0),
+                cpu_pct_mean: if cpu.is_empty() {
+                    0.0
+                } else {
+                    cpu.iter().sum::<f64>() / cpu.len() as f64
+                },
+                cpu_pct_max: max(&cpu),
+            })
+        });
+        Sampler { stop, task }
+    }
+
+    async fn stop(self) -> Option<Resources> {
+        self.stop.send_replace(true);
+        self.task.await.ok().flatten()
+    }
+}
+
+fn host_info() -> serde_json::Value {
+    serde_json::json!({
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
+    })
+}
+
+async fn wait_until(limit: Duration, mut f: impl FnMut() -> bool) -> Result<()> {
+    let deadline = Instant::now() + limit;
+    while !f() {
+        if Instant::now() > deadline {
+            bail!("timed out after {limit:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}

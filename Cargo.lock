@@ -8871,6 +8871,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-load"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "fastrand",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sysinfo 0.40.5",
+ "time",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "url",
+ "uuid",
+ "yapp-domain",
+ "yapp-protocol",
+]
+
+[[package]]
 name = "yapp-marks"
 version = "0.0.1"
 dependencies = [
