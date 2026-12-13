@@ -58,6 +58,8 @@ pub struct Submit;
 pub struct Cancel;
 /// The text changed.
 pub struct Changed;
+/// Up was pressed with nothing typed (the composer edits your last message).
+pub struct EmptyUp;
 
 /// Colors the input paints with.
 #[derive(Clone, Copy)]
@@ -104,6 +106,7 @@ const MULTILINE: &str = "TextInput && multiline";
 impl EventEmitter<Submit> for TextInput {}
 impl EventEmitter<Cancel> for TextInput {}
 impl EventEmitter<Changed> for TextInput {}
+impl EventEmitter<EmptyUp> for TextInput {}
 
 pub struct TextInput {
     colors: InputColors,
@@ -208,6 +211,10 @@ impl TextInput {
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        if self.content.is_empty() {
+            cx.emit(EmptyUp);
+            return;
+        }
         self.move_to(self.vertical_target(-1.), window, cx);
     }
 

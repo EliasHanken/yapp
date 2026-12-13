@@ -405,6 +405,9 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                     client_message_id: ClientMessageId::from_uuid(g.uuid_v7(ms)),
                     body: body(&mut g),
                     created_at: at,
+                    edited_at: None,
+                    deleted: false,
+                    rev: 0,
                 });
             }
             channels.push(ChannelDto {

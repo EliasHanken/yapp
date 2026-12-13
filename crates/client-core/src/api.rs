@@ -8,17 +8,18 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::{
-    ChannelId, ChannelKind, ClientMessageId, InviteId, Role, Seq, SessionId, UserId, WorkspaceId,
+    ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, Role, Seq, SessionId, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::http::{
     AccountDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
     CreateInviteRequest, CreateInviteResponse, CreateWorkspaceInviteRequest,
-    CreateWorkspaceRequest, CreateWorkspaceResponse, ErrorBody, ErrorCode, HistoryResponse,
-    InviteDto, JoinWorkspaceRequest, JoinWorkspaceResponse, ListChannelMembersResponse,
-    ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
-    ListWorkspacesResponse, LoginRequest, LoginResponse, MemberDto, MessageDto, OpenDirectRequest,
-    OpenDirectResponse, PostMessageRequest, RegisterRequest, SessionDto, SetRoleRequest, UserDto,
-    WorkspaceDto,
+    CreateWorkspaceRequest, CreateWorkspaceResponse, EditMessageRequest, ErrorBody, ErrorCode,
+    HistoryResponse, InviteDto, JoinWorkspaceRequest, JoinWorkspaceResponse,
+    ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
+    ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MemberDto,
+    MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest, RegisterRequest,
+    SessionDto, SetRoleRequest, UserDto, WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -478,6 +479,36 @@ impl Api {
             .await?;
         let body: JoinWorkspaceResponse = resp.json().await.map_err(transport)?;
         Ok(body.workspace_id)
+    }
+
+    pub(crate) async fn edit_message(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        body: &str,
+    ) -> Result<MessageDto, ApiError> {
+        let req = EditMessageRequest { body: body.into() };
+        let path = format!("/v1/channels/{channel}/messages/{message}");
+        let resp = self.send_json(reqwest::Method::PATCH, &path, &req).await?;
+        resp.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn delete_message(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> Result<MessageDto, ApiError> {
+        let resp = self
+            .http
+            .delete(join(
+                &self.base,
+                &format!("/v1/channels/{channel}/messages/{message}"),
+            ))
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
     }
 
     pub(crate) fn base(&self) -> &Url {

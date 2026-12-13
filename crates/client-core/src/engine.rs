@@ -124,7 +124,11 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
             return Outcome::Retry;
         }
     }
-    let resume = match sh.cache.resume_map() {
+    let (resume, revisions) = match sh
+        .cache
+        .resume_map()
+        .and_then(|r| Ok((r, sh.cache.revisions()?)))
+    {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(error = %e, "reading resume cursors failed");
@@ -149,6 +153,7 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
         token: sh.api.token().expose().to_owned(),
         features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
         resume,
+        revisions,
     });
     let Ok(text) = serde_json::to_string(&hello) else {
         return Outcome::Retry;
@@ -231,7 +236,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
             sh.outbox_wake.notify_one();
         }
-        ServerFrame::MessageCreated { message } => {
+        // A new message, or a message's state after an edit or delete: the cache keeps
+        // whichever is newer.
+        ServerFrame::MessageCreated { message } | ServerFrame::MessageUpdated { message } => {
             let channel = message.channel_id;
             match sh.cache.apply_messages(vec![message]).await {
                 Ok(d) if !d.channels.is_empty() => sh.messages_changed(channel),
@@ -249,6 +256,11 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             if let Err(e) = reset_channel(sh, channel_id, latest_seq).await {
                 tracing::warn!(error = %e, "channel reset failed");
                 return Some(Outcome::Retry);
+            }
+        }
+        ServerFrame::ChannelRevised { channel_id, rev } => {
+            if let Err(e) = sh.cache.set_revision(channel_id, rev).await {
+                tracing::warn!(error = %e, "storing the revision cursor failed");
             }
         }
         ServerFrame::ChannelUnavailable { channel_id } => {

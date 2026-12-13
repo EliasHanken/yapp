@@ -137,6 +137,25 @@ pub fn check_new_password(password: &str, confirm: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A small text button.
+pub fn link(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    color: gpui::Hsla,
+    t: &Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .tab_stop(true)
+        .text_size(px(t.size.small))
+        .text_color(color)
+        .cursor_pointer()
+        .hover(|s| s.underline())
+        .focus_visible(|s| s.underline())
+        .child(label.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

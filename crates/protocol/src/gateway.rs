@@ -44,6 +44,10 @@ pub struct Hello {
     /// Last contiguous sequence number held per cached channel (ADR-0004).
     #[serde(default)]
     pub resume: BTreeMap<ChannelId, Seq>,
+    /// The revision each cached channel's edits and deletes are caught up to, from the
+    /// last `channel.revised` (ADR-0004 amendment). Missing means 0.
+    #[serde(default)]
+    pub revisions: BTreeMap<ChannelId, u64>,
 }
 
 impl ClientFrame {
@@ -61,6 +65,13 @@ pub enum ServerFrame {
     Ready(Ready),
     #[serde(rename = "message.created")]
     MessageCreated { message: MessageDto },
+    /// A message's new state after an edit or delete.
+    #[serde(rename = "message.updated")]
+    MessageUpdated { message: MessageDto },
+    /// Every edit and delete in the channel up to `rev` has been sent: the client may
+    /// store `rev` as its revision cursor for the channel.
+    #[serde(rename = "channel.revised")]
+    ChannelRevised { channel_id: ChannelId, rev: u64 },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -84,6 +95,8 @@ pub struct Ready {
 const KNOWN_SERVER_FRAMES: &[&str] = &[
     "ready",
     "message.created",
+    "message.updated",
+    "channel.revised",
     "channel.reset",
     "channel.unavailable",
     "resync_required",

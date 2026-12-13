@@ -197,6 +197,7 @@ mod tests {
             body: "b".into(),
             created_at_ms: ms,
             state: DeliveryState::Sent,
+            edited: false,
         }
     }
 

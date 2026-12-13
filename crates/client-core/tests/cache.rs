@@ -41,6 +41,9 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
         client_message_id: ClientMessageId::new(),
         body: body.into(),
         created_at: datetime!(2026-12-13 10:00:00 UTC) + time::Duration::seconds(n),
+        edited_at: None,
+        deleted: false,
+        rev: 0,
     }
 }
 
@@ -566,7 +569,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     assert!(cache.workspaces().unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -652,7 +655,7 @@ async fn position_of_finds_sent_and_pending_rows_of_this_channel_only() {
 }
 
 #[tokio::test]
-async fn a_v2_cache_upgrades_keeping_unsent_messages() {
+async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
     let f = fixture().await;
     let path = f._dir.path().join("c.sqlite3");
     f.cache
@@ -678,10 +681,14 @@ async fn a_v2_cache_upgrades_keeping_unsent_messages() {
                  name TEXT NOT NULL, kind TEXT NOT NULL, position INTEGER NOT NULL,
                  latest_seq INTEGER NOT NULL DEFAULT 0, base_seq INTEGER NOT NULL DEFAULT 0,
                  contiguous_seq INTEGER NOT NULL DEFAULT 0);
-             INSERT INTO channels_v2 SELECT * FROM channels;
+             INSERT INTO channels_v2 SELECT id, workspace_id, name, kind, position,
+                 latest_seq, base_seq, contiguous_seq FROM channels;
              DROP TABLE channels;
              ALTER TABLE channels_v2 RENAME TO channels;
              DROP TABLE direct_members;
+             ALTER TABLE messages DROP COLUMN edited_at_ms;
+             ALTER TABLE messages DROP COLUMN deleted;
+             ALTER TABLE messages DROP COLUMN rev;
              PRAGMA user_version = 2;",
         )
         .unwrap();
@@ -695,4 +702,65 @@ async fn a_v2_cache_upgrades_keeping_unsent_messages() {
     let view = cache.open_channel(x).unwrap();
     assert_eq!(view.rows(0..view.len()).unwrap()[0].body, "unsent");
     assert!(cache.directs(UserId::new()).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_newest_revision_wins_whatever_order_updates_arrive_in() {
+    let f = fixture().await;
+    let original = msg(f.x, 1, &f.me, "v0");
+    f.cache
+        .apply_messages(vec![original.clone()])
+        .await
+        .unwrap();
+    let state = |body: &str, rev: u64, deleted: bool| {
+        let mut m = original.clone();
+        m.body = body.into();
+        m.rev = rev;
+        m.deleted = deleted;
+        m.edited_at = Some(datetime!(2026-12-13 11:00:00 UTC));
+        m
+    };
+    let shown = |cache: &Cache| {
+        let v = cache.open_channel(f.x).unwrap();
+        v.rows(0..v.len())
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.body, r.edited))
+            .collect::<Vec<_>>()
+    };
+    let d = f
+        .cache
+        .apply_messages(vec![state("v2", 2, false)])
+        .await
+        .unwrap();
+    assert_eq!(d.channels, vec![f.x], "an edit counts as a change");
+    f.cache
+        .apply_messages(vec![state("v1", 1, false)])
+        .await
+        .unwrap();
+    assert_eq!(
+        shown(&f.cache),
+        [("v2".to_string(), true)],
+        "an older edit arriving late is ignored"
+    );
+
+    f.cache
+        .apply_messages(vec![state("", 3, true)])
+        .await
+        .unwrap();
+    assert!(shown(&f.cache).is_empty(), "deleted messages aren't shown");
+    assert!(f.cache.search("v2", 10).unwrap().is_empty());
+    assert_eq!(
+        f.cache.resume_map().unwrap()[&f.x],
+        seq(1),
+        "the seq stays held: no hole"
+    );
+
+    f.cache.set_revision(f.x, 3).await.unwrap();
+    f.cache.set_revision(f.x, 2).await.unwrap();
+    assert_eq!(
+        f.cache.revisions().unwrap()[&f.x],
+        3,
+        "the cursor never goes back"
+    );
 }

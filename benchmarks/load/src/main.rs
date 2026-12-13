@@ -501,6 +501,7 @@ async fn client(
             token: user.token.clone(),
             features: FEATURES.iter().map(|s| s.to_string()).collect(),
             resume,
+            revisions: Default::default(),
         });
         let Ok(text) = serde_json::to_string(&hello) else {
             return;
@@ -740,6 +741,7 @@ async fn slow_consumer(base: &str, u: &User) -> Result<SlowConsumer> {
         token: u.token.clone(),
         features: FEATURES.iter().map(|s| s.to_string()).collect(),
         resume: u.start.clone(),
+        revisions: Default::default(),
     });
     ws.send(WsMessage::Text(serde_json::to_string(&hello)?.into()))
         .await?;

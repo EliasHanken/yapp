@@ -332,9 +332,32 @@ pub struct MessageDto {
     pub seq: Seq,
     pub author: UserDto,
     pub client_message_id: ClientMessageId,
+    /// Empty once deleted.
     pub body: String,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    // The three below are left out while at their defaults, so a message never changed
+    // encodes as it did before edits existed.
+    /// When the text was last edited.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub edited_at: Option<OffsetDateTime>,
+    /// Deleted: the body is empty and clients don't show it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+    /// The channel revision of the last edit or delete; 0 if never changed (ADR-0004).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rev: u64,
+}
+
+/// `PATCH /v1/channels/{id}/messages/{message_id}`: new text for your own message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditMessageRequest {
+    pub body: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,4 +400,8 @@ pub enum ErrorCode {
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }

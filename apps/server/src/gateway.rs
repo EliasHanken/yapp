@@ -215,7 +215,63 @@ async fn resume(
             }
         }
     }
+    for (channel, cursor) in &hello.resume {
+        if readable.contains_key(channel) {
+            let since = hello.revisions.get(channel).copied();
+            send_revisions(socket, state, *channel, cursor.get() == 0, since).await?;
+        }
+    }
     Ok(())
+}
+
+/// Send the edits and deletes a client missed in `channel`, then `channel.revised`
+/// (ADR-0004 amendment). A client with nothing cached (`fresh`) fetches current state
+/// anyway, so it only gets the marker.
+async fn send_revisions(
+    socket: &mut WebSocket,
+    state: &AppState,
+    channel: ChannelId,
+    fresh: bool,
+    since: Option<u64>,
+) -> Result<(), u16> {
+    let up_to = messaging::last_rev(&state.pool, channel)
+        .await
+        .map_err(|_| close::SERVER_RESTART)?;
+    let since = since.unwrap_or(0);
+    if up_to <= since {
+        return Ok(());
+    }
+    if !fresh {
+        let mut after = since;
+        loop {
+            let (page, more) = messaging::changes(&state.pool, channel, after, up_to, MAX_PAGE)
+                .await
+                .map_err(|_| close::SERVER_RESTART)?;
+            for message in page {
+                after = message.rev;
+                send_frame(
+                    socket,
+                    &ServerFrame::MessageUpdated { message },
+                    state.config.send_timeout,
+                )
+                .await
+                .map_err(|_| close::BAD_FRAME)?;
+            }
+            if !more {
+                break;
+            }
+        }
+    }
+    send_frame(
+        socket,
+        &ServerFrame::ChannelRevised {
+            channel_id: channel,
+            rev: up_to,
+        },
+        state.config.send_timeout,
+    )
+    .await
+    .map_err(|_| close::BAD_FRAME)
 }
 
 async fn kill_close(socket: &mut WebSocket, reason: KillReason, limit: Duration) -> u16 {

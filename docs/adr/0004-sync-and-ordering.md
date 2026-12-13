@@ -91,10 +91,31 @@ before event 10 commits, advance its cursor past 10, and lose it forever.
 
 - `GET /v1/channels/{id}/messages?before_seq=N&limit=L` and `?after_seq=N&limit=L`, with
   `L ≤ 100` (default 50). Results are ascending by seq, with `has_more`.
-- M0 has no edits, deletes or retention limits. In M1, edits and deletes become
-  channel-sequenced events (`message.updated`, `message.deleted`), so the cursor and gap
-  machinery covers them unchanged. Read cursors and unread counts arrive in M1 as
-  `last_read_seq` per (user, channel).
+- M0 has no edits, deletes or retention limits. Read cursors and unread counts arrive in
+  M1 as `last_read_seq` per (user, channel). Edits and deletes: see the amendment below.
+
+### Amendment (M1 slice 5, 2026-12-13): edits and deletes use a revision, not seqs
+
+The original plan made edits and deletes channel-sequenced events. That would put events
+in history pages and make "unread = latest_seq − last_read_seq" count edits, so instead:
+
+- A message keeps its seq forever. Each edit or delete takes the channel's next
+  **revision** (`channels.last_rev + 1`, under the same channel row lock as posting) and
+  stores it on the message (`messages.rev`). Only the latest state is kept; a deleted
+  message stays as a tombstone (empty body, `deleted: true`), so seqs never gain holes.
+- Live: `message.updated { message }` carries the new state. Clients apply it only if its
+  `rev` is newer than what they hold (updates can arrive out of order).
+- Resume: `hello.revisions` names, per cached channel, the revision the client is caught
+  up to. The server reads `last_rev`, sends every message with `rev` in
+  `(cursor, last_rev]` in revision order, then `channel.revised { channel_id, rev:
+  last_rev }`. A client with nothing cached gets only the marker (it fetches current
+  state anyway).
+- The client stores the revision cursor **only from `channel.revised`**, never from live
+  updates: since a message keeps only its latest revision, revisions have no
+  self-describing holes, so a live update can't prove that the ones before it arrived.
+  Updates already applied may be resent after a reconnect; applying is idempotent.
+- History pages and replays always carry current state, so a message first fetched after
+  an edit needs no separate update.
 
 ### Permission revocation (target behaviour; implemented in M1)
 

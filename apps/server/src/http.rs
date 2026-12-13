@@ -12,17 +12,18 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use yapp_domain::{
-    ChannelId, ChannelName, DisplayName, InviteId, MessageBody, NewPassword, Seq, SessionId,
-    UserId, Username, WorkspaceId, WorkspaceName,
+    ChannelId, ChannelName, DisplayName, InviteId, MessageBody, MessageId, NewPassword, Seq,
+    SessionId, UserId, Username, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
     AccountDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
     CreateInviteRequest, CreateInviteResponse, CreateWorkspaceInviteRequest,
-    CreateWorkspaceRequest, CreateWorkspaceResponse, HistoryResponse, JoinWorkspaceRequest,
-    JoinWorkspaceResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
-    ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
-    OpenDirectRequest, OpenDirectResponse, PostMessageRequest, RegisterRequest, SetRoleRequest,
+    CreateWorkspaceRequest, CreateWorkspaceResponse, EditMessageRequest, HistoryResponse,
+    JoinWorkspaceRequest, JoinWorkspaceResponse, ListChannelMembersResponse, ListInvitesResponse,
+    ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
+    LoginRequest, LoginResponse, MessageDto, OpenDirectRequest, OpenDirectResponse,
+    PostMessageRequest, RegisterRequest, SetRoleRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -490,6 +491,52 @@ pub async fn remove_channel_member(
     let changed = channel_members::remove(&state.pool, session.user.id, channel, target).await?;
     state.hub.access_changed(&[changed]);
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn edit_message(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, message)): Path<(String, String)>,
+    body: Result<Json<EditMessageRequest>, JsonRejection>,
+) -> Result<Json<MessageDto>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let message = parse_id::<MessageId>(&message)?;
+    let Json(req) = body.map_err(json_error)?;
+    let text =
+        MessageBody::parse(&req.body).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    state
+        .send_limiter
+        .check(&format!("user:{}", session.user.id))
+        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+    let edited =
+        messaging::edit_message(&state.pool, session.user.id, channel, message, text).await?;
+    state.hub.publish(
+        channel,
+        &ServerFrame::MessageUpdated {
+            message: edited.clone(),
+        },
+    );
+    Ok(Json(edited))
+}
+
+pub async fn delete_message(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, message)): Path<(String, String)>,
+) -> Result<Json<MessageDto>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let message = parse_id::<MessageId>(&message)?;
+    let (tombstone, changed) =
+        messaging::delete_message(&state.pool, session.user.id, channel, message).await?;
+    if changed {
+        state.hub.publish(
+            channel,
+            &ServerFrame::MessageUpdated {
+                message: tombstone.clone(),
+            },
+        );
+    }
+    Ok(Json(tombstone))
 }
 
 /// An id from the path; a malformed one names nothing, so it is `NotFound`.

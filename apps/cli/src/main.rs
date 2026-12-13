@@ -519,6 +519,7 @@ mod tests {
             body: format!("m{seq}"),
             created_at_ms: 0,
             state: DeliveryState::Sent,
+            edited: false,
         }
     }
 

@@ -33,6 +33,8 @@ pub struct MessageView {
     pub body: String,
     pub created_at_ms: i64,
     pub state: DeliveryState,
+    /// The text was changed after sending.
+    pub edited: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,8 +55,8 @@ pub struct ChannelView {
 }
 
 pub(super) const SELECT_ROWS: &str = "SELECT m.local_id, m.id, m.seq, m.author_id, coalesce(u.username, ''), \
-     coalesce(u.display_name, ''), m.body, m.created_at_ms, m.state, m.fail_reason \
-     FROM messages m LEFT JOIN users u ON u.id = m.author_id ";
+     coalesce(u.display_name, ''), m.body, m.created_at_ms, m.state, m.fail_reason, \
+     m.edited_at_ms FROM messages m LEFT JOIN users u ON u.id = m.author_id ";
 
 pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
     let state: String = r.get(8)?;
@@ -77,12 +79,13 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
             },
             _ => DeliveryState::Sent,
         },
+        edited: r.get::<_, Option<i64>>(10)?.is_some(),
     })
 }
 
 fn load_sent(conn: &Connection, channel: &[u8], after: i64) -> rusqlite::Result<Vec<i64>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT seq FROM messages WHERE channel_id = ?1 AND seq > ?2 ORDER BY seq",
+        "SELECT seq FROM messages WHERE channel_id = ?1 AND seq > ?2 AND NOT deleted ORDER BY seq",
     )?;
     stmt.query_map(params![channel, after], |r| r.get(0))?
         .collect()
@@ -147,7 +150,8 @@ impl ChannelView {
             let mut out = Vec::with_capacity(keys.len());
             if let (Some(lo), Some(hi)) = (sent.first(), sent.last()) {
                 let mut stmt = conn.prepare_cached(&format!(
-                    "{SELECT_ROWS} WHERE m.channel_id = ?1 AND m.seq BETWEEN ?2 AND ?3 ORDER BY m.seq"
+                    "{SELECT_ROWS} WHERE m.channel_id = ?1 AND m.seq BETWEEN ?2 AND ?3 AND NOT m.deleted \
+                     ORDER BY m.seq"
                 ))?;
                 let rows = stmt.query_map(params![&channel, lo, hi], map_row)?;
                 for r in rows {
@@ -202,7 +206,7 @@ impl ChannelView {
         let (appended, total, locals) = self.inner.reads().with(|conn| {
             let appended = load_sent(conn, &channel, self.max_seq)?;
             let total: i64 = conn.query_row(
-                "SELECT count(*) FROM messages WHERE channel_id = ?1 AND seq IS NOT NULL",
+                "SELECT count(*) FROM messages WHERE channel_id = ?1 AND seq IS NOT NULL AND NOT deleted",
                 [&channel],
                 |r| r.get(0),
             )?;

@@ -25,7 +25,7 @@ pub use view::{ChannelView, DeliveryState, MessageView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -120,15 +120,37 @@ fn create_private_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Bring the cache to [`SCHEMA_VERSION`], one version at a time, keeping unsent messages.
 fn migrate(conn: &Connection) -> Result<()> {
-    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    loop {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version == SCHEMA_VERSION {
+            return Ok(());
+        }
+        migrate_from(conn, version)?;
+    }
+}
+
+fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
     match version {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok(())
         }
-        SCHEMA_VERSION => Ok(()),
+        3 => {
+            // v4: message edits and deletes (ADR-0004 amendment).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE channels ADD COLUMN rev_cursor INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE messages ADD COLUMN edited_at_ms INTEGER;
+                 ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE messages ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 4;
+                 COMMIT;",
+            )?;
+            Ok(())
+        }
         2 => {
             // v3: channels may have no workspace (direct messages). SQLite can't drop a
             // NOT NULL, so rebuild the table, keeping every row (and so unsent messages).
@@ -633,6 +655,36 @@ impl Cache {
         })
     }
 
+    /// The revision each channel's edits and deletes are caught up to, for the gateway
+    /// hello.
+    pub fn revisions(&self) -> Result<BTreeMap<ChannelId, u64>> {
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached("SELECT id, rev_cursor FROM channels")?;
+            let rows = stmt.query_map([], |r| Ok((uuid_at(r, 0)?, r.get::<_, i64>(1)?)))?;
+            let mut out = BTreeMap::new();
+            for row in rows {
+                let (id, rev) = row?;
+                out.insert(ChannelId::from_uuid(id), rev.max(0) as u64);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Record that `channel`'s edits and deletes are caught up to `rev` (from
+    /// `channel.revised` only; never from live updates, see ADR-0004).
+    pub async fn set_revision(&self, channel: ChannelId, rev: u64) -> Result<()> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                conn.execute(
+                    "UPDATE channels SET rev_cursor = max(rev_cursor, ?2) WHERE id = ?1",
+                    params![blob(channel.as_uuid()), rev as i64],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
     /// Missing seq ranges above the channel's contiguous cursor (to backfill).
     pub fn holes(&self, channel: ChannelId) -> Result<Vec<RangeInclusive<Seq>>> {
         self.inner.reads.with(|conn| {
@@ -896,6 +948,7 @@ fn upsert_user(tx: &Transaction<'_>, u: &UserDto) -> Result<()> {
 fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedDelta> {
     let mut delta = AppliedDelta::default();
     let mut touched: BTreeMap<ChannelId, i64> = BTreeMap::new();
+    let mut revised: BTreeSet<ChannelId> = BTreeSet::new();
     for m in messages {
         if !channel_exists(tx, m.channel_id)? {
             continue;
@@ -907,6 +960,21 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             .optional()?
             .is_some();
         if already {
+            // Held already: take its state only if newer (updates may arrive out of order).
+            let changed = tx.execute(
+                "UPDATE messages SET body = ?2, edited_at_ms = ?3, deleted = ?4, rev = ?5
+                 WHERE id = ?1 AND rev < ?5",
+                params![
+                    id,
+                    m.body,
+                    m.edited_at.map(unix_ms),
+                    m.deleted,
+                    m.rev as i64
+                ],
+            )?;
+            if changed == 1 {
+                revised.insert(m.channel_id);
+            }
             continue;
         }
         let pending: Option<i64> = tx
@@ -924,15 +992,25 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
         if let Some(local_id) = pending {
             tx.execute(
                 "UPDATE messages SET id = ?2, seq = ?3, created_at_ms = ?4, state = 'sent', fail_reason = NULL,
-                 body = ?5 WHERE local_id = ?1",
-                params![local_id, id, m.seq.get(), unix_ms(m.created_at), m.body],
+                 body = ?5, edited_at_ms = ?6, deleted = ?7, rev = ?8 WHERE local_id = ?1",
+                params![
+                    local_id,
+                    id,
+                    m.seq.get(),
+                    unix_ms(m.created_at),
+                    m.body,
+                    m.edited_at.map(unix_ms),
+                    m.deleted,
+                    m.rev as i64
+                ],
             )?;
             tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
         } else {
             let n = tx.execute(
                 "INSERT OR IGNORE INTO messages
-                 (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent')",
+                 (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state,
+                  edited_at_ms, deleted, rev)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9, ?10)",
                 params![
                     id,
                     blob(m.channel_id.as_uuid()),
@@ -940,7 +1018,10 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     blob(m.author.id.as_uuid()),
                     blob(m.client_message_id.as_uuid()),
                     m.body,
-                    unix_ms(m.created_at)
+                    unix_ms(m.created_at),
+                    m.edited_at.map(unix_ms),
+                    m.deleted,
+                    m.rev as i64
                 ],
             )?;
             if n == 0 {
@@ -956,7 +1037,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
     for (channel, max_seq) in &touched {
         advance_contiguous(tx, *channel, *max_seq)?;
     }
-    delta.channels = touched.into_keys().collect();
+    revised.extend(touched.into_keys());
+    delta.channels = revised.into_iter().collect();
     Ok(delta)
 }
 

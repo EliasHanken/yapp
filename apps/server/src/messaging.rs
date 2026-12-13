@@ -1,6 +1,7 @@
-//! Message persistence: idempotent, sequenced writes and paged history (ADR-0004).
+//! Message persistence: idempotent, sequenced writes, paged history, and edits and
+//! deletes stamped with the channel's next revision (ADR-0004 and its amendment).
 
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
@@ -11,6 +12,7 @@ use yapp_protocol::http::{ChannelDto, MessageDto, UserDto, WorkspaceDto};
 use crate::authz;
 use crate::db::is_unique_violation;
 use crate::error::AppError;
+use crate::workspaces;
 
 /// Result of a post: a new message, or the original one for a repeated idempotency key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +45,9 @@ struct MessageRow {
     client_message_id: Uuid,
     body: String,
     created_at: OffsetDateTime,
+    edited_at: Option<OffsetDateTime>,
+    deleted_at: Option<OffsetDateTime>,
+    rev: i64,
     author_id: Uuid,
     username: String,
     display_name: String,
@@ -62,6 +67,9 @@ impl MessageRow {
             client_message_id: ClientMessageId::from_uuid(self.client_message_id),
             body: self.body,
             created_at: self.created_at,
+            edited_at: self.edited_at,
+            deleted: self.deleted_at.is_some(),
+            rev: self.rev.max(0) as u64,
         })
     }
 }
@@ -70,7 +78,8 @@ impl MessageRow {
 macro_rules! select_messages {
     () => {
         "SELECT m.id, m.channel_id, m.seq, m.client_message_id, m.body, m.created_at, \
-         m.author_id, u.username, u.display_name FROM messages m JOIN users u ON u.id = m.author_id "
+         m.edited_at, m.deleted_at, m.rev, m.author_id, u.username, u.display_name \
+         FROM messages m JOIN users u ON u.id = m.author_id "
     };
 }
 
@@ -237,6 +246,169 @@ pub async fn history(
         .map(MessageRow::into_dto)
         .collect::<Result<_, _>>()
         .map(|v| (v, has_more))
+}
+
+/// A message about to change, read under the channel's row lock.
+struct Changing {
+    author: UserId,
+    deleted: bool,
+    workspace: Option<WorkspaceId>,
+    /// The revision the change takes.
+    rev: i64,
+}
+
+/// Lock `channel` (serializing changes with posts) and find `message` in it, if `actor`
+/// can still post there. Anyone else gets `NotFound`.
+async fn lock_for_change(
+    tx: &mut PgConnection,
+    actor: UserId,
+    channel: ChannelId,
+    message: MessageId,
+) -> Result<Changing, AppError> {
+    if !authz::can_post(tx, actor, channel).await? {
+        return Err(AppError::NotFound);
+    }
+    let (last_rev, workspace): (i64, Option<Uuid>) =
+        sqlx::query_as("SELECT last_rev, workspace_id FROM channels WHERE id = $1 FOR UPDATE")
+            .bind(channel.as_uuid())
+            .fetch_one(&mut *tx)
+            .await?;
+    let found: Option<(Uuid, bool)> = sqlx::query_as(
+        "SELECT author_id, deleted_at IS NOT NULL FROM messages WHERE id = $1 AND channel_id = $2",
+    )
+    .bind(message.as_uuid())
+    .bind(channel.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (author, deleted) = found.ok_or(AppError::NotFound)?;
+    Ok(Changing {
+        author: UserId::from_uuid(author),
+        deleted,
+        workspace: workspace.map(WorkspaceId::from_uuid),
+        rev: last_rev + 1,
+    })
+}
+
+/// Apply a change under the lock: set `rev` on the message and the channel, then read
+/// the message back.
+async fn finish_change(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    channel: ChannelId,
+    message: MessageId,
+    rev: i64,
+) -> Result<MessageDto, AppError> {
+    sqlx::query("UPDATE channels SET last_rev = $2 WHERE id = $1")
+        .bind(channel.as_uuid())
+        .bind(rev)
+        .execute(&mut *tx)
+        .await?;
+    let row: MessageRow = sqlx::query_as(concat!(select_messages!(), "WHERE m.id = $1"))
+        .bind(message.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    row.into_dto()
+}
+
+/// Replace the text of your own message. Deleted messages can't be edited.
+pub async fn edit_message(
+    pool: &PgPool,
+    actor: UserId,
+    channel: ChannelId,
+    message: MessageId,
+    body: MessageBody,
+) -> Result<MessageDto, AppError> {
+    let mut tx = pool.begin().await?;
+    let found = lock_for_change(&mut tx, actor, channel, message).await?;
+    if found.author != actor {
+        return Err(AppError::Forbidden);
+    }
+    if found.deleted {
+        return Err(AppError::NotFound);
+    }
+    sqlx::query("UPDATE messages SET body = $2, edited_at = now(), rev = $3 WHERE id = $1")
+        .bind(message.as_uuid())
+        .bind(body.as_str())
+        .bind(found.rev)
+        .execute(&mut *tx)
+        .await?;
+    finish_change(tx, channel, message, found.rev).await
+}
+
+/// Delete a message: your own, or any in a workspace channel when you are its owner or an
+/// admin. The row stays as a tombstone with no text. Returns the tombstone, and whether
+/// this call deleted it (false if it already was).
+pub async fn delete_message(
+    pool: &PgPool,
+    actor: UserId,
+    channel: ChannelId,
+    message: MessageId,
+) -> Result<(MessageDto, bool), AppError> {
+    let mut tx = pool.begin().await?;
+    let found = lock_for_change(&mut tx, actor, channel, message).await?;
+    if found.deleted {
+        let row: MessageRow = sqlx::query_as(concat!(select_messages!(), "WHERE m.id = $1"))
+            .bind(message.as_uuid())
+            .fetch_one(&mut *tx)
+            .await?;
+        return Ok((row.into_dto()?, false));
+    }
+    if found.author != actor {
+        let moderates = match found.workspace {
+            Some(ws) => workspaces::role_of(&mut tx, actor, ws)
+                .await?
+                .is_some_and(|r| r.manages_channels()),
+            None => false, // a conversation's messages are their authors' alone
+        };
+        if !moderates {
+            return Err(AppError::Forbidden);
+        }
+    }
+    sqlx::query("UPDATE messages SET body = '', deleted_at = now(), rev = $2 WHERE id = $1")
+        .bind(message.as_uuid())
+        .bind(found.rev)
+        .execute(&mut *tx)
+        .await?;
+    finish_change(tx, channel, message, found.rev)
+        .await
+        .map(|m| (m, true))
+}
+
+/// The channel's latest revision: every edit and delete up to it is committed.
+pub async fn last_rev(pool: &PgPool, channel: ChannelId) -> Result<u64, AppError> {
+    let rev: i64 = sqlx::query_scalar("SELECT last_rev FROM channels WHERE id = $1")
+        .bind(channel.as_uuid())
+        .fetch_one(pool)
+        .await?;
+    Ok(rev.max(0) as u64)
+}
+
+/// Messages changed in `channel` with a revision in `(after, up_to]`, by revision, at
+/// most `limit`; and whether more remain. The caller has checked read access.
+pub async fn changes(
+    pool: &PgPool,
+    channel: ChannelId,
+    after: u64,
+    up_to: u64,
+    limit: u16,
+) -> Result<(Vec<MessageDto>, bool), AppError> {
+    let limit = i64::from(limit.clamp(1, MAX_PAGE));
+    let mut rows: Vec<MessageRow> = sqlx::query_as(concat!(
+        select_messages!(),
+        "WHERE m.channel_id = $1 AND m.rev > $2 AND m.rev <= $3 ORDER BY m.rev LIMIT $4"
+    ))
+    .bind(channel.as_uuid())
+    .bind(after as i64)
+    .bind(up_to as i64)
+    .bind(limit + 1)
+    .fetch_all(pool)
+    .await?;
+    let more = rows.len() as i64 > limit;
+    rows.truncate(limit as usize);
+    rows.into_iter()
+        .map(MessageRow::into_dto)
+        .collect::<Result<_, _>>()
+        .map(|v| (v, more))
 }
 
 #[derive(FromRow)]

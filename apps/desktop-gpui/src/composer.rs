@@ -19,6 +19,9 @@ impl Shell {
         let Some(channel) = self.channel else {
             return;
         };
+        if let Some(editing) = self.editing {
+            return self.save_edit(editing, window, cx);
+        }
         let text = self.composer.read(cx).text().to_string();
         if text.trim().is_empty() {
             return;
@@ -64,9 +67,14 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let focused = self.composer.focus_handle(cx).is_focused(window);
-        let hint = match &self.composer_error {
-            Some(e) => div().text_color(c.danger).child(e.clone()),
-            None => div().text_color(c.ink_muted).child("Enter to send"),
+        let hint = match (&self.composer_error, self.editing.is_some()) {
+            (Some(e), _) => div().text_color(c.danger).child(e.clone()),
+            (None, true) => div()
+                .text_color(c.ink_muted)
+                .child("Editing a message · Enter to save · Esc to cancel"),
+            (None, false) => div()
+                .text_color(c.ink_muted)
+                .child("Enter to send · ↑ to edit your last message"),
         };
         div()
             .flex_none()
@@ -81,7 +89,13 @@ impl Shell {
                     .py(Theme::space(2))
                     .rounded(px(t.radius.md))
                     .border_1()
-                    .border_color(if focused { c.focus_ring } else { c.line })
+                    .border_color(if self.editing.is_some() {
+                        c.accent
+                    } else if focused {
+                        c.focus_ring
+                    } else {
+                        c.line
+                    })
                     .bg(c.surface_base)
                     .text_size(px(t.size.body))
                     .child(self.composer.clone()),

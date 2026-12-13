@@ -68,12 +68,22 @@ impl Ctx {
     }
     /// Connect, say hello, and consume `ready`.
     async fn connect(&self, user: yapp_domain::UserId, resume: BTreeMap<ChannelId, Seq>) -> Ws {
+        self.connect_with(user, resume, BTreeMap::new()).await
+    }
+    /// As [`connect`](Self::connect), also naming the revision each channel is caught up to.
+    async fn connect_with(
+        &self,
+        user: yapp_domain::UserId,
+        resume: BTreeMap<ChannelId, Seq>,
+        revisions: BTreeMap<ChannelId, u64>,
+    ) -> Ws {
         let mut ws = self.connect_raw().await;
         let hello = ClientFrame::Hello(Hello {
             protocol: 1,
             token: self.token(user).await,
             features: vec!["resume.v1".into()],
             resume,
+            revisions,
         });
         ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
             .await
@@ -341,6 +351,7 @@ async fn slow_consumer_is_disconnected_without_blocking_others(pool: PgPool) {
         token: c.token(c.s.bob).await,
         features: vec![],
         resume: BTreeMap::new(),
+        revisions: BTreeMap::new(),
     });
     slow.send(Message::text(serde_json::to_string(&hello).unwrap()))
         .await
@@ -411,6 +422,7 @@ async fn logout_closes_gateway_with_4004(pool: PgPool) {
         token: token.clone(),
         features: vec![],
         resume: BTreeMap::new(),
+        revisions: BTreeMap::new(),
     });
     ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
         .await
@@ -457,6 +469,7 @@ async fn logout_closes_gateway_even_without_channels(pool: PgPool) {
         token: token.clone(),
         features: vec![],
         resume: BTreeMap::new(),
+        revisions: BTreeMap::new(),
     });
     ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
         .await
@@ -495,6 +508,7 @@ async fn session_expiry_closes_open_gateway(pool: PgPool) {
         token,
         features: vec![],
         resume: BTreeMap::new(),
+        revisions: BTreeMap::new(),
     });
     ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
         .await
@@ -569,6 +583,7 @@ async fn database_error_during_handshake_is_retryable_not_auth_failure(pool: PgP
         token,
         features: vec![],
         resume: BTreeMap::new(),
+        revisions: BTreeMap::new(),
     });
     ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
         .await
@@ -604,6 +619,7 @@ async fn blocked_non_reading_client_is_dropped(pool: PgPool) {
         token: c.token(c.s.bob).await,
         features: vec![],
         resume: BTreeMap::new(),
+        revisions: BTreeMap::new(),
     });
     slow.send(Message::text(serde_json::to_string(&hello).unwrap()))
         .await
@@ -766,4 +782,93 @@ async fn a_new_channel_makes_members_devices_resync_and_no_one_elses(pool: PgPoo
             .is_err(),
         "carol is in another workspace: her connection carries on"
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_edit_reaches_connected_members_live(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    c.post(c.s.alice, c.s.a_general, "helo").await;
+    let mut bob = c.connect(c.s.bob, BTreeMap::new()).await;
+    let page = yapp_server::messaging::history(
+        &c.pool,
+        c.s.alice,
+        c.s.a_general,
+        yapp_server::messaging::Page::Latest,
+        1,
+    )
+    .await
+    .unwrap()
+    .0;
+    let token = c.token(c.s.alice).await;
+    let r = reqwest::Client::new()
+        .patch(format!(
+            "http://{}/v1/channels/{}/messages/{}",
+            c.srv().addr,
+            c.s.a_general,
+            page[0].id
+        ))
+        .bearer_auth(&token)
+        .json(&json!({"body": "hello"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), reqwest::StatusCode::OK);
+    match next_frame(&mut bob, Duration::from_secs(2)).await {
+        Some(ServerFrame::MessageUpdated { message }) => {
+            assert_eq!((message.body.as_str(), message.rev), ("hello", 1));
+        }
+        other => panic!("expected message.updated, got {other:?}"),
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn reconnecting_catches_up_on_edits_and_deletes_since_last_time(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    c.post(c.s.alice, c.s.a_general, "m1").await;
+    c.post(c.s.alice, c.s.a_general, "m2").await;
+    let page = yapp_server::messaging::history(
+        &c.pool,
+        c.s.alice,
+        c.s.a_general,
+        yapp_server::messaging::Page::Latest,
+        10,
+    )
+    .await
+    .unwrap()
+    .0;
+    let body = MessageBody::parse("m1, edited").unwrap();
+    yapp_server::messaging::edit_message(&c.pool, c.s.alice, c.s.a_general, page[0].id, body)
+        .await
+        .unwrap();
+    yapp_server::messaging::delete_message(&c.pool, c.s.alice, c.s.a_general, page[1].id)
+        .await
+        .unwrap();
+
+    let caught_up = BTreeMap::from([(c.s.a_general, Seq::try_from(2).unwrap())]);
+    let mut bob = c
+        .connect_with(
+            c.s.bob,
+            caught_up.clone(),
+            BTreeMap::from([(c.s.a_general, 0)]),
+        )
+        .await;
+    let frames = drain(&mut bob, Duration::from_millis(500)).await;
+    let summary: Vec<String> = frames
+        .iter()
+        .map(|f| match f {
+            ServerFrame::MessageUpdated { message } if message.deleted => {
+                format!("deleted {}", message.seq.get())
+            }
+            ServerFrame::MessageUpdated { message } => format!("edited {}", message.body),
+            ServerFrame::ChannelRevised { rev, .. } => format!("revised {rev}"),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(summary, ["edited m1, edited", "deleted 2", "revised 2"]);
+
+    // Caught up: nothing to send.
+    let mut bob = c
+        .connect_with(c.s.bob, caught_up, BTreeMap::from([(c.s.a_general, 2)]))
+        .await;
+    assert!(drain(&mut bob, Duration::from_millis(300)).await.is_empty());
 }

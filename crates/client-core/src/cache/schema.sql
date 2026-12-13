@@ -1,4 +1,4 @@
--- Client cache schema v3 (ADR-0005). The cache is rebuildable from the server except
+-- Client cache schema v4 (ADR-0005). The cache is rebuildable from the server except
 -- for unsent outbox rows.
 
 CREATE TABLE users (
@@ -25,7 +25,9 @@ CREATE TABLE channels (
     -- Seqs at or below base_seq are history (fetched on scroll), never auto-filled holes.
     base_seq       INTEGER NOT NULL DEFAULT 0,
     -- Highest n >= base_seq with every seq in (base_seq, n] present: the resume cursor.
-    contiguous_seq INTEGER NOT NULL DEFAULT 0
+    contiguous_seq INTEGER NOT NULL DEFAULT 0,
+    -- Edits and deletes are caught up to this revision (set only by channel.revised).
+    rev_cursor     INTEGER NOT NULL DEFAULT 0
 );
 
 -- Who is in each direct-message conversation (names come from users).
@@ -47,6 +49,11 @@ CREATE TABLE messages (
     created_at_ms     INTEGER NOT NULL,
     state             TEXT NOT NULL CHECK (state IN ('pending', 'sent', 'failed')),
     fail_reason       TEXT,
+    edited_at_ms      INTEGER,
+    -- A deleted message stays (empty body) so seqs keep no holes; views skip it.
+    deleted           INTEGER NOT NULL DEFAULT 0,
+    -- Revision of the state held; a change applies only if its rev is newer.
+    rev               INTEGER NOT NULL DEFAULT 0,
     UNIQUE (channel_id, seq),
     -- Idempotency keys are unique per author on the server, so only per author here:
     -- another member may reuse a key they saw on one of our messages.

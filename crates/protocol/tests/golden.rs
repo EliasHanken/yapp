@@ -39,6 +39,9 @@ fn message() -> MessageDto {
         client_message_id: ClientMessageId::from_uuid(uid(5)),
         body: "hello 👋".into(),
         created_at: datetime!(2026-12-13 10:24:00 UTC),
+        edited_at: None,
+        deleted: false,
+        rev: 0,
     }
 }
 
@@ -146,6 +149,7 @@ fn golden_gateway_frames() {
             token: "yapp_s_example".into(),
             features: vec!["resume.v1".into()],
             resume,
+            revisions: BTreeMap::from([(ChannelId::from_uuid(uid(3)), 7)]),
         }),
     );
     check(
@@ -490,6 +494,31 @@ fn workspace_invite_types() {
         "join_workspace_response",
         &JoinWorkspaceResponse {
             workspace_id: WorkspaceId::from_uuid(uid(2)),
+        },
+    );
+}
+
+#[test]
+fn editing_types() {
+    check(
+        "edit_message_request",
+        &EditMessageRequest {
+            body: "hello, edited".into(),
+        },
+    );
+    let mut edited = message();
+    edited.body = "hello, edited".into();
+    edited.edited_at = Some(datetime!(2026-12-13 10:30:00 UTC));
+    edited.rev = 7;
+    check(
+        "frame_message_updated",
+        &ServerFrame::MessageUpdated { message: edited },
+    );
+    check(
+        "frame_channel_revised",
+        &ServerFrame::ChannelRevised {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            rev: 7,
         },
     );
 }

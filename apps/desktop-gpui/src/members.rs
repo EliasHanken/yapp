@@ -6,10 +6,9 @@
 use std::future::Future;
 
 use gpui::{
-    App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Render, Role as AriaRole, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder,
-    px,
+    App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, Role as AriaRole,
+    StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::{ChannelId, InviteId, Role, UserId, WorkspaceId};
@@ -314,9 +313,11 @@ impl MembersPanel {
                                     .child(div().font_weight(FontWeight::MEDIUM).child(kind))
                                     .child(div().text_color(c.ink_muted).child(detail)),
                             )
-                            .child(link(("revoke-link", i), "Revoke", c.danger, &t).on_click(
-                                cx.listener(move |this, _, _, cx| this.revoke_link(id, cx)),
-                            ))
+                            .child(
+                                form::link(("revoke-link", i), "Revoke", c.danger, &t).on_click(
+                                    cx.listener(move |this, _, _, cx| this.revoke_link(id, cx)),
+                                ),
+                            )
                             .into_any_element()
                     })
                     .collect();
@@ -368,11 +369,10 @@ impl MembersPanel {
                                             _ => "Make member",
                                         };
                                         d.child(
-                                            link(("member-role", i), label, c.accent, &t).on_click(
-                                                cx.listener(move |this, _, _, cx| {
+                                            form::link(("member-role", i), label, c.accent, &t)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.set_role(id, role, cx)
-                                                }),
-                                            ),
+                                                })),
                                         )
                                     })
                                     .when(acts.remove, |d| {
@@ -382,7 +382,7 @@ impl MembersPanel {
                                             "Remove"
                                         };
                                         d.child(
-                                            link(("member-remove", i), label, c.danger, &t)
+                                            form::link(("member-remove", i), label, c.danger, &t)
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.remove(id, cx)
                                                 })),
@@ -400,7 +400,7 @@ impl MembersPanel {
             .child(body)
             .when(self.target.my_role != Role::Owner, |d| {
                 d.child(
-                    link(
+                    form::link(
                         "leave-workspace",
                         if leaving {
                             "Click again to leave the workspace"
@@ -445,11 +445,12 @@ impl MembersPanel {
                         };
                         person_row(u, None, &t)
                             .when(me || manages, |d| {
-                                d.child(link(("channel-remove", i), label, c.danger, &t).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.remove_from_channel(channel, id, cx)
-                                    }),
-                                ))
+                                d.child(
+                                    form::link(("channel-remove", i), label, c.danger, &t)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_from_channel(channel, id, cx)
+                                        })),
+                                )
                             })
                             .into_any_element()
                     })
@@ -472,9 +473,11 @@ impl MembersPanel {
             .map(|(i, u)| {
                 let id = u.id;
                 person_row(u, None, &t)
-                    .child(link(("channel-add", i), "Add", c.accent, &t).on_click(
-                        cx.listener(move |this, _, _, cx| this.add_to_channel(channel, id, cx)),
-                    ))
+                    .child(
+                        form::link(("channel-add", i), "Add", c.accent, &t).on_click(
+                            cx.listener(move |this, _, _, cx| this.add_to_channel(channel, id, cx)),
+                        ),
+                    )
                     .into_any_element()
             })
             .collect();
@@ -596,25 +599,6 @@ fn person_row(user: &UserDto, badge: Option<&'static str>, t: &Theme) -> gpui::D
                 )
             }),
     )
-}
-
-/// A small text button.
-fn link(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    color: Hsla,
-    t: &Theme,
-) -> Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .role(AriaRole::Button)
-        .tab_stop(true)
-        .text_size(px(t.size.small))
-        .text_color(color)
-        .cursor_pointer()
-        .hover(|s| s.underline())
-        .focus_visible(|s| s.underline())
-        .child(label.into())
 }
 
 impl Focusable for MembersPanel {

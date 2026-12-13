@@ -15,15 +15,17 @@ use gpui::{
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
 use yapp_client_core::cache::{
-    ChannelSummary, ChannelView, DeliveryState, DirectView, WorkspaceView,
+    ChannelSummary, ChannelView, DeliveryState, DirectView, MessageView, WorkspaceView,
 };
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind};
 
 use crate::account::{AccountEvent, AccountPanel};
 use crate::bench;
+use crate::editing::Editing;
 use crate::form;
 use crate::members::{MembersEvent, MembersPanel, MembersTarget};
+use crate::message_actions::{can_delete, can_edit};
 use crate::message_list::{MessageList, Refreshed, layout_for, now_ms, shows_pending, time_label};
 use crate::new_direct::{NewDirectDialog, NewDirectEvent};
 use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
@@ -31,7 +33,7 @@ use crate::people::conversation_name;
 use crate::search::{ChannelEntry, SearchEvent, SearchOverlay};
 use crate::selectable_text::{SelectEvent, SelectableText};
 use crate::selection::{TextPoint, TextSelection};
-use crate::text_input::{InputColors, Submit, TextInput};
+use crate::text_input::{Cancel, EmptyUp, InputColors, Submit, TextInput};
 use crate::theme::Theme;
 
 actions!(
@@ -116,6 +118,10 @@ pub struct Shell {
     text_selection: Option<TextSelection>,
     pub(crate) composer: Entity<TextInput>,
     pub(crate) composer_error: Option<String>,
+    /// The message the composer is editing instead of composing.
+    pub(crate) editing: Option<Editing>,
+    /// The message whose Delete was clicked once (a second click deletes it).
+    pub(crate) confirm_delete: Option<i64>,
     modal: Option<Modal>,
     connection: ConnectionState,
     inspector: bool,
@@ -156,6 +162,12 @@ impl Shell {
             cx.subscribe_in(&composer, window, |this, _, _: &Submit, window, cx| {
                 this.submit(window, cx)
             }),
+            cx.subscribe_in(&composer, window, |this, _, _: &Cancel, window, cx| {
+                this.cancel_edit(window, cx)
+            }),
+            cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
+                this.edit_last(window, cx)
+            }),
         ];
         let mut shell = Shell {
             theme,
@@ -175,6 +187,8 @@ impl Shell {
             text_selection: None,
             composer,
             composer_error: None,
+            editing: None,
+            confirm_delete: None,
             modal: None,
             inspector: true,
             focus: cx.focus_handle(),
@@ -345,6 +359,12 @@ impl Shell {
         self.channel = Some(channel);
         self.highlighted = None;
         self.loading_older = false;
+        self.confirm_delete = None;
+        // An edit belongs to the channel being left: drop it, not the draft of a new message.
+        if self.editing.take().is_some() {
+            self.composer_error = None;
+            self.composer.update(cx, |c, cx| c.set_text("", cx));
+        }
         match crate::views::take_or_open(
             &mut self.views,
             channel,
@@ -698,6 +718,12 @@ impl Shell {
         let drag_active = selection.is_some_and(|sel| sel.dragging);
         let avatar = t.layout.avatar_size;
         let initials: String = name.chars().take(2).collect::<String>().to_uppercase();
+        let me = self.client.user().id;
+        let editable = can_edit(&row, me);
+        let deletable = can_delete(&row, me, self.moderator_role());
+        let confirming = self.confirm_delete == Some(local_id);
+        let being_edited = self.editing.is_some_and(|e| Some(e.message) == row.id);
+        let group: SharedString = format!("row-{local_id}").into();
         div()
             .id(("msg", local_id as u64 as usize))
             .w_full()
@@ -737,7 +763,9 @@ impl Shell {
                         px(1.0)
                     })
                     .pb(px(1.0))
-                    .when(highlighted, |d| d.bg(c.surface_hover))
+                    .relative()
+                    .group(group.clone())
+                    .when(highlighted || being_edited, |d| d.bg(c.surface_hover))
                     .hover(|s| s.bg(c.surface_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.highlighted = None;
@@ -800,7 +828,15 @@ impl Shell {
                                         })
                                         .highlight(highlight, input_colors(&t).selection)
                                         .drag_active(drag_active),
-                                    ),
+                                    )
+                                    .when(row.edited, |d| {
+                                        d.child(
+                                            div()
+                                                .text_size(px(t.size.caption))
+                                                .text_color(c.ink_muted)
+                                                .child("(edited)"),
+                                        )
+                                    }),
                             )
                             .map(|d| match &state {
                                 DeliveryState::Sent => d,
@@ -835,9 +871,71 @@ impl Shell {
                                         ),
                                 ),
                             }),
-                    ),
+                    )
+                    .when(editable || deletable, |d| {
+                        d.child(self.row_actions(&row, editable, deletable, confirming, group, cx))
+                    }),
             )
             .into_any_element()
+    }
+
+    /// Your role where the open channel lives, for moderation; `None` in a conversation.
+    fn moderator_role(&self) -> Option<yapp_domain::Role> {
+        let channel = self.channel?;
+        self.workspaces
+            .iter()
+            .find(|w| w.channels.iter().any(|c| c.id == channel))
+            .map(|w| w.role)
+    }
+
+    /// Edit and Delete, top right of a row: shown while the pointer is over it (and
+    /// while a delete waits for its second click).
+    fn row_actions(
+        &self,
+        row: &MessageView,
+        editable: bool,
+        deletable: bool,
+        confirming: bool,
+        group: SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let id = row.local_id as u64 as usize;
+        div()
+            .absolute()
+            .top(px(-6.0))
+            .right(Theme::space(4))
+            .flex()
+            .gap(Theme::space(2))
+            .px(Theme::space(2))
+            .py(px(2.0))
+            .rounded(px(t.radius.sm))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.surface_base)
+            .text_size(px(t.size.caption))
+            .when(!confirming, |d| {
+                d.invisible().group_hover(group, |s| s.visible())
+            })
+            .when(editable, |d| {
+                let row = row.clone();
+                d.child(form::link(("msg-edit", id), "Edit", c.accent, &t).on_click(
+                    cx.listener(move |this, _, window, cx| this.start_edit(&row, window, cx)),
+                ))
+            })
+            .when(deletable, |d| {
+                let row = row.clone();
+                let label = if confirming {
+                    "Delete for everyone?"
+                } else {
+                    "Delete"
+                };
+                d.child(
+                    form::link(("msg-delete", id), label, c.danger, &t)
+                        .on_click(cx.listener(move |this, _, _, cx| this.delete_row(&row, cx))),
+                )
+            })
     }
 
     fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

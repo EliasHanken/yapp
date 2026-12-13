@@ -12,11 +12,11 @@ use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 use yapp_domain::{
     ChannelId, ChannelKind, ChannelName, ClientMessageId, DisplayName, InviteId, MessageBody,
-    NewPassword, Role, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
+    MessageId, NewPassword, Role, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::http::{
     AccountDto, CreateInviteRequest, CreateWorkspaceInviteRequest, ErrorCode, InviteDto,
-    LoginResponse, MemberDto, RegisterRequest, SessionDto, UserDto,
+    LoginResponse, MemberDto, MessageDto, RegisterRequest, SessionDto, UserDto,
 };
 
 use crate::api::{self, Api, ApiError, Page, Token};
@@ -379,6 +379,38 @@ impl ClientHandle {
         let body =
             MessageBody::parse(text).map_err(|e| ClientError::InvalidMessage(e.to_string()))?;
         self.enqueue(channel, body.as_str().to_owned()).await
+    }
+
+    /// Replace the text of one of your sent messages. Shown here as soon as the server
+    /// accepts it; others see it live. Needs a connection (edits are not queued).
+    pub async fn edit_message(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        text: &str,
+    ) -> Result<()> {
+        let body =
+            MessageBody::parse(text).map_err(|e| ClientError::InvalidMessage(e.to_string()))?;
+        let edited = self
+            .shared
+            .api
+            .edit_message(channel, message, body.as_str())
+            .await?;
+        self.apply_change(edited).await
+    }
+
+    /// Delete a message: your own, or any in a workspace channel you own or administer.
+    /// It disappears here as soon as the server accepts it, and live for others.
+    pub async fn delete_message(&self, channel: ChannelId, message: MessageId) -> Result<()> {
+        let tombstone = self.shared.api.delete_message(channel, message).await?;
+        self.apply_change(tombstone).await
+    }
+
+    async fn apply_change(&self, message: MessageDto) -> Result<()> {
+        let channel = message.channel_id;
+        self.shared.cache.apply_messages(vec![message]).await?;
+        self.shared.messages_changed(channel);
+        Ok(())
     }
 
     /// Send a body that skips client-side validation, to exercise server rejection.
