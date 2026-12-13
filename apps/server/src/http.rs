@@ -53,7 +53,27 @@ fn json_error(r: JsonRejection) -> AppError {
 /// elsewhere (threat model T4). Distributed guessing against one account is bounded by
 /// the per-IP limits and Argon2id cost; see the threat model for the residual risk.
 pub fn login_limit_keys(ip: std::net::IpAddr, username: &str) -> Vec<String> {
-    vec![format!("ip:{ip}"), format!("ip-user:{ip}|{username}")]
+    let client = client_key(ip);
+    vec![
+        format!("ip:{client}"),
+        format!("ip-user:{client}|{username}"),
+    ]
+}
+
+/// The rate-limit identity of a client address: IPv4 as-is (IPv4-mapped IPv6 unwrapped),
+/// IPv6 truncated to its /64, which one subscriber typically controls entirely.
+fn client_key(ip: std::net::IpAddr) -> String {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let s = v6.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        },
+    }
 }
 
 fn parse_channel(id: &str) -> Result<ChannelId, AppError> {

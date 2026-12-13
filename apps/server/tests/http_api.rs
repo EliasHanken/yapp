@@ -352,3 +352,23 @@ fn login_limit_keys_never_lock_a_username_globally() {
     assert!(keys.iter().all(|k| k.contains("203.0.113.7")), "{keys:?}");
     assert!(keys.iter().any(|k| k.contains("alice")));
 }
+
+#[test]
+fn ipv6_limit_keys_cover_the_whole_slash_64() {
+    use yapp_server::http::login_limit_keys;
+    let a: std::net::IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
+    let b: std::net::IpAddr = "2001:db8:1:2:bbbb:cccc:dddd:eeee".parse().unwrap();
+    let other: std::net::IpAddr = "2001:db8:1:3::1".parse().unwrap();
+    assert_eq!(login_limit_keys(a, "alice"), login_limit_keys(b, "alice"));
+    assert_ne!(
+        login_limit_keys(a, "alice"),
+        login_limit_keys(other, "alice")
+    );
+    // IPv4-mapped IPv6 is the same client as plain IPv4.
+    let v4: std::net::IpAddr = "203.0.113.7".parse().unwrap();
+    let mapped: std::net::IpAddr = "::ffff:203.0.113.7".parse().unwrap();
+    assert_eq!(
+        login_limit_keys(v4, "alice"),
+        login_limit_keys(mapped, "alice")
+    );
+}
