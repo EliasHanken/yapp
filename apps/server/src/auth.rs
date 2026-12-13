@@ -2,6 +2,7 @@
 //! stored only as SHA-256 hashes. Tokens and passwords are never logged.
 
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -349,7 +350,7 @@ pub async fn change_password(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryAfter(pub u64);
 
-/// A delay per account that grows with login attempts since the last success (threat
+/// A delay per username that grows with login attempts since the last success (threat
 /// model T4). The first `free` attempts cost nothing; after that each one must wait 2^k
 /// seconds after the last (1, 2, 4, …), capped at `max`. A success resets it, and so does
 /// an hour without attempts. It slows password guessing against one account from many
@@ -357,45 +358,57 @@ pub struct RetryAfter(pub u64);
 ///
 /// An attempt counts when it starts, under the lock, so parallel requests cannot all pass
 /// through one opening. Callers skip the delay for clients that have signed in to the
-/// account before ([`signed_in_from`]), so guessing cannot lock the owner out of their
-/// usual networks. Unknown usernames get the same delay, so it does not reveal which
-/// accounts exist, but in their own bounded table: flooding made-up names can never
-/// evict a real account's entry, and entries are only ever pruned by age. State is in
+/// account before ([`trusted_client`]), so guessing cannot lock the owner out of their
+/// usual networks.
+///
+/// State is a fixed number of slots; a username's slot comes from a hash keyed at random
+/// per process, so names cannot be picked to collide. Every name is treated alike, so
+/// the delay does not reveal which accounts exist; memory never grows; and a flood of
+/// names can only make colliding names wait longer, never lift a delay. State is in
 /// memory (one server process in M1).
 #[derive(Debug)]
 pub struct LoginBackoff {
     free: u32,
     max: Duration,
-    /// Real accounts: at most one entry each.
-    accounts: Mutex<HashMap<String, Attempts>>,
-    /// Unknown usernames, at most `unknown_capacity`.
-    unknown: Mutex<HashMap<String, Attempts>>,
-    unknown_capacity: usize,
+    hasher: RandomState,
+    slots: Mutex<Vec<Attempts>>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct Attempts {
     count: u32,
-    last: Instant,
+    last: Option<Instant>,
 }
 
 const BACKOFF_FORGET_AFTER: Duration = Duration::from_secs(3600);
-const UNKNOWN_CAPACITY: usize = 100_000;
-const PRUNE_ACCOUNTS_ABOVE: usize = 100_000;
+/// About 1.5 MB, ample for one instance.
+const BACKOFF_SLOTS: usize = 1 << 16;
 
 impl LoginBackoff {
     pub fn new(free: u32, max: Duration) -> Self {
-        Self::with_unknown_capacity(free, max, UNKNOWN_CAPACITY)
+        Self::with_slots(free, max, BACKOFF_SLOTS)
     }
 
-    pub fn with_unknown_capacity(free: u32, max: Duration, unknown_capacity: usize) -> Self {
+    pub fn with_slots(free: u32, max: Duration, slots: usize) -> Self {
         Self {
             free,
             max,
-            accounts: Mutex::new(HashMap::new()),
-            unknown: Mutex::new(HashMap::new()),
-            unknown_capacity: unknown_capacity.max(1),
+            hasher: RandomState::new(),
+            slots: Mutex::new(vec![Attempts::default(); slots.max(1)]),
         }
+    }
+
+    pub fn slots(&self) -> usize {
+        self.lock().len()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Attempts>> {
+        self.slots.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn slot(&self, username: &str, len: usize) -> usize {
+        let hash = self.hasher.hash_one(username.to_lowercase());
+        (hash % len as u64) as usize
     }
 
     fn delay(&self, count: u32) -> Duration {
@@ -406,77 +419,54 @@ impl LoginBackoff {
         Duration::from_secs(1u64 << exp).min(self.max)
     }
 
-    /// Start a login attempt for `account` (`known`: the username exists). Counts it, or
-    /// says how long to wait first.
-    pub fn attempt(&self, account: &str, known: bool, now: Instant) -> Result<(), RetryAfter> {
-        let table = if known { &self.accounts } else { &self.unknown };
-        let mut table = table.lock().unwrap_or_else(|p| p.into_inner());
-        if !table.contains_key(account) {
-            let full = if known {
-                PRUNE_ACCOUNTS_ABOVE
-            } else {
-                self.unknown_capacity
-            };
-            if table.len() >= full {
-                table.retain(|_, a| now.duration_since(a.last) < BACKOFF_FORGET_AFTER);
-            }
-            if !known && table.len() >= self.unknown_capacity {
-                // Still full of recent made-up names: don't track this one. Entries
-                // already there keep their delay, so a flood does not reveal which
-                // names are real; untracked names belong to no account.
-                return Ok(());
+    /// Start a login attempt for `username`: counts it, or says how long to wait first.
+    pub fn attempt(&self, username: &str, now: Instant) -> Result<(), RetryAfter> {
+        let mut slots = self.lock();
+        let ix = self.slot(username, slots.len());
+        let a = &mut slots[ix];
+        if let Some(last) = a.last {
+            if now.saturating_duration_since(last) >= BACKOFF_FORGET_AFTER {
+                *a = Attempts::default();
+            } else if a.count >= self.free {
+                let ready = last + self.delay(a.count);
+                if now < ready {
+                    let wait = (ready - now).as_secs_f64().ceil().max(1.0);
+                    return Err(RetryAfter(wait as u64));
+                }
             }
         }
-        let entry = table.entry(account.to_owned()).or_insert(Attempts {
-            count: 0,
-            last: now,
-        });
-        if now.duration_since(entry.last) >= BACKOFF_FORGET_AFTER {
-            entry.count = 0;
-        }
-        let ready = entry.last + self.delay(entry.count);
-        if entry.count >= self.free && now < ready {
-            let wait = ready - now;
-            return Err(RetryAfter(wait.as_secs_f64().ceil().max(1.0) as u64));
-        }
-        entry.count += 1;
-        entry.last = now;
+        a.count = a.count.saturating_add(1);
+        a.last = Some(a.last.map_or(now, |last| last.max(now)));
         Ok(())
     }
 
     /// The attempt failed at `now`: the next delay runs from here (verification takes time).
-    pub fn failed(&self, account: &str, now: Instant) {
-        for table in [&self.accounts, &self.unknown] {
-            if let Some(a) = table
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get_mut(account)
-            {
-                a.last = a.last.max(now);
-            }
-        }
+    pub fn failed(&self, username: &str, now: Instant) {
+        let mut slots = self.lock();
+        let ix = self.slot(username, slots.len());
+        let a = &mut slots[ix];
+        a.last = Some(a.last.map_or(now, |last| last.max(now)));
     }
 
-    pub fn succeeded(&self, account: &str) {
-        self.accounts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(account);
+    pub fn succeeded(&self, username: &str) {
+        let mut slots = self.lock();
+        let ix = self.slot(username, slots.len());
+        slots[ix] = Attempts::default();
     }
 }
 
 /// How long a successful sign-in from a client exempts it from the account's delay.
 pub const TRUST_DAYS: i32 = 30;
 
-/// Does `username` exist, and has it signed in from `client` in the last [`TRUST_DAYS`]?
-pub async fn login_standing(
+/// Has `username` signed in from `client` in the last [`TRUST_DAYS`] (in a session that
+/// was not signed out remotely or ended by a password change)?
+pub async fn trusted_client(
     pool: &PgPool,
     username: &Username,
     client: &str,
-) -> Result<(bool, bool), AppError> {
-    let row: (bool, bool) = sqlx::query_as(
-        "SELECT EXISTS (SELECT 1 FROM users WHERE lower(username) = $1), \
-                EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id \
+) -> Result<bool, AppError> {
+    let (trusted,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id \
                         WHERE lower(u.username) = $1 AND s.client_key = $2 \
                           AND s.created_at > now() - make_interval(days => $3))",
     )
@@ -485,7 +475,7 @@ pub async fn login_standing(
     .bind(TRUST_DAYS)
     .fetch_one(pool)
     .await?;
-    Ok(row)
+    Ok(trusted)
 }
 
 /// Sliding-window attempt limiter, keyed by an arbitrary string (username or IP).

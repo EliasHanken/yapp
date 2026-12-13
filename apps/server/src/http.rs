@@ -101,11 +101,10 @@ pub async fn login(
     state.login_limiter.check(&keys[1]).map_err(limited)?;
     let account = username.as_str();
     let client = client_key(peer.ip());
-    let (known, trusted) = auth::login_standing(&state.pool, &username, &client).await?;
-    if !trusted {
+    if !auth::trusted_client(&state.pool, &username, &client).await? {
         state
             .login_backoff
-            .attempt(account, known, Instant::now())
+            .attempt(account, Instant::now())
             .map_err(limited)?;
     }
     let user_agent = headers
