@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sqlx::PgPool;
-use yapp_domain::Username;
+use yapp_domain::{UserId, Username};
 use yapp_server::auth::{
     LoginLimiter, MAX_LABEL_CHARS, SessionMeta, authenticate, hash_password, login, revoke,
     session_label, verify_password,
@@ -287,70 +287,78 @@ async fn a_login_verified_against_a_since_changed_password_gets_no_session(pool:
 #[test]
 fn login_attempts_add_a_growing_capped_delay_until_a_success() {
     use std::time::Instant;
-    use yapp_server::auth::LoginBackoff;
+    use yapp_server::auth::{LoginBackoff, LoginSubject::Account};
     let b = LoginBackoff::new(3, Duration::from_secs(8));
+    let alice = Account(UserId::new());
     let t0 = Instant::now();
     let at = |s: u64| t0 + Duration::from_secs(s);
     for _ in 0..3 {
-        assert!(
-            b.attempt("alice", t0).is_ok(),
-            "the first attempts are free"
-        );
+        assert!(b.attempt(alice, t0).is_ok(), "the first attempts are free");
     }
     // Then 1 s after the last attempt, 2, 4, and capped at 8.
-    assert_eq!(b.attempt("alice", t0).unwrap_err().0, 1);
-    assert!(b.attempt("alice", at(1)).is_ok());
+    assert_eq!(b.attempt(alice, t0).unwrap_err().0, 1);
+    assert!(b.attempt(alice, at(1)).is_ok());
     // An attempt counts when it starts: a second one at the same moment must wait,
     // so parallel requests cannot all slip through one opening.
-    assert_eq!(b.attempt("alice", at(1)).unwrap_err().0, 2);
-    assert!(b.attempt("alice", at(3)).is_ok());
-    assert!(b.attempt("alice", at(7)).is_ok());
-    assert_eq!(b.attempt("alice", at(7)).unwrap_err().0, 8, "capped");
-    b.succeeded("alice");
-    assert!(b.attempt("alice", at(7)).is_ok(), "a success resets it");
+    assert_eq!(b.attempt(alice, at(1)).unwrap_err().0, 2);
+    assert!(b.attempt(alice, at(3)).is_ok());
+    assert!(b.attempt(alice, at(7)).is_ok());
+    assert_eq!(b.attempt(alice, at(7)).unwrap_err().0, 8, "capped");
     assert!(
-        b.attempt("alice", at(7) + Duration::from_secs(3600))
-            .is_ok(),
+        b.attempt(Account(UserId::new()), at(7)).is_ok(),
+        "per account"
+    );
+    b.succeeded(alice);
+    assert!(b.attempt(alice, at(7)).is_ok(), "a success resets it");
+    assert!(
+        b.attempt(alice, at(7) + Duration::from_secs(3600)).is_ok(),
         "and so does an hour without attempts"
     );
 }
 
 #[test]
-fn a_flood_of_names_never_lifts_a_delay_and_never_grows_memory() {
+fn guessing_made_up_names_never_delays_a_real_account() {
     use std::time::Instant;
-    use yapp_server::auth::LoginBackoff;
-    let b = LoginBackoff::with_slots(2, Duration::from_secs(60), 1024);
+    use yapp_server::auth::{LoginBackoff, LoginSubject};
+    let b = LoginBackoff::with_slots(2, Duration::from_secs(60), 16);
     let t0 = Instant::now();
-    for _ in 0..2 {
-        b.attempt("alice", t0).unwrap();
+    // Far more names than slots, each pushed past its free attempts: every slot waits.
+    for i in 0..1_000 {
+        for _ in 0..3 {
+            let _ = b.attempt(LoginSubject::Unknown(&format!("made-up-{i}")), t0);
+        }
     }
-    assert!(b.attempt("alice", t0).is_err());
-    // Far more names than slots: the state stays the same fixed size, and whatever
-    // names collide only ever add delay.
-    for i in 0..10_000 {
-        let _ = b.attempt(&format!("made-up-{i}"), t0);
-    }
-    assert!(
-        b.attempt("alice", t0).is_err(),
-        "alice's delay survives the flood"
-    );
-    assert_eq!(b.slots(), 1024);
+    let alice = LoginSubject::Account(UserId::new());
+    assert!(b.attempt(alice, t0).is_ok() && b.attempt(alice, t0).is_ok());
+    assert_eq!(b.slots(), 16, "made-up names never grow memory");
 }
 
 #[test]
-fn names_are_case_folded_so_spelling_cannot_dodge_the_delay() {
+fn made_up_names_are_delayed_like_real_ones_whatever_their_spelling() {
     use std::time::Instant;
-    use yapp_server::auth::LoginBackoff;
-    let b = LoginBackoff::new(1, Duration::from_secs(60));
+    use yapp_server::auth::{LoginBackoff, LoginSubject::Unknown};
+    let b = LoginBackoff::new(2, Duration::from_secs(60));
     let t0 = Instant::now();
-    b.attempt("alice", t0).unwrap();
-    assert!(b.attempt("ALICE", t0).is_err());
+    b.attempt(Unknown("ghost"), t0).unwrap();
+    b.attempt(Unknown("ghost"), t0).unwrap();
+    assert_eq!(
+        b.attempt(Unknown("GHOST"), t0).unwrap_err().0,
+        1,
+        "same as an account"
+    );
+    for i in 0..10_000 {
+        let _ = b.attempt(Unknown(&format!("made-up-{i}")), t0);
+    }
+    assert!(
+        b.attempt(Unknown("ghost"), t0).is_err(),
+        "a flood never lifts a delay"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn signing_out_a_device_or_changing_the_password_ends_that_networks_trust(pool: PgPool) {
     use yapp_domain::NewPassword;
-    use yapp_server::auth::{change_password, revoke_own, trusted_client};
+    use yapp_server::auth::{change_password, login_standing, revoke_own};
     let s = seeded(&pool).await;
     let alice = name("alice");
     let from = |client: &'static str| SessionMeta {
@@ -371,7 +379,7 @@ async fn signing_out_a_device_or_changing_the_password_ends_that_networks_trust(
     let trusted = |client: &'static str| {
         let pool = pool.clone();
         let alice = alice.clone();
-        async move { trusted_client(&pool, &alice, client).await.unwrap() }
+        async move { login_standing(&pool, &alice, client).await.unwrap().trusted }
     };
     assert!(trusted("laptop-net").await && trusted("phone-net").await);
 
@@ -396,7 +404,7 @@ async fn signing_out_a_device_or_changing_the_password_ends_that_networks_trust(
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_device_signed_out_remotely_is_no_longer_trusted(pool: PgPool) {
-    use yapp_server::auth::{revoke_own, trusted_client};
+    use yapp_server::auth::{login_standing, revoke_own};
     let s = seeded(&pool).await;
     let alice = name("alice");
     let meta = SessionMeta {
@@ -405,5 +413,10 @@ async fn a_device_signed_out_remotely_is_no_longer_trusted(pool: PgPool) {
     };
     let (_, stolen, _) = login(&pool, &alice, "correct horse", meta).await.unwrap();
     revoke_own(&pool, s.alice, stolen.id).await.unwrap();
-    assert!(!trusted_client(&pool, &alice, "stolen-net").await.unwrap());
+    assert!(
+        !login_standing(&pool, &alice, "stolen-net")
+            .await
+            .unwrap()
+            .trusted
+    );
 }

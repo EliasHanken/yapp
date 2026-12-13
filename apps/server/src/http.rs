@@ -99,12 +99,16 @@ pub async fn login(
     let limited = |r: auth::RetryAfter| AppError::RateLimited { retry_after_s: r.0 };
     state.login_ip_limiter.check(&keys[0]).map_err(limited)?;
     state.login_limiter.check(&keys[1]).map_err(limited)?;
-    let account = username.as_str();
     let client = client_key(peer.ip());
-    if !auth::trusted_client(&state.pool, &username, &client).await? {
+    let standing = auth::login_standing(&state.pool, &username, &client).await?;
+    let subject = match standing.user {
+        Some(id) => auth::LoginSubject::Account(id),
+        None => auth::LoginSubject::Unknown(username.as_str()),
+    };
+    if !standing.trusted {
         state
             .login_backoff
-            .attempt(account, Instant::now())
+            .attempt(subject, Instant::now())
             .map_err(limited)?;
     }
     let user_agent = headers
@@ -118,11 +122,11 @@ pub async fn login(
     let (token, session, user) =
         match auth::login(&state.pool, &username, &req.password, meta).await {
             Ok(ok) => {
-                state.login_backoff.succeeded(account);
+                state.login_backoff.succeeded(subject);
                 ok
             }
             Err(AppError::Unauthorized) => {
-                state.login_backoff.failed(account, Instant::now());
+                state.login_backoff.failed(subject, Instant::now());
                 return Err(AppError::Unauthorized);
             }
             Err(e) => return Err(e),

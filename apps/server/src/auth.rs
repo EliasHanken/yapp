@@ -350,6 +350,15 @@ pub async fn change_password(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryAfter(pub u64);
 
+/// Whose login delay an attempt counts against.
+#[derive(Debug, Clone, Copy)]
+pub enum LoginSubject<'a> {
+    /// An existing account.
+    Account(UserId),
+    /// A username no account has.
+    Unknown(&'a str),
+}
+
 /// A delay per username that grows with login attempts since the last success (threat
 /// model T4). The first `free` attempts cost nothing; after that each one must wait 2^k
 /// seconds after the last (1, 2, 4, …), capped at `max`. A success resets it, and so does
@@ -358,20 +367,22 @@ pub struct RetryAfter(pub u64);
 ///
 /// An attempt counts when it starts, under the lock, so parallel requests cannot all pass
 /// through one opening. Callers skip the delay for clients that have signed in to the
-/// account before ([`trusted_client`]), so guessing cannot lock the owner out of their
+/// account before ([`login_standing`]), so guessing cannot lock the owner out of their
 /// usual networks.
 ///
-/// State is a fixed number of slots; a username's slot comes from a hash keyed at random
-/// per process, so names cannot be picked to collide. Every name is treated alike, so
-/// the delay does not reveal which accounts exist; memory never grows; and a flood of
-/// names can only make colliding names wait longer, never lift a delay. State is in
-/// memory (one server process in M1).
+/// Real accounts are tracked exactly, by id (accounts come only from invites, so that
+/// table stays small), and nothing done with made-up names touches them. Made-up names
+/// get the same delay so it does not reveal which accounts exist, in a fixed number of
+/// slots chosen by a hash keyed at random per process: memory never grows, and a flood
+/// of names can only add delay to colliding names, never lift one. State is in memory
+/// (one server process in M1).
 #[derive(Debug)]
 pub struct LoginBackoff {
     free: u32,
     max: Duration,
+    accounts: Mutex<HashMap<UserId, Attempts>>,
     hasher: RandomState,
-    slots: Mutex<Vec<Attempts>>,
+    unknown: Mutex<Vec<Attempts>>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -380,35 +391,42 @@ struct Attempts {
     last: Option<Instant>,
 }
 
+impl Attempts {
+    fn is_stale(&self, now: Instant) -> bool {
+        self.last
+            .is_none_or(|last| now.saturating_duration_since(last) >= BACKOFF_FORGET_AFTER)
+    }
+
+    fn touch(&mut self, now: Instant) {
+        self.last = Some(self.last.map_or(now, |last| last.max(now)));
+    }
+}
+
 const BACKOFF_FORGET_AFTER: Duration = Duration::from_secs(3600);
-/// About 1.5 MB, ample for one instance.
-const BACKOFF_SLOTS: usize = 1 << 16;
+/// About 2 MB, ample for one instance.
+const UNKNOWN_SLOTS: usize = 1 << 16;
+/// Past this many tracked accounts, entries an hour old are dropped.
+const PRUNE_ACCOUNTS_ABOVE: usize = 10_000;
 
 impl LoginBackoff {
     pub fn new(free: u32, max: Duration) -> Self {
-        Self::with_slots(free, max, BACKOFF_SLOTS)
+        Self::with_slots(free, max, UNKNOWN_SLOTS)
     }
 
+    /// With `slots` slots for made-up names.
     pub fn with_slots(free: u32, max: Duration, slots: usize) -> Self {
         Self {
             free,
             max,
+            accounts: Mutex::new(HashMap::new()),
             hasher: RandomState::new(),
-            slots: Mutex::new(vec![Attempts::default(); slots.max(1)]),
+            unknown: Mutex::new(vec![Attempts::default(); slots.max(1)]),
         }
     }
 
+    /// How many slots made-up names share.
     pub fn slots(&self) -> usize {
-        self.lock().len()
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Attempts>> {
-        self.slots.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    fn slot(&self, username: &str, len: usize) -> usize {
-        let hash = self.hasher.hash_one(username.to_lowercase());
-        (hash % len as u64) as usize
+        lock(&self.unknown).len()
     }
 
     fn delay(&self, count: u32) -> Duration {
@@ -419,63 +437,104 @@ impl LoginBackoff {
         Duration::from_secs(1u64 << exp).min(self.max)
     }
 
-    /// Start a login attempt for `username`: counts it, or says how long to wait first.
-    pub fn attempt(&self, username: &str, now: Instant) -> Result<(), RetryAfter> {
-        let mut slots = self.lock();
-        let ix = self.slot(username, slots.len());
-        let a = &mut slots[ix];
-        if let Some(last) = a.last {
-            if now.saturating_duration_since(last) >= BACKOFF_FORGET_AFTER {
+    /// Run `f` on the subject's attempts, under the lock.
+    fn with<R>(
+        &self,
+        subject: LoginSubject<'_>,
+        now: Instant,
+        f: impl FnOnce(&mut Attempts) -> R,
+    ) -> R {
+        match subject {
+            LoginSubject::Account(id) => {
+                let mut accounts = lock(&self.accounts);
+                if accounts.len() > PRUNE_ACCOUNTS_ABOVE && !accounts.contains_key(&id) {
+                    accounts.retain(|_, a| !a.is_stale(now));
+                }
+                f(accounts.entry(id).or_default())
+            }
+            LoginSubject::Unknown(name) => {
+                let mut slots = lock(&self.unknown);
+                let hash = self.hasher.hash_one(name.to_lowercase());
+                let ix = (hash % slots.len() as u64) as usize;
+                f(&mut slots[ix])
+            }
+        }
+    }
+
+    /// Start a login attempt: counts it, or says how long to wait first.
+    pub fn attempt(&self, subject: LoginSubject<'_>, now: Instant) -> Result<(), RetryAfter> {
+        self.with(subject, now, |a| {
+            if a.is_stale(now) {
                 *a = Attempts::default();
-            } else if a.count >= self.free {
+            } else if let Some(last) = a.last
+                && a.count >= self.free
+            {
                 let ready = last + self.delay(a.count);
                 if now < ready {
                     let wait = (ready - now).as_secs_f64().ceil().max(1.0);
                     return Err(RetryAfter(wait as u64));
                 }
             }
-        }
-        a.count = a.count.saturating_add(1);
-        a.last = Some(a.last.map_or(now, |last| last.max(now)));
-        Ok(())
+            a.count = a.count.saturating_add(1);
+            a.touch(now);
+            Ok(())
+        })
     }
 
     /// The attempt failed at `now`: the next delay runs from here (verification takes time).
-    pub fn failed(&self, username: &str, now: Instant) {
-        let mut slots = self.lock();
-        let ix = self.slot(username, slots.len());
-        let a = &mut slots[ix];
-        a.last = Some(a.last.map_or(now, |last| last.max(now)));
+    pub fn failed(&self, subject: LoginSubject<'_>, now: Instant) {
+        self.with(subject, now, |a| a.touch(now));
     }
 
-    pub fn succeeded(&self, username: &str) {
-        let mut slots = self.lock();
-        let ix = self.slot(username, slots.len());
-        slots[ix] = Attempts::default();
+    pub fn succeeded(&self, subject: LoginSubject<'_>) {
+        if let LoginSubject::Account(id) = subject {
+            lock(&self.accounts).remove(&id);
+        }
     }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// How long a successful sign-in from a client exempts it from the account's delay.
 pub const TRUST_DAYS: i32 = 30;
 
-/// Has `username` signed in from `client` in the last [`TRUST_DAYS`] (in a session that
-/// was not signed out remotely or ended by a password change)?
-pub async fn trusted_client(
+/// What a login attempt needs to know before checking the password.
+#[derive(Debug, Clone, Copy)]
+pub struct LoginStanding {
+    /// The account, if `username` names one.
+    pub user: Option<UserId>,
+    /// It signed in from this client in the last [`TRUST_DAYS`], in a session that was
+    /// not signed out remotely or ended by a password change.
+    pub trusted: bool,
+}
+
+pub async fn login_standing(
     pool: &PgPool,
     username: &Username,
     client: &str,
-) -> Result<bool, AppError> {
-    let (trusted,): (bool,) = sqlx::query_as(
-        "SELECT EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id \
-                        WHERE lower(u.username) = $1 AND s.client_key = $2 \
-                          AND s.created_at > now() - make_interval(days => $3))",
+) -> Result<LoginStanding, AppError> {
+    let row: Option<(Uuid, bool)> = sqlx::query_as(
+        "SELECT u.id, EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = u.id \
+                AND s.client_key = $2 AND s.created_at > now() - make_interval(days => $3)) \
+         FROM users u WHERE lower(u.username) = $1",
     )
     .bind(username.as_str())
     .bind(client)
     .bind(TRUST_DAYS)
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await?;
-    Ok(trusted)
+    Ok(match row {
+        Some((id, trusted)) => LoginStanding {
+            user: Some(UserId::from_uuid(id)),
+            trusted,
+        },
+        None => LoginStanding {
+            user: None,
+            trusted: false,
+        },
+    })
 }
 
 /// Sliding-window attempt limiter, keyed by an arbitrary string (username or IP).
