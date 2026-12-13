@@ -22,6 +22,8 @@ use crate::bench::{self, PaintProbe};
 use crate::bridge::{self, Opened, Source};
 use crate::message_list::{MessageList, layout_for, time_label};
 use crate::search::{ChannelEntry, SearchEvent, SearchOverlay};
+use crate::selectable_text::{SelectEvent, SelectableText};
+use crate::selection::TextSelection;
 use crate::text_input::{InputColors, Submit, TextInput};
 use crate::theme::Theme;
 
@@ -78,6 +80,8 @@ pub struct Shell {
     pub(crate) list: Option<MessageList>,
     list_error: Option<String>,
     selected: Option<i64>,
+    /// Text selected inside one message body (by mouse drag).
+    text_selection: Option<TextSelection>,
     pub(crate) composer: Entity<TextInput>,
     pub(crate) composer_error: Option<String>,
     search: Option<(Entity<SearchOverlay>, Subscription)>,
@@ -140,6 +144,7 @@ impl Shell {
             list: None,
             list_error: None,
             selected: None,
+            text_selection: None,
             composer,
             composer_error: None,
             search: None,
@@ -293,6 +298,7 @@ impl Shell {
         {
             self.ws_ix = ws;
         }
+        self.text_selection = None;
         // Keep the view being left, so a revisit refreshes instead of rebuilding.
         if let (Some(prev), Some(list)) = (self.channel, self.list.take()) {
             self.views.insert(prev, list.view);
@@ -444,16 +450,35 @@ impl Shell {
         cx.notify();
     }
 
+    /// ⌘C: the selected text if there is any, otherwise the whole selected message.
     fn copy_selected(&mut self, cx: &mut Context<Self>) {
-        let (Some(id), Some(list)) = (self.selected, &self.list) else {
-            return;
+        let Some(list) = &self.list else { return };
+        let body_of = |id: i64| {
+            let ix = list.view.position_of(id).ok()??;
+            let rows = list.view.rows(ix..ix + 1).ok()?;
+            rows.into_iter().next().map(|r| r.body)
         };
-        if let Ok(Some(ix)) = list.view.position_of(id)
-            && let Ok(rows) = list.view.rows(ix..ix + 1)
-            && let Some(row) = rows.first()
-        {
-            cx.write_to_clipboard(ClipboardItem::new_string(row.body.clone()));
+        let text = match &self.text_selection {
+            Some(sel) if !sel.is_empty() => body_of(sel.message).and_then(|b| sel.copied(&b)),
+            _ => self.selected.and_then(body_of),
+        };
+        if let Some(text) = text {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
+    }
+
+    fn on_select(&mut self, message: i64, event: SelectEvent, cx: &mut Context<Self>) {
+        match (event, self.text_selection.as_mut()) {
+            (SelectEvent::Start(offset), _) => {
+                self.text_selection = Some(TextSelection::start(message, offset));
+            }
+            (SelectEvent::Extend(offset), Some(sel)) if sel.message == message => {
+                sel.extend(offset)
+            }
+            (SelectEvent::Finish, Some(sel)) => sel.finish(),
+            _ => return,
+        }
+        cx.notify();
     }
 
     pub(crate) fn retry(&mut self, local_id: i64, cx: &mut Context<Self>) {
@@ -503,6 +528,12 @@ impl Shell {
             DeliveryState::Failed { .. } => c.danger,
         };
         let local_id = row.local_id;
+        let mine = self
+            .text_selection
+            .as_ref()
+            .filter(|sel| sel.message == local_id);
+        let highlight = mine.filter(|sel| !sel.is_empty()).map(|sel| sel.range());
+        let dragging = mine.is_some_and(|sel| sel.dragging);
         let avatar = t.layout.avatar_size;
         let initials: String = name.chars().take(2).collect::<String>().to_uppercase();
         div()
@@ -597,8 +628,18 @@ impl Shell {
                                 div()
                                     .text_size(px(t.size.body))
                                     .line_height(relative(1.45))
-                                    .text_color(body_color)
-                                    .child(row.body.clone()),
+                                    .child(
+                                        SelectableText::new(row.body.clone(), body_color, {
+                                            let shell = cx.entity().downgrade();
+                                            move |event, _, cx| {
+                                                let _ = shell.update(cx, |s, cx| {
+                                                    s.on_select(local_id, event, cx)
+                                                });
+                                            }
+                                        })
+                                        .highlight(highlight, input_colors(&t).selection)
+                                        .dragging(dragging),
+                                    ),
                             )
                             .map(|d| match &row.state {
                                 DeliveryState::Sent => d,

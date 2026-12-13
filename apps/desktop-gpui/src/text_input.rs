@@ -16,13 +16,14 @@ use std::ops::Range;
 
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style, TextRun, UTF16Selection,
-    UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style, UTF16Selection, Window,
+    actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 
+use crate::text_layout::{LaidLine, Layout, MeasureKey, lay_out, runs_for, selection_quads};
 use crate::text_model::{line_for_offset, line_starts, normalize_pasted, reveal};
 
 actions!(
@@ -99,60 +100,6 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 const MULTILINE: &str = "TextInput && multiline";
-
-/// One hard line as laid out in the last frame.
-struct LaidLine {
-    /// Byte offset of the line's first character in the content.
-    start: usize,
-    /// Top of the line in content coordinates (before scrolling).
-    y: Pixels,
-    line: WrappedLine,
-}
-
-/// The last frame's layout: what mouse, IME and Up/Down queries are answered from.
-struct Layout {
-    lines: Vec<LaidLine>,
-    line_height: Pixels,
-    height: Pixels,
-}
-
-impl Layout {
-    /// Content-coordinate position of the top-left of the row holding `offset`.
-    fn position_for(&self, offset: usize) -> Point<Pixels> {
-        let starts: Vec<usize> = self.lines.iter().map(|l| l.start).collect();
-        let Some(laid) = self.lines.get(line_for_offset(&starts, offset)) else {
-            return point(px(0.), px(0.));
-        };
-        let local = offset.saturating_sub(laid.start).min(laid.line.len());
-        let p = laid
-            .line
-            .position_for_index(local, self.line_height)
-            .unwrap_or_default();
-        point(p.x, laid.y + p.y)
-    }
-
-    /// The offset closest to a content-coordinate point.
-    fn index_for(&self, p: Point<Pixels>) -> usize {
-        let Some(laid) = self
-            .lines
-            .iter()
-            .rev()
-            .find(|l| l.y <= p.y)
-            .or(self.lines.first())
-        else {
-            return 0;
-        };
-        let local_y =
-            (p.y - laid.y).clamp(px(0.), laid.line.size(self.line_height).height - px(1.));
-        let local = match laid
-            .line
-            .closest_index_for_position(point(p.x.max(px(0.)), local_y), self.line_height)
-        {
-            Ok(i) | Err(i) => i,
-        };
-        laid.start + local.min(laid.line.len())
-    }
-}
 
 impl EventEmitter<Submit> for TextInput {}
 impl EventEmitter<Cancel> for TextInput {}
@@ -712,43 +659,6 @@ struct PrepaintState {
     selections: Vec<PaintQuad>,
 }
 
-/// Text runs for `len` bytes, underlining the IME's marked range.
-fn runs_for(len: usize, font: Font, color: Hsla, marked: Option<&Range<usize>>) -> Vec<TextRun> {
-    let run = TextRun {
-        len,
-        font,
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let Some(marked) = marked else {
-        return vec![run];
-    };
-    vec![
-        TextRun {
-            len: marked.start,
-            ..run.clone()
-        },
-        TextRun {
-            len: marked.end - marked.start,
-            underline: Some(UnderlineStyle {
-                color: Some(run.color),
-                thickness: px(1.0),
-                wavy: false,
-            }),
-            ..run.clone()
-        },
-        TextRun {
-            len: len - marked.end,
-            ..run
-        },
-    ]
-    .into_iter()
-    .filter(|run| run.len > 0)
-    .collect()
-}
-
 /// What the input displays: its text, or the placeholder when empty.
 fn display(input: &TextInput) -> (SharedString, Hsla) {
     if input.content.is_empty() {
@@ -756,31 +666,6 @@ fn display(input: &TextInput) -> (SharedString, Hsla) {
     } else {
         (input.content.clone(), input.colors.text)
     }
-}
-
-/// Shapes `text` wrapped to `width` (no wrapping when single-line) and stacks the lines.
-fn lay_out(
-    text: SharedString,
-    runs: &[TextRun],
-    width: Option<Pixels>,
-    window: &mut Window,
-) -> (Vec<LaidLine>, Pixels) {
-    let style = window.text_style();
-    let font_size = style.font_size.to_pixels(window.rem_size());
-    let line_height = window.line_height();
-    let starts = line_starts(&text);
-    let shaped = window
-        .text_system()
-        .shape_text(text, font_size, runs, width, None)
-        .unwrap_or_default();
-    let mut y = px(0.);
-    let mut lines = Vec::with_capacity(shaped.len());
-    for (line, start) in shaped.into_iter().zip(starts) {
-        let height = line.size(line_height).height;
-        lines.push(LaidLine { start, y, line });
-        y += height;
-    }
-    (lines, y.max(line_height))
 }
 
 impl Element for TextElement {
@@ -813,8 +698,11 @@ impl Element for TextElement {
         let (text, color) = display(input);
         let runs = runs_for(text.len(), window.text_style().font(), color, None);
         let max_rows = input.max_rows;
-        let layout_id =
-            window.request_measured_layout(style, move |known, available, window, _cx| {
+        let key = MeasureKey::new(text.clone(), max_rows, window);
+        let layout_id = window.request_keyed_measured_layout(
+            style,
+            key,
+            move |known, available, window, _cx| {
                 let width = known.width.or(match available.width {
                     AvailableSpace::Definite(w) => Some(w),
                     _ => None,
@@ -825,7 +713,8 @@ impl Element for TextElement {
                     width: width.unwrap_or_default(),
                     height: height.min(line_height * max_rows),
                 }
-            });
+            },
+        );
         (layout_id, ())
     }
 
@@ -878,28 +767,13 @@ impl Element for TextElement {
             );
             (Vec::new(), Some(quad))
         } else {
-            let start = layout.position_for(selected_range.start);
-            let end = layout.position_for(selected_range.end);
-            let mut quads = Vec::new();
-            let mut row_y = start.y;
-            while row_y <= end.y {
-                let left = if row_y == start.y { start.x } else { px(0.) };
-                let right = if row_y == end.y {
-                    end.x
-                } else {
-                    bounds.size.width
-                };
-                if right > left {
-                    quads.push(fill(
-                        Bounds::from_corners(
-                            origin + point(left, row_y),
-                            origin + point(right, row_y + line_height),
-                        ),
-                        colors.selection,
-                    ));
-                }
-                row_y += line_height;
-            }
+            let quads = selection_quads(
+                &layout,
+                selected_range,
+                origin,
+                bounds.size.width,
+                colors.selection,
+            );
             (quads, None)
         };
         PrepaintState {
