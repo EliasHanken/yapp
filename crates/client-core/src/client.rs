@@ -10,8 +10,14 @@ use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
-use yapp_domain::{ChannelId, ClientMessageId, MessageBody, NewPassword, SessionId, UserId};
-use yapp_protocol::http::{ErrorCode, SessionDto, UserDto};
+use yapp_domain::{
+    ChannelId, ClientMessageId, DisplayName, InviteId, MessageBody, NewPassword, SessionId, UserId,
+    Username, WorkspaceId,
+};
+use yapp_protocol::http::{
+    AccountDto, CreateInviteRequest, ErrorCode, InviteDto, LoginResponse, RegisterRequest,
+    SessionDto, UserDto,
+};
 
 use crate::api::{self, Api, ApiError, Page, Token};
 use crate::cache::{Cache, ChannelView, MessageView, SearchHit, WorkspaceView};
@@ -43,6 +49,30 @@ impl ClientConfig {
             token_store: TokenStore::File,
             client_name: "YAPP".into(),
         }
+    }
+}
+
+/// An account to create with an invite.
+pub struct NewAccount<'a> {
+    /// The invite link, or just its code.
+    pub invite: &'a str,
+    pub username: &'a str,
+    pub display_name: &'a str,
+    pub password: &'a str,
+}
+
+/// A new invite. `link` is the secret to share; the server shows it only this once.
+pub struct CreatedInvite {
+    pub link: String,
+    pub invite: InviteDto,
+}
+
+impl std::fmt::Debug for CreatedInvite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreatedInvite")
+            .field("link", &"<redacted>")
+            .field("invite", &self.invite)
+            .finish()
     }
 }
 
@@ -136,6 +166,55 @@ impl ClientHandle {
         let resp = api::login(&http, &config.server_origin, username, password)
             .await
             .map_err(login_error)?;
+        Self::signed_in(config, http, resp).await
+    }
+
+    /// Create an account with an invite, save its session, and start syncing. The
+    /// account is created on `config`'s server; an invite link naming another server is
+    /// the caller's to follow.
+    pub async fn register(config: ClientConfig, account: NewAccount<'_>) -> Result<ClientHandle> {
+        check_origin(&config.server_origin)?;
+        let invite =
+            yapp_protocol::invite::parse(account.invite).ok_or(ClientError::InvalidInvite)?;
+        let invalid = |e: &dyn std::fmt::Display| ClientError::InvalidAccount(e.to_string());
+        let username = Username::parse(account.username).map_err(|e| invalid(&e))?;
+        let display_name = DisplayName::parse(account.display_name).map_err(|e| invalid(&e))?;
+        let password = NewPassword::parse(account.password)
+            .map_err(|e| ClientError::InvalidPassword(e.to_string()))?;
+        let http = http_client(&config);
+        let req = RegisterRequest {
+            invite: invite.code,
+            username: username.as_str().to_owned(),
+            display_name: display_name.as_str().to_owned(),
+            password: password.as_str().to_owned(),
+        };
+        let resp = api::register(&http, &config.server_origin, &req)
+            .await
+            .map_err(|e| match e {
+                ApiError::Status {
+                    code: ErrorCode::InvalidInvite,
+                    ..
+                } => ClientError::InvalidInvite,
+                ApiError::Status {
+                    code: ErrorCode::UsernameTaken,
+                    ..
+                } => ClientError::UsernameTaken,
+                ApiError::Status {
+                    code: ErrorCode::InvalidRequest,
+                    message,
+                    ..
+                } => ClientError::InvalidAccount(message),
+                other => other.into(),
+            })?;
+        Self::signed_in(config, http, resp).await
+    }
+
+    /// Save a new session and start syncing with it.
+    async fn signed_in(
+        config: ClientConfig,
+        http: reqwest::Client,
+        resp: LoginResponse,
+    ) -> Result<ClientHandle> {
         let saved = SavedSession {
             token: resp.token,
             user: resp.user,
@@ -370,6 +449,40 @@ impl ClientHandle {
 
     pub fn connection(&self) -> ConnectionState {
         self.shared.state.borrow().clone()
+    }
+
+    /// Who this is, and whether they may administer the instance (invites).
+    pub async fn account(&self) -> Result<AccountDto> {
+        Ok(self.shared.api.account().await?)
+    }
+
+    /// Create an invite (instance admins). People who use it join `workspace`, if given.
+    pub async fn create_invite(
+        &self,
+        workspace: Option<WorkspaceId>,
+        max_uses: u32,
+        expires_in_hours: u32,
+    ) -> Result<CreatedInvite> {
+        let req = CreateInviteRequest {
+            workspace_id: workspace,
+            max_uses: Some(max_uses),
+            expires_in_hours: Some(expires_in_hours),
+        };
+        let created = self.shared.api.create_invite(&req).await?;
+        let origin = self.shared.api.base().origin().ascii_serialization();
+        Ok(CreatedInvite {
+            link: yapp_protocol::invite::link(&origin, &created.code),
+            invite: created.invite,
+        })
+    }
+
+    /// Invites that can still create accounts (instance admins).
+    pub async fn invites(&self) -> Result<Vec<InviteDto>> {
+        Ok(self.shared.api.invites().await?)
+    }
+
+    pub async fn revoke_invite(&self, id: InviteId) -> Result<()> {
+        Ok(self.shared.api.revoke_invite(id).await?)
     }
 
     /// This account's signed-in sessions, newest first; the one this client uses is

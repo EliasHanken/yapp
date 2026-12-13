@@ -12,6 +12,8 @@ pub mod error;
 pub mod paths;
 mod session;
 
-pub use client::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
+pub use client::{
+    ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, NewAccount,
+};
 pub use error::ClientError;
 pub use session::TokenStore;

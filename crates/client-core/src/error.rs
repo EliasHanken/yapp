@@ -19,6 +19,14 @@ pub enum ClientError {
     InvalidCredentials,
     #[error("the current password is wrong")]
     WrongPassword,
+    #[error("this invite can't be used: it is unknown, used up, revoked or expired")]
+    InvalidInvite,
+    #[error("that username is taken")]
+    UsernameTaken,
+    #[error("{0}")]
+    InvalidAccount(String),
+    #[error("you are not allowed to do that")]
+    Forbidden,
     #[error("{0}")]
     InvalidPassword(String),
     #[error("too many attempts; retry in {retry_after_s} s")]
@@ -39,6 +47,10 @@ impl From<crate::api::ApiError> for ClientError {
         use yapp_protocol::http::ErrorCode;
         match e {
             ApiError::Transport(t) => ClientError::Network(t),
+            ApiError::Status {
+                code: ErrorCode::Forbidden,
+                ..
+            } => ClientError::Forbidden,
             ApiError::Status {
                 code: ErrorCode::RateLimited,
                 retry_after_s,

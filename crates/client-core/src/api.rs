@@ -5,11 +5,12 @@ use std::time::Duration;
 
 use reqwest::{Response, StatusCode};
 use url::Url;
-use yapp_domain::{ChannelId, ClientMessageId, Seq, SessionId};
+use yapp_domain::{ChannelId, ClientMessageId, InviteId, Seq, SessionId};
 use yapp_protocol::http::{
-    ChangePasswordRequest, ErrorBody, ErrorCode, HistoryResponse, ListSessionsResponse,
+    AccountDto, ChangePasswordRequest, CreateInviteRequest, CreateInviteResponse, ErrorBody,
+    ErrorCode, HistoryResponse, InviteDto, ListInvitesResponse, ListSessionsResponse,
     ListWorkspacesResponse, LoginRequest, LoginResponse, MessageDto, PostMessageRequest,
-    SessionDto, WorkspaceDto,
+    RegisterRequest, SessionDto, WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -142,6 +143,20 @@ pub(crate) async fn login(
     check(resp).await?.json().await.map_err(transport)
 }
 
+pub(crate) async fn register(
+    http: &reqwest::Client,
+    base: &Url,
+    req: &RegisterRequest,
+) -> Result<LoginResponse, ApiError> {
+    let resp = http
+        .post(join(base, "/v1/accounts"))
+        .json(req)
+        .send()
+        .await
+        .map_err(transport)?;
+    check(resp).await?.json().await.map_err(transport)
+}
+
 fn join(base: &Url, path: &str) -> Url {
     let mut u = base.clone();
     u.set_path(path);
@@ -234,6 +249,59 @@ impl Api {
             .await
             .map_err(transport)?;
         check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn account(&self) -> Result<AccountDto, ApiError> {
+        let resp = self
+            .http
+            .get(join(&self.base, "/v1/account"))
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn create_invite(
+        &self,
+        req: &CreateInviteRequest,
+    ) -> Result<CreateInviteResponse, ApiError> {
+        let resp = self
+            .http
+            .post(join(&self.base, "/v1/invites"))
+            .bearer_auth(self.token.expose())
+            .json(req)
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn invites(&self) -> Result<Vec<InviteDto>, ApiError> {
+        let resp = self
+            .http
+            .get(join(&self.base, "/v1/invites"))
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        let body: ListInvitesResponse = check(resp).await?.json().await.map_err(transport)?;
+        Ok(body.invites)
+    }
+
+    pub(crate) async fn revoke_invite(&self, id: InviteId) -> Result<(), ApiError> {
+        let resp = self
+            .http
+            .delete(join(&self.base, &format!("/v1/invites/{id}")))
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await.map(drop)
+    }
+
+    pub(crate) fn base(&self) -> &Url {
+        &self.base
     }
 
     pub(crate) async fn sessions(&self) -> Result<Vec<SessionDto>, ApiError> {
