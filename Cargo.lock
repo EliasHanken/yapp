@@ -4717,12 +4717,16 @@ version = "5.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5107b24b91445dd2aa449a258a1807b63240942157292354dc5bfdbeb8bc6db8"
 dependencies = [
+ "aes",
+ "cbc",
  "futures-util",
  "getrandom 0.4.4",
+ "hkdf",
  "hybrid-array",
  "num",
  "once_cell",
  "serde",
+ "sha2",
  "zbus 5.19.0",
 ]
 
