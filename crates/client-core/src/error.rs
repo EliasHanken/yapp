@@ -75,6 +75,10 @@ impl From<crate::api::ApiError> for ClientError {
                 message,
                 ..
             } => ClientError::Refused(message),
+            ApiError::Status {
+                code: ErrorCode::InvalidInvite,
+                ..
+            } => ClientError::InvalidInvite,
             // An endpoint the server lacks, or a method it doesn't take there (405 has no
             // JSON body): the server predates this client.
             ApiError::Status {

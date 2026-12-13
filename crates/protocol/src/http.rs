@@ -115,6 +115,9 @@ pub struct InviteDto {
     pub workspace_name: Option<String>,
     pub max_uses: u32,
     pub uses: u32,
+    /// False for a workspace link: it only lets existing accounts join.
+    #[serde(default = "yes")]
+    pub creates_accounts: bool,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
@@ -137,7 +140,44 @@ impl std::fmt::Debug for CreateInviteResponse {
     }
 }
 
-/// `GET /v1/invites`: invites that can still be used.
+fn yes() -> bool {
+    true
+}
+
+/// `POST /v1/workspaces/{id}/invites` (owner and admins): a link for existing accounts to
+/// join the workspace. Omitted fields take the server's defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateWorkspaceInviteRequest {
+    #[serde(default)]
+    pub max_uses: Option<u32>,
+    #[serde(default)]
+    pub expires_in_hours: Option<u32>,
+}
+
+/// `POST /v1/invites/join`: join the invite's workspace with your account.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JoinWorkspaceRequest {
+    pub code: String,
+}
+
+impl std::fmt::Debug for JoinWorkspaceRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinWorkspaceRequest")
+            .field("code", &Redacted)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinWorkspaceResponse {
+    pub workspace_id: WorkspaceId,
+}
+
+/// `GET /v1/invites` (instance admins: invites that create accounts) and
+/// `GET /v1/workspaces/{id}/invites` (owner and admins: invites into the workspace),
+/// still usable, newest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListInvitesResponse {
     pub invites: Vec<InviteDto>,

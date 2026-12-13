@@ -1,0 +1,132 @@
+//! Joining a workspace with an invite link, as an existing account (M1 slice 4c).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use reqwest::StatusCode;
+use serde_json::json;
+use sqlx::PgPool;
+use support::{Ctx, error_code};
+use yapp_domain::WorkspaceId;
+use yapp_protocol::http::{
+    CreateInviteResponse, JoinWorkspaceResponse, ListInvitesResponse, ListWorkspacesResponse,
+};
+
+impl Ctx {
+    async fn workspace_invite(&self, token: &str, ws: WorkspaceId) -> reqwest::Response {
+        let body = json!({ "max_uses": 2 });
+        self.post_json(token, &format!("/v1/workspaces/{ws}/invites"), &body)
+            .await
+    }
+
+    async fn join(&self, token: &str, code: &str) -> reqwest::Response {
+        self.post_json(token, "/v1/invites/join", &json!({ "code": code }))
+            .await
+    }
+
+    async fn in_workspace(&self, token: &str, ws: WorkspaceId) -> bool {
+        let l: ListWorkspacesResponse = self
+            .get(token, "/v1/workspaces")
+            .await
+            .json()
+            .await
+            .unwrap();
+        l.workspaces.iter().any(|w| w.id == ws)
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_owner_invites_an_existing_account_which_joins_once(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (carol, bob) = (c.login("carol").await, c.login("bob").await);
+    // carol owns workspace B; bob isn't in it.
+    let r = c.workspace_invite(&carol, c.s.ws_b).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let invite: CreateInviteResponse = r.json().await.unwrap();
+    assert!(!invite.invite.creates_accounts);
+
+    let r = c.join(&bob, &invite.code).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let joined: JoinWorkspaceResponse = r.json().await.unwrap();
+    assert_eq!(joined.workspace_id, c.s.ws_b);
+    assert!(c.in_workspace(&bob, c.s.ws_b).await);
+    // Joining again changes nothing and uses nothing up.
+    assert_eq!(c.join(&bob, &invite.code).await.status(), StatusCode::OK);
+    let list: ListInvitesResponse = c
+        .get(&carol, &format!("/v1/workspaces/{}/invites", c.s.ws_b))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list.invites[0].uses, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn workspace_links_never_create_accounts(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let carol = c.login("carol").await;
+    let invite: CreateInviteResponse = c
+        .workspace_invite(&carol, c.s.ws_b)
+        .await
+        .json()
+        .await
+        .unwrap();
+    let r = c
+        .http
+        .post(c.url("/v1/accounts"))
+        .json(&json!({
+            "invite": invite.code, "username": "mallory",
+            "display_name": "M", "password": "correct horse battery staple"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(error_code(r).await, "invalid_invite");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_owners_and_admins_invite_and_bad_codes_all_look_alike(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    assert_eq!(
+        c.workspace_invite(&bob, c.s.ws_a).await.status(),
+        StatusCode::FORBIDDEN,
+        "member"
+    );
+    assert_eq!(
+        c.workspace_invite(&carol, c.s.ws_a).await.status(),
+        StatusCode::NOT_FOUND,
+        "outsider"
+    );
+    let r = c
+        .get(&bob, &format!("/v1/workspaces/{}/invites", c.s.ws_a))
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    let invite: CreateInviteResponse = c
+        .workspace_invite(&alice, c.s.ws_a)
+        .await
+        .json()
+        .await
+        .unwrap();
+    let path = format!("/v1/workspaces/{}/invites/{}", c.s.ws_a, invite.invite.id);
+    let revoked = c
+        .http
+        .delete(c.url(&path))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
+    for code in [invite.code.as_str(), "yapp_i_nonsense"] {
+        let r = c.join(&carol, code).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(error_code(r).await, "invalid_invite");
+    }
+    assert!(!c.in_workspace(&carol, c.s.ws_a).await);
+}

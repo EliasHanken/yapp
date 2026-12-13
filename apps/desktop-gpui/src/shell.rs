@@ -503,14 +503,15 @@ impl Shell {
             |this, _, event: &NewItemEvent, window, cx| {
                 this.close_modal(window, cx);
                 this.reload_workspaces();
-                match *event {
+                match event {
                     NewItemEvent::Dismiss => {}
-                    NewItemEvent::CreatedChannel(channel) => this.select_channel(channel, cx),
-                    NewItemEvent::CreatedWorkspace(workspace) => {
-                        if let Some(i) = this.workspaces.iter().position(|w| w.id == workspace) {
+                    NewItemEvent::CreatedChannel(channel) => this.select_channel(*channel, cx),
+                    NewItemEvent::OpenWorkspace(workspace) => {
+                        if let Some(i) = this.workspaces.iter().position(|w| w.id == *workspace) {
                             this.switch_workspace(i, cx);
                         }
                     }
+                    NewItemEvent::SwitchTo(item) => this.open_new_item(item.clone(), window, cx),
                 }
             },
         );

@@ -18,8 +18,9 @@ use yapp_domain::{
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
     AccountDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
-    CreateInviteRequest, CreateInviteResponse, CreateWorkspaceRequest, CreateWorkspaceResponse,
-    HistoryResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
+    CreateInviteRequest, CreateInviteResponse, CreateWorkspaceInviteRequest,
+    CreateWorkspaceRequest, CreateWorkspaceResponse, HistoryResponse, JoinWorkspaceRequest,
+    JoinWorkspaceResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
     ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
     OpenDirectRequest, OpenDirectResponse, PostMessageRequest, RegisterRequest, SetRoleRequest,
 };
@@ -229,7 +230,13 @@ pub async fn create_invite(
 ) -> Result<Json<CreateInviteResponse>, AppError> {
     let Json(req) = body.map_err(json_error)?;
     require_instance_admin(&state, &session).await?;
-    let (code, invite) = invites::create(&state.pool, Some(session.user.id), &req).await?;
+    let new = invites::NewInvite {
+        workspace: req.workspace_id,
+        creates_accounts: true,
+        max_uses: req.max_uses,
+        expires_in_hours: req.expires_in_hours,
+    };
+    let (code, invite) = invites::create(&state.pool, Some(session.user.id), &new).await?;
     Ok(Json(CreateInviteResponse { invite, code }))
 }
 
@@ -249,8 +256,63 @@ pub async fn revoke_invite(
 ) -> Result<StatusCode, AppError> {
     require_instance_admin(&state, &session).await?;
     let id: InviteId = id.parse().map_err(|_| AppError::NotFound)?;
-    invites::revoke(&state.pool, id).await?;
+    invites::revoke(&state.pool, id, None).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A link for existing accounts to join a workspace (owner and admins).
+pub async fn create_workspace_invite(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(workspace): Path<String>,
+    body: Result<Json<CreateWorkspaceInviteRequest>, JsonRejection>,
+) -> Result<Json<CreateInviteResponse>, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let Json(req) = body.map_err(json_error)?;
+    workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
+    let new = invites::NewInvite {
+        workspace: Some(workspace),
+        creates_accounts: false,
+        max_uses: req.max_uses,
+        expires_in_hours: req.expires_in_hours,
+    };
+    let (code, invite) = invites::create(&state.pool, Some(session.user.id), &new).await?;
+    Ok(Json(CreateInviteResponse { invite, code }))
+}
+
+pub async fn list_workspace_invites(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(workspace): Path<String>,
+) -> Result<Json<ListInvitesResponse>, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
+    let invites = invites::list_for_workspace(&state.pool, workspace).await?;
+    Ok(Json(ListInvitesResponse { invites }))
+}
+
+pub async fn revoke_workspace_invite(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((workspace, id)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let id = parse_id::<InviteId>(&id)?;
+    workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
+    invites::revoke(&state.pool, id, Some(workspace)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Join an invite's workspace with the signed-in account.
+pub async fn join_workspace(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<JoinWorkspaceRequest>, JsonRejection>,
+) -> Result<Json<JoinWorkspaceResponse>, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    let workspace_id = invites::join(&state.pool, session.user.id, req.code.trim()).await?;
+    state.hub.access_changed(&[session.user.id]);
+    Ok(Json(JoinWorkspaceResponse { workspace_id }))
 }
 
 /// Create an account with an invite; the answer signs it in.

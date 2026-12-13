@@ -166,3 +166,45 @@ async fn a_refused_request_says_why_in_plain_words(pool: PgPool) {
         ),
     }
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_invite_link_joins_an_existing_account_to_a_workspace(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let carol = env.client("carol").await;
+    let bob = env.client("bob").await;
+    let invite = carol
+        .create_workspace_invite(env.s.ws_b, 5, 24)
+        .await
+        .unwrap();
+    assert_eq!(carol.workspace_invites(env.s.ws_b).await.unwrap().len(), 1);
+
+    assert!(matches!(
+        bob.join_workspace("not a link").await,
+        Err(ClientError::InvalidInvite)
+    ));
+    let code = invite.link.rsplit_once("/i/").unwrap().1;
+    let elsewhere = format!("https://elsewhere.example/i/{code}");
+    assert!(matches!(
+        bob.join_workspace(&elsewhere).await,
+        Err(ClientError::Refused(_))
+    ));
+
+    let ws = bob.join_workspace(&invite.link).await.unwrap();
+    assert_eq!(ws, env.s.ws_b);
+    assert!(
+        bob.workspaces().unwrap().iter().any(|w| w.id == ws),
+        "shown at once"
+    );
+
+    carol
+        .revoke_workspace_invite(env.s.ws_b, invite.invite.id)
+        .await
+        .unwrap();
+    assert!(
+        carol
+            .workspace_invites(env.s.ws_b)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

@@ -196,6 +196,21 @@ pub async fn members(
         .collect()
 }
 
+/// Succeeds if `actor` is the owner or an admin of `workspace`: `NotFound` to outsiders,
+/// `Forbidden` to members.
+pub async fn ensure_manager(
+    pool: &PgPool,
+    actor: UserId,
+    workspace: WorkspaceId,
+) -> Result<(), AppError> {
+    let mut conn = pool.acquire().await?;
+    match role_of(&mut conn, actor, workspace).await? {
+        None => Err(AppError::NotFound),
+        Some(r) if r.manages_channels() => Ok(()),
+        Some(_) => Err(AppError::Forbidden),
+    }
+}
+
 /// Make `target` an admin or a member of `workspace`. Only the owner may, and the owner's
 /// own role never changes. Returns the user whose view changed.
 pub async fn set_role(
@@ -264,6 +279,13 @@ pub async fn remove_member(
             return Err(AppError::Forbidden);
         }
     }
+    // Lock the membership first: a concurrent add to a private channel holds it shared
+    // until it commits, so the delete below then sees (and removes) what it added.
+    sqlx::query("SELECT 1 FROM memberships WHERE workspace_id = $1 AND user_id = $2 FOR UPDATE")
+        .bind(workspace.as_uuid())
+        .bind(target.as_uuid())
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "DELETE FROM channel_members cm USING channels c \
          WHERE c.id = cm.channel_id AND c.workspace_id = $1 AND cm.user_id = $2",

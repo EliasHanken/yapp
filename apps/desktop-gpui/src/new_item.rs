@@ -1,5 +1,5 @@
-//! "New workspace" and "New channel" dialogs: a name (and for channels, public or
-//! private). On success the shell opens what was created.
+//! "New workspace", "Join a workspace" and "New channel" dialogs: a name (for channels,
+//! public or private) or an invite link. On success the shell opens the result.
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -20,6 +20,8 @@ use crate::theme::Theme;
 #[derive(Clone)]
 pub enum NewItem {
     Workspace,
+    /// Join an existing workspace with an invite link.
+    Join,
     Channel {
         workspace: WorkspaceId,
         workspace_name: String,
@@ -28,8 +30,11 @@ pub enum NewItem {
 
 pub enum NewItemEvent {
     Dismiss,
-    CreatedWorkspace(WorkspaceId),
+    /// Created or joined: open it.
+    OpenWorkspace(WorkspaceId),
     CreatedChannel(ChannelId),
+    /// Show this dialog instead (e.g. from New workspace to Join).
+    SwitchTo(NewItem),
 }
 
 impl EventEmitter<NewItemEvent> for NewItemDialog {}
@@ -59,6 +64,7 @@ impl NewItemDialog {
     ) -> Self {
         let placeholder = match item {
             NewItem::Workspace => "Board game club",
+            NewItem::Join => "https://chat.example.org/i/yapp_i_…",
             NewItem::Channel { .. } => "game-night",
         };
         let name = cx.new(|cx| TextInput::new(placeholder, input_colors(&theme), cx));
@@ -105,7 +111,13 @@ impl NewItemDialog {
                 client
                     .create_workspace(&name)
                     .await
-                    .map(NewItemEvent::CreatedWorkspace)
+                    .map(NewItemEvent::OpenWorkspace)
+            }),
+            NewItem::Join => self.rt.spawn(async move {
+                client
+                    .join_workspace(&name)
+                    .await
+                    .map(NewItemEvent::OpenWorkspace)
             }),
             NewItem::Channel { workspace, .. } => self.rt.spawn(async move {
                 client
@@ -162,12 +174,21 @@ impl Render for NewItemDialog {
         let c = t.colors;
         let title: SharedString = match &self.item {
             NewItem::Workspace => "New workspace".into(),
+            NewItem::Join => "Join a workspace".into(),
             NewItem::Channel { workspace_name, .. } => {
                 format!("New channel in {workspace_name}").into()
             }
         };
         let is_channel = matches!(self.item, NewItem::Channel { .. });
-        let button: SharedString = if self.busy { "Creating…" } else { "Create" }.into();
+        let joining = matches!(self.item, NewItem::Join);
+        let button: SharedString = match (joining, self.busy) {
+            (true, true) => "Joining…",
+            (true, false) => "Join",
+            (false, true) => "Creating…",
+            (false, false) => "Create",
+        }
+        .into();
+        let field_label = if joining { "Invite link" } else { "Name" };
         let preview = self.channel_preview(cx).map(|p| match p {
             Ok(name) => div().text_color(c.ink_muted).child(name),
             Err(why) => div().text_color(c.danger).child(why),
@@ -195,7 +216,14 @@ impl Render for NewItemDialog {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
-            .child(form::field("Name", &self.name, &t, window, cx))
+            .child(form::field(field_label, &self.name, &t, window, cx))
+            .when(joining, |d| {
+                d.child(
+                    div()
+                        .text_color(c.ink_muted)
+                        .child("Paste the link someone in the workspace sent you."),
+                )
+            })
             .children(preview)
             .when(is_channel, |d| {
                 d.child(
@@ -240,8 +268,26 @@ impl Render for NewItemDialog {
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .justify_end()
                     .gap(Theme::space(2))
+                    .when(matches!(self.item, NewItem::Workspace), |d| {
+                        d.child(
+                            div()
+                                .id("switch-to-join")
+                                .role(Role::Button)
+                                .tab_stop(true)
+                                .flex_1()
+                                .text_color(c.accent)
+                                .cursor_pointer()
+                                .hover(|s| s.underline())
+                                .focus_visible(|s| s.underline())
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(NewItemEvent::SwitchTo(NewItem::Join))
+                                }))
+                                .child("Have an invite link? Join instead"),
+                        )
+                    })
                     .child(
                         form::secondary_button("new-item-cancel", "Cancel", &t)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(NewItemEvent::Dismiss))),

@@ -15,8 +15,8 @@ use yapp_domain::{
     NewPassword, Role, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::http::{
-    AccountDto, CreateInviteRequest, ErrorCode, InviteDto, LoginResponse, MemberDto,
-    RegisterRequest, SessionDto, UserDto,
+    AccountDto, CreateInviteRequest, CreateWorkspaceInviteRequest, ErrorCode, InviteDto,
+    LoginResponse, MemberDto, RegisterRequest, SessionDto, UserDto,
 };
 
 use crate::api::{self, Api, ApiError, Page, Token};
@@ -469,9 +469,8 @@ impl ClientHandle {
             expires_in_hours: Some(expires_in_hours),
         };
         let created = self.shared.api.create_invite(&req).await?;
-        let origin = self.shared.api.base().origin().ascii_serialization();
         Ok(CreatedInvite {
-            link: yapp_protocol::invite::link(&origin, &created.code),
+            link: yapp_protocol::invite::link(&self.origin(), &created.code),
             invite: created.invite,
         })
     }
@@ -580,6 +579,66 @@ impl ClientHandle {
     }
 
     /// Invites that can still create accounts (instance admins).
+    /// A link that lets existing accounts join `workspace` (owner and admins).
+    pub async fn create_workspace_invite(
+        &self,
+        workspace: WorkspaceId,
+        max_uses: u32,
+        expires_in_hours: u32,
+    ) -> Result<CreatedInvite> {
+        let req = CreateWorkspaceInviteRequest {
+            max_uses: Some(max_uses),
+            expires_in_hours: Some(expires_in_hours),
+        };
+        let created = self
+            .shared
+            .api
+            .create_workspace_invite(workspace, &req)
+            .await?;
+        Ok(CreatedInvite {
+            link: yapp_protocol::invite::link(&self.origin(), &created.code),
+            invite: created.invite,
+        })
+    }
+
+    /// Usable invites into `workspace` (owner and admins).
+    pub async fn workspace_invites(&self, workspace: WorkspaceId) -> Result<Vec<InviteDto>> {
+        Ok(self.shared.api.workspace_invites(workspace).await?)
+    }
+
+    pub async fn revoke_workspace_invite(
+        &self,
+        workspace: WorkspaceId,
+        id: InviteId,
+    ) -> Result<()> {
+        Ok(self
+            .shared
+            .api
+            .revoke_workspace_invite(workspace, id)
+            .await?)
+    }
+
+    /// Join a workspace with a pasted invite link (or bare code) for this server; it is in
+    /// [`workspaces`](Self::workspaces) when this returns.
+    pub async fn join_workspace(&self, invite: &str) -> Result<WorkspaceId> {
+        let parsed = yapp_protocol::invite::parse(invite).ok_or(ClientError::InvalidInvite)?;
+        if let Some(server) = parsed.server
+            && server.trim_end_matches('/') != self.origin()
+        {
+            return Err(ClientError::Refused(format!(
+                "this invite is for another server ({server})"
+            )));
+        }
+        let workspace = self.shared.api.join_workspace(&parsed.code).await?;
+        self.refresh_workspaces().await?;
+        Ok(workspace)
+    }
+
+    /// This server's origin, as invite links name it.
+    fn origin(&self) -> String {
+        self.shared.api.base().origin().ascii_serialization()
+    }
+
     pub async fn invites(&self) -> Result<Vec<InviteDto>> {
         Ok(self.shared.api.invites().await?)
     }

@@ -269,6 +269,7 @@ fn golden_invites_and_registration() {
         workspace_name: Some("Dev Collective".into()),
         max_uses: 1,
         uses: 0,
+        creates_accounts: true,
         created_at: datetime!(2026-12-13 10:00:00 UTC),
         expires_at: datetime!(2026-12-20 10:00:00 UTC),
     };
@@ -362,14 +363,19 @@ fn secrets_never_appear_in_debug_output() {
             workspace_name: None,
             max_uses: 1,
             uses: 0,
+            creates_accounts: true,
             created_at: datetime!(2026-12-13 10:00:00 UTC),
             expires_at: datetime!(2026-12-20 10:00:00 UTC),
         },
         code: "yapp_i_created-secret".into(),
     };
-    let all = format!("{login:?} {change:?} {response:?} {register:?} {created:?}");
+    let join = JoinWorkspaceRequest {
+        code: "yapp_i_join-secret".into(),
+    };
+    let all = format!("{login:?} {change:?} {response:?} {register:?} {created:?} {join:?}");
     for secret in [
         "hunter2-secret",
+        "yapp_i_join-secret",
         "old-secret",
         "new-secret",
         "yapp_s_secret",
@@ -461,6 +467,29 @@ fn direct_message_types() {
         "list_people_response",
         &ListPeopleResponse {
             people: vec![user()],
+        },
+    );
+}
+
+#[test]
+fn workspace_invite_types() {
+    check(
+        "create_workspace_invite_request",
+        &CreateWorkspaceInviteRequest {
+            max_uses: Some(25),
+            expires_in_hours: Some(168),
+        },
+    );
+    check(
+        "join_workspace_request",
+        &JoinWorkspaceRequest {
+            code: "yapp_i_code".into(),
+        },
+    );
+    check(
+        "join_workspace_response",
+        &JoinWorkspaceResponse {
+            workspace_id: WorkspaceId::from_uuid(uid(2)),
         },
     );
 }

@@ -51,7 +51,18 @@ pub async fn add(
 ) -> Result<UserId, AppError> {
     let mut tx = pool.begin().await?;
     let workspace = private_channel(&mut tx, actor, channel).await?;
-    if role_of(&mut tx, target, workspace).await?.is_none() {
+    // Share-lock the target's workspace membership until commit, so a concurrent removal
+    // from the workspace either waits and then deletes this row too, or wins and makes
+    // this find no membership. Otherwise a row could outlive the membership and come
+    // back to life if they rejoined.
+    let member: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM memberships WHERE workspace_id = $1 AND user_id = $2 FOR SHARE",
+    )
+    .bind(workspace.as_uuid())
+    .bind(target.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await?;
+    if member.is_none() {
         return Err(AppError::NotFound);
     }
     sqlx::query(

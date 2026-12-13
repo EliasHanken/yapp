@@ -1,14 +1,15 @@
-//! Accounts by invite (no open signup). Instance admins create invite codes; a code
-//! creates up to `max_uses` accounts before it expires, and can join them to a
-//! workspace. Codes are random 256-bit tokens stored only as SHA-256 hashes, like
-//! session tokens (ADR-0006).
+//! Invites. Accounts are by invite (no open signup): instance admins create codes that
+//! create up to `max_uses` accounts before they expire, and can join them to a
+//! workspace. Workspace owners and admins create links that only let existing accounts
+//! join their workspace (`creates_accounts` false). Codes are random 256-bit tokens
+//! stored only as SHA-256 hashes, like session tokens (ADR-0006).
 
 use anyhow::Context as _;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{DisplayName, InviteId, NewPassword, UserId, Username, WorkspaceId};
-use yapp_protocol::http::{CreateInviteRequest, InviteDto, UserDto};
+use yapp_protocol::http::{InviteDto, UserDto};
 
 use crate::auth::{self, SessionMeta, SessionRow};
 use crate::error::AppError;
@@ -20,7 +21,7 @@ pub const MAX_MAX_USES: u32 = 100;
 pub const DEFAULT_HOURS: u32 = 7 * 24;
 pub const MAX_HOURS: u32 = 30 * 24;
 
-/// SQL predicate: the invite `i` can still create an account.
+/// SQL predicate: the invite `i` can still be used.
 macro_rules! usable {
     () => {
         "i.revoked_at IS NULL AND i.expires_at > now() AND i.uses < i.max_uses"
@@ -30,8 +31,8 @@ macro_rules! usable {
 /// The columns of an [`InviteRow`]; a macro so queries stay `&'static str` literals.
 macro_rules! select_invite {
     () => {
-        "SELECT i.id, i.workspace_id, w.name, i.max_uses, i.uses, i.created_at, i.expires_at \
-         FROM invites i LEFT JOIN workspaces w ON w.id = i.workspace_id"
+        "SELECT i.id, i.workspace_id, w.name, i.max_uses, i.uses, i.creates_accounts, \
+         i.created_at, i.expires_at FROM invites i LEFT JOIN workspaces w ON w.id = i.workspace_id"
     };
 }
 
@@ -41,6 +42,7 @@ type InviteRow = (
     Option<String>,
     i32,
     i32,
+    bool,
     OffsetDateTime,
     OffsetDateTime,
 );
@@ -52,17 +54,33 @@ fn dto(r: InviteRow) -> InviteDto {
         workspace_name: r.2,
         max_uses: r.3.max(0) as u32,
         uses: r.4.max(0) as u32,
-        created_at: r.5,
-        expires_at: r.6,
+        creates_accounts: r.5,
+        created_at: r.6,
+        expires_at: r.7,
     }
+}
+
+/// What an invite is for; omitted limits take the defaults.
+pub struct NewInvite {
+    /// The workspace people who use it join.
+    pub workspace: Option<WorkspaceId>,
+    /// Instance admins' invites create accounts; workspace links only let accounts join.
+    pub creates_accounts: bool,
+    pub max_uses: Option<u32>,
+    pub expires_in_hours: Option<u32>,
 }
 
 /// Create an invite; returns the code (shown once) and its listing.
 pub async fn create(
     pool: &PgPool,
     created_by: Option<UserId>,
-    req: &CreateInviteRequest,
+    req: &NewInvite,
 ) -> Result<(String, InviteDto), AppError> {
+    if !req.creates_accounts && req.workspace.is_none() {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "a join link needs a workspace"
+        )));
+    }
     let max_uses = req.max_uses.unwrap_or(DEFAULT_MAX_USES);
     if !(1..=MAX_MAX_USES).contains(&max_uses) {
         return Err(AppError::InvalidRequest(format!(
@@ -75,7 +93,7 @@ pub async fn create(
             "expires_in_hours must be 1 to {MAX_HOURS}"
         )));
     }
-    if let Some(ws) = req.workspace_id {
+    if let Some(ws) = req.workspace {
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = $1)")
                 .bind(ws.as_uuid())
@@ -88,15 +106,17 @@ pub async fn create(
     let code = auth::random_token(CODE_PREFIX)?;
     let id = InviteId::new();
     sqlx::query(
-        "INSERT INTO invites (id, token_hash, workspace_id, created_by, max_uses, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, now() + make_interval(hours => $6))",
+        "INSERT INTO invites \
+         (id, token_hash, workspace_id, created_by, max_uses, expires_at, creates_accounts) \
+         VALUES ($1, $2, $3, $4, $5, now() + make_interval(hours => $6), $7)",
     )
     .bind(id.as_uuid())
     .bind(auth::token_hash(&code))
-    .bind(req.workspace_id.map(|w| w.as_uuid()))
+    .bind(req.workspace.map(|w| w.as_uuid()))
     .bind(created_by.map(|u| u.as_uuid()))
     .bind(max_uses as i32)
     .bind(hours as i32)
+    .bind(req.creates_accounts)
     .execute(pool)
     .await?;
     const SQL: &str = concat!(select_invite!(), " WHERE i.id = $1");
@@ -111,7 +131,7 @@ pub async fn create(
 pub async fn list_usable(pool: &PgPool) -> Result<Vec<InviteDto>, AppError> {
     const SQL: &str = concat!(
         select_invite!(),
-        " WHERE ",
+        " WHERE i.creates_accounts AND ",
         usable!(),
         " ORDER BY i.created_at DESC"
     );
@@ -119,12 +139,38 @@ pub async fn list_usable(pool: &PgPool) -> Result<Vec<InviteDto>, AppError> {
     Ok(rows.into_iter().map(dto).collect())
 }
 
-pub async fn revoke(pool: &PgPool, id: InviteId) -> Result<(), AppError> {
-    let done =
-        sqlx::query("UPDATE invites SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL")
-            .bind(id.as_uuid())
-            .execute(pool)
-            .await?;
+/// Usable invites into `workspace` (of either kind), newest first.
+pub async fn list_for_workspace(
+    pool: &PgPool,
+    workspace: WorkspaceId,
+) -> Result<Vec<InviteDto>, AppError> {
+    const SQL: &str = concat!(
+        select_invite!(),
+        " WHERE i.workspace_id = $1 AND ",
+        usable!(),
+        " ORDER BY i.created_at DESC"
+    );
+    let rows: Vec<InviteRow> = sqlx::query_as(SQL)
+        .bind(workspace.as_uuid())
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().map(dto).collect())
+}
+
+/// Revoke an invite; with `workspace`, only one into that workspace.
+pub async fn revoke(
+    pool: &PgPool,
+    id: InviteId,
+    workspace: Option<WorkspaceId>,
+) -> Result<(), AppError> {
+    let done = sqlx::query(
+        "UPDATE invites SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL \
+         AND ($2::uuid IS NULL OR workspace_id = $2)",
+    )
+    .bind(id.as_uuid())
+    .bind(workspace.map(|w| w.as_uuid()))
+    .execute(pool)
+    .await?;
     if done.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
@@ -150,7 +196,8 @@ pub async fn register(
     let hash = auth::token_hash(r.invite);
     // Cheap check first, so a bad code costs no password hashing.
     const USABLE: &str = concat!(
-        "SELECT EXISTS (SELECT 1 FROM invites i WHERE i.token_hash = $1 AND ",
+        "SELECT EXISTS (SELECT 1 FROM invites i WHERE i.token_hash = $1 \
+         AND i.creates_accounts AND ",
         usable!(),
         ")"
     );
@@ -168,7 +215,8 @@ pub async fn register(
 
     let mut tx = pool.begin().await?;
     const CLAIM: &str = concat!(
-        "UPDATE invites i SET uses = i.uses + 1 WHERE i.token_hash = $1 AND ",
+        "UPDATE invites i SET uses = i.uses + 1 WHERE i.token_hash = $1 \
+         AND i.creates_accounts AND ",
         usable!(),
         " RETURNING i.workspace_id"
     );
@@ -211,6 +259,44 @@ pub async fn register(
         display_name: r.display_name.as_str().to_owned(),
     };
     Ok((token, session, user))
+}
+
+/// Join the workspace an invite leads to, with an existing account. Joining one you are
+/// already in uses nothing up. Every unusable code gets the same `InvalidInvite`.
+pub async fn join(pool: &PgPool, user: UserId, code: &str) -> Result<WorkspaceId, AppError> {
+    let hash = auth::token_hash(code);
+    let mut tx = pool.begin().await?;
+    const FIND: &str = concat!(
+        "SELECT i.id, i.workspace_id FROM invites i WHERE i.token_hash = $1 \
+         AND i.workspace_id IS NOT NULL AND ",
+        usable!(),
+        " FOR UPDATE"
+    );
+    let Some((invite, workspace)): Option<(Uuid, Uuid)> = sqlx::query_as(FIND)
+        .bind(&hash)
+        .fetch_optional(&mut *tx)
+        .await?
+    else {
+        return Err(AppError::InvalidInvite);
+    };
+    let joined = sqlx::query(
+        "INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, 'member') \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(workspace)
+    .bind(user.as_uuid())
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if joined {
+        sqlx::query("UPDATE invites SET uses = uses + 1 WHERE id = $1")
+            .bind(invite)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(WorkspaceId::from_uuid(workspace))
 }
 
 /// Grant or remove instance administration (operator CLI). False if no such user.

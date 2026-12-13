@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use clap::{Parser, Subcommand, ValueEnum};
 use yapp_domain::Username;
-use yapp_protocol::http::CreateInviteRequest;
 use yapp_server::seed::{self, SeedOutcome};
 use yapp_server::{config, db, invites};
 
@@ -186,8 +185,9 @@ async fn main() -> anyhow::Result<()> {
                 ),
                 None => None,
             };
-            let req = CreateInviteRequest {
-                workspace_id,
+            let req = invites::NewInvite {
+                workspace: workspace_id,
+                creates_accounts: true,
                 max_uses: Some(uses),
                 expires_in_hours: Some(hours),
             };

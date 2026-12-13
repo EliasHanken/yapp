@@ -1,22 +1,29 @@
 //! The members panel: who is in a workspace (and in the open private channel), with the
 //! actions your role allows: the owner sets roles, the owner and admins remove people,
-//! anyone but the owner may leave. Removing or leaving asks for a second click.
+//! anyone but the owner may leave. Removing or leaving asks for a second click. The
+//! owner and admins also make invite links that existing accounts use to join.
 
 use std::future::Future;
 
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Render, Role as AriaRole, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
+    App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Render, Role as AriaRole, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder,
+    px,
 };
 use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{ChannelId, Role, UserId, WorkspaceId};
-use yapp_protocol::http::{MemberDto, UserDto};
+use yapp_domain::{ChannelId, InviteId, Role, UserId, WorkspaceId};
+use yapp_protocol::http::{InviteDto, MemberDto, UserDto};
 
 use crate::errors;
 use crate::form;
+use crate::message_list::now_ms;
 use crate::remote::Remote;
 use crate::theme::Theme;
+
+/// How many people one join link admits, and for how long.
+const JOIN_LINK_USES: u32 = 25;
+const JOIN_LINK_HOURS: u32 = 7 * 24;
 
 /// Whose members the panel shows.
 #[derive(Clone)]
@@ -59,6 +66,10 @@ pub struct MembersPanel {
     target: MembersTarget,
     members: Remote<Vec<MemberDto>>,
     channel_members: Option<Remote<Vec<UserDto>>>,
+    /// Open join links, for the owner and admins.
+    invites: Option<Remote<Vec<InviteDto>>>,
+    /// What happened to the last link made or revoked.
+    invite_note: Option<Result<String, String>>,
     confirming: Option<Confirm>,
     busy: bool,
     error: Option<String>,
@@ -80,6 +91,8 @@ impl MembersPanel {
             me: client.user().id,
             client,
             channel_members: target.private_channel.as_ref().map(|_| Remote::Loading),
+            invites: target.my_role.manages_channels().then_some(Remote::Loading),
+            invite_note: None,
             target,
             members: Remote::Loading,
             confirming: None,
@@ -96,21 +109,27 @@ impl MembersPanel {
         let client = self.client.clone();
         let workspace = self.target.workspace;
         let channel = self.target.private_channel.as_ref().map(|(id, _)| *id);
+        let manages = self.target.my_role.manages_channels();
         let job = self.rt.spawn(async move {
             let members = client.members(workspace).await;
             let in_channel = match channel {
                 Some(ch) => Some(client.channel_members(ch).await),
                 None => None,
             };
-            (members, in_channel)
+            let invites = match manages {
+                true => Some(client.workspace_invites(workspace).await),
+                false => None,
+            };
+            (members, in_channel, invites)
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((members, in_channel)) => {
+                    Ok((members, in_channel, invites)) => {
                         this.members = Remote::from_result(Ok(members));
                         this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
+                        this.invites = invites.map(|r| Remote::from_result(Ok(r)));
                     }
                     Err(e) => this.members = Remote::Failed(e.to_string()),
                 }
@@ -215,6 +234,113 @@ impl MembersPanel {
                 cx,
             );
         }
+    }
+
+    /// Make a join link and put it on the clipboard (it is never shown or kept).
+    fn copy_join_link(&mut self, cx: &mut Context<Self>) {
+        let (client, ws) = (self.client.clone(), self.target.workspace);
+        let job = self.rt.spawn(async move {
+            client
+                .create_workspace_invite(ws, JOIN_LINK_USES, JOIN_LINK_HOURS)
+                .await
+        });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let created = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.invite_note = Some(match created {
+                    Ok(Ok(created)) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(created.link));
+                        Ok(format!(
+                            "Link copied. People with an account on this server can join with \
+                             it: up to {JOIN_LINK_USES} people, for 7 days."
+                        ))
+                    }
+                    Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
+                    Err(e) => Err(e.to_string()),
+                });
+                this.load(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn revoke_link(&mut self, id: InviteId, cx: &mut Context<Self>) {
+        let (client, ws) = (self.client.clone(), self.target.workspace);
+        self.invite_note = None;
+        self.act(
+            async move { client.revoke_workspace_invite(ws, id).await },
+            After::Reload,
+            cx,
+        );
+    }
+
+    fn render_invites(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let invites = self.invites.as_ref()?;
+        let t = self.theme;
+        let c = t.colors;
+        let now_s = now_ms() / 1000;
+        let list = match invites {
+            Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Loaded(list) if list.is_empty() => {
+                div().text_color(c.ink_muted).child("No open links.")
+            }
+            Remote::Loaded(list) => {
+                let rows: Vec<_> = list
+                    .iter()
+                    .enumerate()
+                    .map(|(i, inv)| {
+                        let id = inv.id;
+                        let kind = if inv.creates_accounts {
+                            "Account invite"
+                        } else {
+                            "Join link"
+                        };
+                        let detail = format!(
+                            "{}/{} used · {}",
+                            inv.uses,
+                            inv.max_uses,
+                            expires_label(inv.expires_at.unix_timestamp() - now_s)
+                        );
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(Theme::space(3))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .gap(Theme::space(2))
+                                    .child(div().font_weight(FontWeight::MEDIUM).child(kind))
+                                    .child(div().text_color(c.ink_muted).child(detail)),
+                            )
+                            .child(link(("revoke-link", i), "Revoke", c.danger, &t).on_click(
+                                cx.listener(move |this, _, _, cx| this.revoke_link(id, cx)),
+                            ))
+                            .into_any_element()
+                    })
+                    .collect();
+                div().flex().flex_col().gap(Theme::space(2)).children(rows)
+            }
+        };
+        let note = self.invite_note.clone().map(|r| match r {
+            Ok(msg) => div().text_color(c.ink_muted).child(msg),
+            Err(e) => div()
+                .text_color(c.danger)
+                .font_weight(FontWeight::MEDIUM)
+                .child(e),
+        });
+        Some(
+            section("Invite people".into(), &t)
+                .child(
+                    div().flex().child(
+                        form::primary_button("copy-join-link", "Copy invite link", true, &t)
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_join_link(cx))),
+                    ),
+                )
+                .children(note)
+                .child(list),
+        )
     }
 
     fn render_workspace(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -404,6 +530,23 @@ pub fn actions_for(viewer: UserId, viewer_role: Role, member: &MemberDto) -> Mem
     }
 }
 
+/// How long an invite still works, from its remaining seconds.
+pub fn expires_label(remaining_s: i64) -> String {
+    let plural = |n: i64, unit: &str| {
+        if n == 1 {
+            format!("expires in 1 {unit}")
+        } else {
+            format!("expires in {n} {unit}s")
+        }
+    };
+    match remaining_s {
+        s if s <= 0 => "expired".into(),
+        s if s >= 86_400 => plural(s / 86_400, "day"),
+        s if s >= 3_600 => plural(s / 3_600, "hour"),
+        _ => "expires in under an hour".into(),
+    }
+}
+
 fn role_badge(role: Role) -> Option<&'static str> {
     match role {
         Role::Owner => Some("Owner"),
@@ -530,6 +673,7 @@ impl Render for MembersPanel {
             })
             .children(self.render_channel(cx))
             .child(self.render_workspace(cx))
+            .children(self.render_invites(cx))
     }
 }
 
@@ -574,6 +718,16 @@ mod tests {
             actions_for(me, Role::Owner, &myself),
             MemberActions::default()
         );
+    }
+
+    #[test]
+    fn invite_expiry_reads_naturally() {
+        assert_eq!(expires_label(7 * 86_400), "expires in 7 days");
+        assert_eq!(expires_label(86_400 + 5), "expires in 1 day");
+        assert_eq!(expires_label(5 * 3_600 + 10), "expires in 5 hours");
+        assert_eq!(expires_label(3_600), "expires in 1 hour");
+        assert_eq!(expires_label(59 * 60), "expires in under an hour");
+        assert_eq!(expires_label(-5), "expired");
     }
 
     #[test]

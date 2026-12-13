@@ -12,8 +12,9 @@ use yapp_domain::{
 };
 use yapp_protocol::http::{
     AccountDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
-    CreateInviteRequest, CreateInviteResponse, CreateWorkspaceRequest, CreateWorkspaceResponse,
-    ErrorBody, ErrorCode, HistoryResponse, InviteDto, ListChannelMembersResponse,
+    CreateInviteRequest, CreateInviteResponse, CreateWorkspaceInviteRequest,
+    CreateWorkspaceRequest, CreateWorkspaceResponse, ErrorBody, ErrorCode, HistoryResponse,
+    InviteDto, JoinWorkspaceRequest, JoinWorkspaceResponse, ListChannelMembersResponse,
     ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
     ListWorkspacesResponse, LoginRequest, LoginResponse, MemberDto, MessageDto, OpenDirectRequest,
     OpenDirectResponse, PostMessageRequest, RegisterRequest, SessionDto, SetRoleRequest, UserDto,
@@ -439,6 +440,44 @@ impl Api {
         };
         self.send(method, &format!("/v1/channels/{channel}/members/{user}"))
             .await
+    }
+
+    pub(crate) async fn create_workspace_invite(
+        &self,
+        workspace: WorkspaceId,
+        req: &CreateWorkspaceInviteRequest,
+    ) -> Result<CreateInviteResponse, ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/invites");
+        let resp = self.send_json(reqwest::Method::POST, &path, req).await?;
+        resp.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn workspace_invites(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<InviteDto>, ApiError> {
+        let body: ListInvitesResponse = self
+            .get_json(&format!("/v1/workspaces/{workspace}/invites"))
+            .await?;
+        Ok(body.invites)
+    }
+
+    pub(crate) async fn revoke_workspace_invite(
+        &self,
+        workspace: WorkspaceId,
+        id: InviteId,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/invites/{id}");
+        self.send(reqwest::Method::DELETE, &path).await
+    }
+
+    pub(crate) async fn join_workspace(&self, code: &str) -> Result<WorkspaceId, ApiError> {
+        let req = JoinWorkspaceRequest { code: code.into() };
+        let resp = self
+            .send_json(reqwest::Method::POST, "/v1/invites/join", &req)
+            .await?;
+        let body: JoinWorkspaceResponse = resp.json().await.map_err(transport)?;
+        Ok(body.workspace_id)
     }
 
     pub(crate) fn base(&self) -> &Url {
