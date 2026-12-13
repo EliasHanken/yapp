@@ -346,13 +346,6 @@ pub async fn delete_message(
 ) -> Result<(MessageDto, bool), AppError> {
     let mut tx = pool.begin().await?;
     let found = lock_for_change(&mut tx, actor, channel, message).await?;
-    if found.deleted {
-        let row: MessageRow = sqlx::query_as(concat!(select_messages!(), "WHERE m.id = $1"))
-            .bind(message.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
-        return Ok((row.into_dto()?, false));
-    }
     if found.author != actor {
         let moderates = match found.workspace {
             Some(ws) => workspaces::role_of(&mut tx, actor, ws)
@@ -363,6 +356,13 @@ pub async fn delete_message(
         if !moderates {
             return Err(AppError::Forbidden);
         }
+    }
+    if found.deleted {
+        let row: MessageRow = sqlx::query_as(concat!(select_messages!(), "WHERE m.id = $1"))
+            .bind(message.as_uuid())
+            .fetch_one(&mut *tx)
+            .await?;
+        return Ok((row.into_dto()?, false));
     }
     sqlx::query("UPDATE messages SET body = '', deleted_at = now(), rev = $2 WHERE id = $1")
         .bind(message.as_uuid())

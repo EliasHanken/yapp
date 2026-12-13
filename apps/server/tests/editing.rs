@@ -144,6 +144,17 @@ async fn authors_delete_their_own_and_owners_and_admins_delete_any(pool: PgPool)
         c.edit(&bob, ch, mine.id, "back").await.status(),
         StatusCode::NOT_FOUND
     );
+
+    let gone_hers = c.say(&alice, ch, "gone").await;
+    assert_eq!(
+        c.delete_message(&alice, ch, gone_hers.id).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        c.delete_message(&bob, ch, gone_hers.id).await,
+        StatusCode::FORBIDDEN,
+        "already deleted or not, it isn't his to delete"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
