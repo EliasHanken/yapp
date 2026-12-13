@@ -1,7 +1,8 @@
 //! WebSocket gateway (ADR-0004, ADR-0007): hello → auth → ready → resume → live pump.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
@@ -14,6 +15,7 @@ use yapp_protocol::version;
 use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
 use crate::authz;
+use crate::error::AppError;
 use crate::hub::{KillReason, KillSwitch};
 use crate::messaging::{self, MAX_PAGE, Page};
 
@@ -21,28 +23,55 @@ pub async fn upgrade(State(state): State<AppState>, ws: WebSocketUpgrade) -> Res
     ws.max_message_size(MAX_FRAME_BYTES)
         .max_frame_size(MAX_FRAME_BYTES)
         .on_upgrade(move |socket| async move {
+            let _alive = TaskGauge::enter(&state.gateway_tasks);
             let mut socket = socket;
             if let Err(code) = run(&mut socket, &state).await {
-                close_with(&mut socket, code).await;
+                close_with(&mut socket, code, state.config.send_timeout).await;
             }
         })
 }
 
-async fn close_with(socket: &mut WebSocket, code: u16) {
-    let _ = socket
-        .send(Message::Close(Some(CloseFrame {
-            code,
-            reason: Utf8Bytes::from_static(""),
-        })))
-        .await;
+/// Counts a live gateway task for as long as it is held.
+struct TaskGauge(std::sync::Arc<AtomicUsize>);
+
+impl TaskGauge {
+    fn enter(counter: &std::sync::Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self(counter.clone())
+    }
 }
 
-async fn send_frame(socket: &mut WebSocket, frame: &ServerFrame) -> Result<(), ()> {
+impl Drop for TaskGauge {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Best effort: a client that stopped reading never gets the close frame, and is
+/// dropped when the write times out.
+async fn close_with(socket: &mut WebSocket, code: u16, limit: Duration) {
+    let frame = Message::Close(Some(CloseFrame {
+        code,
+        reason: Utf8Bytes::from_static(""),
+    }));
+    let _ = tokio::time::timeout(limit, socket.send(frame)).await;
+}
+
+/// Every gateway write is bounded so a client that stops reading cannot pin a task.
+async fn send_bounded(socket: &mut WebSocket, msg: Message, limit: Duration) -> Result<(), ()> {
+    match tokio::time::timeout(limit, socket.send(msg)).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(()),
+    }
+}
+
+async fn send_frame(
+    socket: &mut WebSocket,
+    frame: &ServerFrame,
+    limit: Duration,
+) -> Result<(), ()> {
     let text = serde_json::to_string(frame).map_err(|_| ())?;
-    socket
-        .send(Message::Text(text.into()))
-        .await
-        .map_err(|_| ())
+    send_bounded(socket, Message::Text(text.into()), limit).await
 }
 
 /// Receive and validate `hello`, or return the close code to use.
@@ -65,14 +94,22 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
     let protocol = version::negotiate(hello.protocol).ok_or(close::UNSUPPORTED_PROTOCOL)?;
     let session: AuthedSession = auth::authenticate(&state.pool, &hello.token)
         .await
-        .map_err(|_| close::AUTH_FAILED)?;
+        .map_err(|e| match e {
+            AppError::Unauthorized => close::AUTH_FAILED,
+            // A valid token must not look invalid because the database hiccupped: the
+            // client treats AUTH_FAILED as "log in again" and stops retrying.
+            other => {
+                tracing::error!(error = %other, "gateway authentication failed");
+                close::SERVER_RESTART
+            }
+        })?;
     let ready = ServerFrame::Ready(Ready {
         protocol,
         features: version::intersect_features(&hello.features),
         user: session.user.clone(),
         session_expires_at: session.expires_at,
     });
-    send_frame(socket, &ready)
+    send_frame(socket, &ready, state.config.send_timeout)
         .await
         .map_err(|_| close::BAD_FRAME)?;
 
@@ -122,19 +159,24 @@ async fn resume(
                 &ServerFrame::ChannelUnavailable {
                     channel_id: *channel,
                 },
+                state.config.send_timeout,
             )
             .await
             .map_err(|_| close::BAD_FRAME)?;
             continue;
         };
         let behind = latest.get() - cursor.get();
-        if behind < 0 || behind > state.config.replay_reset_threshold {
+        // A client with nothing cached (cursor 0) only needs the newest page; replaying a
+        // long history frame by frame would cost far more than one HTTP page.
+        let fresh_and_long = cursor.get() == 0 && behind > i64::from(MAX_PAGE);
+        if behind < 0 || behind > state.config.replay_reset_threshold || fresh_and_long {
             send_frame(
                 socket,
                 &ServerFrame::ChannelReset {
                     channel_id: *channel,
                     latest_seq: latest,
                 },
+                state.config.send_timeout,
             )
             .await
             .map_err(|_| close::BAD_FRAME)?;
@@ -153,9 +195,13 @@ async fn resume(
             .map_err(|_| close::SERVER_RESTART)?;
             for message in page {
                 after = message.seq;
-                send_frame(socket, &ServerFrame::MessageCreated { message })
-                    .await
-                    .map_err(|_| close::BAD_FRAME)?;
+                send_frame(
+                    socket,
+                    &ServerFrame::MessageCreated { message },
+                    state.config.send_timeout,
+                )
+                .await
+                .map_err(|_| close::BAD_FRAME)?;
             }
             if !more {
                 break;
@@ -163,6 +209,16 @@ async fn resume(
         }
     }
     Ok(())
+}
+
+async fn kill_close(socket: &mut WebSocket, reason: KillReason, limit: Duration) -> u16 {
+    match reason {
+        KillReason::SlowConsumer => {
+            let _ = send_frame(socket, &ServerFrame::ResyncRequired {}, limit).await;
+            close::RESYNC_REQUIRED
+        }
+        KillReason::SessionRevoked => close::SESSION_REVOKED,
+    }
 }
 
 async fn pump(
@@ -179,24 +235,24 @@ async fn pump(
     let mut ping = tokio::time::interval(state.config.ping_interval);
     ping.tick().await;
     let mut last_seen = Instant::now();
+    let limit = state.config.send_timeout;
     loop {
         tokio::select! {
             biased;
-            reason = kill.killed() => {
-                return Err(match reason {
-                    KillReason::SlowConsumer => {
-                        let _ = send_frame(socket, &ServerFrame::ResyncRequired {}).await;
-                        close::RESYNC_REQUIRED
-                    }
-                    KillReason::SessionRevoked => close::SESSION_REVOKED,
-                });
-            }
+            reason = kill.killed() => return Err(kill_close(socket, reason, limit).await),
             () = state.shutdown.cancelled() => return Err(close::SERVER_RESTART),
             () = &mut expiry => return Err(close::SESSION_REVOKED),
             frame = rx.recv() => match frame {
                 Some(text) => {
-                    if socket.send(Message::Text(text)).await.is_err() {
-                        return Ok(());
+                    // A kill must win even while this write is blocked on a full socket.
+                    tokio::select! {
+                        biased;
+                        reason = kill.killed() => return Err(kill_close(socket, reason, limit).await),
+                        sent = send_bounded(socket, Message::Text(text), limit) => {
+                            if sent.is_err() {
+                                return Ok(());
+                            }
+                        }
                     }
                 }
                 None => return Ok(()),
@@ -211,7 +267,7 @@ async fn pump(
                 if last_seen.elapsed() > state.config.idle_timeout {
                     return Ok(());
                 }
-                if socket.send(Message::Ping(Default::default())).await.is_err() {
+                if send_bounded(socket, Message::Ping(Default::default()), limit).await.is_err() {
                     return Ok(());
                 }
             }

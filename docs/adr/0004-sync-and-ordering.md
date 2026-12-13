@@ -58,11 +58,14 @@ before event 10 commits, advance its cursor past 10, and lose it forever.
 
 ### Resume
 
-- The gateway `hello` frame carries `resume: { channel_id: contiguous_seq, … }` for cached
-  channels.
+- The gateway `hello` frame carries `resume: { channel_id: contiguous_seq, … }` for every
+  channel the client knows, with cursor 0 for channels it has nothing cached for.
 - The server first registers the connection with the hub, then for each channel the user
   can **currently** read: if `latest_seq - cursor ≤ 500`, it replays `seq > cursor` in
-  order; otherwise it sends `channel.reset { channel_id, latest_seq }`. Channels in
+  order; otherwise it sends `channel.reset { channel_id, latest_seq }`. A cursor of 0 on a
+  channel with more than one page (100 messages) also gets `channel.reset`: a fresh
+  client only needs the newest page, which is cheaper over HTTP than a frame-by-frame
+  replay. Channels in
   `resume` that the user can no longer read are answered with `channel.unavailable`
   (identical for "never existed" and "forbidden"). Live events may interleave with the
   replay, which is safe because clients dedupe by seq.

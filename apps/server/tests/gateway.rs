@@ -528,3 +528,160 @@ fn revoke_during_registration_window_is_honoured() {
     );
     assert!(kill.is_killed());
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn database_error_during_handshake_is_retryable_not_auth_failure(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let token = c.token(c.s.bob).await;
+    let mut ws = c.connect_raw().await;
+    // The database becomes unavailable between connect and hello.
+    c.pool.close().await;
+    let hello = ClientFrame::Hello(Hello {
+        protocol: 1,
+        token,
+        features: vec![],
+        resume: BTreeMap::new(),
+    });
+    ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
+        .await
+        .unwrap();
+    let code = close_code(&mut ws, Duration::from_secs(10)).await;
+    assert_eq!(
+        code,
+        Some(close::SERVER_RESTART),
+        "a valid token must not be reported as auth failure"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn blocked_non_reading_client_is_dropped(pool: PgPool) {
+    // A queue too big to trigger slow-consumer eviction: only a bounded write can free
+    // the task once the socket buffers are full.
+    let config = Config {
+        gateway_queue: 100_000,
+        send_timeout: Duration::from_millis(500),
+        ..test_config()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    socket.connect(&c.srv().addr.into()).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let stream = TcpStream::from_std(socket.into()).unwrap();
+    let (mut slow, _) = tokio_tungstenite::client_async(c.ws_url(), MaybeTlsStream::Plain(stream))
+        .await
+        .unwrap();
+    let hello = ClientFrame::Hello(Hello {
+        protocol: 1,
+        token: c.token(c.s.bob).await,
+        features: vec![],
+        resume: BTreeMap::new(),
+    });
+    slow.send(Message::text(serde_json::to_string(&hello).unwrap()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_frame(&mut slow, Duration::from_secs(2)).await,
+        Some(ServerFrame::Ready(_))
+    ));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while c.srv().state().hub.connection_count() != 1 {
+        assert!(Instant::now() < deadline, "never registered");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // ~6.4 MB of frames: more than the 4 MiB macOS send buffer cap plus a 4 KiB receiver.
+    let token = c.token(c.s.alice).await;
+    let big = "🚀".repeat(3990);
+    for i in 0..400 {
+        assert_eq!(
+            c.post_http(&token, c.s.a_general, &format!("{i} {big}"))
+                .await,
+            reqwest::StatusCode::CREATED
+        );
+    }
+    // The client never reads again; the server must still end its task and socket.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while c.srv().state().open_gateway_tasks() > 0 {
+        assert!(
+            Instant::now() < deadline,
+            "blocked gateway task was never dropped"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(slow);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn replayed_post_is_still_delivered_live(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let mut bob = c.connect(c.s.bob, BTreeMap::new()).await;
+    // The first attempt committed but its publish never ran (request cancelled after
+    // commit); simulate with a repository post, which never publishes.
+    let key = ClientMessageId::new();
+    post_message(
+        &c.pool,
+        c.s.alice,
+        c.s.a_general,
+        key,
+        MessageBody::parse("once").unwrap(),
+    )
+    .await
+    .unwrap();
+    let token = c.token(c.s.alice).await;
+    let status = reqwest::Client::new()
+        .post(format!(
+            "http://{}/v1/channels/{}/messages",
+            c.srv().addr,
+            c.s.a_general
+        ))
+        .bearer_auth(&token)
+        .json(&json!({"client_message_id": key, "body": "once"}))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, reqwest::StatusCode::OK, "replayed");
+    match next_frame(&mut bob, Duration::from_secs(2)).await {
+        Some(ServerFrame::MessageCreated { message }) => assert_eq!(message.client_message_id, key),
+        other => panic!("bob got {other:?}"),
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn fresh_cursor_on_long_channel_gets_reset_not_full_replay(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    for i in 0..150 {
+        c.post(c.s.alice, c.s.a_general, &format!("m{i}")).await;
+    }
+    for i in 0..3 {
+        c.post(c.s.alice, c.s.a_private, &format!("p{i}")).await;
+    }
+    let mut ws = c
+        .connect(
+            c.s.alice,
+            BTreeMap::from([(c.s.a_general, Seq::ZERO), (c.s.a_private, Seq::ZERO)]),
+        )
+        .await;
+    let frames = drain(&mut ws, Duration::from_millis(500)).await;
+    let resets: Vec<_> = frames
+        .iter()
+        .filter_map(|f| match f {
+            ServerFrame::ChannelReset {
+                channel_id,
+                latest_seq,
+            } => Some((*channel_id, latest_seq.get())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        resets,
+        vec![(c.s.a_general, 150)],
+        "long channel: client adopts the latest page"
+    );
+    assert_eq!(
+        seqs(&frames),
+        vec![1, 2, 3],
+        "short channel is still replayed"
+    );
+}

@@ -186,6 +186,17 @@ pub async fn post_message(
             );
             (StatusCode::CREATED, Json(message)).into_response()
         }
-        PostOutcome::Replayed(message) => (StatusCode::OK, Json(message)).into_response(),
+        PostOutcome::Replayed(message) => {
+            // Publish again: the first attempt may have committed and then been cancelled
+            // (timeout, client disconnect) before it published. Clients drop duplicates by
+            // message id, so a second delivery is harmless; a missing one is not.
+            state.hub.publish(
+                channel,
+                &ServerFrame::MessageCreated {
+                    message: message.clone(),
+                },
+            );
+            (StatusCode::OK, Json(message)).into_response()
+        }
     })
 }

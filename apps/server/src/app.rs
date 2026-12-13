@@ -38,6 +38,9 @@ pub struct Config {
     pub hello_timeout: Duration,
     pub ping_interval: Duration,
     pub idle_timeout: Duration,
+    /// Longest a single gateway write may block before the connection is dropped (a
+    /// client that stops reading must not hold a task and socket forever).
+    pub send_timeout: Duration,
     /// Resume gap beyond which the server sends `channel.reset` instead of replaying.
     pub replay_reset_threshold: i64,
 }
@@ -52,6 +55,7 @@ impl Default for Config {
             hello_timeout: Duration::from_secs(5),
             ping_interval: Duration::from_secs(20),
             idle_timeout: Duration::from_secs(60),
+            send_timeout: Duration::from_secs(10),
             replay_reset_threshold: 500,
         }
     }
@@ -70,6 +74,8 @@ pub struct AppState {
     pub config: Arc<Config>,
     /// Cancelled when the server begins shutting down.
     pub shutdown: CancellationToken,
+    /// Gateway socket tasks currently alive (registered or not).
+    pub gateway_tasks: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl AppState {
@@ -95,7 +101,14 @@ impl AppState {
             )),
             config: Arc::new(config),
             shutdown: CancellationToken::new(),
+            gateway_tasks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
+    }
+
+    /// Number of live gateway socket tasks (diagnostics, tests, load benchmarks).
+    pub fn open_gateway_tasks(&self) -> usize {
+        self.gateway_tasks
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
