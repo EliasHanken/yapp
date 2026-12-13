@@ -3,9 +3,13 @@
 //! Every query, command and subscription is authorized here, on the server
 //! (see `authz`). A resource the caller may not see is reported as not found.
 
+pub mod app;
+pub mod auth;
 pub mod authz;
+pub mod config;
 pub mod db;
 pub mod error;
 pub mod messaging;
+pub mod seed;
 #[cfg(feature = "testing")]
 pub mod testing;

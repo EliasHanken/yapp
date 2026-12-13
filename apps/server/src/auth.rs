@@ -1,0 +1,225 @@
+//! Accounts and sessions (ADR-0006): Argon2id passwords, opaque random session tokens
+//! stored only as SHA-256 hashes. Tokens and passwords are never logged.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use anyhow::Context as _;
+use argon2::{Algorithm, Argon2, Params, PasswordHasher, PasswordVerifier, Version};
+use base64::Engine as _;
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use time::OffsetDateTime;
+use uuid::Uuid;
+use yapp_domain::{SessionId, UserId, Username};
+use yapp_protocol::http::UserDto;
+
+use crate::error::AppError;
+
+/// Prefix of every session token, so leaked tokens are recognizable by scanners.
+pub const TOKEN_PREFIX: &str = "yapp_s_";
+/// Session lifetime in M0.
+pub const SESSION_TTL: time::Duration = time::Duration::days(7);
+
+fn argon2() -> Argon2<'static> {
+    // OWASP minimum, set explicitly (ADR-0006).
+    #[allow(clippy::expect_used)]
+    let params = Params::new(19_456, 2, 1, None).expect("valid argon2 params");
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+}
+
+/// Hash a password as an Argon2id PHC string with a random salt.
+pub fn hash_password(password: &str) -> anyhow::Result<String> {
+    let hash = argon2()
+        .hash_password(password.as_bytes())
+        .map_err(|e| anyhow::anyhow!("argon2 hash failed: {e}"))?;
+    Ok(hash.to_string())
+}
+
+/// Verify a password against a PHC string. False on mismatch or malformed hash.
+pub fn verify_password(password: &str, phc: &str) -> bool {
+    argon2().verify_password(password.as_bytes(), phc).is_ok()
+}
+
+/// A hash of a random password, used to equalize timing for unknown usernames.
+fn dummy_hash() -> &'static str {
+    static DUMMY: OnceLock<String> = OnceLock::new();
+    DUMMY.get_or_init(|| {
+        let mut pw = [0u8; 16];
+        let _ = getrandom::fill(&mut pw);
+        hash_password(&hex(&pw)).unwrap_or_default()
+    })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A stored session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRow {
+    pub id: SessionId,
+    pub user_id: UserId,
+    pub expires_at: OffsetDateTime,
+}
+
+/// The result of authenticating a token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthedSession {
+    pub session_id: SessionId,
+    pub user: UserDto,
+    pub expires_at: OffsetDateTime,
+}
+
+fn token_hash(token: &str) -> Vec<u8> {
+    Sha256::digest(token.as_bytes()).to_vec()
+}
+
+fn new_token() -> anyhow::Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("os rng failed: {e}"))?;
+    Ok(format!(
+        "{TOKEN_PREFIX}{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    ))
+}
+
+/// Verify credentials and create a session. Unknown users and wrong passwords produce
+/// the same error and comparable timing.
+pub async fn login(
+    pool: &PgPool,
+    username: &Username,
+    password: &str,
+) -> Result<(String, SessionRow, UserDto), AppError> {
+    let row: Option<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT id, username, display_name, password_hash FROM users WHERE lower(username) = $1",
+    )
+    .bind(username.as_str())
+    .fetch_optional(pool)
+    .await?;
+
+    let (phc, found) = match &row {
+        Some((_, _, _, h)) => (h.clone(), true),
+        None => (dummy_hash().to_owned(), false),
+    };
+    let password = password.to_owned();
+    let ok = tokio::task::spawn_blocking(move || verify_password(&password, &phc))
+        .await
+        .context("password verification task")?;
+    let Some((id, uname, display_name, _)) = row.filter(|_| ok && found) else {
+        return Err(AppError::Unauthorized);
+    };
+
+    let user = UserDto {
+        id: UserId::from_uuid(id),
+        username: uname,
+        display_name,
+    };
+    let session = create_session(pool, user.id).await?;
+    Ok((session.0, session.1, user))
+}
+
+/// Create a session for `user` and return its token. Also used by dev seeding.
+pub async fn create_session(pool: &PgPool, user: UserId) -> Result<(String, SessionRow), AppError> {
+    let token = new_token()?;
+    let id = SessionId::new();
+    let expires_at = OffsetDateTime::now_utc() + SESSION_TTL;
+    sqlx::query(
+        "INSERT INTO sessions (id, user_id, token_hash, expires_at) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(id.as_uuid())
+    .bind(user.as_uuid())
+    .bind(token_hash(&token))
+    .bind(expires_at)
+    .execute(pool)
+    .await?;
+    Ok((
+        token,
+        SessionRow {
+            id,
+            user_id: user,
+            expires_at,
+        },
+    ))
+}
+
+/// Resolve a bearer token to a live session.
+pub async fn authenticate(pool: &PgPool, token: &str) -> Result<AuthedSession, AppError> {
+    if !token.starts_with(TOKEN_PREFIX) {
+        return Err(AppError::Unauthorized);
+    }
+    let row: Option<(Uuid, OffsetDateTime, Uuid, String, String)> = sqlx::query_as(
+        "SELECT s.id, s.expires_at, u.id, u.username, u.display_name \
+         FROM sessions s JOIN users u ON u.id = s.user_id \
+         WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()",
+    )
+    .bind(token_hash(token))
+    .fetch_optional(pool)
+    .await?;
+    let (sid, expires_at, uid, username, display_name) = row.ok_or(AppError::Unauthorized)?;
+    Ok(AuthedSession {
+        session_id: SessionId::from_uuid(sid),
+        user: UserDto {
+            id: UserId::from_uuid(uid),
+            username,
+            display_name,
+        },
+        expires_at,
+    })
+}
+
+/// Revoke a session. Idempotent.
+pub async fn revoke(pool: &PgPool, session: SessionId) -> Result<(), AppError> {
+    sqlx::query("UPDATE sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL")
+        .bind(session.as_uuid())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Seconds until the caller may retry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryAfter(pub u64);
+
+/// Sliding-window attempt limiter, keyed by an arbitrary string (username or IP).
+#[derive(Debug)]
+pub struct LoginLimiter {
+    max: usize,
+    window: Duration,
+    hits: Mutex<HashMap<String, VecDeque<Instant>>>,
+}
+
+impl LoginLimiter {
+    pub fn new(max: usize, window: Duration) -> Self {
+        Self {
+            max,
+            window,
+            hits: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Record an attempt for `key`; error if the window is already full.
+    pub fn check(&self, key: &str) -> Result<(), RetryAfter> {
+        let now = Instant::now();
+        let mut hits = self.hits.lock().unwrap_or_else(|p| p.into_inner());
+        if hits.len() > 10_000 {
+            let window = self.window;
+            hits.retain(|_, q| q.back().is_some_and(|t| now.duration_since(*t) < window));
+        }
+        let q = hits.entry(key.to_owned()).or_default();
+        while q
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= self.window)
+        {
+            q.pop_front();
+        }
+        if q.len() >= self.max {
+            let oldest = q.front().copied().unwrap_or(now);
+            let wait = self.window.saturating_sub(now.duration_since(oldest));
+            return Err(RetryAfter(wait.as_secs().max(1)));
+        }
+        q.push_back(now);
+        Ok(())
+    }
+}

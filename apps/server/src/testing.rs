@@ -20,61 +20,35 @@ pub struct Seeded {
     pub b_general: ChannelId,
 }
 
+use crate::seed;
+
 /// Insert a user with the given password hash (use `"!"` for an unusable password).
 pub async fn insert_user(pool: &PgPool, username: &str, password_hash: &str) -> UserId {
-    let id = UserId::new();
-    sqlx::query(
-        "INSERT INTO users (id, username, display_name, password_hash) VALUES ($1, $2, $3, $4)",
-    )
-    .bind(id.as_uuid())
-    .bind(username)
-    .bind(capitalize(username))
-    .bind(password_hash)
-    .execute(pool)
-    .await
-    .expect("insert user");
-    id
+    seed::insert_user(pool, username, &capitalize(username), password_hash)
+        .await
+        .expect("insert user")
 }
 
 pub async fn insert_workspace(pool: &PgPool, name: &str) -> WorkspaceId {
-    let id = WorkspaceId::new();
-    sqlx::query("INSERT INTO workspaces (id, name) VALUES ($1, $2)")
-        .bind(id.as_uuid())
-        .bind(name)
-        .execute(pool)
+    seed::insert_workspace(pool, name)
         .await
-        .expect("insert workspace");
-    id
+        .expect("insert workspace")
 }
 
 pub async fn add_member(pool: &PgPool, ws: WorkspaceId, user: UserId, role: &str) {
-    sqlx::query("INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, $3)")
-        .bind(ws.as_uuid())
-        .bind(user.as_uuid())
-        .bind(role)
-        .execute(pool)
+    seed::add_member(pool, ws, user, role)
         .await
         .expect("insert membership");
 }
 
 pub async fn insert_channel(pool: &PgPool, ws: WorkspaceId, name: &str, kind: &str) -> ChannelId {
-    let id = ChannelId::new();
-    sqlx::query("INSERT INTO channels (id, workspace_id, name, kind) VALUES ($1, $2, $3, $4)")
-        .bind(id.as_uuid())
-        .bind(ws.as_uuid())
-        .bind(name)
-        .bind(kind)
-        .execute(pool)
+    seed::insert_channel(pool, ws, name, kind)
         .await
-        .expect("insert channel");
-    id
+        .expect("insert channel")
 }
 
 pub async fn add_channel_member(pool: &PgPool, channel: ChannelId, user: UserId) {
-    sqlx::query("INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2)")
-        .bind(channel.as_uuid())
-        .bind(user.as_uuid())
-        .execute(pool)
+    seed::add_channel_member(pool, channel, user)
         .await
         .expect("insert channel member");
 }
