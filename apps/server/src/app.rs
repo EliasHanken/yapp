@@ -154,6 +154,15 @@ pub fn router(state: AppState) -> Router {
             "/v1/channels/{id}/messages",
             get(http::history).post(http::post_message),
         )
+        .route(
+            "/v1/workspaces/{id}/members/{user_id}",
+            delete(http::remove_member),
+        )
+        .route("/v1/channels/{id}/members", get(http::list_channel_members))
+        .route(
+            "/v1/channels/{id}/members/{user_id}",
+            axum::routing::put(http::add_channel_member).delete(http::remove_channel_member),
+        )
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,

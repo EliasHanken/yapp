@@ -19,9 +19,9 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
     AccountDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
     CreateInviteRequest, CreateInviteResponse, CreateWorkspaceRequest, CreateWorkspaceResponse,
-    HistoryResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
-    ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, OpenDirectRequest,
-    OpenDirectResponse, PostMessageRequest, RegisterRequest, SetRoleRequest,
+    HistoryResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
+    ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
+    OpenDirectRequest, OpenDirectResponse, PostMessageRequest, RegisterRequest, SetRoleRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -30,7 +30,7 @@ use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
 use crate::error::AppError;
 use crate::messaging::{self, Page, PostOutcome};
-use crate::{direct, workspaces};
+use crate::{channel_members, direct, workspaces};
 
 impl FromRequestParts<AppState> for AuthedSession {
     type Rejection = AppError;
@@ -379,6 +379,53 @@ pub async fn set_role(
     let Json(req) = body.map_err(json_error)?;
     let changed =
         workspaces::set_role(&state.pool, session.user.id, workspace, target, req.role).await?;
+    state.hub.access_changed(&[changed]);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn remove_member(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((workspace, user)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let target = parse_id::<UserId>(&user)?;
+    let changed =
+        workspaces::remove_member(&state.pool, session.user.id, workspace, target).await?;
+    state.hub.access_changed(&[changed]);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_channel_members(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+) -> Result<Json<ListChannelMembersResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let members = channel_members::list(&state.pool, session.user.id, channel).await?;
+    Ok(Json(ListChannelMembersResponse { members }))
+}
+
+pub async fn add_channel_member(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, user)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let target = parse_id::<UserId>(&user)?;
+    let changed = channel_members::add(&state.pool, session.user.id, channel, target).await?;
+    state.hub.access_changed(&[changed]);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn remove_channel_member(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, user)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let target = parse_id::<UserId>(&user)?;
+    let changed = channel_members::remove(&state.pool, session.user.id, channel, target).await?;
     state.hub.access_changed(&[changed]);
     Ok(StatusCode::NO_CONTENT)
 }

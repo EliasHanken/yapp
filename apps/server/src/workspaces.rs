@@ -2,6 +2,8 @@
 //! - anyone signed in may create a workspace and becomes its only owner;
 //! - the owner and admins create channels; a private channel starts with its creator;
 //! - only the owner sets roles, and only to admin or member;
+//! - the owner removes anyone else, admins remove members, and anyone but the owner may
+//!   leave; leaving a workspace also leaves its private channels;
 //! - to someone outside a workspace it does not exist (`NotFound`, never `Forbidden`).
 //!
 //! Every change returns the users whose view changed, for [`crate::hub::Hub::access_changed`].
@@ -227,5 +229,54 @@ pub async fn set_role(
     if done.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
+    Ok(target)
+}
+
+/// Remove `target` from `workspace`, or leave it when `target` is `actor`. Their access to
+/// the workspace's private channels ends too, so rejoining later starts afresh. Returns
+/// the user whose view changed.
+pub async fn remove_member(
+    pool: &PgPool,
+    actor: UserId,
+    workspace: WorkspaceId,
+    target: UserId,
+) -> Result<UserId, AppError> {
+    let mut tx = pool.begin().await?;
+    let actor_role = role_of(&mut tx, actor, workspace)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if target == actor {
+        if actor_role == Role::Owner {
+            return Err(AppError::InvalidRequest(
+                "the owner can't leave their workspace".into(),
+            ));
+        }
+    } else {
+        let target_role = role_of(&mut tx, target, workspace)
+            .await?
+            .ok_or(AppError::NotFound)?;
+        let allowed = match actor_role {
+            Role::Owner => true,
+            Role::Admin => target_role == Role::Member,
+            Role::Member => false,
+        };
+        if !allowed {
+            return Err(AppError::Forbidden);
+        }
+    }
+    sqlx::query(
+        "DELETE FROM channel_members cm USING channels c \
+         WHERE c.id = cm.channel_id AND c.workspace_id = $1 AND cm.user_id = $2",
+    )
+    .bind(workspace.as_uuid())
+    .bind(target.as_uuid())
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM memberships WHERE workspace_id = $1 AND user_id = $2")
+        .bind(workspace.as_uuid())
+        .bind(target.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(target)
 }

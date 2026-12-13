@@ -6,6 +6,7 @@
 pub mod app;
 pub mod auth;
 pub mod authz;
+pub mod channel_members;
 pub mod config;
 pub mod db;
 pub mod direct;

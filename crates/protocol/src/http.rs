@@ -218,6 +218,12 @@ pub struct OpenDirectResponse {
     pub direct: DirectDto,
 }
 
+/// `GET /v1/channels/{id}/members`: who can read a channel you can read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListChannelMembersResponse {
+    pub members: Vec<UserDto>,
+}
+
 /// `GET /v1/people`: everyone you share a workspace with (whom you can message).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListPeopleResponse {

@@ -1,0 +1,119 @@
+//! Who is in a private channel (M1 slice 4c). Anyone in a private channel may add people
+//! from its workspace; the owner and admins (when in the channel) may remove them; anyone
+//! may leave. Public channels include the whole workspace, and a direct-message
+//! conversation's people are fixed (another set of people is another conversation).
+
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+use yapp_domain::{ChannelId, UserId, WorkspaceId};
+use yapp_protocol::http::UserDto;
+
+use crate::authz;
+use crate::error::AppError;
+use crate::workspaces::role_of;
+
+/// The people who can read `channel`, by username.
+pub async fn list(
+    pool: &PgPool,
+    viewer: UserId,
+    channel: ChannelId,
+) -> Result<Vec<UserDto>, AppError> {
+    let mut conn = pool.acquire().await?;
+    if !authz::can_read(&mut conn, viewer, channel).await? {
+        return Err(AppError::NotFound);
+    }
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT u.id, u.username, u.display_name FROM channels c JOIN users u ON \
+         (c.kind = 'public' AND u.id IN (SELECT user_id FROM memberships WHERE workspace_id = c.workspace_id)) \
+         OR (c.kind <> 'public' AND u.id IN (SELECT user_id FROM channel_members WHERE channel_id = c.id)) \
+         WHERE c.id = $1 ORDER BY lower(u.username)",
+    )
+    .bind(channel.as_uuid())
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, username, display_name)| UserDto {
+            id: UserId::from_uuid(id),
+            username,
+            display_name,
+        })
+        .collect())
+}
+
+/// Add `target` (a member of the channel's workspace) to the private `channel`. Adding
+/// someone already in it changes nothing. Returns the user whose view changed.
+pub async fn add(
+    pool: &PgPool,
+    actor: UserId,
+    channel: ChannelId,
+    target: UserId,
+) -> Result<UserId, AppError> {
+    let mut tx = pool.begin().await?;
+    let workspace = private_channel(&mut tx, actor, channel).await?;
+    if role_of(&mut tx, target, workspace).await?.is_none() {
+        return Err(AppError::NotFound);
+    }
+    sqlx::query(
+        "INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(channel.as_uuid())
+    .bind(target.as_uuid())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(target)
+}
+
+/// Remove `target` from the private `channel`, or leave it when `target` is `actor`.
+pub async fn remove(
+    pool: &PgPool,
+    actor: UserId,
+    channel: ChannelId,
+    target: UserId,
+) -> Result<UserId, AppError> {
+    let mut tx = pool.begin().await?;
+    let workspace = private_channel(&mut tx, actor, channel).await?;
+    if target != actor
+        && !role_of(&mut tx, actor, workspace)
+            .await?
+            .is_some_and(|r| r.manages_channels())
+    {
+        return Err(AppError::Forbidden);
+    }
+    let done = sqlx::query("DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2")
+        .bind(channel.as_uuid())
+        .bind(target.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+    tx.commit().await?;
+    Ok(target)
+}
+
+/// The workspace of `channel`, if it is a private channel `actor` is in.
+async fn private_channel(
+    conn: &mut PgConnection,
+    actor: UserId,
+    channel: ChannelId,
+) -> Result<WorkspaceId, AppError> {
+    if !authz::can_read(conn, actor, channel).await? {
+        return Err(AppError::NotFound);
+    }
+    let (workspace, kind): (Option<Uuid>, String) =
+        sqlx::query_as("SELECT workspace_id, kind FROM channels WHERE id = $1")
+            .bind(channel.as_uuid())
+            .fetch_one(conn)
+            .await?;
+    match (kind.as_str(), workspace) {
+        ("private", Some(ws)) => Ok(WorkspaceId::from_uuid(ws)),
+        ("public", _) => Err(AppError::InvalidRequest(
+            "everyone in the workspace is in a public channel".into(),
+        )),
+        _ => Err(AppError::InvalidRequest(
+            "a conversation's people can't change; start a new one".into(),
+        )),
+    }
+}

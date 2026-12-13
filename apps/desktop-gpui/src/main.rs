@@ -12,6 +12,7 @@ mod bridge;
 mod composer;
 mod errors;
 mod form;
+mod members;
 mod message_list;
 mod new_direct;
 mod new_item;

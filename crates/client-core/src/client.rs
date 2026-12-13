@@ -532,6 +532,42 @@ impl ClientHandle {
         Ok(self.shared.api.set_role(workspace, user, role).await?)
     }
 
+    /// Remove someone from a workspace, or leave it by naming yourself. Their devices
+    /// (and yours, when leaving) drop its channels and messages.
+    pub async fn remove_member(&self, workspace: WorkspaceId, user: UserId) -> Result<()> {
+        self.shared.api.remove_member(workspace, user).await?;
+        if user == self.shared.user.id {
+            self.refresh_workspaces().await?;
+        }
+        Ok(())
+    }
+
+    /// Who can read a channel or conversation.
+    pub async fn channel_members(&self, channel: ChannelId) -> Result<Vec<UserDto>> {
+        Ok(self.shared.api.channel_members(channel).await?)
+    }
+
+    /// Add someone from the workspace to a private channel you are in.
+    pub async fn add_channel_member(&self, channel: ChannelId, user: UserId) -> Result<()> {
+        Ok(self
+            .shared
+            .api
+            .set_channel_member(channel, user, true)
+            .await?)
+    }
+
+    /// Remove someone from a private channel (owner and admins), or leave it.
+    pub async fn remove_channel_member(&self, channel: ChannelId, user: UserId) -> Result<()> {
+        self.shared
+            .api
+            .set_channel_member(channel, user, false)
+            .await?;
+        if user == self.shared.user.id {
+            self.refresh_workspaces().await?;
+        }
+        Ok(())
+    }
+
     /// Refetch the workspace and channel list now, rather than at the next resync.
     async fn refresh_workspaces(&self) -> Result<()> {
         let dir = self.shared.api.workspaces().await?;

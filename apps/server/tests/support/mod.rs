@@ -16,6 +16,9 @@ pub struct Ctx {
     pub srv: RunningServer,
     pub http: reqwest::Client,
     pub s: Seeded,
+    /// For arranging state the API offers no shortcut to.
+    #[allow(dead_code)]
+    pub pool: PgPool,
 }
 
 impl Ctx {
@@ -26,7 +29,7 @@ impl Ctx {
     pub async fn with_config(pool: PgPool, config: Config) -> Ctx {
         let s = seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
         let srv = spawn(
-            AppState::with_config(pool, config),
+            AppState::with_config(pool.clone(), config),
             "127.0.0.1:0".parse().unwrap(),
         )
         .await
@@ -35,6 +38,7 @@ impl Ctx {
             srv,
             http: reqwest::Client::new(),
             s,
+            pool,
         }
     }
     pub fn url(&self, path: &str) -> String {

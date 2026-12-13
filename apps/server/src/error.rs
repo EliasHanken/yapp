@@ -79,6 +79,8 @@ impl IntoResponse for AppError {
                 tracing::error!(error = %e, "internal error");
                 "internal error".to_owned()
             }
+            // The code already says what kind of error it is: the message is the reason.
+            AppError::InvalidRequest(why) => why.clone(),
             other => other.to_string(),
         };
         let body = ErrorBody {

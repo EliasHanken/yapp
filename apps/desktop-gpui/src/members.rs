@@ -1,0 +1,603 @@
+//! The members panel: who is in a workspace (and in the open private channel), with the
+//! actions your role allows: the owner sets roles, the owner and admins remove people,
+//! anyone but the owner may leave. Removing or leaving asks for a second click.
+
+use std::future::Future;
+
+use gpui::{
+    App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Render, Role as AriaRole, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
+};
+use yapp_client_core::{ClientError, ClientHandle};
+use yapp_domain::{ChannelId, Role, UserId, WorkspaceId};
+use yapp_protocol::http::{MemberDto, UserDto};
+
+use crate::errors;
+use crate::form;
+use crate::remote::Remote;
+use crate::theme::Theme;
+
+/// Whose members the panel shows.
+#[derive(Clone)]
+pub struct MembersTarget {
+    pub workspace: WorkspaceId,
+    pub workspace_name: String,
+    pub my_role: Role,
+    /// The open channel, when it is private: its people can be managed too.
+    pub private_channel: Option<(ChannelId, String)>,
+}
+
+pub enum MembersEvent {
+    Dismiss,
+    /// You left the workspace or the channel.
+    Left,
+}
+
+impl EventEmitter<MembersEvent> for MembersPanel {}
+
+/// An action waiting for its second click.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Confirm {
+    Remove(UserId),
+    RemoveFromChannel(UserId),
+    LeaveWorkspace,
+    LeaveChannel,
+}
+
+/// What follows a successful action.
+enum After {
+    Reload,
+    Left,
+}
+
+pub struct MembersPanel {
+    theme: Theme,
+    rt: tokio::runtime::Handle,
+    client: ClientHandle,
+    me: UserId,
+    target: MembersTarget,
+    members: Remote<Vec<MemberDto>>,
+    channel_members: Option<Remote<Vec<UserDto>>>,
+    confirming: Option<Confirm>,
+    busy: bool,
+    error: Option<String>,
+    focus: FocusHandle,
+    _tasks: Vec<Task<()>>,
+}
+
+impl MembersPanel {
+    pub fn new(
+        rt: tokio::runtime::Handle,
+        client: ClientHandle,
+        theme: Theme,
+        target: MembersTarget,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut panel = MembersPanel {
+            theme,
+            rt,
+            me: client.user().id,
+            client,
+            channel_members: target.private_channel.as_ref().map(|_| Remote::Loading),
+            target,
+            members: Remote::Loading,
+            confirming: None,
+            busy: false,
+            error: None,
+            focus: cx.focus_handle(),
+            _tasks: Vec::new(),
+        };
+        panel.load(cx);
+        panel
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let workspace = self.target.workspace;
+        let channel = self.target.private_channel.as_ref().map(|(id, _)| *id);
+        let job = self.rt.spawn(async move {
+            let members = client.members(workspace).await;
+            let in_channel = match channel {
+                Some(ch) => Some(client.channel_members(ch).await),
+                None => None,
+            };
+            (members, in_channel)
+        });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok((members, in_channel)) => {
+                        this.members = Remote::from_result(Ok(members));
+                        this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
+                    }
+                    Err(e) => this.members = Remote::Failed(e.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Run a change on the server, then reload or report having left.
+    fn act<F>(&mut self, job: F, after: After, cx: &mut Context<Self>)
+    where
+        F: Future<Output = Result<(), ClientError>> + Send + 'static,
+    {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.confirming = None;
+        self.error = None;
+        let job = self.rt.spawn(job);
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(Ok(())) => match after {
+                        After::Reload => this.load(cx),
+                        After::Left => cx.emit(MembersEvent::Left),
+                    },
+                    Ok(Err(e)) => this.error = Some(errors::user_message(&e, "the server")),
+                    Err(e) => this.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The first click arms `confirm`; the second (on the same thing) returns true.
+    fn confirmed(&mut self, confirm: Confirm, cx: &mut Context<Self>) -> bool {
+        if self.confirming == Some(confirm) {
+            return true;
+        }
+        self.confirming = Some(confirm);
+        cx.notify();
+        false
+    }
+
+    fn set_role(&mut self, user: UserId, role: Role, cx: &mut Context<Self>) {
+        let (client, ws) = (self.client.clone(), self.target.workspace);
+        self.act(
+            async move { client.set_role(ws, user, role).await },
+            After::Reload,
+            cx,
+        );
+    }
+
+    fn remove(&mut self, user: UserId, cx: &mut Context<Self>) {
+        if self.confirmed(Confirm::Remove(user), cx) {
+            let (client, ws) = (self.client.clone(), self.target.workspace);
+            self.act(
+                async move { client.remove_member(ws, user).await },
+                After::Reload,
+                cx,
+            );
+        }
+    }
+
+    fn leave_workspace(&mut self, cx: &mut Context<Self>) {
+        if self.confirmed(Confirm::LeaveWorkspace, cx) {
+            let (client, ws, me) = (self.client.clone(), self.target.workspace, self.me);
+            self.act(
+                async move { client.remove_member(ws, me).await },
+                After::Left,
+                cx,
+            );
+        }
+    }
+
+    fn add_to_channel(&mut self, channel: ChannelId, user: UserId, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        self.act(
+            async move { client.add_channel_member(channel, user).await },
+            After::Reload,
+            cx,
+        );
+    }
+
+    fn remove_from_channel(&mut self, channel: ChannelId, user: UserId, cx: &mut Context<Self>) {
+        let leaving = user == self.me;
+        let confirm = if leaving {
+            Confirm::LeaveChannel
+        } else {
+            Confirm::RemoveFromChannel(user)
+        };
+        if self.confirmed(confirm, cx) {
+            let client = self.client.clone();
+            let after = if leaving { After::Left } else { After::Reload };
+            self.act(
+                async move { client.remove_channel_member(channel, user).await },
+                after,
+                cx,
+            );
+        }
+    }
+
+    fn render_workspace(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let body = match &self.members {
+            Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Loaded(list) => {
+                let rows: Vec<_> = list
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| {
+                        let acts = actions_for(self.me, self.target.my_role, m);
+                        let id = m.user.id;
+                        let removing = self.confirming == Some(Confirm::Remove(id));
+                        person_row(&m.user, role_badge(m.role), &t)
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(Theme::space(3))
+                                    .when_some(acts.set_role, |d, role| {
+                                        let label = match role {
+                                            Role::Admin => "Make admin",
+                                            _ => "Make member",
+                                        };
+                                        d.child(
+                                            link(("member-role", i), label, c.accent, &t).on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.set_role(id, role, cx)
+                                                }),
+                                            ),
+                                        )
+                                    })
+                                    .when(acts.remove, |d| {
+                                        let label = if removing {
+                                            "Click again to remove"
+                                        } else {
+                                            "Remove"
+                                        };
+                                        d.child(
+                                            link(("member-remove", i), label, c.danger, &t)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.remove(id, cx)
+                                                })),
+                                        )
+                                    }),
+                            )
+                            .into_any_element()
+                    })
+                    .collect();
+                div().flex().flex_col().gap(Theme::space(2)).children(rows)
+            }
+        };
+        let leaving = self.confirming == Some(Confirm::LeaveWorkspace);
+        section(format!("People in {}", self.target.workspace_name), &t)
+            .child(body)
+            .when(self.target.my_role != Role::Owner, |d| {
+                d.child(
+                    link(
+                        "leave-workspace",
+                        if leaving {
+                            "Click again to leave the workspace"
+                        } else {
+                            "Leave workspace"
+                        },
+                        c.danger,
+                        &t,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.leave_workspace(cx))),
+                )
+            })
+    }
+
+    fn render_channel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (channel, name) = self.target.private_channel.clone()?;
+        let in_channel = self.channel_members.as_ref()?;
+        let t = self.theme;
+        let c = t.colors;
+        let manages = self.target.my_role.manages_channels();
+        let body = match in_channel {
+            Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Loaded(list) => {
+                let rows: Vec<_> = list
+                    .iter()
+                    .enumerate()
+                    .map(|(i, u)| {
+                        let id = u.id;
+                        let me = id == self.me;
+                        let armed = self.confirming
+                            == Some(if me {
+                                Confirm::LeaveChannel
+                            } else {
+                                Confirm::RemoveFromChannel(id)
+                            });
+                        let label = match (me, armed) {
+                            (true, false) => "Leave",
+                            (true, true) => "Click again to leave",
+                            (false, false) => "Remove",
+                            (false, true) => "Click again to remove",
+                        };
+                        person_row(u, None, &t)
+                            .when(me || manages, |d| {
+                                d.child(link(("channel-remove", i), label, c.danger, &t).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.remove_from_channel(channel, id, cx)
+                                    }),
+                                ))
+                            })
+                            .into_any_element()
+                    })
+                    .collect();
+                div().flex().flex_col().gap(Theme::space(2)).children(rows)
+            }
+        };
+        // Workspace members not yet in the channel, to add.
+        let addable: Vec<UserDto> = match (&self.members, in_channel) {
+            (Remote::Loaded(all), Remote::Loaded(inside)) => all
+                .iter()
+                .filter(|m| inside.iter().all(|u| u.id != m.user.id))
+                .map(|m| m.user.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let add_rows: Vec<_> = addable
+            .iter()
+            .enumerate()
+            .map(|(i, u)| {
+                let id = u.id;
+                person_row(u, None, &t)
+                    .child(link(("channel-add", i), "Add", c.accent, &t).on_click(
+                        cx.listener(move |this, _, _, cx| this.add_to_channel(channel, id, cx)),
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+        Some(section(format!("People in #{name}"), &t).child(body).when(
+            !add_rows.is_empty(),
+            |d| {
+                d.child(
+                    div()
+                        .pt(Theme::space(2))
+                        .text_size(px(t.size.caption))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c.ink_muted)
+                        .child("ADD FROM THE WORKSPACE"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(Theme::space(2))
+                        .children(add_rows),
+                )
+            },
+        ))
+    }
+}
+
+/// What `viewer` (with `viewer_role`) may do to one member, as buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MemberActions {
+    /// The role a "make admin" / "make member" button would give.
+    pub set_role: Option<Role>,
+    pub remove: bool,
+}
+
+pub fn actions_for(viewer: UserId, viewer_role: Role, member: &MemberDto) -> MemberActions {
+    if member.user.id == viewer {
+        return MemberActions::default();
+    }
+    match (viewer_role, member.role) {
+        (Role::Owner, Role::Member) => MemberActions {
+            set_role: Some(Role::Admin),
+            remove: true,
+        },
+        (Role::Owner, Role::Admin) => MemberActions {
+            set_role: Some(Role::Member),
+            remove: true,
+        },
+        (Role::Admin, Role::Member) => MemberActions {
+            set_role: None,
+            remove: true,
+        },
+        _ => MemberActions::default(),
+    }
+}
+
+fn role_badge(role: Role) -> Option<&'static str> {
+    match role {
+        Role::Owner => Some("Owner"),
+        Role::Admin => Some("Admin"),
+        Role::Member => None,
+    }
+}
+
+fn section(title: String, t: &Theme) -> gpui::Div {
+    div().flex().flex_col().gap(Theme::space(3)).child(
+        div()
+            .text_size(px(t.size.body))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(title),
+    )
+}
+
+/// A person, with an optional badge; actions are added as further children.
+fn person_row(user: &UserDto, badge: Option<&'static str>, t: &Theme) -> gpui::Div {
+    let c = t.colors;
+    div().flex().items_center().gap(Theme::space(3)).child(
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(user.display_name.clone()),
+            )
+            .child(
+                div()
+                    .text_color(c.ink_muted)
+                    .child(format!("@{}", user.username)),
+            )
+            .when_some(badge, |d, b| {
+                d.child(
+                    div()
+                        .px(Theme::space(2))
+                        .rounded(px(t.radius.sm))
+                        .border_1()
+                        .border_color(c.line)
+                        .text_size(px(t.size.caption))
+                        .text_color(c.ink_muted)
+                        .child(b),
+                )
+            }),
+    )
+}
+
+/// A small text button.
+fn link(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    color: Hsla,
+    t: &Theme,
+) -> Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(AriaRole::Button)
+        .tab_stop(true)
+        .text_size(px(t.size.small))
+        .text_color(color)
+        .cursor_pointer()
+        .hover(|s| s.underline())
+        .focus_visible(|s| s.underline())
+        .child(label.into())
+}
+
+impl Focusable for MembersPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for MembersPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let c = t.colors;
+        div()
+            .id("members")
+            .track_focus(&self.focus)
+            .role(AriaRole::Dialog)
+            .aria_label("Members")
+            .w(px(480.0))
+            .max_h(px(620.0))
+            .overflow_y_scroll()
+            .p(Theme::space(5))
+            .flex()
+            .flex_col()
+            .gap(Theme::space(5))
+            .rounded(px(t.radius.md))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.surface_base)
+            .text_color(c.ink)
+            .text_size(px(t.size.small))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(t.size.title))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Members"),
+                    )
+                    .child(
+                        form::secondary_button("members-close", "Close", &t)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(MembersEvent::Dismiss))),
+                    ),
+            )
+            .when_some(self.error.clone(), |d, e| {
+                d.child(
+                    div()
+                        .id("members-error")
+                        .role(AriaRole::Alert)
+                        .text_color(c.danger)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(e),
+                )
+            })
+            .children(self.render_channel(cx))
+            .child(self.render_workspace(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yapp_protocol::http::UserDto;
+
+    fn member(role: Role) -> MemberDto {
+        MemberDto {
+            user: UserDto {
+                id: UserId::new(),
+                username: "x".into(),
+                display_name: "X".into(),
+            },
+            role,
+        }
+    }
+
+    #[test]
+    fn the_owner_promotes_demotes_and_removes_everyone_else() {
+        let me = UserId::new();
+        let m = actions_for(me, Role::Owner, &member(Role::Member));
+        assert_eq!(
+            m,
+            MemberActions {
+                set_role: Some(Role::Admin),
+                remove: true
+            }
+        );
+        let a = actions_for(me, Role::Owner, &member(Role::Admin));
+        assert_eq!(
+            a,
+            MemberActions {
+                set_role: Some(Role::Member),
+                remove: true
+            }
+        );
+        let mut myself = member(Role::Owner);
+        myself.user.id = me;
+        assert_eq!(
+            actions_for(me, Role::Owner, &myself),
+            MemberActions::default()
+        );
+    }
+
+    #[test]
+    fn admins_remove_members_only_and_members_do_nothing() {
+        let me = UserId::new();
+        let remove_only = MemberActions {
+            set_role: None,
+            remove: true,
+        };
+        assert_eq!(
+            actions_for(me, Role::Admin, &member(Role::Member)),
+            remove_only
+        );
+        assert_eq!(
+            actions_for(me, Role::Admin, &member(Role::Admin)),
+            MemberActions::default()
+        );
+        assert_eq!(
+            actions_for(me, Role::Admin, &member(Role::Owner)),
+            MemberActions::default()
+        );
+        assert_eq!(
+            actions_for(me, Role::Member, &member(Role::Member)),
+            MemberActions::default()
+        );
+    }
+}

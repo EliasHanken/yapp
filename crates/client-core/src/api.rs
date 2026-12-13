@@ -13,10 +13,11 @@ use yapp_domain::{
 use yapp_protocol::http::{
     AccountDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
     CreateInviteRequest, CreateInviteResponse, CreateWorkspaceRequest, CreateWorkspaceResponse,
-    ErrorBody, ErrorCode, HistoryResponse, InviteDto, ListInvitesResponse, ListMembersResponse,
-    ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
-    MemberDto, MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest,
-    RegisterRequest, SessionDto, SetRoleRequest, UserDto, WorkspaceDto,
+    ErrorBody, ErrorCode, HistoryResponse, InviteDto, ListChannelMembersResponse,
+    ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
+    ListWorkspacesResponse, LoginRequest, LoginResponse, MemberDto, MessageDto, OpenDirectRequest,
+    OpenDirectResponse, PostMessageRequest, RegisterRequest, SessionDto, SetRoleRequest, UserDto,
+    WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -316,9 +317,15 @@ impl Api {
     }
 
     pub(crate) async fn revoke_invite(&self, id: InviteId) -> Result<(), ApiError> {
+        self.send(reqwest::Method::DELETE, &format!("/v1/invites/{id}"))
+            .await
+    }
+
+    /// A request with no body whose answer has none either.
+    async fn send(&self, method: reqwest::Method, path: &str) -> Result<(), ApiError> {
         let resp = self
             .http
-            .delete(join(&self.base, &format!("/v1/invites/{id}")))
+            .request(method, join(&self.base, path))
             .bearer_auth(self.token.expose())
             .send()
             .await
@@ -398,6 +405,40 @@ impl Api {
         self.send_json(reqwest::Method::PUT, &path, &SetRoleRequest { role })
             .await
             .map(drop)
+    }
+
+    pub(crate) async fn remove_member(
+        &self,
+        workspace: WorkspaceId,
+        user: UserId,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/members/{user}");
+        self.send(reqwest::Method::DELETE, &path).await
+    }
+
+    pub(crate) async fn channel_members(
+        &self,
+        channel: ChannelId,
+    ) -> Result<Vec<UserDto>, ApiError> {
+        let body: ListChannelMembersResponse = self
+            .get_json(&format!("/v1/channels/{channel}/members"))
+            .await?;
+        Ok(body.members)
+    }
+
+    pub(crate) async fn set_channel_member(
+        &self,
+        channel: ChannelId,
+        user: UserId,
+        member: bool,
+    ) -> Result<(), ApiError> {
+        let method = if member {
+            reqwest::Method::PUT
+        } else {
+            reqwest::Method::DELETE
+        };
+        self.send(method, &format!("/v1/channels/{channel}/members/{user}"))
+            .await
     }
 
     pub(crate) fn base(&self) -> &Url {

@@ -45,6 +45,9 @@ pub enum ClientError {
     Keychain(String),
     #[error("{0}")]
     Network(String),
+    /// The server understood the request and won't do it; the reason is for people.
+    #[error("{0}")]
+    Refused(String),
     #[error("server error: {0}")]
     Server(String),
 }
@@ -67,6 +70,11 @@ impl From<crate::api::ApiError> for ClientError {
                 code: ErrorCode::NameTaken,
                 ..
             } => ClientError::NameTaken,
+            ApiError::Status {
+                code: ErrorCode::InvalidRequest,
+                message,
+                ..
+            } => ClientError::Refused(message),
             // An endpoint the server lacks, or a method it doesn't take there (405 has no
             // JSON body): the server predates this client.
             ApiError::Status {

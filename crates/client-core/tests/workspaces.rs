@@ -110,3 +110,59 @@ async fn the_owner_promotes_a_member_who_then_sees_the_new_role(pool: PgPool) {
         .await
         .unwrap();
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_removed_member_loses_the_workspace_and_its_messages_live(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    let bob = env.client("bob").await;
+    let online = |c: &yapp_client_core::ClientHandle| c.connection() == ConnectionState::Online;
+    assert!(eventually(Duration::from_secs(5), || async { online(&bob) }).await);
+    alice
+        .send_message(env.s.a_general, "for members")
+        .await
+        .unwrap();
+    let bob_has = || async {
+        bob.search("members", 10)
+            .map(|h| !h.is_empty())
+            .unwrap_or(false)
+    };
+    assert!(eventually(Duration::from_secs(5), bob_has).await);
+
+    // Private channel membership, as seen from the client.
+    alice
+        .add_channel_member(env.s.a_private, env.s.bob)
+        .await
+        .unwrap();
+    let names: Vec<_> = alice
+        .channel_members(env.s.a_private)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|u| u.username)
+        .collect();
+    assert_eq!(names, ["alice", "bob"]);
+
+    alice.remove_member(env.s.ws_a, env.s.bob).await.unwrap();
+    let gone = || async {
+        bob.workspaces().unwrap().iter().all(|w| w.id != env.s.ws_a)
+            && bob.search("members", 10).unwrap().is_empty()
+    };
+    assert!(
+        eventually(Duration::from_secs(5), gone).await,
+        "bob's device forgets the workspace and what was said in it"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_refused_request_says_why_in_plain_words(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    match alice.remove_member(env.s.ws_a, env.s.alice).await {
+        Err(ClientError::Refused(why)) => assert_eq!(why, "the owner can't leave their workspace"),
+        other => panic!(
+            "expected a refusal, got {:?}",
+            other.map_err(|e| e.to_string())
+        ),
+    }
+}

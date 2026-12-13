@@ -18,10 +18,12 @@ use yapp_client_core::cache::{
     ChannelSummary, ChannelView, DeliveryState, DirectView, WorkspaceView,
 };
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
-use yapp_domain::ChannelId;
+use yapp_domain::{ChannelId, ChannelKind};
 
 use crate::account::{AccountEvent, AccountPanel};
 use crate::bench;
+use crate::form;
+use crate::members::{MembersEvent, MembersPanel, MembersTarget};
 use crate::message_list::{MessageList, Refreshed, layout_for, now_ms, shows_pending, time_label};
 use crate::new_direct::{NewDirectDialog, NewDirectEvent};
 use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
@@ -51,6 +53,7 @@ enum ModalKind {
     Account,
     NewItem,
     NewDirect,
+    Members,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -265,33 +268,35 @@ impl Shell {
                 self.end_session(Some(notice.into()), cx);
             }
             Some(ClientEvent::Connection(state)) => self.connection = state,
-            Some(ClientEvent::ChannelsChanged) | None => {
-                self.reload_workspaces();
-                // Drop kept views of channels that are gone (their cache rows are purged).
-                let workspaces = &self.workspaces;
-                self.views.retain(|id, _| {
-                    workspaces
-                        .iter()
-                        .any(|w| w.channels.iter().any(|c| c.id == *id))
-                });
-                let still_there = self.channel.is_some_and(|ch| {
-                    self.workspaces
-                        .iter()
-                        .any(|w| w.channels.iter().any(|c| c.id == ch))
-                });
-                if still_there {
-                    self.refresh_list();
-                } else if let Some((ws, ch)) = self.initial_channel() {
-                    self.ws_ix = ws;
-                    self.list = None; // the vanished channel's view is not kept
-                    self.select_channel(ch, cx);
-                } else {
-                    self.channel = None;
-                    self.list = None;
-                }
-            }
+            Some(ClientEvent::ChannelsChanged) | None => self.channels_changed(cx),
         }
         cx.notify();
+    }
+
+    /// Reload the channel lists; leave the open channel if it is gone.
+    fn channels_changed(&mut self, cx: &mut Context<Self>) {
+        self.reload_workspaces();
+        // Drop kept views of channels that are gone (their cache rows are purged).
+        let known: HashSet<ChannelId> = self.known_channels().collect();
+        self.views.retain(|id, _| known.contains(id));
+        if self.channel.is_some_and(|ch| known.contains(&ch)) {
+            self.refresh_list();
+        } else if let Some((ws, ch)) = self.initial_channel() {
+            self.ws_ix = ws;
+            self.list = None; // the vanished channel's view is not kept
+            self.select_channel(ch, cx);
+        } else {
+            self.channel = None;
+            self.list = None;
+        }
+    }
+
+    /// Every channel and conversation in the sidebar.
+    fn known_channels(&self) -> impl Iterator<Item = ChannelId> + '_ {
+        self.workspaces
+            .iter()
+            .flat_map(|w| w.channels.iter().map(|c| c.id))
+            .chain(self.directs.iter().map(|d| d.id))
     }
 
     fn reload_workspaces(&mut self) {
@@ -537,6 +542,35 @@ impl Shell {
             },
         );
         self.open_modal(ModalKind::NewDirect, dialog, sub, window, cx);
+    }
+
+    fn open_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(w) = self.workspaces.get(self.ws_ix) else {
+            return;
+        };
+        let private_channel = self
+            .current_channel()
+            .filter(|ch| ch.kind == ChannelKind::Private)
+            .map(|ch| (ch.id, ch.name.clone()));
+        let target = MembersTarget {
+            workspace: w.id,
+            workspace_name: w.name.clone(),
+            my_role: w.role,
+            private_channel,
+        };
+        let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+        let panel = cx.new(|cx| MembersPanel::new(rt, client, theme, target, cx));
+        let sub = cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, event: &MembersEvent, window, cx| {
+                this.close_modal(window, cx);
+                if let MembersEvent::Left = event {
+                    this.channels_changed(cx);
+                }
+            },
+        );
+        self.open_modal(ModalKind::Members, panel, sub, window, cx);
     }
 
     fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1115,6 +1149,15 @@ impl Shell {
                     .child(format!("{count} cached messages")),
             )
             .child(div().flex_1())
+            .when(!self.fixture && self.current_channel().is_some(), |d| {
+                d.child(
+                    form::secondary_button("open-members", "Members", &t)
+                        .text_size(px(t.size.small))
+                        .py(px(6.0))
+                        .px(Theme::space(3))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_members(window, cx))),
+                )
+            })
             .child(
                 div()
                     .id("open-search")
