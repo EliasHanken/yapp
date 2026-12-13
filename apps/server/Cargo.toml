@@ -35,6 +35,9 @@ tracing = "0.1"
 uuid = { version = "1", features = ["v7"] }
 
 [dev-dependencies]
+futures-util = "0.3"
+socket2 = "0.6"
+tokio-tungstenite = "0.30"
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 yapp-server = { path = ".", features = ["testing"] }
 tracing-subscriber = { version = "0.3", features = ["fmt"] }

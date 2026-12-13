@@ -1,9 +1,75 @@
-//! Post-commit fanout hub. Stub until the gateway (M0 plan, Task 6).
+//! Post-commit fanout hub (ADR-0004).
+//!
+//! Maps channels to live gateway connections. Each connection has a bounded queue; a
+//! connection whose queue is full is cancelled (it reconnects and resumes) instead of
+//! slowing the publisher or other readers. Frames are encoded once and shared.
 
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
-use yapp_domain::ChannelId;
+use axum::extract::ws::Utf8Bytes;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use yapp_domain::{ChannelId, SessionId, UserId};
 use yapp_protocol::gateway::ServerFrame;
+
+/// Identifies one gateway connection.
+pub type ConnId = u64;
+
+/// A frame serialized once and shared by every recipient.
+pub type EncodedFrame = Utf8Bytes;
+
+/// Why the hub cancelled a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KillReason {
+    SlowConsumer,
+    SessionRevoked,
+}
+
+/// Per-connection kill switch with a reason, shared between hub and gateway task.
+#[derive(Debug, Clone, Default)]
+pub struct KillSwitch {
+    token: CancellationToken,
+    reason: Arc<AtomicU8>,
+}
+
+impl KillSwitch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    fn kill(&self, reason: KillReason) {
+        let code = match reason {
+            KillReason::SlowConsumer => 1,
+            KillReason::SessionRevoked => 2,
+        };
+        // First reason wins.
+        let _ = self
+            .reason
+            .compare_exchange(0, code, Ordering::AcqRel, Ordering::Acquire);
+        self.token.cancel();
+    }
+    pub async fn killed(&self) -> KillReason {
+        self.token.cancelled().await;
+        match self.reason.load(Ordering::Acquire) {
+            2 => KillReason::SessionRevoked,
+            _ => KillReason::SlowConsumer,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Conn {
+    session: SessionId,
+    tx: mpsc::Sender<EncodedFrame>,
+    kill: KillSwitch,
+}
+
+#[derive(Default)]
+struct Inner {
+    by_channel: HashMap<ChannelId, HashMap<ConnId, Conn>>,
+    channels_of: HashMap<ConnId, (UserId, Vec<ChannelId>)>,
+}
 
 /// Delivery counters returned by [`Hub::publish`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -12,15 +78,126 @@ pub struct PublishStats {
     pub killed_slow: usize,
 }
 
-#[derive(Debug, Default)]
-pub struct Hub;
+pub struct Hub {
+    queue_capacity: usize,
+    next_id: AtomicU64,
+    inner: RwLock<Inner>,
+}
 
 impl Hub {
-    pub fn new(_queue_capacity: usize) -> Self {
-        Hub
+    pub fn new(queue_capacity: usize) -> Self {
+        Self {
+            queue_capacity: queue_capacity.max(1),
+            next_id: AtomicU64::new(1),
+            inner: RwLock::new(Inner::default()),
+        }
     }
 
-    pub fn publish(&self, _channel: ChannelId, _frame: Arc<ServerFrame>) -> PublishStats {
-        PublishStats::default()
+    /// Capacity to use for each connection's queue.
+    pub fn queue_capacity(&self) -> usize {
+        self.queue_capacity
+    }
+
+    pub fn next_conn_id(&self) -> ConnId {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register(
+        &self,
+        conn: ConnId,
+        user: UserId,
+        session: SessionId,
+        channels: &[ChannelId],
+        tx: mpsc::Sender<EncodedFrame>,
+        kill: KillSwitch,
+    ) {
+        let handle = Conn { session, tx, kill };
+        let mut inner = self.write();
+        for ch in channels {
+            inner
+                .by_channel
+                .entry(*ch)
+                .or_default()
+                .insert(conn, handle.clone());
+        }
+        inner.channels_of.insert(conn, (user, channels.to_vec()));
+    }
+
+    pub fn unregister(&self, conn: ConnId) {
+        let mut inner = self.write();
+        if let Some((_, channels)) = inner.channels_of.remove(&conn) {
+            for ch in channels {
+                if let Some(conns) = inner.by_channel.get_mut(&ch) {
+                    conns.remove(&conn);
+                    if conns.is_empty() {
+                        inner.by_channel.remove(&ch);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Encode `frame` once and offer it to every connection subscribed to `channel`.
+    pub fn publish(&self, channel: ChannelId, frame: &ServerFrame) -> PublishStats {
+        let text = match serde_json::to_string(frame) {
+            Ok(t) => EncodedFrame::from(t),
+            Err(e) => {
+                tracing::error!(error = %e, "failed to encode frame");
+                return PublishStats::default();
+            }
+        };
+        let mut stats = PublishStats::default();
+        let mut dead = Vec::new();
+        {
+            let inner = self.read();
+            let Some(conns) = inner.by_channel.get(&channel) else {
+                return stats;
+            };
+            for (id, conn) in conns {
+                match conn.tx.try_send(text.clone()) {
+                    Ok(()) => stats.delivered += 1,
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        conn.kill.kill(KillReason::SlowConsumer);
+                        stats.killed_slow += 1;
+                        dead.push(*id);
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => dead.push(*id),
+                }
+            }
+        }
+        for id in dead {
+            self.unregister(id);
+        }
+        if stats.killed_slow > 0 {
+            tracing::info!(killed = stats.killed_slow, "evicted slow gateway consumers");
+        }
+        stats
+    }
+
+    /// Close every connection authenticated with `session`.
+    pub fn revoke_session(&self, session: SessionId) {
+        let inner = self.read();
+        let mut seen = HashSet::new();
+        for conns in inner.by_channel.values() {
+            for (id, conn) in conns {
+                if conn.session == session && seen.insert(*id) {
+                    conn.kill.kill(KillReason::SessionRevoked);
+                }
+            }
+        }
+    }
+
+    /// Number of registered connections (diagnostics and tests).
+    pub fn connection_count(&self) -> usize {
+        self.read().channels_of.len()
+    }
+
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Inner> {
+        self.inner.read().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, Inner> {
+        self.inner.write().unwrap_or_else(|p| p.into_inner())
     }
 }

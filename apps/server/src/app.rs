@@ -29,6 +29,13 @@ pub const GATEWAY_QUEUE: usize = 256;
 pub struct Config {
     pub login_attempts: (usize, Duration),
     pub sends_per_session: (usize, Duration),
+    /// Frames buffered per gateway connection before it is evicted as slow.
+    pub gateway_queue: usize,
+    pub hello_timeout: Duration,
+    pub ping_interval: Duration,
+    pub idle_timeout: Duration,
+    /// Resume gap beyond which the server sends `channel.reset` instead of replaying.
+    pub replay_reset_threshold: i64,
 }
 
 impl Default for Config {
@@ -36,6 +43,11 @@ impl Default for Config {
         Self {
             login_attempts: (10, Duration::from_secs(60)),
             sends_per_session: (20, Duration::from_secs(10)),
+            gateway_queue: GATEWAY_QUEUE,
+            hello_timeout: Duration::from_secs(5),
+            ping_interval: Duration::from_secs(20),
+            idle_timeout: Duration::from_secs(60),
+            replay_reset_threshold: 500,
         }
     }
 }
@@ -60,7 +72,7 @@ impl AppState {
     pub fn with_config(pool: PgPool, config: Config) -> Self {
         Self {
             pool,
-            hub: Arc::new(Hub::new(GATEWAY_QUEUE)),
+            hub: Arc::new(Hub::new(config.gateway_queue)),
             login_limiter: Arc::new(LoginLimiter::new(
                 config.login_attempts.0,
                 config.login_attempts.1,
@@ -92,6 +104,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .merge(api)
         .route("/healthz", get(|| async { "ok" }))
+        .route("/v1/gateway", get(crate::gateway::upgrade))
         .fallback(|| async { AppError::NotFound })
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .with_state(state)

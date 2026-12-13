@@ -10,7 +10,6 @@ use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use std::sync::Arc;
 use yapp_domain::{ChannelId, MessageBody, Seq, Username};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
@@ -80,6 +79,7 @@ pub async fn logout(
     session: AuthedSession,
 ) -> Result<StatusCode, AppError> {
     auth::revoke(&state.pool, session.session_id).await?;
+    state.hub.revoke_session(session.session_id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -155,9 +155,9 @@ pub async fn post_message(
             // Post-commit only: the transaction is already durable.
             state.hub.publish(
                 channel,
-                Arc::new(ServerFrame::MessageCreated {
+                &ServerFrame::MessageCreated {
                     message: message.clone(),
-                }),
+                },
             );
             (StatusCode::CREATED, Json(message)).into_response()
         }

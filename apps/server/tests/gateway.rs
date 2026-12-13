@@ -1,0 +1,446 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
+use sqlx::PgPool;
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use yapp_domain::{ChannelId, ClientMessageId, MessageBody, Seq};
+use yapp_protocol::gateway::{ClientFrame, Hello, ServerFrame, close};
+use yapp_server::app::{AppState, Config, RunningServer, spawn};
+use yapp_server::auth::create_session;
+use yapp_server::messaging::post_message;
+use yapp_server::testing::{Seeded, seed_basic};
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+struct Ctx {
+    srv: Option<RunningServer>,
+    pool: PgPool,
+    s: Seeded,
+}
+
+fn test_config() -> Config {
+    Config {
+        hello_timeout: Duration::from_millis(300),
+        sends_per_session: (100_000, Duration::from_secs(1)),
+        ..Config::default()
+    }
+}
+
+impl Ctx {
+    async fn new(pool: PgPool) -> Ctx {
+        Self::with_config(pool, test_config()).await
+    }
+    async fn with_config(pool: PgPool, config: Config) -> Ctx {
+        let s = seed_basic(&pool).await;
+        let srv = spawn(
+            AppState::with_config(pool.clone(), config),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .await
+        .unwrap();
+        Ctx {
+            srv: Some(srv),
+            pool,
+            s,
+        }
+    }
+    fn srv(&self) -> &RunningServer {
+        self.srv.as_ref().unwrap()
+    }
+    fn ws_url(&self) -> String {
+        format!("ws://{}/v1/gateway", self.srv().addr)
+    }
+    async fn token(&self, user: yapp_domain::UserId) -> String {
+        create_session(&self.pool, user).await.unwrap().0
+    }
+    async fn connect_raw(&self) -> Ws {
+        tokio_tungstenite::connect_async(self.ws_url())
+            .await
+            .unwrap()
+            .0
+    }
+    /// Connect, say hello, and consume `ready`.
+    async fn connect(&self, user: yapp_domain::UserId, resume: BTreeMap<ChannelId, Seq>) -> Ws {
+        let mut ws = self.connect_raw().await;
+        let hello = ClientFrame::Hello(Hello {
+            protocol: 1,
+            token: self.token(user).await,
+            features: vec!["resume.v1".into()],
+            resume,
+        });
+        ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
+            .await
+            .unwrap();
+        match next_frame(&mut ws, Duration::from_secs(2)).await {
+            Some(ServerFrame::Ready(r)) => assert_eq!(r.features, vec!["resume.v1".to_string()]),
+            other => panic!("expected ready, got {other:?}"),
+        }
+        ws
+    }
+    async fn post(&self, user: yapp_domain::UserId, ch: ChannelId, text: &str) -> Seq {
+        let out = post_message(
+            &self.pool,
+            user,
+            ch,
+            ClientMessageId::new(),
+            MessageBody::parse(text).unwrap(),
+        )
+        .await
+        .unwrap();
+        out.message().seq
+    }
+    /// Post through the HTTP API so the hub publishes.
+    async fn post_http(&self, token: &str, ch: ChannelId, text: &str) -> reqwest::StatusCode {
+        reqwest::Client::new()
+            .post(format!(
+                "http://{}/v1/channels/{ch}/messages",
+                self.srv().addr
+            ))
+            .bearer_auth(token)
+            .json(&json!({"client_message_id": ClientMessageId::new(), "body": text}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+}
+
+/// Next decoded server frame, or None on timeout / close.
+async fn next_frame(ws: &mut Ws, wait: Duration) -> Option<ServerFrame> {
+    loop {
+        match tokio::time::timeout(wait, ws.next()).await {
+            Ok(Some(Ok(Message::Text(t)))) => return ServerFrame::decode(&t).unwrap(),
+            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+            _ => return None,
+        }
+    }
+}
+
+/// Read until the socket closes; return the close code.
+async fn close_code(ws: &mut Ws, wait: Duration) -> Option<u16> {
+    let deadline = Instant::now() + wait;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(left, ws.next()).await {
+            Ok(Some(Ok(Message::Close(Some(f))))) => return Some(u16::from(f.code)),
+            Ok(Some(Ok(Message::Close(None)))) | Ok(None) | Ok(Some(Err(_))) => return None,
+            Ok(Some(Ok(_))) => continue,
+            Err(_) => panic!("socket did not close within {wait:?}"),
+        }
+    }
+}
+
+fn seqs(frames: &[ServerFrame]) -> Vec<i64> {
+    frames
+        .iter()
+        .filter_map(|f| match f {
+            ServerFrame::MessageCreated { message } => Some(message.seq.get()),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn drain(ws: &mut Ws, wait: Duration) -> Vec<ServerFrame> {
+    let mut out = Vec::new();
+    while let Some(f) = next_frame(ws, wait).await {
+        out.push(f);
+    }
+    out
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn hello_timeout_closes_4005(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let mut ws = c.connect_raw().await;
+    assert_eq!(
+        close_code(&mut ws, Duration::from_secs(3)).await,
+        Some(close::HELLO_TIMEOUT)
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn bad_token_closes_4000(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let mut ws = c.connect_raw().await;
+    let hello = json!({"t": "hello", "d": {"protocol": 1, "token": "yapp_s_nope", "features": [], "resume": {}}});
+    ws.send(Message::text(hello.to_string())).await.unwrap();
+    assert_eq!(
+        close_code(&mut ws, Duration::from_secs(3)).await,
+        Some(close::AUTH_FAILED)
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unsupported_protocol_closes_4001(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let mut ws = c.connect_raw().await;
+    let hello = json!({"t": "hello", "d": {"protocol": 99, "token": c.token(c.s.alice).await, "features": [], "resume": {}}});
+    ws.send(Message::text(hello.to_string())).await.unwrap();
+    assert_eq!(
+        close_code(&mut ws, Duration::from_secs(3)).await,
+        Some(close::UNSUPPORTED_PROTOCOL)
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn garbage_and_second_hello_close_4002(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let mut ws = c.connect_raw().await;
+    ws.send(Message::text("{not json")).await.unwrap();
+    assert_eq!(
+        close_code(&mut ws, Duration::from_secs(3)).await,
+        Some(close::BAD_FRAME)
+    );
+    let mut ws = c.connect(c.s.bob, BTreeMap::new()).await;
+    let again =
+        json!({"t": "hello", "d": {"protocol": 1, "token": "x", "features": [], "resume": {}}});
+    ws.send(Message::text(again.to_string())).await.unwrap();
+    assert_eq!(
+        close_code(&mut ws, Duration::from_secs(3)).await,
+        Some(close::BAD_FRAME)
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn live_message_reaches_other_member_once(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let mut bob = c.connect(c.s.bob, BTreeMap::new()).await;
+    let alice_token = c.token(c.s.alice).await;
+    assert_eq!(
+        c.post_http(&alice_token, c.s.a_general, "hi bob").await,
+        reqwest::StatusCode::CREATED
+    );
+    let frames = drain(&mut bob, Duration::from_millis(500)).await;
+    assert_eq!(seqs(&frames), vec![1]);
+    match &frames[0] {
+        ServerFrame::MessageCreated { message } => {
+            assert_eq!(message.body, "hi bob");
+            assert_eq!(message.author.id, c.s.alice);
+        }
+        f => panic!("unexpected {f:?}"),
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn non_member_never_receives_foreign_channel_events(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let mut carol = c.connect(c.s.carol, BTreeMap::new()).await;
+    let mut bob = c.connect(c.s.bob, BTreeMap::new()).await;
+    let alice_token = c.token(c.s.alice).await;
+    c.post_http(&alice_token, c.s.a_general, "for ws_a").await;
+    c.post_http(&alice_token, c.s.a_private, "for alice only")
+        .await;
+    assert!(
+        drain(&mut carol, Duration::from_millis(500))
+            .await
+            .is_empty()
+    );
+    let bob_frames = drain(&mut bob, Duration::from_millis(500)).await;
+    assert_eq!(bob_frames.len(), 1, "bob gets #general only, not #private");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn resume_replays_only_missing(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    for i in 1..=10 {
+        c.post(c.s.alice, c.s.a_general, &format!("m{i}")).await;
+    }
+    let mut resume = BTreeMap::new();
+    resume.insert(c.s.a_general, Seq::try_from(3).unwrap());
+    let mut bob = c.connect(c.s.bob, resume).await;
+    let frames = drain(&mut bob, Duration::from_millis(500)).await;
+    assert_eq!(seqs(&frames), (4..=10).collect::<Vec<_>>());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn resume_far_behind_gets_channel_reset(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    for i in 1..=600 {
+        c.post(c.s.alice, c.s.a_general, &format!("m{i}")).await;
+    }
+    let mut resume = BTreeMap::new();
+    resume.insert(c.s.a_general, Seq::ZERO);
+    let mut bob = c.connect(c.s.bob, resume).await;
+    let frames = drain(&mut bob, Duration::from_millis(500)).await;
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert_eq!(
+        frames[0],
+        ServerFrame::ChannelReset {
+            channel_id: c.s.a_general,
+            latest_seq: Seq::try_from(600).unwrap()
+        }
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn resume_ahead_of_server_gets_channel_reset(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    c.post(c.s.alice, c.s.a_general, "only one").await;
+    let mut resume = BTreeMap::new();
+    resume.insert(c.s.a_general, Seq::try_from(50).unwrap());
+    let mut bob = c.connect(c.s.bob, resume).await;
+    let frames = drain(&mut bob, Duration::from_millis(500)).await;
+    assert_eq!(
+        frames,
+        vec![ServerFrame::ChannelReset {
+            channel_id: c.s.a_general,
+            latest_seq: Seq::try_from(1).unwrap()
+        }]
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn resume_foreign_channel_gets_unavailable(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    c.post(c.s.alice, c.s.a_general, "secret").await;
+    let missing = ChannelId::new();
+    let mut resume = BTreeMap::new();
+    resume.insert(c.s.a_general, Seq::ZERO);
+    resume.insert(missing, Seq::ZERO);
+    let mut carol = c.connect(c.s.carol, resume).await;
+    let mut frames = drain(&mut carol, Duration::from_millis(500)).await;
+    frames.sort_by_key(|f| format!("{f:?}"));
+    let mut expected = vec![
+        ServerFrame::ChannelUnavailable {
+            channel_id: c.s.a_general,
+        },
+        ServerFrame::ChannelUnavailable {
+            channel_id: missing,
+        },
+    ];
+    expected.sort_by_key(|f| format!("{f:?}"));
+    assert_eq!(frames, expected);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn slow_consumer_is_disconnected_without_blocking_others(pool: PgPool) {
+    let config = Config {
+        gateway_queue: 8,
+        ..test_config()
+    };
+    let c = Ctx::with_config(pool, config).await;
+
+    // A client with a tiny receive buffer that never reads after `ready`.
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    socket.connect(&c.srv().addr.into()).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let stream = TcpStream::from_std(socket.into()).unwrap();
+    let (mut slow, _) = tokio_tungstenite::client_async(c.ws_url(), MaybeTlsStream::Plain(stream))
+        .await
+        .unwrap();
+    let hello = ClientFrame::Hello(Hello {
+        protocol: 1,
+        token: c.token(c.s.bob).await,
+        features: vec![],
+        resume: BTreeMap::new(),
+    });
+    slow.send(Message::text(serde_json::to_string(&hello).unwrap()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_frame(&mut slow, Duration::from_secs(2)).await,
+        Some(ServerFrame::Ready(_))
+    ));
+
+    // A healthy reader collects concurrently.
+    let fast = c.connect(c.s.alice, BTreeMap::new()).await;
+    let reader = tokio::spawn(async move {
+        let mut fast = fast;
+        let mut got = Vec::new();
+        while let Some(f) = next_frame(&mut fast, Duration::from_secs(2)).await {
+            got.push(f);
+        }
+        seqs(&got)
+    });
+
+    let token = c.token(c.s.alice).await;
+    let big = "x".repeat(3900);
+    for i in 0..400 {
+        let started = Instant::now();
+        assert_eq!(
+            c.post_http(&token, c.s.a_general, &format!("{i} {big}"))
+                .await,
+            reqwest::StatusCode::CREATED
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "post {i} took {:?}",
+            started.elapsed()
+        );
+    }
+    assert_eq!(reader.await.unwrap(), (1..=400).collect::<Vec<_>>());
+    // The slow client, once it reads, finds resync_required and close 4003 after its backlog.
+    let mut saw_resync = false;
+    let code = loop {
+        match tokio::time::timeout(Duration::from_secs(5), slow.next())
+            .await
+            .expect("slow client stalled")
+        {
+            Some(Ok(Message::Text(t))) => {
+                if matches!(
+                    ServerFrame::decode(&t).unwrap(),
+                    Some(ServerFrame::ResyncRequired {})
+                ) {
+                    saw_resync = true;
+                }
+            }
+            Some(Ok(Message::Close(f))) => break f.map(|f| u16::from(f.code)),
+            Some(Ok(_)) => {}
+            Some(Err(_)) | None => break None,
+        }
+    };
+    assert_eq!(code, Some(close::RESYNC_REQUIRED));
+    assert!(saw_resync);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn logout_closes_gateway_with_4004(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let token = c.token(c.s.bob).await;
+    let mut ws = c.connect_raw().await;
+    let hello = ClientFrame::Hello(Hello {
+        protocol: 1,
+        token: token.clone(),
+        features: vec![],
+        resume: BTreeMap::new(),
+    });
+    ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_frame(&mut ws, Duration::from_secs(2)).await,
+        Some(ServerFrame::Ready(_))
+    ));
+    let r = reqwest::Client::new()
+        .delete(format!("http://{}/v1/sessions/current", c.srv().addr))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), reqwest::StatusCode::NO_CONTENT);
+    assert_eq!(
+        close_code(&mut ws, Duration::from_secs(3)).await,
+        Some(close::SESSION_REVOKED)
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn shutdown_closes_with_1012(pool: PgPool) {
+    let mut c = Ctx::new(pool).await;
+    let mut ws = c.connect(c.s.bob, BTreeMap::new()).await;
+    let srv = c.srv.take().unwrap();
+    let stopper = tokio::spawn(srv.shutdown());
+    assert_eq!(
+        close_code(&mut ws, Duration::from_secs(3)).await,
+        Some(u16::from(CloseCode::Restart))
+    );
+    stopper.await.unwrap().unwrap();
+}
