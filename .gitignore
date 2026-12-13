@@ -10,3 +10,4 @@
 !.env.example
 # Benchmark scratch output; curated raw results live in docs/benchmarks/raw/
 /benchmarks/out/
+docs/benchmarks/raw/**/*.log.zip

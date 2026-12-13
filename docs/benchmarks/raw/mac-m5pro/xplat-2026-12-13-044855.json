@@ -1,0 +1,13 @@
+{
+  "schema": 1, "machine": "mac-m5pro", "os": "Darwin", "stamp": "2026-12-13-044855",
+  "commit": "d69ba3246de405ff1c0690310c8868a49e0340eb",
+  "steps": {
+    "prerequisites": "ok",
+    "tests": "pass",
+    "web": "pass",
+    "build_gpui": "pass",
+    "build_tauri": "pass",
+    "fixture": "ok",
+    "bench": "skipped (screen locked: frame callbacks do not run)"
+  }
+}

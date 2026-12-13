@@ -1,0 +1,461 @@
+
+==> prerequisites (Darwin, machine mac-m5pro)
+ok      cargo
+ok      node
+ok      pnpm
+ok      zip
+ok      docker (Postgres-backed tests will run)
+ok      Xcode command line tools
+--- prerequisites: ok
+
+==> machine and toolchain
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+v26.13.1
+12.21.0
+Darwin 27.0.0 arm64
+ProductName:		macOS
+ProductVersion:		27.0.1
+BuildVersion:		26A434
+
+==> cargo test --workspace
+ Container yapp-dev-postgres-1 Running 
+ Container yapp-dev-postgres-1 Waiting 
+ Container yapp-dev-postgres-1 Healthy 
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.75s
+     Running unittests src/lib.rs (target/debug/build/yapp-bench/67065746e3c1acbe/out/yapp_bench-67065746e3c1acbe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/yapp-bench/618cceed9bad85d2/out/yapp_bench-618cceed9bad85d2)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/proc_tree.rs (target/debug/build/yapp-bench/2874121b6c774e2a/out/proc_tree-2874121b6c774e2a)
+
+running 4 tests
+test summary_stats ... ok
+test mark_parser ... ok
+test tree_includes_child_processes ... ok
+run 1/2: {"idle_cpu_pct": 0.0, "mark_first_paint_ms": 120.0, "mark_interactive_ms": 250.0, "memory_footprint_mb": 1.1564788818359375, "memory_rss_mb": 1.15625, "process_count": 1.0}
+run 2/2: {"idle_cpu_pct": 0.0, "mark_first_paint_ms": 120.0, "mark_interactive_ms": 250.0, "memory_footprint_mb": 1.1564788818359375, "memory_rss_mb": 2.390625, "process_count": 1.0}
+wrote /var/folders/yl/bhdjsd2s6lvg6183gkld6xnr0000gn/T/yapp-bench-test-75915/launch.json
+run 1/3: {"frame_p95_ms": 8.5}
+run 2/3: {"frame_p95_ms": 8.5}
+run 3/3: {"frame_p95_ms": 8.5}
+wrote /var/folders/yl/bhdjsd2s6lvg6183gkld6xnr0000gn/T/yapp-bench-test-75915/scroll.json
+test desktop_launch_and_scroll_modes_produce_reports ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.40s
+
+     Running unittests src/main.rs (target/debug/build/yapp-cli/b9f2139463889794/out/yapp_cli-b9f2139463889794)
+
+running 2 tests
+test tests::terminal_safe_neutralises_controls_and_forged_rows ... ok
+test tests::tail_prints_out_of_order_and_backfilled_messages_exactly_once ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/yapp-client-core/c88dbe0d6625c873/out/yapp_client_core-c88dbe0d6625c873)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cache.rs (target/debug/build/yapp-client-core/2773610239b28469/out/cache-2773610239b28469)
+
+running 18 tests
+test channel_view_100k_rows_window_under_budget ... ignored, performance budget; run with --release -- --ignored
+test cache_path_is_per_origin_and_user ... ok
+test cache_from_a_newer_build_is_refused ... ok
+test cache_file_permissions_are_user_only ... ok
+test enqueue_is_atomic ... ok
+test holes_are_reported ... ok
+test contiguous_seq_stops_at_hole_and_advances_when_filled ... ok
+test apply_is_idempotent ... ok
+test foreign_message_reusing_my_client_message_id_is_not_reconciled ... ok
+test message_by_client_id_tracks_delivery_for_its_author_only ... ok
+test outbox_fifo_per_channel ... ok
+test pending_reconciles_to_sent_by_client_message_id ... ok
+test pre_release_v1_cache_is_rebuilt_not_trusted ... ok
+test search_finds_cjk_and_emoji_substrings ... ok
+test upsert_removing_channel_purges_its_messages ... ok
+test position_of_finds_sent_and_pending_rows_of_this_channel_only ... ok
+test channel_view_rows_match_order ... ok
+test adopting_a_latest_page_does_not_create_holes_below_it ... ok
+
+test result: ok. 17 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/e2e.rs (target/debug/build/yapp-client-core/94d4523bb4d212da/out/e2e-94d4523bb4d212da)
+
+running 11 tests
+test logout_deletes_cache ... ok
+test bad_credentials_and_auth_expiry ... ok
+test server_restart_resumes_without_loss_or_dupes ... ok
+test non_member_client_never_caches_foreign_messages ... ok
+test switching_accounts_in_one_data_dir_leaves_nothing_behind ... ok
+test two_clients_converge_on_same_order ... ok
+test two_clients_exchange_persisted_messages ... ok
+test offline_send_delivers_on_reconnect ... ok
+test invalid_send_is_marked_failed_not_retried ... ok
+test retry_after_lost_ack_creates_one_message ... ok
+test far_behind_client_resets_and_backfills_on_scroll ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.21s
+
+     Running unittests src/lib.rs (target/debug/build/yapp-domain/8df5f10390f2eaa9/out/yapp_domain-8df5f10390f2eaa9)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/text_rules.rs (target/debug/build/yapp-domain/014f4db62ce9c5dc/out/text_rules-014f4db62ce9c5dc)
+
+running 5 tests
+test username_rules ... ok
+test ids_roundtrip_as_strings ... ok
+test seq_rejects_negative ... ok
+test body_limits_at_boundaries ... ok
+test zwj_and_combining_count_as_scalars ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/yapp-fixtures/d67bc837a39b098a/out/yapp_fixtures-d67bc837a39b098a)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/determinism.rs (target/debug/build/yapp-fixtures/93d26adf7473767b/out/determinism-93d26adf7473767b)
+
+running 5 tests
+test all_bodies_valid ... ok
+test frozen_v1_digest ... ok
+test spec_counts_match ... ok
+test same_seed_same_digest ... ok
+test open_offline_renders_fixture_without_network ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.40s
+
+     Running unittests src/main.rs (target/debug/build/yapp-gpui/c91d143c8e4a9614/out/yapp_gpui-c91d143c8e4a9614)
+
+running 7 tests
+test theme::tests::hex_parsing_rejects_malformed_values ... ok
+test message_list::tests::splice_plan_keeps_old_rows_and_remeasures_the_tail ... ok
+test bench::tests::nearest_rank_percentiles_and_jank_counts ... ok
+test bench::tests::modes_from_flags ... ok
+test search::tests::snippet_markers_become_a_highlight_range ... ok
+test theme::tests::tokens_parse_for_both_appearances ... ok
+test message_list::tests::groups_by_author_within_five_minutes_and_separates_days ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/yapp-load/5cefa073be964222/out/yapp_load-5cefa073be964222)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/yapp-load/714423e0a8d4c4c8/out/yapp_load-714423e0a8d4c4c8)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/deliveries.rs (target/debug/build/yapp-load/6b50dbbae5629895/out/deliveries-6b50dbbae5629895)
+
+running 3 tests
+test redelivery_is_counted_but_not_a_double_commit ... ok
+test one_nonce_under_two_seqs_is_a_double_commit ... ok
+test missing_and_contiguous_cursor ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/stats.rs (target/debug/build/yapp-load/98cadc54c398f144/out/stats-98cadc54c398f144)
+
+running 1 test
+test latency_histogram_percentiles ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/yapp-marks/675f93ee60591216/out/yapp_marks-675f93ee60591216)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/marks.rs (target/debug/build/yapp-marks/652927cd1dbe8219/out/marks-652927cd1dbe8219)
+
+running 2 tests
+test mark_line_format ... ok
+test time_since_process_start_is_plausible_and_monotonic ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src/lib.rs (target/debug/build/yapp-protocol/5f64bf6b0374bfcb/out/yapp_protocol-5f64bf6b0374bfcb)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/golden.rs (target/debug/build/yapp-protocol/15324c569057849e/out/golden-15324c569057849e)
+
+running 12 tests
+test negotiation ... ok
+test malformed_server_frame_is_error ... ok
+test post_request_rejects_unknown_fields ... ok
+test frames_roundtrip ... ok
+test unknown_client_frame_is_error ... ok
+test unknown_fields_are_ignored ... ok
+test unknown_server_frame_is_ignored ... ok
+test golden_workspaces ... ok
+test golden_error ... ok
+test golden_login ... ok
+test golden_messages ... ok
+test golden_gateway_frames ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/yapp-server/ab8c615a745d0bfc/out/yapp_server-ab8c615a745d0bfc)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/yapp-server/1096c9073130a425/out/yapp_server-1096c9073130a425)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/auth.rs (target/debug/build/yapp-server/c65bc4880def7030/out/auth-c65bc4880def7030)
+
+running 10 tests
+test nonloopback_bind_refused_without_flag ... ok
+test limiter_blocks_11th_attempt ... ok
+test password_hash_roundtrip_uses_argon2id ... ok
+test seed_load_emits_working_private_tokens ... ok
+test login_succeeds_and_token_authenticates ... ok
+test logs_never_contain_token ... ok
+test token_is_not_stored_in_plaintext ... ok
+test expired_and_revoked_tokens_rejected ... ok
+test wrong_password_and_unknown_user_same_error ... ok
+test seed_demo_is_idempotent_and_passwords_work ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.12s
+
+     Running tests/gateway.rs (target/debug/build/yapp-server/8c65a283755aaabf/out/gateway-8c65a283755aaabf)
+
+running 20 tests
+test garbage_and_second_hello_close_4002 ... ok
+test database_error_during_handshake_is_retryable_not_auth_failure ... ok
+test bad_token_closes_4000 ... ok
+test logout_closes_gateway_even_without_channels ... ok
+test hello_timeout_closes_4005 ... ok
+test live_message_reaches_other_member_once ... ok
+test logout_closes_gateway_with_4004 ... ok
+test replayed_post_is_still_delivered_live ... ok
+test revoke_during_registration_window_is_honoured ... ok
+test fresh_cursor_on_long_channel_gets_reset_not_full_replay ... ok
+test resume_ahead_of_server_gets_channel_reset ... ok
+test resume_foreign_channel_gets_unavailable ... ok
+test shutdown_closes_with_1012 ... ok
+test resume_replays_only_missing ... ok
+test non_member_never_receives_foreign_channel_events ... ok
+test unsupported_protocol_closes_4001 ... ok
+test blocked_non_reading_client_is_dropped ... ok
+test session_expiry_closes_open_gateway ... ok
+test resume_far_behind_gets_channel_reset ... ok
+test slow_consumer_is_disconnected_without_blocking_others ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.08s
+
+     Running tests/http_api.rs (target/debug/build/yapp-server/0a9703a8124a9df7/out/http_api-0a9703a8124a9df7)
+
+running 15 tests
+test ipv6_limit_keys_cover_the_whole_slash_64 ... ok
+test login_limit_keys_never_lock_a_username_globally ... ok
+test history_rejects_both_cursors ... ok
+test cross_workspace_history_and_post_are_404 ... ok
+test login_then_list_workspaces ... ok
+test body_4001_chars_is_400 ... ok
+test author_field_in_body_is_rejected ... ok
+test missing_or_bad_token_is_401 ... ok
+test logout_revokes_token ... ok
+test oversize_body_is_413 ... ok
+test private_channel_is_404_for_non_member ... ok
+test send_rate_limit_returns_429_with_retry_after ... ok
+test post_returns_201_then_200_on_retry ... ok
+test send_limit_is_per_user_not_per_session ... ok
+test login_rate_limit_per_ip_and_username ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.51s
+
+     Running tests/messaging.rs (target/debug/build/yapp-server/009565b37f1c5da4/out/messaging-009565b37f1c5da4)
+
+running 6 tests
+test list_workspaces_hides_foreign_and_private ... ok
+test post_assigns_seq_and_is_idempotent ... ok
+test non_member_cannot_read_or_post ... ok
+test reused_key_in_other_channel_is_rejected ... ok
+test history_pages_both_directions ... ok
+test concurrent_posts_get_gap_free_unique_seqs ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+
+     Running unittests src/main.rs (target/debug/build/yapp-tauri/c84437f6bcaf36f1/out/yapp_tauri-c84437f6bcaf36f1)
+
+running 2 tests
+test bench::tests::modes_from_flags ... ok
+test bench::tests::report_keeps_only_finite_numbers_under_safe_keys ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yapp_bench
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yapp_client_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yapp_domain
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yapp_fixtures
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yapp_load
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yapp_marks
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yapp_protocol
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yapp_server
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+--- tests: pass
+
+==> web tests (Tauri front end)
+✓ Lockfile passes supply-chain policies (verified 40m ago)
+Lockfile is up to date, resolution step is skipped
+Done in 33ms using pnpm v12.21.0
+$ eslint web/src
+$ vitest run
+
+ RUN  v4.1.12 ~/development/yapp/apps/desktop-tauri
+
+
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+   Start at  04:49:38
+   Duration  134ms (transform 14ms, setup 0ms, import 26ms, tests 2ms, environment 0ms)
+
+--- web: pass
+
+==> release builds
+   Compiling libsqlite3-sys v0.40.0
+   Compiling rusqlite v0.43.0
+   Compiling yapp-client-core v0.0.1 (~/development/yapp/crates/client-core)
+   Compiling yapp-cli v0.0.1 (~/development/yapp/apps/cli)
+   Compiling yapp-gpui v0.0.1 (~/development/yapp/apps/desktop-gpui)
+    Finished `release` profile [optimized + debuginfo] target(s) in 31.81s
+--- build_gpui: pass
+$ tauri build
+        Info Looking up installed tauri packages to check mismatched versions...
+     Running beforeBuildCommand `pnpm build`
+$ tsc --noEmit && vite build
+vite v8.4.2 building client environment for production...
+transforming...
+✓ 34 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.44 kB │ gzip:  0.28 kB
+dist/assets/index-ycfz775p.css    6.33 kB │ gzip:  1.59 kB
+dist/assets/index-DoWfj3nW.js   279.55 kB │ gzip: 87.08 kB
+
+✓ built in 67ms
+   Compiling libsqlite3-sys v0.40.0
+   Compiling rusqlite v0.43.0
+   Compiling yapp-client-core v0.0.1 (~/development/yapp/crates/client-core)
+   Compiling yapp-tauri v0.0.1 (~/development/yapp/apps/desktop-tauri/src-tauri)
+    Finished `release` profile [optimized + debuginfo] target(s) in 49.30s
+       Built application at: ~/development/yapp/target/release/yapp-tauri
+    Bundling YAPP Tauri prototype.app (~/development/yapp/target/release/bundle/macos/YAPP Tauri prototype.app)
+    Bundling YAPP Tauri prototype_0.0.1_aarch64.dmg (~/development/yapp/target/release/bundle/dmg/YAPP Tauri prototype_0.0.1_aarch64.dmg)
+     Running bundle_dmg.sh
+    Finished 2 bundles at:
+        ~/development/yapp/target/release/bundle/macos/YAPP Tauri prototype.app (10.46 MiB)
+        ~/development/yapp/target/release/bundle/dmg/YAPP Tauri prototype_0.0.1_aarch64.dmg (4.08 MiB)
+
+--- build_tauri: pass
+
+==> fixture
+exists: ~/development/yapp/benchmarks/out/fixture-v1.sqlite3
+--- fixture: ok
+c0ab7053f4802f461bc0c0718f06fc8e7c49340bbb148b576baa2e05acb711a4  ~/development/yapp/benchmarks/out/fixture-v1.sqlite3
+
+==> sizes
+-rwxr-xr-x  1 eliashanken  staff  13749648 13 Dec 04:50 ~/development/yapp/target/release/yapp-gpui
+-rwxr-xr-x@ 1 eliashanken  staff  10863984 13 Dec 04:51 ~/development/yapp/target/release/bundle/macos/YAPP Tauri prototype.app/Contents/MacOS/yapp-tauri
+-rwxrwxrwx@ 1 eliashanken  staff    19299 13 Dec 04:51 target/release/bundle/dmg/bundle_dmg.sh
+-rw-r--r--@ 1 eliashanken  staff    98451 13 Dec 04:04 target/release/bundle/dmg/icon.icns
+-rw-r--r--@ 1 eliashanken  staff  4281449 13 Dec 04:51 target/release/bundle/dmg/YAPP Tauri prototype_0.0.1_aarch64.dmg
+
+target/release/bundle/macos/YAPP Tauri prototype.app:
+drwxr-xr-x@ 5 eliashanken  staff  160 13 Dec 04:51 Contents
+
+target/release/bundle/share/create-dmg:
+drwxr-xr-x@ 4 eliashanken  staff  128 13 Dec 04:51 support
+
+==> yapp-bench
+--- bench: skipped (screen locked: frame callbacks do not run)
+
+==> summary
+{
+  "schema": 1, "machine": "mac-m5pro", "os": "Darwin", "stamp": "2026-12-13-044855",
+  "commit": "d69ba3246de405ff1c0690310c8868a49e0340eb",
+  "steps": {
+    "prerequisites": "ok",
+    "tests": "pass",
+    "web": "pass",
+    "build_gpui": "pass",
+    "build_tauri": "pass",
+    "fixture": "ok",
+    "bench": "skipped (screen locked: frame callbacks do not run)"
+  }
+}
