@@ -9,7 +9,8 @@ truth for scope is [`AGENT.md`](../AGENT.md) §13 and §15.
 | **M0** | UI comparison + Rust server/client proof: two clients exchange persisted messages, cached history scrolling, reconnect without duplicates, basic permission isolation; documented benchmarks and cross-platform evidence; UI choice in ADR. | **Done** — [plan](plans/2026-12-13-m0.md), [report](reports/m0.md). Founder go 2026-12-13; UI: **GPUI** ([ADR-0008](adr/0008-desktop-ui-framework.md)) |
 | M1 | Private chat alpha: accounts, sessions, workspaces, roles, channels, DMs, read state, cache/outbox, attachments, search, basic moderation; documented self-hosting and restore test. [Plan](plans/2026-12-13-m1.md). | **In progress** |
 | M1.5 | Expression: reactions, workspace custom emoji, sticker packs, inline animated images (GIF/WebP/APNG), GIF picker. A GIF search provider is called through our server, never from the client, so users' IPs and queries are not handed to a third party; the provider and its terms are checked before adoption. | Not started (added 2026-12-13 at the founder's request) |
-| M2a | Voice alpha: WebRTC rooms, push-to-talk, devices, mute/deafen, diagnostics; multi-user and impaired-network tests. | Not started |
+| M2a | Voice alpha: WebRTC rooms, push-to-talk, devices, mute/deafen, diagnostics; multi-user and impaired-network tests. Clean audio is part of the basics: noise suppression, echo cancellation, automatic gain. | Not started |
+| M2a+ | Voice effects, after voice works (founder idea 2026-12-13, never blocks M2a): your own input EQ and presets, voice filters and changers, output EQ per device, all processed locally on your machine, with a monitor so you hear yourself. Same audio chain later serves screen-share audio and camera calls. | Idea |
 | M2b | Native screen sharing: window/display selection, receiver, stop controls, adaptive 1080p/60 target, platform capability reporting. Then camera video in voice channels on the same media stack (AGENT.md: camera must not block the share slice). | Not started |
 | M3 | Extensibility foundation: scoped bot installs, versioned events, declarative widget, package manifest, permission and quota tests. | Not started |
 | M4 | Native calendar, RSVP, meeting links and workspace templates; recurrence/DST tests. | Not started |
@@ -26,5 +27,9 @@ truth for scope is [`AGENT.md`](../AGENT.md) §13 and §15.
 - Licensing: AGPL-3.0-only product, Apache-2.0 OR MIT shared contracts ([ADR-0001](adr/0001-licensing.md)).
 - UI comparison: GPUI and Tauri + React each built the same workload, timeboxed. Founder chose GPUI on 2026-12-13; the Tauri code is kept at tag `m0-ui-tauri`.
 - Cross-platform evidence: produced by running the scripts in `scripts/xplat/` on the
-  founder's own Windows and Linux machines. No hosted CI yet.
+  founder's own Windows and Linux machines.
+- **Changed 2026-12-13 (M1):** hosted CI on GitHub Actions for Windows and Linux
+  (`.github/workflows/ci.yml`: fmt, clippy, cargo deny, tests with Postgres). macOS stays
+  local (`scripts/check.sh`) because its runner minutes cost 10x. The xplat scripts remain
+  for benchmarks and the manual checks CI cannot do (IME, screen reader, real GPUs).
 - Checkpoint: plan and ADR candidates are reviewed before implementation begins.

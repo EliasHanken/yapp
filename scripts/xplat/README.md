@@ -1,7 +1,9 @@
 # Founder-run cross-platform evidence
 
-There is no hosted CI (founder decision, M0 kickoff), so Windows and Linux evidence comes
-from these scripts, run by hand on the founder's machines.
+Builds, lints and tests on Windows and Linux run in CI (`.github/workflows/ci.yml`, since
+M1). These scripts cover what CI cannot: benchmarks on real hardware, and the manual
+checks (IME, screen reader, scaling, X11 vs Wayland). Run them by hand on the founder's
+machines.
 
 | OS | Command |
 |---|---|
