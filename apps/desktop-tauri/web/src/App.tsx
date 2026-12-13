@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import type { Virtualizer } from "@tanstack/react-virtual";
@@ -8,6 +8,7 @@ import { MessageList } from "./MessageList";
 import { CHUNK, RowCache } from "./rowCache";
 import { Search } from "./Search";
 import { summarize } from "./stats";
+import { type Reveal, revealFor, singleFlight } from "./sync";
 
 const SCROLL_PX_PER_S = 3000;
 const SCROLL_SECONDS = 20;
@@ -33,7 +34,8 @@ export function App() {
   const [cache, setCache] = useState<RowCache | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
-  const [reveal, setReveal] = useState<{ index: number; nonce: number } | null>(null);
+  // Tied to its channel: a reveal never follows a switch (it would leave the tail).
+  const [reveal, setReveal] = useState<Reveal | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [inspector, setInspector] = useState(true);
   const [composerError, setComposerError] = useState<string | null>(null);
@@ -57,6 +59,7 @@ export function App() {
         if (ws >= 0) setWsIx(ws);
         setCache(next);
         setSelected(null);
+        setReveal(null); // opening a channel lands on the newest messages; search reveals after
         setListError(null);
       });
     },
@@ -75,27 +78,32 @@ export function App() {
     [show],
   );
 
-  const refreshCurrent = useCallback(async () => {
+  // One refresh at a time; a trigger during a refresh causes one more full refresh, so
+  // the newest length is never lost to two overlapping refreshes.
+  const refreshOnce = useCallback(async () => {
     const old = cacheRef.current;
     if (!old) return;
+    const switched = () => cacheRef.current?.channelId !== old.channelId;
     const { len } = await api.channelOpen(old.channelId);
     const oldFirst = old.get(0)?.localId;
     const prepended =
       len > old.len && oldFirst !== undefined ? ((await api.positionOf(old.channelId, oldFirst)) ?? 0) : 0;
-    if (cacheRef.current !== old) return; // switched meanwhile
+    if (switched()) return;
     if (prepended > 0) {
       const first = scroller.current.v?.getVirtualItems()[0]?.index ?? 0;
       setCache(new RowCache(old.channelId, len));
-      setReveal({ index: first + prepended, nonce: Date.now() });
+      setReveal({ channelId: old.channelId, index: first + prepended, nonce: Date.now() });
       return;
     }
     const next = old.extend(len, Math.max(old.len - TAIL_REMEASURE, 0));
     await next.ensure(len - 1, len);
-    if (cacheRef.current !== old) return;
+    if (switched()) return;
     setCache(next);
     const newest = next.get(len - 1);
     if (len > old.len && newest && newest.state === "sent") setAnnounce(`${newest.authorName}: ${newest.body.slice(0, 200)}`);
   }, []);
+  const refreshCurrent = useMemo(() => singleFlight(refreshOnce), [refreshOnce]);
+  const listReveal = useMemo(() => revealFor(reveal, channelId), [reveal, channelId]);
 
   const loadOlder = useCallback(async () => {
     const c = cacheRef.current;
@@ -143,11 +151,16 @@ export function App() {
     const start = performance.now();
     let last = start;
     let scrolled = 0;
+    let blankFrames = 0;
     const intervals: number[] = [];
     const tick = () => {
       const now = performance.now();
       const dt = now - last;
       intervals.push(dt);
+      // Rows arrive asynchronously over IPC; a frame showing a placeholder is smooth but
+      // blank. GPUI fetches rows synchronously in render, so it has none (ADR-0008 parity).
+      const visible = scroller.current.v?.getVirtualItems() ?? [];
+      if (visible.some((it) => !cacheRef.current?.get(it.index))) blankFrames++;
       const dist = (SCROLL_PX_PER_S * dt) / 1000;
       el.scrollTop -= dist;
       scrolled += dist;
@@ -160,6 +173,7 @@ export function App() {
       api.benchReport({
         ...summarize("frame_", intervals),
         scrolled_px: scrolled,
+        blank_frames: blankFrames,
         rows_passed: Math.max(startIndex - endIndex, 0),
         duration_s: (now - start) / 1000,
       });
@@ -326,7 +340,7 @@ export function App() {
             key={cache.channelId}
             cache={cache}
             selected={selected}
-            reveal={reveal}
+            reveal={listReveal}
             onSelect={setSelected}
             onRetry={(id) => api.retry(id).then(refreshCurrent, (e) => setComposerError(`Retry failed: ${e}`))}
             onNearTop={loadOlder}
@@ -385,7 +399,7 @@ export function App() {
               const ix = await api.positionOf(id, localId);
               if (ix !== null) {
                 setSelected(localId);
-                setReveal({ index: ix, nonce: Date.now() });
+                setReveal({ channelId: id, index: ix, nonce: Date.now() });
               }
             }
           }}
