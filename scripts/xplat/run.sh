@@ -120,8 +120,8 @@ else
 fi
 
 step "sizes"
-for f in "$GPUI" "$TAURI"; do [ -f "$f" ] && ls -l "$f"; done
-ls -l target/release/bundle/*/* 2>/dev/null | grep -Ev '^total' || true
+for f in "$GPUI" "$TAURI"; do [ -f "$f" ] && ls -ln "$f"; done
+ls -ln target/release/bundle/*/* 2>/dev/null | grep -Ev '^total' || true
 
 step "yapp-bench"
 bench_ok=1
@@ -157,7 +157,9 @@ step "summary"
 } > "$SUMMARY"
 cat "$SUMMARY"
 # The log is meant to be committed: drop the home path and host name first.
-scrub() { sed -e "s|$HOME|~|g" -e "s|$(hostname -s 2>/dev/null || echo __nohost__)|<host>|g"; }
+USER_NAME="$(id -un 2>/dev/null || echo __nouser__)"
+HOST_NAME="$(hostname -s 2>/dev/null || echo __nohost__)"
+scrub() { sed -e "s|$HOME|~|g" -e "s|$HOST_NAME|<host>|g" -e "s|$USER_NAME|<user>|g"; }
 scrub <"$LOG" >"$LOG.tmp" && mv "$LOG.tmp" "$LOG"
 zip -jq "$LOG.zip" "$LOG" && echo "log: $LOG.zip"
 echo "Done. Commit or send back the folder $OUT, then fill in docs/benchmarks/platform-results-template.md."

@@ -430,17 +430,17 @@ exists: ~/development/yapp/benchmarks/out/fixture-v1.sqlite3
 c0ab7053f4802f461bc0c0718f06fc8e7c49340bbb148b576baa2e05acb711a4  ~/development/yapp/benchmarks/out/fixture-v1.sqlite3
 
 ==> sizes
--rwxr-xr-x  1 eliashanken  staff  13749648 13 Dec 04:50 ~/development/yapp/target/release/yapp-gpui
--rwxr-xr-x@ 1 eliashanken  staff  10863984 13 Dec 04:51 ~/development/yapp/target/release/bundle/macos/YAPP Tauri prototype.app/Contents/MacOS/yapp-tauri
--rwxrwxrwx@ 1 eliashanken  staff    19299 13 Dec 04:51 target/release/bundle/dmg/bundle_dmg.sh
--rw-r--r--@ 1 eliashanken  staff    98451 13 Dec 04:04 target/release/bundle/dmg/icon.icns
--rw-r--r--@ 1 eliashanken  staff  4281449 13 Dec 04:51 target/release/bundle/dmg/YAPP Tauri prototype_0.0.1_aarch64.dmg
+-rwxr-xr-x  1 <user>  staff  13749648 13 Dec 04:50 ~/development/yapp/target/release/yapp-gpui
+-rwxr-xr-x@ 1 <user>  staff  10863984 13 Dec 04:51 ~/development/yapp/target/release/bundle/macos/YAPP Tauri prototype.app/Contents/MacOS/yapp-tauri
+-rwxrwxrwx@ 1 <user>  staff    19299 13 Dec 04:51 target/release/bundle/dmg/bundle_dmg.sh
+-rw-r--r--@ 1 <user>  staff    98451 13 Dec 04:04 target/release/bundle/dmg/icon.icns
+-rw-r--r--@ 1 <user>  staff  4281449 13 Dec 04:51 target/release/bundle/dmg/YAPP Tauri prototype_0.0.1_aarch64.dmg
 
 target/release/bundle/macos/YAPP Tauri prototype.app:
-drwxr-xr-x@ 5 eliashanken  staff  160 13 Dec 04:51 Contents
+drwxr-xr-x@ 5 <user>  staff  160 13 Dec 04:51 Contents
 
 target/release/bundle/share/create-dmg:
-drwxr-xr-x@ 4 eliashanken  staff  128 13 Dec 04:51 support
+drwxr-xr-x@ 4 <user>  staff  128 13 Dec 04:51 support
 
 ==> yapp-bench
 --- bench: skipped (screen locked: frame callbacks do not run)
