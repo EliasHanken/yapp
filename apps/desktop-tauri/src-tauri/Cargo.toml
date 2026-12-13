@@ -1,0 +1,31 @@
+[package]
+name = "yapp-tauri"
+version = "0.0.1"
+description = "YAPP desktop prototype on Tauri + React (M0 UI comparison, ADR-0008)."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "yapp-tauri"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+yapp-client-core = { path = "../../../crates/client-core" }
+yapp-domain = { path = "../../../crates/domain" }
+yapp-marks = { path = "../../../crates/marks" }
+dirs = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync"] }
+url = "2"
+uuid = "1"
+
+[lints]
+workspace = true

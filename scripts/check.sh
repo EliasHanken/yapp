@@ -10,4 +10,10 @@ echo "==> fmt";    cargo fmt --all --check
 echo "==> clippy"; cargo clippy --workspace --all-targets -- -D warnings
 echo "==> deny";   cargo deny check
 echo "==> test";   cargo test --workspace
+# The Tauri prototype's page (needs Node + pnpm; skipped with a notice otherwise).
+if [ -d apps/desktop-tauri/node_modules ]; then
+  echo "==> web";  (cd apps/desktop-tauri && pnpm --silent lint && pnpm --silent test && pnpm exec tsc --noEmit)
+else
+  echo "==> web: skipped (run 'pnpm install' in apps/desktop-tauri to include it)"
+fi
 echo "check.sh: all passed"
