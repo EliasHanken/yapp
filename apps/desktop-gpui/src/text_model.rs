@@ -20,6 +20,21 @@ pub fn line_for_offset(starts: &[usize], offset: usize) -> usize {
     starts.partition_point(|&s| s <= offset).saturating_sub(1)
 }
 
+/// The word (Unicode word boundaries) containing `offset`; at the end of the text, the
+/// last word.
+pub fn word_range(text: &str, offset: usize) -> std::ops::Range<usize> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut last = 0..0;
+    for (start, word) in text.split_word_bound_indices() {
+        let range = start..start + word.len();
+        if range.contains(&offset) {
+            return range;
+        }
+        last = range;
+    }
+    last
+}
+
 /// New scroll position for a viewport of height `viewport` so that `top..bottom` (content
 /// coordinates) is visible, moving as little as possible.
 pub fn reveal(scroll: f32, top: f32, bottom: f32, viewport: f32) -> f32 {
@@ -63,6 +78,16 @@ mod tests {
         assert_eq!(line_for_offset(&starts, 5), 1);
         assert_eq!(line_for_offset(&starts, 6), 2);
         assert_eq!(line_for_offset(&starts, 99), 2);
+    }
+
+    #[test]
+    fn word_range_covers_the_word_under_the_offset() {
+        let text = "hello wide world";
+        assert_eq!(word_range(text, 8), 6..10); // inside "wide"
+        assert_eq!(word_range(text, 6), 6..10); // at its start
+        assert_eq!(word_range(text, 0), 0..5);
+        assert_eq!(word_range(text, 16), 11..16); // end of text: the last word
+        assert_eq!(word_range("", 0), 0..0);
     }
 
     #[test]

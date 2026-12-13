@@ -1,6 +1,7 @@
 //! Wrapped, selectable text for message bodies. The element holds no selection state:
-//! the owner passes the current highlight in and receives mouse events out, because list
-//! rows are rebuilt every frame.
+//! the owner passes the current highlight in and receives pointer events out, because
+//! list rows are rebuilt every frame. While a drag is active, every visible instance
+//! reports pointer moves over its own rows, so a drag can cross messages.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -12,12 +13,18 @@ use gpui::{
 };
 
 use crate::text_layout::{Layout, MeasureKey, lay_out, runs_for, selection_quads};
+use crate::text_model::word_range;
 
-/// What the pointer did, as a byte offset into the text.
-#[derive(Clone, Copy, Debug)]
+/// What the pointer did, in byte offsets into this element's text.
+#[derive(Clone, Debug)]
 pub enum SelectEvent {
+    /// Single click: start a selection here.
     Start(usize),
+    /// Double click (word) or triple click (everything): select this range.
+    Select(Range<usize>),
+    /// A drag moved over this text.
     Extend(usize),
+    /// The button was released.
     Finish,
 }
 
@@ -27,8 +34,8 @@ pub struct SelectableText {
     text: SharedString,
     color: Hsla,
     highlight: Option<(Range<usize>, Hsla)>,
-    /// This text owns the drag in progress (so it receives moves and the release).
-    dragging: bool,
+    /// A selection drag is in progress somewhere in the list.
+    drag_active: bool,
     on_select: Handler,
 }
 
@@ -42,7 +49,7 @@ impl SelectableText {
             text: text.into(),
             color,
             highlight: None,
-            dragging: false,
+            drag_active: false,
             on_select: Rc::new(on_select),
         }
     }
@@ -52,8 +59,8 @@ impl SelectableText {
         self
     }
 
-    pub fn dragging(mut self, dragging: bool) -> Self {
-        self.dragging = dragging;
+    pub fn drag_active(mut self, active: bool) -> Self {
+        self.drag_active = active;
         self
     }
 }
@@ -180,19 +187,32 @@ impl Element for SelectableText {
 
         let hitbox = prepaint.hitbox.clone();
         let on_select = self.on_select.clone();
+        let text = self.text.clone();
         let at = offset_at.clone();
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble
-                && e.button == MouseButton::Left
-                && hitbox.is_hovered(window)
+            if phase != DispatchPhase::Bubble
+                || e.button != MouseButton::Left
+                || !hitbox.is_hovered(window)
             {
-                on_select(SelectEvent::Start(at(e.position)), window, cx);
+                return;
             }
+            let offset = at(e.position);
+            let event = match e.click_count {
+                1 => SelectEvent::Start(offset),
+                2 => SelectEvent::Select(word_range(&text, offset)),
+                _ => SelectEvent::Select(0..text.len()),
+            };
+            on_select(event, window, cx);
         });
-        if self.dragging {
+        if self.drag_active {
             let on_select = self.on_select.clone();
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble && e.pressed_button == Some(MouseButton::Left) {
+                // Only the text whose rows are under the pointer answers, whatever the x.
+                let over_rows = (bounds.top()..bounds.bottom()).contains(&e.position.y);
+                if phase == DispatchPhase::Bubble
+                    && e.pressed_button == Some(MouseButton::Left)
+                    && over_rows
+                {
                     on_select(SelectEvent::Extend(offset_at(e.position)), window, cx);
                 }
             });

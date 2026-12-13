@@ -103,8 +103,8 @@ impl MessageList {
 
     /// Re-read the channel index and tell the list which items changed, keeping the
     /// scroll position: rows loaded above are spliced in at the top, and the tail is
-    /// re-measured.
-    pub fn refresh(&mut self) -> yapp_client_core::error::Result<()> {
+    /// re-measured. Reports how existing row indices moved.
+    pub fn refresh(&mut self) -> yapp_client_core::error::Result<Refreshed> {
         let old_len = self.view.len();
         let old_first = self.row(0).map(|r| r.local_id);
         self.view.refresh()?;
@@ -120,11 +120,23 @@ impl MessageList {
                     self.state.splice(0..0, plan.prepend);
                 }
                 self.state.splice(plan.tail_old, plan.tail_new);
+                Ok(Refreshed::Kept { prepended })
             }
-            None => self.state.reset(new_len),
+            None => {
+                self.state.reset(new_len);
+                Ok(Refreshed::Reset)
+            }
         }
-        Ok(())
     }
+}
+
+/// How a refresh moved the rows that were already in the list.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refreshed {
+    /// Rows kept their order; `prepended` older rows were inserted above them.
+    Kept { prepended: usize },
+    /// The list was rebuilt; old row indices mean nothing.
+    Reset,
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -20,10 +20,10 @@ use yapp_domain::ChannelId;
 
 use crate::bench::{self, PaintProbe};
 use crate::bridge::{self, Opened, Source};
-use crate::message_list::{MessageList, layout_for, time_label};
+use crate::message_list::{MessageList, Refreshed, layout_for, time_label};
 use crate::search::{ChannelEntry, SearchEvent, SearchOverlay};
 use crate::selectable_text::{SelectEvent, SelectableText};
-use crate::selection::TextSelection;
+use crate::selection::{TextPoint, TextSelection};
 use crate::text_input::{InputColors, Submit, TextInput};
 use crate::theme::Theme;
 
@@ -79,8 +79,9 @@ pub struct Shell {
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
     list_error: Option<String>,
-    selected: Option<i64>,
-    /// Text selected inside one message body (by mouse drag).
+    /// Message jumped to from search, highlighted until the next click.
+    highlighted: Option<i64>,
+    /// Text selected by mouse, possibly across several messages.
     text_selection: Option<TextSelection>,
     pub(crate) composer: Entity<TextInput>,
     pub(crate) composer_error: Option<String>,
@@ -143,7 +144,7 @@ impl Shell {
             channel: None,
             list: None,
             list_error: None,
-            selected: None,
+            highlighted: None,
             text_selection: None,
             composer,
             composer_error: None,
@@ -304,7 +305,7 @@ impl Shell {
             self.views.insert(prev, list.view);
         }
         self.channel = Some(channel);
-        self.selected = None;
+        self.highlighted = None;
         self.loading_older = false;
         match crate::views::take_or_open(
             &mut self.views,
@@ -332,10 +333,15 @@ impl Shell {
     }
 
     pub(crate) fn refresh_list(&mut self) {
-        if let Some(list) = &mut self.list
-            && let Err(e) = list.refresh()
-        {
-            self.list_error = Some(format!("Could not refresh messages: {e}"));
+        let Some(list) = &mut self.list else { return };
+        match list.refresh() {
+            Ok(Refreshed::Kept { prepended }) => {
+                if let Some(sel) = &mut self.text_selection {
+                    sel.shift_rows(prepended);
+                }
+            }
+            Ok(Refreshed::Reset) => self.text_selection = None,
+            Err(e) => self.list_error = Some(format!("Could not refresh messages: {e}")),
         }
     }
 
@@ -437,7 +443,7 @@ impl Shell {
                     && let Ok(Some(ix)) = list.view.position_of(*id)
                 {
                     list.state.scroll_to_reveal_item(ix);
-                    this.selected = Some(*id);
+                    this.highlighted = Some(*id);
                 }
             }
             this.search = None;
@@ -450,32 +456,29 @@ impl Shell {
         cx.notify();
     }
 
-    /// ⌘C: the selected text if there is any, otherwise the whole selected message.
-    fn copy_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(list) = &self.list else { return };
-        let body_of = |id: i64| {
-            let ix = list.view.position_of(id).ok()??;
-            let rows = list.view.rows(ix..ix + 1).ok()?;
-            rows.into_iter().next().map(|r| r.body)
+    /// ⌘C: the text selected in the message list.
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let (Some(sel), Some(list)) = (&self.text_selection, &mut self.list) else {
+            return;
         };
-        let text = match &self.text_selection {
-            Some(sel) if !sel.is_empty() => body_of(sel.message).and_then(|b| sel.copied(&b)),
-            _ => self.selected.and_then(body_of),
-        };
-        if let Some(text) = text {
+        if let Some(text) = sel.copied(|row| list.row(row).map(|r| r.body)) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
-    fn on_select(&mut self, message: i64, event: SelectEvent, cx: &mut Context<Self>) {
-        match (event, self.text_selection.as_mut()) {
+    fn on_select(&mut self, row: usize, event: SelectEvent, cx: &mut Context<Self>) {
+        match (event, &mut self.text_selection) {
             (SelectEvent::Start(offset), _) => {
-                self.text_selection = Some(TextSelection::start(message, offset));
+                self.text_selection = Some(TextSelection::start(TextPoint { row, offset }));
+                self.highlighted = None;
             }
-            (SelectEvent::Extend(offset), Some(sel)) if sel.message == message => {
-                sel.extend(offset)
+            (SelectEvent::Select(range), _) => {
+                self.text_selection = Some(TextSelection::range(row, range));
             }
-            (SelectEvent::Finish, Some(sel)) => sel.finish(),
+            (SelectEvent::Extend(offset), Some(sel)) if sel.dragging => {
+                sel.extend(TextPoint { row, offset })
+            }
+            (SelectEvent::Finish, Some(sel)) if sel.dragging => sel.finish(),
             _ => return,
         }
         cx.notify();
@@ -511,7 +514,7 @@ impl Shell {
         };
         let prev = ix.checked_sub(1).and_then(|p| list.row(p));
         let layout = layout_for(prev.as_ref(), &row, &self.tz);
-        let selected = self.selected == Some(row.local_id);
+        let highlighted = self.highlighted == Some(row.local_id);
         let time = time_label(row.created_at_ms, &self.tz);
         let name: SharedString = if row.author.display_name.is_empty() {
             row.author.username.clone().into()
@@ -528,12 +531,9 @@ impl Shell {
             DeliveryState::Failed { .. } => c.danger,
         };
         let local_id = row.local_id;
-        let mine = self
-            .text_selection
-            .as_ref()
-            .filter(|sel| sel.message == local_id);
-        let highlight = mine.filter(|sel| !sel.is_empty()).map(|sel| sel.range());
-        let dragging = mine.is_some_and(|sel| sel.dragging);
+        let selection = self.text_selection.as_ref();
+        let highlight = selection.and_then(|sel| sel.range_in_row(ix, row.body.len()));
+        let drag_active = selection.is_some_and(|sel| sel.dragging);
         let avatar = t.layout.avatar_size;
         let initials: String = name.chars().take(2).collect::<String>().to_uppercase();
         div()
@@ -575,10 +575,10 @@ impl Shell {
                         px(1.0)
                     })
                     .pb(px(1.0))
-                    .when(selected, |d| d.bg(c.surface_hover))
+                    .when(highlighted, |d| d.bg(c.surface_hover))
                     .hover(|s| s.bg(c.surface_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.selected = Some(local_id);
+                        this.highlighted = None;
                         window.focus(&this.list_focus, cx);
                         cx.notify();
                     }))
@@ -632,13 +632,12 @@ impl Shell {
                                         SelectableText::new(row.body.clone(), body_color, {
                                             let shell = cx.entity().downgrade();
                                             move |event, _, cx| {
-                                                let _ = shell.update(cx, |s, cx| {
-                                                    s.on_select(local_id, event, cx)
-                                                });
+                                                let _ = shell
+                                                    .update(cx, |s, cx| s.on_select(ix, event, cx));
                                             }
                                         })
                                         .highlight(highlight, input_colors(&t).selection)
-                                        .dragging(dragging),
+                                        .drag_active(drag_active),
                                     ),
                             )
                             .map(|d| match &row.state {
@@ -935,7 +934,7 @@ impl Shell {
                     .id("messages")
                     .key_context("MessageList")
                     .track_focus(&self.list_focus)
-                    .on_action(cx.listener(|this, _: &CopyMessage, _, cx| this.copy_selected(cx)))
+                    .on_action(cx.listener(|this, _: &CopyMessage, _, cx| this.copy_selection(cx)))
                     .role(Role::List)
                     .aria_label("Messages")
                     .flex_1()
