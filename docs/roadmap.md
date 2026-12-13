@@ -8,7 +8,7 @@ truth for scope is [`AGENT.md`](../AGENT.md) §13 and §15.
 |---|---|---|
 | **M0** | UI comparison + Rust server/client proof: two clients exchange persisted messages, cached history scrolling, reconnect without duplicates, basic permission isolation; documented benchmarks and cross-platform evidence; UI choice in ADR. | **Done** — [plan](plans/2026-12-13-m0.md), [report](reports/m0.md). Founder go 2026-12-13; UI: **GPUI** ([ADR-0008](adr/0008-desktop-ui-framework.md)) |
 | M1 | Private chat alpha: accounts, sessions, workspaces, roles, channels, DMs, read state, cache/outbox, attachments, search, basic moderation; documented self-hosting and restore test. [Plan](plans/2026-12-13-m1.md). | **In progress** |
-| M1.5 | Expression: reactions, workspace custom emoji, sticker packs, inline animated images (GIF/WebP/APNG), GIF picker. **Nobody should have to find a GIF online and paste a link** (founder 2026-12-13). One picker, one search box across emoji, GIFs and stickers, with tabs to narrow it: <br>• **GIFs:** search, trending and categories from a GIF library, plus favorites and recents. Sending one shares it, not a re-upload. <br>• **Context-aware suggestions:** offer GIFs, emoji and stickers matching what you're typing (and, opt-in, the last few messages). Matching runs on the device where possible. Only a short search query reaches the provider, through our server, never the conversation. <br>• **Emoji:** search by name and keyword, skin tones, recents, `:shortcode:` autocomplete in the composer, workspace custom emoji. <br>• **Stickers:** workspace packs and personal ones, made from an image you upload. <br>• **Reactions** use the same picker. <br>A GIF search provider is called through our server, never from the client, so users' IPs and queries are not handed to a third party. The provider and its terms are checked before adoption, with a self-hostable fallback (workspace and personal GIF collections) so a server works without any third party. | Not started (added 2026-12-13 at the founder's request) |
+| M1.5 | Expression: reactions, workspace custom emoji, sticker packs, inline animated images (GIF/WebP/APNG), GIF picker. **Nobody should have to find a GIF online and paste a link** (founder 2026-12-13). One picker, one search box across emoji, GIFs and stickers, with tabs to narrow it: <br>• **GIFs:** search, trending and categories from a GIF library, plus favorites and recents. Sending one shares it, not a re-upload. <br>• **Context-aware suggestions:** offer GIFs, emoji and stickers matching what you're typing (and, opt-in, the last few messages). Matching runs on the device where possible. Only a short search query reaches the provider, through our server, never the conversation. <br>• **Emoji:** search by name and keyword, skin tones, recents, `:shortcode:` autocomplete in the composer, workspace custom emoji. <br>• **Stickers:** workspace packs and personal ones, made from an image you upload. <br>• **Reactions** use the same picker. <br>**Provider:** Tenor's API was shut down by Google on 30 June 2026 (no new keys since January 2026), so the candidates are Klipy and GIPHY. Check their terms, keys, ads and attribution rules before choosing. Note: copying a GIF in a web browser puts only a still frame (PNG) on the clipboard, so pasted GIFs don't animate. The picker is the real fix. A GIF search provider is called through our server, never from the client, so users' IPs and queries are not handed to a third party. The provider and its terms are checked before adoption, with a self-hostable fallback (workspace and personal GIF collections) so a server works without any third party. | Not started (added 2026-12-13 at the founder's request) |
 | M2a | Voice alpha: WebRTC rooms, push-to-talk, devices, mute/deafen, diagnostics; multi-user and impaired-network tests. Clean audio is part of the basics: noise suppression, echo cancellation, automatic gain. | Not started |
 | M2a+ | Mic cleanup and presets, after voice works (founder 2026-12-13): stronger noise suppression that filters out background noise (keyboard, fans, room), adjustable strength, and presets such as quiet room, noisy room and music, with an EQ inside them. All processed locally; a monitor so you hear the result. Not voice changers. Never blocks M2a. | Idea |
 | M2a+ | Peer-to-peer file transfer (founder idea 2026-12-13): send a file straight from your device to the other person's, encrypted, never stored on the server, so there's no server size limit and nothing lingers. Both must be online; it reuses voice's WebRTC connection setup (STUN, and a TURN relay when a direct path fails, the relay seeing only encrypted bytes). Server-stored attachments (M1 slice 7) stay the default for everything that should still be there later. | Idea |
@@ -34,3 +34,24 @@ truth for scope is [`AGENT.md`](../AGENT.md) §13 and §15.
   local (`scripts/check.sh`) because its runner minutes cost 10x. The xplat scripts remain
   for benchmarks and the manual checks CI cannot do (IME, screen reader, real GPUs).
 - Checkpoint: plan and ADR candidates are reviewed before implementation begins.
+
+## Later: supporter plan and shop (founder 2026-12-13)
+
+An optional supporter subscription (around $10 a month) and a shop for **cosmetics**:
+- avatar borders and decorations
+- animated profile effects (custom shaders)
+- profile backgrounds and banners with motion
+- app themes
+- extra profile flair
+
+This funds the project alongside hosting and support.
+
+Rules, to keep it within the vision ("never … locked features"):
+- Purely cosmetic.
+- Never voice or video quality, message history, limits that matter for communicating, privacy, security, or self-hosting.
+- Entitlements are checked by the server on the official hosted service. The app is open source, so client-side gating means nothing.
+- Self-hosted admins can enable any cosmetic for their own users.
+- Cosmetics are rendered by the app from a vetted catalog, never arbitrary uploaded shader code.
+
+**Open question for the founder:** Discord's plan also sells features (bigger uploads, HD streaming). Selling those would conflict with the vision as written; decide before building.
+

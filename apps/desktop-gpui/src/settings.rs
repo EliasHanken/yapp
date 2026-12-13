@@ -532,6 +532,9 @@ impl SettingsPanel {
             .flex_none()
             .w(px(168.0))
             .h_full()
+            // GPUI clips children to a rectangle, not to the panel's rounded corners:
+            // follow them (concentric, inside the 1 px border).
+            .rounded_l(px(t.radius.md - 1.0))
             .bg(c.surface_side)
             .border_r_1()
             .border_color(c.line)

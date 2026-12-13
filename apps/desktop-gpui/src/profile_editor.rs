@@ -219,9 +219,16 @@ impl ProfileEditor {
                 div()
                     .h(px(BANNER_HEIGHT))
                     .w_full()
+                    // Concentric with the card's corners (GPUI clips to a rectangle).
+                    .rounded_t(px(t.radius.md - 1.0))
                     .bg(hsla(hue(profile.user.id), 0.45, 0.62, 1.0))
                     .when_some(banner, |d, path| {
-                        d.child(img(path).size_full().object_fit(ObjectFit::Cover))
+                        d.child(
+                            img(path)
+                                .size_full()
+                                .rounded_t(px(t.radius.md - 1.0))
+                                .object_fit(ObjectFit::Cover),
+                        )
                     }),
             )
             .child(
