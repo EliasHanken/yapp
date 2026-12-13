@@ -6,7 +6,7 @@ truth for scope is [`AGENT.md`](../AGENT.md) §13 and §15.
 
 | Stage | Deliverable and gate | Status |
 |---|---|---|
-| **M0** | UI comparison + Rust server/client proof: two clients exchange persisted messages, cached history scrolling, reconnect without duplicates, basic permission isolation; documented benchmarks and cross-platform evidence; UI choice in ADR. | **In progress** — [plan](plans/2026-12-13-m0.md) |
+| **M0** | UI comparison + Rust server/client proof: two clients exchange persisted messages, cached history scrolling, reconnect without duplicates, basic permission isolation; documented benchmarks and cross-platform evidence; UI choice in ADR. | **Built; awaiting founder evidence runs and go/no-go** — [plan](plans/2026-12-13-m0.md), [report](reports/m0.md). UI choice open ([ADR-0008](adr/0008-desktop-ui-framework.md)) |
 | M1 | Private chat alpha: accounts, sessions, workspaces, roles, channels, DMs, read state, cache/outbox, attachments, search, basic moderation; documented self-hosting and restore test. | Not started |
 | M2a | Voice alpha: WebRTC rooms, push-to-talk, devices, mute/deafen, diagnostics; multi-user and impaired-network tests. | Not started |
 | M2b | Native screen sharing: window/display selection, receiver, stop controls, adaptive 1080p/60 target, platform capability reporting. | Not started |

@@ -1,6 +1,7 @@
 # Threat model
 
-Status: **M0 initial draft.** This covers the M0 technical proof only. It is revised at
+Status: **M0, revised at the end of M0 against what was built (2026-12-13).** This covers
+the M0 technical proof only. It is revised at
 every milestone that adds a trust boundary (attachments, voice, extensions, connectors,
 AI, games). Nothing in M0 is suitable for public exposure.
 
@@ -12,6 +13,7 @@ AI, games). Nothing in M0 is suitable for public exposure.
 | Workspace/channel membership | Postgres | Determines every authorization decision |
 | Passwords | Postgres (Argon2id hash) | Local test accounts only in M0 |
 | Session tokens | Server (SHA-256 hash only), client OS keychain (M1) / dev file (M0) | Bearer credentials |
+| Load-test tokens | `yapp-server seed --profile load --emit-tokens FILE` (0600), throwaway database | Valid only against the throwaway load database; `scripts/bench-server.sh` keeps them in a 0700 temp directory and deletes it on exit |
 | Availability of chat | Server process | A misbehaving client must not degrade others |
 
 ## Trust boundaries
@@ -31,12 +33,14 @@ AI, games). Nothing in M0 is suitable for public exposure.
 | T3 | Session theft or replay | 256-bit random tokens; only SHA-256 stored server-side; expiry; token sent in `Authorization` header or first gateway frame, never in URLs or logs | Unit test that tokens are absent from logs (tracing redaction); expiry test |
 | T4 | Password guessing; account lockout by others | Argon2id (m=19456 KiB, t=2, p=1); login limits per client (30/min) and per (client, username) (10/min), where a client is an IPv4 address or an IPv6 /64. No key depends on the username alone, so others cannot lock an account out. **Residual risk:** distributed guessing against one account from many IPs is bounded only by per-IP limits and Argon2 cost; progressive per-account delay is an M1 item | `login_rate_limit_per_ip_and_username`, `login_limit_keys_never_lock_a_username_globally` |
 | T5 | Duplicate or reordered messages corrupting history (integrity) | Idempotency key `(author, client_message_id)` unique; per-channel seq assigned under row lock | Concurrency and retry tests ([ADR-0004](../adr/0004-sync-and-ordering.md)) |
-| T6 | Resource exhaustion by one client (huge messages, flooding, slow reads) | Body ≤ 4000 Unicode scalar values and ≤ 16 KiB; request body limit; bounded per-connection queues, with slow consumers disconnected; every gateway write is time-bounded (10 s) and a kill interrupts a blocked write, so a client that stops reading cannot pin a task or socket; replay cap; per-user send rate limit (20/10 s across all sessions) | Gateway tests `slow_consumer_is_disconnected_without_blocking_others`, `blocked_non_reading_client_is_dropped`; oversize tests |
+| T6 | Resource exhaustion by one client (huge messages, flooding, slow reads) | Body ≤ 4000 Unicode scalar values and ≤ 16 KiB; request body limit; bounded per-connection queues, with slow consumers disconnected; every gateway write is time-bounded (10 s) and a kill interrupts a blocked write, so a client that stops reading cannot pin a task or socket; replay cap; per-user send rate limit (20/10 s across all sessions) | Gateway tests `slow_consumer_is_disconnected_without_blocking_others`, `blocked_non_reading_client_is_dropped`; oversize tests. Under load (`docs/benchmarks/m0-server.md`): 10 non-reading sessions during 1000-connection traffic moved others' p95 by +0.5 %. At that rate the queue did not overflow, so eviction under load is still unmeasured |
 | T7 | Accidental public exposure of dev server | Loopback bind by default; non-loopback without TLS is refused unless `--insecure-dev-allow-nonlocal` is passed, and that prints a warning | Startup test |
 | T8 | Local cache disclosure (another OS user, backups) | Cache is in the per-user app data directory with user-only permissions. **Not encrypted at rest in M0** (known limitation) | Permission check on Unix |
 | T9 | Account mixing in a shared client (multi-instance) | Cache database is keyed by `(instance origin, user id)`; separate files; logout deletes that file and the saved token; cache and `session.token` are created `0600` in `0700` directories (Unix) | client-core tests `cache_path_is_per_origin_and_user`, `logout_deletes_cache` |
 | T10 | Webview injection (Tauri) | Message text rendered as text nodes, never HTML; strict CSP; minimal IPC allowlist; no remote content loaded | Fixture with HTML/script payloads renders inert |
-| T11 | Supply chain | Locked dependencies; licence and advisory check (`cargo deny`) before adoption; provenance check for republished crates such as `gpui-pre` | `cargo deny check` in the local check script |
+| T11 | Supply chain | Locked dependencies; licence and advisory check (`cargo deny`) before adoption; provenance check for republished crates: `gpui-pre` and `gpui-component` were **rejected** (published by an individual account, not tied to Zed commits); JS: `pnpm-lock.yaml` with `--frozen-lockfile` | `cargo deny check` in the local check script. JS licences reviewed by hand (`pnpm licenses list`); no JS advisory scan yet |
+| T12 | Tauri IPC abuse from a compromised webview | Capabilities grant only the app's own commands and event listening (no fs, shell, http, opener); every argument parsed and bounded (UUIDs, ≤ 512 rows, `MessageBody::parse`, allowlisted mark names, sanitised bench reports); the token never crosses IPC | `yapp-tauri` unit tests (bench report sanitising); CSP and capability check by probe build |
+| T13 | Personal data in committed evidence | `yapp-bench` reports record repo-relative or `~/` paths; the xplat scripts scrub logs of home path, user name and host name; the desktop bench environment file drops the home path; raw load results contain no tokens | `report_paths_never_carry_the_home_directory`; grep of raw files before commit (manual) |
 
 ## Known M0 limitations (accepted)
 
@@ -48,6 +52,15 @@ AI, games). Nothing in M0 is suitable for public exposure.
 - No membership revocation flow (no admin API yet), so revocation-while-connected is
   untested. M1 must add revoke → disconnect or unsubscribe → cache purge, with tests.
 - No moderation, reporting, blocking or audit log.
+- Load testing is loopback-only: `yapp-load` refuses non-loopback servers, because tokens
+  would travel without TLS. **TLS needs a founder sign-off on approach before any
+  non-loopback test or deployment** (M1).
+- Gateway resume can deliver the same seq twice on one socket (registration happens before
+  replay, by design). Clients must dedupe by seq; client-core does (`INSERT OR IGNORE`).
+  Observed in load tests, with no double commits.
+- No JavaScript advisory scan (`pnpm audit` contacts a registry; not run). Dev-only JS
+  tools carry BlueOak-1.0.0 and Python-2.0 licences, which are outside the ADR-0001
+  allowlist: founder decision pending.
 - No adversarial testing has been performed. No security claims are made.
 
 ## Out of scope until their milestone
