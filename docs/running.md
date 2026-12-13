@@ -51,7 +51,9 @@ cargo run --release -p yapp-gpui
 It shows a sign-in screen (server, username, password) until you sign in, then keeps
 the session in the OS keychain and opens straight into the chat on later launches.
 **Sign out** (bottom of the channel list) revokes the session and deletes this device's
-data. A device whose session is revoked elsewhere (signed out from another device, or
+data. Click your name, or press ⌘, (Ctrl+, elsewhere), for the account panel: change your
+password (signs out your other devices) and see or sign out the devices signed in to
+your account. A device whose session is revoked elsewhere (signed out from another device, or
 the password changed) does the same and returns to sign-in.
 
 - `YAPP_SERVER` and `YAPP_DATA_DIR`: as for the CLI below.

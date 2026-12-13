@@ -4,19 +4,16 @@
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, actions, div,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
     prelude::FluentBuilder, px,
 };
 use url::Url;
 use yapp_client_core::{ClientConfig, ClientError, ClientHandle};
 
+use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::shell::input_colors;
 use crate::text_input::{Submit, TextInput};
 use crate::theme::Theme;
-
-actions!(yapp, [FocusNextField, FocusPrevField]);
-
-pub const KEY_CONTEXT: &str = "SignIn";
 
 /// Emitted with the new client once signing in succeeds.
 pub struct SignedIn(pub ClientHandle);
@@ -104,13 +101,7 @@ impl SignIn {
     }
 
     fn step_focus(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let fields = self.fields();
-        let current = fields
-            .iter()
-            .position(|f| f.focus_handle(cx).is_focused(window))
-            .unwrap_or(0);
-        let next = (current as isize + by).rem_euclid(fields.len() as isize) as usize;
-        window.focus(&fields[next].focus_handle(cx), cx);
+        form::step_focus(&self.fields(), by, window, cx);
         cx.notify();
     }
 
@@ -165,41 +156,6 @@ impl SignIn {
         }
         cx.notify();
     }
-
-    fn render_field(
-        &self,
-        label: &'static str,
-        input: &Entity<TextInput>,
-        window: &Window,
-        cx: &App,
-    ) -> impl IntoElement + use<> {
-        let t = self.theme;
-        let c = t.colors;
-        let focused = input.focus_handle(cx).is_focused(window);
-        div()
-            .flex()
-            .flex_col()
-            .gap(Theme::space(1))
-            .child(
-                div()
-                    .text_size(px(t.size.small))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(label),
-            )
-            .child(
-                div()
-                    .id(label)
-                    .role(Role::TextInput)
-                    .aria_label(label)
-                    .px(Theme::space(3))
-                    .py(Theme::space(2))
-                    .rounded(px(t.radius.md))
-                    .border_1()
-                    .border_color(if focused { c.focus_ring } else { c.line })
-                    .bg(c.surface_base)
-                    .child(input.clone()),
-            )
-    }
 }
 
 /// What to tell the user when signing in fails.
@@ -231,7 +187,7 @@ impl Render for SignIn {
             "Sign in".into()
         };
         div()
-            .key_context(KEY_CONTEXT)
+            .key_context(form::KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(
                 cx.listener(|this, _: &FocusNextField, window, cx| this.step_focus(1, window, cx)),
@@ -264,9 +220,9 @@ impl Render for SignIn {
                     .when_some(self.notice.clone(), |d, notice| {
                         d.child(div().text_color(c.ink_muted).child(notice))
                     })
-                    .child(self.render_field("Server", &self.server, window, cx))
-                    .child(self.render_field("Username", &self.username, window, cx))
-                    .child(self.render_field("Password", &self.password, window, cx))
+                    .child(form::field("Server", &self.server, &t, window, cx))
+                    .child(form::field("Username", &self.username, &t, window, cx))
+                    .child(form::field("Password", &self.password, &t, window, cx))
                     .when_some(self.error.clone(), |d, e| {
                         d.child(
                             div()
@@ -278,21 +234,8 @@ impl Render for SignIn {
                         )
                     })
                     .child(
-                        div()
-                            .id("sign-in-button")
-                            .role(Role::Button)
-                            .tab_stop(true)
-                            .py(Theme::space(2))
-                            .rounded(px(t.radius.md))
-                            .bg(c.accent)
-                            .text_color(c.surface_base)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .flex()
-                            .justify_center()
-                            .when(self.busy, |d| d.opacity(0.6))
-                            .when(!self.busy, |d| d.cursor_pointer())
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
-                            .child(button),
+                        form::primary_button("sign-in-button", button, !self.busy, &t)
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )
     }

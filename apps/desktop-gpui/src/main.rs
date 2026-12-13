@@ -6,9 +6,11 @@
 // Same as yapp-tauri: no console window for Windows release builds (UX, launch parity).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account;
 mod bench;
 mod bridge;
 mod composer;
+mod form;
 mod message_list;
 mod root;
 mod search;
@@ -26,9 +28,9 @@ use gpui::{App, AppContext as _, Bounds, KeyBinding, WindowBounds, WindowOptions
 
 use crate::root::Root;
 use crate::shell::{
-    CopyMessage, NextChannel, PrevChannel, Quit, SwitchWorkspace, ToggleInspector, ToggleSearch,
+    CopyMessage, NextChannel, OpenAccount, PrevChannel, Quit, SwitchWorkspace, ToggleInspector,
+    ToggleSearch,
 };
-use crate::sign_in::{FocusNextField, FocusPrevField};
 
 fn main() {
     yapp_marks::init();
@@ -59,6 +61,7 @@ fn main() {
     gpui_platform::application().run(move |cx: &mut App| {
         bind_keys(cx);
         text_input::bind_keys(cx);
+        form::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
         cx.open_window(
@@ -82,14 +85,14 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-k", ToggleSearch, shell),
         KeyBinding::new("alt-up", PrevChannel, shell),
         KeyBinding::new("alt-down", NextChannel, shell),
+        KeyBinding::new("cmd-,", OpenAccount, shell),
+        KeyBinding::new("ctrl-,", OpenAccount, shell),
         KeyBinding::new("cmd-i", ToggleInspector, shell),
         KeyBinding::new("ctrl-i", ToggleInspector, shell),
         KeyBinding::new("cmd-c", CopyMessage, Some("MessageList")),
         KeyBinding::new("ctrl-c", CopyMessage, Some("MessageList")),
         KeyBinding::new("up", search::SelectPrev, Some("Search")),
         KeyBinding::new("down", search::SelectNext, Some("Search")),
-        KeyBinding::new("tab", FocusNextField, Some(sign_in::KEY_CONTEXT)),
-        KeyBinding::new("shift-tab", FocusPrevField, Some(sign_in::KEY_CONTEXT)),
         KeyBinding::new("cmd-q", Quit, None),
     ];
     const WORKSPACE_KEYS: [(&str, &str); 9] = [

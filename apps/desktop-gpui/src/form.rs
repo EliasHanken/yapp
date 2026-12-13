@@ -1,0 +1,100 @@
+//! What form views share: labelled fields, Tab / Shift+Tab between them, and the
+//! primary button.
+
+use gpui::{
+    App, Div, Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding,
+    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, actions, div, prelude::FluentBuilder as _, px,
+};
+
+use crate::text_input::TextInput;
+use crate::theme::Theme;
+
+actions!(yapp_form, [FocusNextField, FocusPrevField]);
+
+/// Add this to a form's `key_context` so Tab moves between its fields.
+pub const KEY_CONTEXT: &str = "Form";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", FocusNextField, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", FocusPrevField, Some(KEY_CONTEXT)),
+    ]);
+}
+
+/// Focus the field `by` places after the focused one (wrapping); the first field when
+/// none is focused.
+pub fn step_focus(fields: &[Entity<TextInput>], by: isize, window: &mut Window, cx: &mut App) {
+    if fields.is_empty() {
+        return;
+    }
+    let next = match fields
+        .iter()
+        .position(|f| f.focus_handle(cx).is_focused(window))
+    {
+        Some(current) => (current as isize + by).rem_euclid(fields.len() as isize) as usize,
+        None => 0,
+    };
+    window.focus(&fields[next].focus_handle(cx), cx);
+}
+
+/// A labelled text field.
+pub fn field(
+    label: &'static str,
+    input: &Entity<TextInput>,
+    t: &Theme,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let c = t.colors;
+    let focused = input.focus_handle(cx).is_focused(window);
+    div()
+        .flex()
+        .flex_col()
+        .gap(Theme::space(1))
+        .child(
+            div()
+                .text_size(px(t.size.small))
+                .font_weight(FontWeight::MEDIUM)
+                .child(label),
+        )
+        .child(
+            div()
+                .id(label)
+                .role(Role::TextInput)
+                .aria_label(label)
+                .px(Theme::space(3))
+                .py(Theme::space(2))
+                .rounded(px(t.radius.md))
+                .border_1()
+                .border_color(if focused { c.focus_ring } else { c.line })
+                .bg(c.surface_base)
+                .child(input.clone()),
+        )
+}
+
+/// The form's main action. Add `.on_click`; a disabled button is dimmed (the handler
+/// should ignore clicks while busy).
+pub fn primary_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    let c = t.colors;
+    div()
+        .id(id)
+        .role(Role::Button)
+        .tab_stop(true)
+        .px(Theme::space(4))
+        .py(Theme::space(2))
+        .rounded(px(t.radius.md))
+        .bg(c.accent)
+        .text_color(c.surface_base)
+        .font_weight(FontWeight::SEMIBOLD)
+        .flex()
+        .justify_center()
+        .when(!enabled, |d| d.opacity(0.6))
+        .when(enabled, |d| d.cursor_pointer())
+        .child(label.into())
+}

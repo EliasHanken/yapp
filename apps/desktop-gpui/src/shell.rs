@@ -7,10 +7,10 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, actions,
-    div, list, prelude::FluentBuilder, px, relative,
+    AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Task, Window, actions, div, list, prelude::FluentBuilder, px, relative,
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
@@ -18,6 +18,7 @@ use yapp_client_core::cache::{ChannelSummary, ChannelView, DeliveryState, Worksp
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::ChannelId;
 
+use crate::account::{AccountEvent, AccountPanel};
 use crate::bench;
 use crate::message_list::{MessageList, Refreshed, layout_for, time_label};
 use crate::search::{ChannelEntry, SearchEvent, SearchOverlay};
@@ -34,9 +35,23 @@ actions!(
         PrevChannel,
         ToggleInspector,
         CopyMessage,
+        OpenAccount,
         Quit
     ]
 );
+
+#[derive(Clone, Copy, PartialEq)]
+enum ModalKind {
+    Search,
+    Account,
+}
+
+/// A panel over the chat (search, account). Clicking outside or Escape closes it.
+struct Modal {
+    kind: ModalKind,
+    view: AnyView,
+    _sub: Subscription,
+}
 
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(namespace = yapp, no_json)]
@@ -89,7 +104,7 @@ pub struct Shell {
     text_selection: Option<TextSelection>,
     pub(crate) composer: Entity<TextInput>,
     pub(crate) composer_error: Option<String>,
-    search: Option<(Entity<SearchOverlay>, Subscription)>,
+    modal: Option<Modal>,
     connection: ConnectionState,
     inspector: bool,
     focus: FocusHandle,
@@ -147,7 +162,7 @@ impl Shell {
             text_selection: None,
             composer,
             composer_error: None,
-            search: None,
+            modal: None,
             inspector: true,
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle(),
@@ -418,11 +433,49 @@ impl Shell {
         window.focus(&handle, cx);
     }
 
+    fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal = None;
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    /// Show `view` as the modal, focused. `kind` lets the same key close it again.
+    fn open_modal<V: Focusable + Render>(
+        &mut self,
+        kind: ModalKind,
+        view: Entity<V>,
+        sub: Subscription,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&view.focus_handle(cx), cx);
+        self.modal = Some(Modal {
+            kind,
+            view: view.into(),
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    fn modal_is(&self, kind: ModalKind) -> bool {
+        self.modal.as_ref().is_some_and(|m| m.kind == kind)
+    }
+
+    fn toggle_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_is(ModalKind::Account) || self.fixture {
+            return self.close_modal(window, cx);
+        }
+        let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+        let panel = cx.new(|cx| AccountPanel::new(rt, client, theme, window, cx));
+        let sub = cx.subscribe_in(&panel, window, |this, _, _: &AccountEvent, window, cx| {
+            this.close_modal(window, cx)
+        });
+        self.open_modal(ModalKind::Account, panel, sub, window, cx);
+    }
+
     fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search.take().is_some() {
-            self.focus_composer(window, cx);
-            cx.notify();
-            return;
+        if self.modal_is(ModalKind::Search) {
+            return self.close_modal(window, cx);
         }
         let client = self.client.clone();
         let channels: Vec<ChannelEntry> = self
@@ -448,14 +501,9 @@ impl Shell {
                     this.highlighted = Some(*id);
                 }
             }
-            this.search = None;
-            this.focus_composer(window, cx);
-            cx.notify();
+            this.close_modal(window, cx);
         });
-        let handle = overlay.focus_handle(cx);
-        window.focus(&handle, cx);
-        self.search = Some((overlay, sub));
-        cx.notify();
+        self.open_modal(ModalKind::Search, overlay, sub, window, cx);
     }
 
     /// ⌘C: the text selected in the message list.
@@ -825,8 +873,19 @@ impl Shell {
                             .justify_between()
                             .child(
                                 div()
+                                    .id("account-button")
+                                    .role(Role::Button)
+                                    .aria_label("Account")
+                                    .tab_stop(true)
                                     .text_size(px(t.size.small))
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .when(!self.fixture, |d| {
+                                        d.cursor_pointer()
+                                            .hover(|s| s.text_color(c.accent))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_account(window, cx)
+                                            }))
+                                    })
                                     .child(me),
                             )
                             .when(!self.fixture, |d| {
@@ -1081,6 +1140,9 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &ToggleSearch, window, cx| this.toggle_search(window, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &OpenAccount, window, cx| this.toggle_account(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &NextChannel, _, cx| this.step_channel(1, cx)))
             .on_action(cx.listener(|this, _: &PrevChannel, _, cx| this.step_channel(-1, cx)))
             .on_action(
@@ -1125,12 +1187,12 @@ impl Render for Shell {
                     .when(self.inspector && wide, |d| d.child(self.render_inspector()))
             }
         };
-        root.when_some(self.search.as_ref(), |d, (overlay, _)| {
+        root.when_some(self.modal.as_ref(), |d, modal| {
             let mut scrim = c.ink;
             scrim.a = 0.18;
             d.child(
                 div()
-                    .id("search-scrim")
+                    .id("modal-scrim")
                     .absolute()
                     .inset_0()
                     .bg(scrim)
@@ -1140,17 +1202,13 @@ impl Render for Shell {
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            this.search = None;
-                            this.focus_composer(window, cx);
-                            cx.notify();
-                        }),
+                        cx.listener(|this, _, window, cx| this.close_modal(window, cx)),
                     )
                     .child(
                         div()
-                            .id("search-panel")
+                            .id("modal-panel")
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(overlay.clone()),
+                            .child(modal.view.clone()),
                     ),
             )
         })
