@@ -1,0 +1,679 @@
+//! Local SQLite cache and outbox (ADR-0004, ADR-0005).
+//!
+//! One writer thread applies every mutation; reads use a small pool of read-only
+//! connections so a UI can fetch a viewport window inside a frame budget.
+
+mod codec;
+mod read;
+mod view;
+mod writer;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
+use std::path::Path;
+use std::sync::Arc;
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use yapp_domain::{ChannelId, ChannelKind, ClientMessageId, MessageBody, Role, Seq, WorkspaceId};
+use yapp_protocol::http::{MessageDto, UserDto, WorkspaceDto};
+
+use crate::error::{ClientError, Result};
+use codec::{blob, unix_ms, uuid_at};
+pub use view::{ChannelView, DeliveryState, MessageView};
+
+const SCHEMA_VERSION: i64 = 1;
+
+pub(crate) struct Inner {
+    writer: writer::Writer,
+    reads: read::ReadPool,
+}
+
+/// Handle to one account's cache. Cheap to clone.
+#[derive(Clone)]
+pub struct Cache {
+    inner: Arc<Inner>,
+}
+
+/// What an apply changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppliedDelta {
+    /// Channels whose rows changed.
+    pub channels: Vec<ChannelId>,
+    /// Newly inserted rows (reconciled pending rows are not counted).
+    pub inserted: usize,
+}
+
+/// A channel as the sidebar sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelSummary {
+    pub id: ChannelId,
+    pub workspace_id: WorkspaceId,
+    pub name: String,
+    pub kind: ChannelKind,
+    pub latest_seq: Seq,
+    pub contiguous_seq: Seq,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceView {
+    pub id: WorkspaceId,
+    pub name: String,
+    pub role: Role,
+    pub channels: Vec<ChannelSummary>,
+}
+
+/// The next message to send for one channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboxItem {
+    pub local_id: i64,
+    pub channel_id: ChannelId,
+    pub client_message_id: ClientMessageId,
+    pub body: String,
+    pub attempts: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    pub channel_id: ChannelId,
+    pub local_id: i64,
+    /// Matching excerpt with the match wrapped in `[` and `]`.
+    pub snippet: String,
+}
+
+fn seq(v: i64) -> Result<Seq> {
+    Seq::try_from(v).map_err(|e| ClientError::Corrupt(e.to_string()))
+}
+
+fn create_private_file(path: &Path) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        let mut b = std::fs::DirBuilder::new();
+        b.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            b.mode(0o700);
+        }
+        b.create(dir)?;
+    }
+    if !path.exists() {
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            o.mode(0o600);
+        }
+        o.open(path)?;
+    }
+    Ok(())
+}
+
+fn migrate(conn: &Connection) -> Result<()> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    match version {
+        0 => {
+            conn.execute_batch(include_str!("schema.sql"))?;
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        SCHEMA_VERSION => Ok(()),
+        other => Err(ClientError::IncompatibleCache { version: other }),
+    }
+}
+
+impl Cache {
+    /// Open (creating if needed, with user-only permissions) the cache at `path`.
+    pub fn open(path: &Path) -> Result<Cache> {
+        create_private_file(path)?;
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        migrate(&conn)?;
+        Ok(Cache {
+            inner: Arc::new(Inner {
+                writer: writer::Writer::spawn(conn)?,
+                reads: read::ReadPool::new(path.to_path_buf()),
+            }),
+        })
+    }
+
+    // ---- writes -------------------------------------------------------------------
+
+    /// Replace the set of visible workspaces and channels. Channels no longer visible
+    /// are deleted together with their cached messages (permission revocation).
+    pub async fn upsert_workspaces(&self, workspaces: Vec<WorkspaceDto>) -> Result<()> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let tx = conn.transaction()?;
+                let mut keep_ws = BTreeSet::new();
+                let mut keep_ch = BTreeSet::new();
+                for (wpos, ws) in workspaces.iter().enumerate() {
+                    keep_ws.insert(blob(ws.id.as_uuid()));
+                    tx.execute(
+                        "INSERT INTO workspaces (id, name, role, position) VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT (id) DO UPDATE SET name = excluded.name, role = excluded.role,
+                         position = excluded.position",
+                        params![blob(ws.id.as_uuid()), ws.name, role_str(ws.role), wpos as i64],
+                    )?;
+                    for (cpos, ch) in ws.channels.iter().enumerate() {
+                        keep_ch.insert(blob(ch.id.as_uuid()));
+                        tx.execute(
+                            "INSERT INTO channels (id, workspace_id, name, kind, position, latest_seq)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                             ON CONFLICT (id) DO UPDATE SET workspace_id = excluded.workspace_id,
+                             name = excluded.name, kind = excluded.kind, position = excluded.position,
+                             latest_seq = max(latest_seq, excluded.latest_seq)",
+                            params![
+                                blob(ch.id.as_uuid()),
+                                blob(ws.id.as_uuid()),
+                                ch.name,
+                                kind_str(ch.kind),
+                                cpos as i64,
+                                ch.latest_seq.get()
+                            ],
+                        )?;
+                    }
+                }
+                delete_missing(&tx, "channels", &keep_ch)?;
+                delete_missing(&tx, "workspaces", &keep_ws)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Store server messages idempotently and reconcile pending sends.
+    pub async fn apply_messages(&self, messages: Vec<MessageDto>) -> Result<AppliedDelta> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let tx = conn.transaction()?;
+                let delta = apply_in_tx(&tx, &messages)?;
+                tx.commit()?;
+                Ok(delta)
+            })
+            .await
+    }
+
+    /// Store the newest page of a channel fetched after a reset or on first sync.
+    /// History below the page becomes "older history" rather than a hole to fill.
+    pub async fn adopt_latest_page(
+        &self,
+        channel: ChannelId,
+        page: Vec<MessageDto>,
+    ) -> Result<AppliedDelta> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let tx = conn.transaction()?;
+                if let Some(first) = page.iter().map(|m| m.seq.get()).min() {
+                    let new_base = first - 1;
+                    tx.execute(
+                        "UPDATE channels SET base_seq = ?2, contiguous_seq = ?2
+                         WHERE id = ?1 AND contiguous_seq < ?2",
+                        params![blob(channel.as_uuid()), new_base],
+                    )?;
+                }
+                let delta = apply_in_tx(&tx, &page)?;
+                tx.commit()?;
+                Ok(delta)
+            })
+            .await
+    }
+
+    /// Drop a channel's sent messages (keeping unsent ones) and its cursors, for when
+    /// the server's history no longer matches the cache (e.g. a server restore).
+    pub async fn purge_channel_history(&self, channel: ChannelId) -> Result<()> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let tx = conn.transaction()?;
+                let id = blob(channel.as_uuid());
+                tx.execute("DELETE FROM messages WHERE channel_id = ?1 AND seq IS NOT NULL", [&id])?;
+                tx.execute(
+                    "UPDATE channels SET base_seq = 0, contiguous_seq = 0, latest_seq = 0 WHERE id = ?1",
+                    [&id],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Record an outgoing message as `pending` and queue it, atomically.
+    pub async fn enqueue_send(
+        &self,
+        channel: ChannelId,
+        client_message_id: ClientMessageId,
+        body: MessageBody,
+        author: UserDto,
+        now_ms: i64,
+    ) -> Result<i64> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let tx = conn.transaction()?;
+                if !channel_exists(&tx, channel)? {
+                    return Err(ClientError::UnknownChannel);
+                }
+                upsert_user(&tx, &author)?;
+                tx.execute(
+                    "INSERT INTO messages (channel_id, author_id, client_message_id, body, created_at_ms, state)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending')",
+                    params![
+                        blob(channel.as_uuid()),
+                        blob(author.id.as_uuid()),
+                        blob(client_message_id.as_uuid()),
+                        body.as_str(),
+                        now_ms
+                    ],
+                )?;
+                let local_id = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO outbox (local_id, channel_id, next_attempt_ms) VALUES (?1, ?2, ?3)",
+                    params![local_id, blob(channel.as_uuid()), now_ms],
+                )?;
+                tx.commit()?;
+                Ok(local_id)
+            })
+            .await
+    }
+
+    /// Delay the next attempt for a queued message after a transient failure.
+    pub async fn schedule_retry(
+        &self,
+        local_id: i64,
+        next_attempt_ms: i64,
+        error: String,
+    ) -> Result<()> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                conn.execute(
+                    "UPDATE outbox SET attempts = attempts + 1, next_attempt_ms = ?2, last_error = ?3
+                     WHERE local_id = ?1",
+                    params![local_id, next_attempt_ms, error],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Mark a queued message as permanently failed and dequeue it.
+    pub async fn mark_failed(&self, local_id: i64, reason: String) -> Result<()> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let tx = conn.transaction()?;
+                tx.execute(
+                    "UPDATE messages SET state = 'failed', fail_reason = ?2 WHERE local_id = ?1 AND seq IS NULL",
+                    params![local_id, reason],
+                )?;
+                tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Queue a failed message again.
+    pub async fn requeue(&self, local_id: i64, now_ms: i64) -> Result<()> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let tx = conn.transaction()?;
+                let changed = tx.execute(
+                    "UPDATE messages SET state = 'pending', fail_reason = NULL WHERE local_id = ?1 AND state = 'failed'",
+                    [local_id],
+                )?;
+                if changed == 1 {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO outbox (local_id, channel_id, next_attempt_ms)
+                         SELECT local_id, channel_id, ?2 FROM messages WHERE local_id = ?1",
+                        params![local_id, now_ms],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Delete every row (before deleting the file on logout).
+    pub async fn delete_all(&self) -> Result<()> {
+        self.inner
+            .writer
+            .run(|conn| {
+                conn.execute_batch(
+                    "DELETE FROM outbox; DELETE FROM messages; DELETE FROM channels;
+                     DELETE FROM workspaces; DELETE FROM users;",
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    // ---- reads --------------------------------------------------------------------
+
+    pub fn workspaces(&self) -> Result<Vec<WorkspaceView>> {
+        self.inner.reads.with(|conn| {
+            let mut ws_stmt = conn.prepare_cached("SELECT id, name, role FROM workspaces ORDER BY position")?;
+            let mut out: Vec<WorkspaceView> = ws_stmt
+                .query_map([], |r| {
+                    Ok(WorkspaceView {
+                        id: WorkspaceId::from_uuid(uuid_at(r, 0)?),
+                        name: r.get(1)?,
+                        role: if r.get::<_, String>(2)? == "owner" { Role::Owner } else { Role::Member },
+                        channels: Vec::new(),
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut ch_stmt = conn.prepare_cached(
+                "SELECT id, workspace_id, name, kind, latest_seq, contiguous_seq FROM channels ORDER BY position",
+            )?;
+            let rows = ch_stmt.query_map([], |r| {
+                Ok((
+                    uuid_at(r, 0)?,
+                    uuid_at(r, 1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, ws, name, kind, latest, contiguous) = row?;
+                let summary = ChannelSummary {
+                    id: ChannelId::from_uuid(id),
+                    workspace_id: WorkspaceId::from_uuid(ws),
+                    name,
+                    kind: if kind == "private" { ChannelKind::Private } else { ChannelKind::Public },
+                    latest_seq: seq(latest)?,
+                    contiguous_seq: seq(contiguous)?,
+                };
+                if let Some(w) = out.iter_mut().find(|w| w.id == summary.workspace_id) {
+                    w.channels.push(summary);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// The gateway resume map: contiguous cursor per channel that has cached history.
+    pub fn resume_map(&self) -> Result<BTreeMap<ChannelId, Seq>> {
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, contiguous_seq FROM channels WHERE contiguous_seq > 0",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((uuid_at(r, 0)?, r.get::<_, i64>(1)?)))?;
+            let mut out = BTreeMap::new();
+            for row in rows {
+                let (id, c) = row?;
+                out.insert(ChannelId::from_uuid(id), seq(c)?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Missing seq ranges above the channel's contiguous cursor (to backfill).
+    pub fn holes(&self, channel: ChannelId) -> Result<Vec<RangeInclusive<Seq>>> {
+        self.inner.reads.with(|conn| {
+            let contiguous: Option<i64> = conn
+                .query_row(
+                    "SELECT contiguous_seq FROM channels WHERE id = ?1",
+                    [blob(channel.as_uuid())],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(mut prev) = contiguous else {
+                return Ok(Vec::new());
+            };
+            let mut stmt = conn.prepare_cached(
+                "SELECT seq FROM messages WHERE channel_id = ?1 AND seq > ?2 ORDER BY seq",
+            )?;
+            let seqs = stmt.query_map(params![blob(channel.as_uuid()), prev], |r| {
+                r.get::<_, i64>(0)
+            })?;
+            let mut holes = Vec::new();
+            for s in seqs {
+                let s = s?;
+                if s > prev + 1 {
+                    holes.push(seq(prev + 1)?..=seq(s - 1)?);
+                }
+                prev = s;
+            }
+            Ok(holes)
+        })
+    }
+
+    /// The `before_seq` to request when the user scrolls to the top of the newest
+    /// contiguous run of history, or `None` when history is complete back to seq 1.
+    pub fn older_cursor(&self, channel: ChannelId) -> Result<Option<Seq>> {
+        self.inner.reads.with(|conn| {
+            let id = blob(channel.as_uuid());
+            let start: Option<i64> = conn.query_row(
+                "SELECT MAX(m.seq) FROM messages m WHERE m.channel_id = ?1 AND m.seq IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM messages p WHERE p.channel_id = m.channel_id AND p.seq = m.seq - 1)",
+                [&id],
+                |r| r.get(0),
+            )?;
+            match start {
+                Some(1) => Ok(None),
+                Some(s) => Ok(Some(seq(s)?)),
+                None => {
+                    let latest: Option<i64> = conn
+                        .query_row("SELECT latest_seq FROM channels WHERE id = ?1", [&id], |r| r.get(0))
+                        .optional()?;
+                    match latest {
+                        Some(l) if l > 0 => Ok(Some(seq(l + 1)?)),
+                        _ => Ok(None),
+                    }
+                }
+            }
+        })
+    }
+
+    /// The first queued message per channel that is due at `now_ms` (FIFO per channel).
+    pub fn next_outbox(&self, now_ms: i64) -> Result<Vec<OutboxItem>> {
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT o.local_id, o.channel_id, m.client_message_id, m.body, o.attempts
+                 FROM outbox o JOIN messages m ON m.local_id = o.local_id
+                 WHERE o.local_id IN (SELECT MIN(local_id) FROM outbox GROUP BY channel_id)
+                   AND o.next_attempt_ms <= ?1
+                 ORDER BY o.local_id",
+            )?;
+            let rows = stmt.query_map([now_ms], |r| {
+                Ok(OutboxItem {
+                    local_id: r.get(0)?,
+                    channel_id: ChannelId::from_uuid(uuid_at(r, 1)?),
+                    client_message_id: ClientMessageId::from_uuid(uuid_at(r, 2)?),
+                    body: r.get(3)?,
+                    attempts: r.get(4)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Substring search over cached message bodies. Queries under 3 characters return
+    /// nothing (trigram index). The query is matched literally, never as FTS syntax.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        if query.chars().count() < 3 {
+            return Ok(Vec::new());
+        }
+        let phrase = format!("\"{}\"", query.replace('"', "\"\""));
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT m.channel_id, m.local_id, snippet(messages_fts, 0, '[', ']', '…', 12)
+                 FROM messages_fts JOIN messages m ON m.local_id = messages_fts.rowid
+                 WHERE messages_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![phrase, limit as i64], |r| {
+                Ok(SearchHit {
+                    channel_id: ChannelId::from_uuid(uuid_at(r, 0)?),
+                    local_id: r.get(1)?,
+                    snippet: r.get(2)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Open an index over one channel's rows for virtualized rendering.
+    pub fn open_channel(&self, channel: ChannelId) -> Result<ChannelView> {
+        ChannelView::open(self.inner.clone(), channel)
+    }
+}
+
+impl Inner {
+    pub(crate) fn reads(&self) -> &read::ReadPool {
+        &self.reads
+    }
+}
+
+fn role_str(r: Role) -> &'static str {
+    match r {
+        Role::Owner => "owner",
+        Role::Member => "member",
+    }
+}
+
+fn kind_str(k: ChannelKind) -> &'static str {
+    match k {
+        ChannelKind::Public => "public",
+        ChannelKind::Private => "private",
+    }
+}
+
+fn delete_missing(tx: &Transaction<'_>, table: &str, keep: &BTreeSet<Vec<u8>>) -> Result<()> {
+    let ids: Vec<Vec<u8>> = {
+        let mut stmt = tx.prepare(&format!("SELECT id FROM {table}"))?;
+        stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for id in ids.into_iter().filter(|id| !keep.contains(id)) {
+        tx.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [id])?;
+    }
+    Ok(())
+}
+
+fn channel_exists(tx: &Transaction<'_>, channel: ChannelId) -> Result<bool> {
+    Ok(tx
+        .query_row(
+            "SELECT 1 FROM channels WHERE id = ?1",
+            [blob(channel.as_uuid())],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+fn upsert_user(tx: &Transaction<'_>, u: &UserDto) -> Result<()> {
+    tx.execute(
+        "INSERT INTO users (id, username, display_name) VALUES (?1, ?2, ?3)
+         ON CONFLICT (id) DO UPDATE SET username = excluded.username, display_name = excluded.display_name",
+        params![blob(u.id.as_uuid()), u.username, u.display_name],
+    )?;
+    Ok(())
+}
+
+fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedDelta> {
+    let mut delta = AppliedDelta::default();
+    let mut touched: BTreeMap<ChannelId, i64> = BTreeMap::new();
+    for m in messages {
+        if !channel_exists(tx, m.channel_id)? {
+            continue;
+        }
+        upsert_user(tx, &m.author)?;
+        let id = blob(m.id.as_uuid());
+        let already: bool = tx
+            .query_row("SELECT 1 FROM messages WHERE id = ?1", [&id], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if already {
+            continue;
+        }
+        let pending: Option<i64> = tx
+            .query_row(
+                "SELECT local_id FROM messages WHERE client_message_id = ?1",
+                [blob(m.client_message_id.as_uuid())],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(local_id) = pending {
+            tx.execute(
+                "UPDATE messages SET id = ?2, seq = ?3, created_at_ms = ?4, state = 'sent', fail_reason = NULL,
+                 body = ?5 WHERE local_id = ?1",
+                params![local_id, id, m.seq.get(), unix_ms(m.created_at), m.body],
+            )?;
+            tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
+        } else {
+            let n = tx.execute(
+                "INSERT OR IGNORE INTO messages
+                 (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent')",
+                params![
+                    id,
+                    blob(m.channel_id.as_uuid()),
+                    m.seq.get(),
+                    blob(m.author.id.as_uuid()),
+                    blob(m.client_message_id.as_uuid()),
+                    m.body,
+                    unix_ms(m.created_at)
+                ],
+            )?;
+            if n == 0 {
+                continue;
+            }
+            delta.inserted += 1;
+        }
+        let e = touched.entry(m.channel_id).or_insert(0);
+        *e = (*e).max(m.seq.get());
+    }
+    for (channel, max_seq) in &touched {
+        advance_contiguous(tx, *channel, *max_seq)?;
+    }
+    delta.channels = touched.into_keys().collect();
+    Ok(delta)
+}
+
+/// Walk the contiguous cursor forward over newly present seqs; raise latest_seq.
+fn advance_contiguous(tx: &Transaction<'_>, channel: ChannelId, max_seq: i64) -> Result<()> {
+    let id = blob(channel.as_uuid());
+    let (base, mut c): (i64, i64) = tx.query_row(
+        "SELECT base_seq, contiguous_seq FROM channels WHERE id = ?1",
+        [&id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    c = c.max(base);
+    let mut stmt = tx.prepare_cached(
+        "SELECT seq FROM messages WHERE channel_id = ?1 AND seq > ?2 ORDER BY seq LIMIT 1000",
+    )?;
+    'walk: loop {
+        let batch: Vec<i64> = stmt
+            .query_map(params![&id, c], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if batch.is_empty() {
+            break;
+        }
+        for s in &batch {
+            if *s == c + 1 {
+                c = *s;
+            } else {
+                break 'walk;
+            }
+        }
+        if batch.len() < 1000 {
+            break;
+        }
+    }
+    tx.execute(
+        "UPDATE channels SET contiguous_seq = ?2, latest_seq = max(latest_seq, ?3) WHERE id = ?1",
+        params![&id, c, max_seq],
+    )?;
+    Ok(())
+}

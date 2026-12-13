@@ -1,0 +1,32 @@
+[package]
+name = "yapp-client-core"
+version = "0.0.1"
+description = "Portable YAPP client core: sync engine, SQLite cache and outbox (ADR-0005)."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+yapp-domain = { path = "../domain" }
+yapp-protocol = { path = "../protocol" }
+# 0.43: libsqlite3-sys 0.40 must satisfy sqlx-sqlite's `links` range (<0.41) even though the server
+# does not enable sqlx's sqlite backend (cargo resolves `links` across optional deps).
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+time = "0.3"
+tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
+tracing = "0.1"
+url = "2"
+uuid = "1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+
+[lints]
+workspace = true

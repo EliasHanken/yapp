@@ -1,0 +1,66 @@
+-- Client cache schema v1 (ADR-0005). The cache is rebuildable from the server except
+-- for unsent outbox rows.
+
+CREATE TABLE users (
+    id           BLOB PRIMARY KEY,
+    username     TEXT NOT NULL,
+    display_name TEXT NOT NULL
+);
+
+CREATE TABLE workspaces (
+    id       BLOB PRIMARY KEY,
+    name     TEXT NOT NULL,
+    role     TEXT NOT NULL,
+    position INTEGER NOT NULL
+);
+
+CREATE TABLE channels (
+    id             BLOB PRIMARY KEY,
+    workspace_id   BLOB NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+    name           TEXT NOT NULL,
+    kind           TEXT NOT NULL,
+    position       INTEGER NOT NULL,
+    latest_seq     INTEGER NOT NULL DEFAULT 0,
+    -- Seqs at or below base_seq are history (fetched on scroll), never auto-filled holes.
+    base_seq       INTEGER NOT NULL DEFAULT 0,
+    -- Highest n >= base_seq with every seq in (base_seq, n] present: the resume cursor.
+    contiguous_seq INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE messages (
+    local_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    id                BLOB UNIQUE,
+    channel_id        BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+    seq               INTEGER,
+    author_id         BLOB NOT NULL,
+    client_message_id BLOB UNIQUE,
+    body              TEXT NOT NULL,
+    created_at_ms     INTEGER NOT NULL,
+    state             TEXT NOT NULL CHECK (state IN ('pending', 'sent', 'failed')),
+    fail_reason       TEXT,
+    UNIQUE (channel_id, seq)
+);
+CREATE INDEX messages_local ON messages (channel_id, local_id) WHERE seq IS NULL;
+
+CREATE TABLE outbox (
+    local_id        INTEGER PRIMARY KEY REFERENCES messages (local_id) ON DELETE CASCADE,
+    channel_id      BLOB NOT NULL,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_ms INTEGER NOT NULL,
+    last_error      TEXT
+);
+
+-- Trigram tokenizer: substring search that also works for CJK (queries >= 3 chars).
+CREATE VIRTUAL TABLE messages_fts USING fts5 (
+    body, content = 'messages', content_rowid = 'local_id', tokenize = 'trigram'
+);
+CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts (rowid, body) VALUES (new.local_id, new.body);
+END;
+CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
+    INSERT INTO messages_fts (messages_fts, rowid, body) VALUES ('delete', old.local_id, old.body);
+END;
+CREATE TRIGGER messages_au AFTER UPDATE OF body ON messages BEGIN
+    INSERT INTO messages_fts (messages_fts, rowid, body) VALUES ('delete', old.local_id, old.body);
+    INSERT INTO messages_fts (rowid, body) VALUES (new.local_id, new.body);
+END;

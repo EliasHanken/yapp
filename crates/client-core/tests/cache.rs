@@ -1,0 +1,475 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::time::Instant;
+
+use time::macros::datetime;
+use url::Url;
+use yapp_client_core::cache::{Cache, DeliveryState};
+use yapp_client_core::paths::cache_path;
+use yapp_domain::{
+    ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
+};
+use yapp_protocol::http::{ChannelDto, MessageDto, UserDto, WorkspaceDto};
+
+struct Fx {
+    _dir: tempfile::TempDir,
+    cache: Cache,
+    ws: WorkspaceId,
+    x: ChannelId,
+    y: ChannelId,
+    me: UserDto,
+}
+
+fn user(name: &str) -> UserDto {
+    UserDto {
+        id: UserId::new(),
+        username: name.into(),
+        display_name: name.into(),
+    }
+}
+
+fn seq(n: i64) -> Seq {
+    Seq::try_from(n).unwrap()
+}
+
+fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
+    MessageDto {
+        id: MessageId::new(),
+        channel_id: ch,
+        seq: seq(n),
+        author: author.clone(),
+        client_message_id: ClientMessageId::new(),
+        body: body.into(),
+        created_at: datetime!(2026-12-13 10:00:00 UTC) + time::Duration::seconds(n),
+    }
+}
+
+async fn fixture() -> Fx {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Cache::open(&dir.path().join("c.sqlite3")).unwrap();
+    let ws = WorkspaceId::new();
+    let (x, y) = (ChannelId::new(), ChannelId::new());
+    let chan = |id, name: &str| ChannelDto {
+        id,
+        workspace_id: ws,
+        name: name.into(),
+        kind: ChannelKind::Public,
+        latest_seq: Seq::ZERO,
+    };
+    cache
+        .upsert_workspaces(vec![WorkspaceDto {
+            id: ws,
+            name: "W".into(),
+            role: Role::Member,
+            channels: vec![chan(x, "x"), chan(y, "y")],
+        }])
+        .await
+        .unwrap();
+    Fx {
+        _dir: dir,
+        cache,
+        ws,
+        x,
+        y,
+        me: user("me"),
+    }
+}
+
+#[tokio::test]
+async fn apply_is_idempotent() {
+    let f = fixture().await;
+    let a = user("a");
+    let batch: Vec<_> = (1..=10)
+        .map(|n| msg(f.x, n, &a, &format!("m{n}")))
+        .collect();
+    let d1 = f.cache.apply_messages(batch.clone()).await.unwrap();
+    let d2 = f.cache.apply_messages(batch).await.unwrap();
+    assert_eq!(d1.inserted, 10);
+    assert_eq!(d2.inserted, 0);
+    assert_eq!(f.cache.open_channel(f.x).unwrap().len(), 10);
+}
+
+#[tokio::test]
+async fn pending_reconciles_to_sent_by_client_message_id() {
+    let f = fixture().await;
+    let k = ClientMessageId::new();
+    let local = f
+        .cache
+        .enqueue_send(
+            f.x,
+            k,
+            MessageBody::parse("hello").unwrap(),
+            f.me.clone(),
+            1_000,
+        )
+        .await
+        .unwrap();
+    let view = f.cache.open_channel(f.x).unwrap();
+    let rows = view.rows(0..1).unwrap();
+    assert_eq!(rows[0].state, DeliveryState::Pending);
+    assert_eq!(rows[0].local_id, local);
+    let mut m = msg(f.x, 1, &f.me, "hello");
+    m.client_message_id = k;
+    f.cache.apply_messages(vec![m.clone()]).await.unwrap();
+    let view = f.cache.open_channel(f.x).unwrap();
+    assert_eq!(view.len(), 1, "reconciled in place, not duplicated");
+    let row = &view.rows(0..1).unwrap()[0];
+    assert_eq!(row.state, DeliveryState::Sent);
+    assert_eq!(row.seq, Some(seq(1)));
+    assert_eq!(row.id, Some(m.id));
+    assert_eq!(row.local_id, local);
+    assert!(
+        f.cache.next_outbox(i64::MAX).unwrap().is_empty(),
+        "outbox row removed"
+    );
+}
+
+#[tokio::test]
+async fn contiguous_seq_stops_at_hole_and_advances_when_filled() {
+    let f = fixture().await;
+    let a = user("a");
+    f.cache
+        .apply_messages([1, 2, 3, 5].iter().map(|n| msg(f.x, *n, &a, "b")).collect())
+        .await
+        .unwrap();
+    assert_eq!(f.cache.resume_map().unwrap()[&f.x], seq(3));
+    f.cache
+        .apply_messages(vec![msg(f.x, 4, &a, "b")])
+        .await
+        .unwrap();
+    assert_eq!(f.cache.resume_map().unwrap()[&f.x], seq(5));
+}
+
+#[tokio::test]
+async fn holes_are_reported() {
+    let f = fixture().await;
+    let a = user("a");
+    f.cache
+        .apply_messages(
+            [1, 2, 3, 5, 9]
+                .iter()
+                .map(|n| msg(f.x, *n, &a, "b"))
+                .collect(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        f.cache.holes(f.x).unwrap(),
+        vec![seq(4)..=seq(4), seq(6)..=seq(8)]
+    );
+    assert!(f.cache.holes(f.y).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn adopting_a_latest_page_does_not_create_holes_below_it() {
+    let f = fixture().await;
+    let a = user("a");
+    f.cache
+        .apply_messages((1..=3).map(|n| msg(f.x, n, &a, "old")).collect())
+        .await
+        .unwrap();
+    // Far behind: server says reset; client adopts the newest page 551..=600.
+    f.cache
+        .adopt_latest_page(f.x, (551..=600).map(|n| msg(f.x, n, &a, "new")).collect())
+        .await
+        .unwrap();
+    assert!(
+        f.cache.holes(f.x).unwrap().is_empty(),
+        "history below the page is not a hole"
+    );
+    assert_eq!(f.cache.resume_map().unwrap()[&f.x], seq(600));
+    assert_eq!(
+        f.cache.open_channel(f.x).unwrap().len(),
+        53,
+        "old cache is kept"
+    );
+    assert_eq!(
+        f.cache.older_cursor(f.x).unwrap(),
+        Some(seq(551)),
+        "scrolling up fetches before the top segment"
+    );
+    f.cache
+        .apply_messages((501..=550).map(|n| msg(f.x, n, &a, "back")).collect())
+        .await
+        .unwrap();
+    assert_eq!(f.cache.older_cursor(f.x).unwrap(), Some(seq(501)));
+    f.cache
+        .apply_messages((4..=500).map(|n| msg(f.x, n, &a, "back")).collect())
+        .await
+        .unwrap();
+    assert_eq!(f.cache.older_cursor(f.x).unwrap(), None, "reached seq 1");
+}
+
+#[tokio::test]
+async fn outbox_fifo_per_channel() {
+    let f = fixture().await;
+    let body = |s: &str| MessageBody::parse(s).unwrap();
+    let x1 = f
+        .cache
+        .enqueue_send(f.x, ClientMessageId::new(), body("x1"), f.me.clone(), 10)
+        .await
+        .unwrap();
+    let _x2 = f
+        .cache
+        .enqueue_send(f.x, ClientMessageId::new(), body("x2"), f.me.clone(), 11)
+        .await
+        .unwrap();
+    let y1 = f
+        .cache
+        .enqueue_send(f.y, ClientMessageId::new(), body("y1"), f.me.clone(), 12)
+        .await
+        .unwrap();
+    let mut heads: Vec<i64> = f
+        .cache
+        .next_outbox(100)
+        .unwrap()
+        .iter()
+        .map(|o| o.local_id)
+        .collect();
+    heads.sort_unstable();
+    assert_eq!(heads, vec![x1, y1]);
+    // A head waiting for its retry time blocks its channel only.
+    f.cache
+        .schedule_retry(x1, 1_000, "timeout".into())
+        .await
+        .unwrap();
+    let heads: Vec<i64> = f
+        .cache
+        .next_outbox(100)
+        .unwrap()
+        .iter()
+        .map(|o| o.local_id)
+        .collect();
+    assert_eq!(heads, vec![y1]);
+    // A permanently failed head no longer blocks.
+    f.cache
+        .mark_failed(x1, "invalid_request".into())
+        .await
+        .unwrap();
+    let items = f.cache.next_outbox(100).unwrap();
+    assert!(items.iter().any(|o| o.body == "x2"));
+    let row = f.cache.open_channel(f.x).unwrap().rows(0..2).unwrap();
+    assert!(
+        matches!(&row[0].state, DeliveryState::Failed { reason } if reason == "invalid_request")
+    );
+}
+
+#[tokio::test]
+async fn enqueue_is_atomic() {
+    let f = fixture().await;
+    let local = f
+        .cache
+        .enqueue_send(
+            f.x,
+            ClientMessageId::new(),
+            MessageBody::parse("a").unwrap(),
+            f.me.clone(),
+            1,
+        )
+        .await
+        .unwrap();
+    let out = f.cache.next_outbox(1).unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].local_id, local);
+    // Enqueue into an unknown channel fails and leaves nothing behind.
+    let bad = f
+        .cache
+        .enqueue_send(
+            ChannelId::new(),
+            ClientMessageId::new(),
+            MessageBody::parse("b").unwrap(),
+            f.me.clone(),
+            1,
+        )
+        .await;
+    assert!(bad.is_err());
+    assert_eq!(f.cache.next_outbox(1).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn channel_view_rows_match_order() {
+    let f = fixture().await;
+    let a = user("a");
+    f.cache
+        .apply_messages(
+            (1..=100)
+                .map(|n| msg(f.x, n, &a, &format!("m{n}")))
+                .collect(),
+        )
+        .await
+        .unwrap();
+    f.cache
+        .enqueue_send(
+            f.x,
+            ClientMessageId::new(),
+            MessageBody::parse("p1").unwrap(),
+            f.me.clone(),
+            1,
+        )
+        .await
+        .unwrap();
+    f.cache
+        .enqueue_send(
+            f.x,
+            ClientMessageId::new(),
+            MessageBody::parse("p2").unwrap(),
+            f.me.clone(),
+            2,
+        )
+        .await
+        .unwrap();
+    let mut view = f.cache.open_channel(f.x).unwrap();
+    assert_eq!(view.len(), 102);
+    let tail = view.rows(100..102).unwrap();
+    assert_eq!(
+        tail.iter().map(|r| r.body.as_str()).collect::<Vec<_>>(),
+        vec!["p1", "p2"]
+    );
+    let head = view.rows(0..3).unwrap();
+    assert_eq!(
+        head.iter()
+            .map(|r| r.seq.unwrap().get())
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    assert_eq!(head[0].author.username, "a");
+    // refresh picks up new rows.
+    f.cache
+        .apply_messages(vec![msg(f.x, 101, &a, "m101")])
+        .await
+        .unwrap();
+    view.refresh().unwrap();
+    assert_eq!(view.len(), 103);
+    assert_eq!(
+        view.rows(100..101).unwrap()[0].body,
+        "m101",
+        "sent rows sort before pending"
+    );
+    // out-of-range is clamped, not a panic
+    assert_eq!(view.rows(101..500).unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn search_finds_cjk_and_emoji_substrings() {
+    let f = fixture().await;
+    let a = user("a");
+    f.cache
+        .apply_messages(vec![
+            msg(f.x, 1, &a, "今日は良い天気"),
+            msg(f.x, 2, &a, "🚀 launch day"),
+            msg(f.y, 1, &a, "unrelated"),
+        ])
+        .await
+        .unwrap();
+    let hits = f.cache.search("良い天", 10).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].channel_id, f.x);
+    assert_eq!(f.cache.search("aun", 10).unwrap().len(), 1);
+    assert!(
+        f.cache.search("ab", 10).unwrap().is_empty(),
+        "under 3 chars returns nothing"
+    );
+    assert!(
+        f.cache.search("\"quoted\" OR x", 10).unwrap().is_empty(),
+        "query syntax is not interpreted"
+    );
+}
+
+#[tokio::test]
+async fn upsert_removing_channel_purges_its_messages() {
+    let f = fixture().await;
+    let a = user("a");
+    f.cache
+        .apply_messages(vec![msg(f.y, 1, &a, "secret")])
+        .await
+        .unwrap();
+    let chan = ChannelDto {
+        id: f.x,
+        workspace_id: f.ws,
+        name: "x".into(),
+        kind: ChannelKind::Public,
+        latest_seq: Seq::ZERO,
+    };
+    f.cache
+        .upsert_workspaces(vec![WorkspaceDto {
+            id: f.ws,
+            name: "W".into(),
+            role: Role::Member,
+            channels: vec![chan],
+        }])
+        .await
+        .unwrap();
+    assert!(f.cache.open_channel(f.y).unwrap().is_empty());
+    assert!(f.cache.search("secret", 10).unwrap().is_empty());
+    assert_eq!(f.cache.workspaces().unwrap()[0].channels.len(), 1);
+}
+
+#[test]
+fn cache_path_is_per_origin_and_user() {
+    let d = std::path::Path::new("/data");
+    let (u1, u2) = (UserId::new(), UserId::new());
+    let a = Url::parse("https://a.example").unwrap();
+    let b = Url::parse("https://b.example").unwrap();
+    assert_ne!(cache_path(d, &a, u1), cache_path(d, &b, u1));
+    assert_ne!(cache_path(d, &a, u1), cache_path(d, &a, u2));
+    assert_eq!(
+        cache_path(d, &a, u1),
+        cache_path(d, &Url::parse("https://a.example/").unwrap(), u1)
+    );
+    let p = cache_path(d, &a, u1);
+    assert!(!p.to_string_lossy().contains("a.example"));
+    assert!(p.to_string_lossy().ends_with(&format!("{u1}.sqlite3")));
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_file_permissions_are_user_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = cache_path(
+        dir.path(),
+        &Url::parse("https://a.example").unwrap(),
+        UserId::new(),
+    );
+    let _cache = Cache::open(&path).unwrap();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(path.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+}
+
+#[tokio::test]
+#[ignore = "performance budget; run with --release -- --ignored"]
+async fn channel_view_100k_rows_window_under_budget() {
+    let f = fixture().await;
+    let a = user("a");
+    for chunk in (1..=100_000i64).collect::<Vec<_>>().chunks(5_000) {
+        f.cache
+            .apply_messages(
+                chunk
+                    .iter()
+                    .map(|n| msg(f.x, *n, &a, "a message body of typical length"))
+                    .collect(),
+            )
+            .await
+            .unwrap();
+    }
+    let t = Instant::now();
+    let view = f.cache.open_channel(f.x).unwrap();
+    let open = t.elapsed();
+    let t = Instant::now();
+    let rows = view.rows(50_000..50_060).unwrap();
+    let window = t.elapsed();
+    println!("open_channel(100k) = {open:?}, rows(60) = {window:?}");
+    assert_eq!(rows.len(), 60);
+    assert!(window.as_millis() < 5, "rows took {window:?}");
+    assert!(open.as_millis() < 100, "open took {open:?}");
+}
