@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{
-    ChannelId, ChannelKind, ClientMessageId, MessageId, Role, Seq, SessionId, UserId, WorkspaceId,
+    ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, Role, Seq, SessionId, UserId,
+    WorkspaceId,
 };
 
 /// Writes `<redacted>` in place of a secret field in `Debug` output.
@@ -81,6 +82,85 @@ impl std::fmt::Debug for ChangePasswordRequest {
         f.debug_struct("ChangePasswordRequest")
             .field("current_password", &Redacted)
             .field("new_password", &Redacted)
+            .finish()
+    }
+}
+
+/// `GET /v1/account`: who the caller is, and what they may administer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountDto {
+    pub user: UserDto,
+    /// May create and revoke invites for this instance.
+    pub instance_admin: bool,
+}
+
+/// `POST /v1/invites` (instance admins). Omitted fields take the server's defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateInviteRequest {
+    /// The workspace people who use the invite join as members.
+    #[serde(default)]
+    pub workspace_id: Option<WorkspaceId>,
+    #[serde(default)]
+    pub max_uses: Option<u32>,
+    #[serde(default)]
+    pub expires_in_hours: Option<u32>,
+}
+
+/// An invite as admins see it. The code itself is shown once, at creation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteDto {
+    pub id: InviteId,
+    pub workspace_id: Option<WorkspaceId>,
+    pub workspace_name: Option<String>,
+    pub max_uses: u32,
+    pub uses: u32,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub expires_at: OffsetDateTime,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateInviteResponse {
+    pub invite: InviteDto,
+    /// The secret invite code (`yapp_i_…`). The server keeps only its hash.
+    pub code: String,
+}
+
+impl std::fmt::Debug for CreateInviteResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateInviteResponse")
+            .field("invite", &self.invite)
+            .field("code", &Redacted)
+            .finish()
+    }
+}
+
+/// `GET /v1/invites`: invites that can still be used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListInvitesResponse {
+    pub invites: Vec<InviteDto>,
+}
+
+/// `POST /v1/accounts`: create an account with an invite. Answered with a
+/// [`LoginResponse`]: the new account is signed in.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterRequest {
+    pub invite: String,
+    pub username: String,
+    pub display_name: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for RegisterRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisterRequest")
+            .field("invite", &Redacted)
+            .field("username", &self.username)
+            .field("display_name", &self.display_name)
+            .field("password", &Redacted)
             .finish()
     }
 }
@@ -163,6 +243,11 @@ pub enum ErrorCode {
     Internal,
     /// A password change gave the wrong current password (the session itself is fine).
     WrongPassword,
+    /// The caller is signed in but may not do this.
+    Forbidden,
+    /// The invite code is unknown, revoked, used up or expired (one answer for all).
+    InvalidInvite,
+    UsernameTaken,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,

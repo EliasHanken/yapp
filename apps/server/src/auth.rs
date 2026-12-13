@@ -72,15 +72,17 @@ pub struct AuthedSession {
     pub expires_at: OffsetDateTime,
 }
 
-fn token_hash(token: &str) -> Vec<u8> {
+/// What the server stores of a secret token (sessions, invites).
+pub(crate) fn token_hash(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
 
-fn new_token() -> anyhow::Result<String> {
+/// A new secret token: `prefix` and 256 random bits, base64url.
+pub(crate) fn random_token(prefix: &str) -> anyhow::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("os rng failed: {e}"))?;
     Ok(format!(
-        "{TOKEN_PREFIX}{}",
+        "{prefix}{}",
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
     ))
 }
@@ -156,12 +158,12 @@ pub async fn create_session_if_password_unchanged(
     Ok(session)
 }
 
-async fn insert_session<'e>(
+pub(crate) async fn insert_session<'e>(
     db: impl sqlx::PgExecutor<'e>,
     user: UserId,
     label: Option<&str>,
 ) -> Result<(String, SessionRow), AppError> {
-    let token = new_token()?;
+    let token = random_token(TOKEN_PREFIX)?;
     let id = SessionId::new();
     let expires_at = OffsetDateTime::now_utc() + SESSION_TTL;
     sqlx::query(
@@ -325,6 +327,98 @@ pub async fn change_password(
 /// Seconds until the caller may retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryAfter(pub u64);
+
+/// A delay per account that grows with consecutive failed logins (threat model T4).
+/// The first `free` failures cost nothing; after that each attempt must wait 2^k seconds
+/// after the last failure (1, 2, 4, …), capped at `max`. A success resets it, and so does
+/// an hour without failures. It slows password guessing against one account from many
+/// addresses.
+///
+/// So that guessing cannot lock the owner out, the delay never applies to a client (an
+/// IPv4 address or IPv6 /64) that has signed in to the account in the last 30 days. The
+/// state is in memory: one server process (M1), forgotten on restart.
+#[derive(Debug)]
+pub struct LoginBackoff {
+    free: u32,
+    max: Duration,
+    failures: Mutex<HashMap<String, (u32, Instant)>>,
+    /// (account, client) pairs that signed in successfully, and when.
+    trusted: Mutex<HashMap<(String, String), Instant>>,
+}
+
+const BACKOFF_FORGET_AFTER: Duration = Duration::from_secs(3600);
+const TRUST_FOR: Duration = Duration::from_secs(30 * 24 * 3600);
+const MAX_TRACKED: usize = 100_000;
+
+impl LoginBackoff {
+    pub fn new(free: u32, max: Duration) -> Self {
+        Self {
+            free,
+            max,
+            failures: Mutex::new(HashMap::new()),
+            trusted: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn is_trusted(&self, account: &str, client: &str, now: Instant) -> bool {
+        let trusted = self.trusted.lock().unwrap_or_else(|p| p.into_inner());
+        trusted
+            .get(&(account.to_owned(), client.to_owned()))
+            .is_some_and(|at| now.duration_since(*at) < TRUST_FOR)
+    }
+
+    fn delay(&self, failures: u32) -> Duration {
+        if failures < self.free {
+            return Duration::ZERO;
+        }
+        let exp = (failures - self.free).min(20);
+        Duration::from_secs(1u64 << exp).min(self.max)
+    }
+
+    /// May `client` try to log in to `account` at `now`?
+    pub fn check(&self, account: &str, client: &str, now: Instant) -> Result<(), RetryAfter> {
+        if self.is_trusted(account, client, now) {
+            return Ok(());
+        }
+        let failures = self.failures.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(&(count, last)) = failures.get(account) else {
+            return Ok(());
+        };
+        let ready = last + self.delay(count);
+        if now >= ready {
+            return Ok(());
+        }
+        let wait = ready - now;
+        Err(RetryAfter(wait.as_secs_f64().ceil().max(1.0) as u64))
+    }
+
+    pub fn failed(&self, account: &str, now: Instant) {
+        let mut failures = self.failures.lock().unwrap_or_else(|p| p.into_inner());
+        if failures.len() > MAX_TRACKED {
+            failures.retain(|_, (_, last)| now.duration_since(*last) < BACKOFF_FORGET_AFTER);
+        }
+        let entry = failures.entry(account.to_owned()).or_insert((0, now));
+        if now.duration_since(entry.1) >= BACKOFF_FORGET_AFTER {
+            entry.0 = 0;
+        }
+        *entry = (entry.0 + 1, now);
+    }
+
+    /// `client` signed in to `account`: clear its failures and trust that client.
+    pub fn succeeded(&self, account: &str, client: &str, now: Instant) {
+        self.failures
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(account);
+        let mut trusted = self.trusted.lock().unwrap_or_else(|p| p.into_inner());
+        if trusted.len() >= MAX_TRACKED {
+            trusted.retain(|_, at| now.duration_since(*at) < TRUST_FOR);
+        }
+        if trusted.len() < MAX_TRACKED {
+            trusted.insert((account.to_owned(), client.to_owned()), now);
+        }
+    }
+}
 
 /// Sliding-window attempt limiter, keyed by an arbitrary string (username or IP).
 #[derive(Debug)]

@@ -188,7 +188,12 @@ async fn send_rate_limit_returns_429_with_retry_after(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn login_rate_limit_per_ip_and_username(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    // The per-account delay would answer first; this test is about the window limiter.
+    let config = yapp_server::app::Config {
+        login_backoff_free: 1_000,
+        ..Default::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
     for _ in 0..10 {
         let r = c
             .http

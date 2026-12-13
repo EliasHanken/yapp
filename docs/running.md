@@ -25,7 +25,9 @@ PostgreSQL 18 listens on `127.0.0.1:55532`. The credentials are development-only
 ```sh
 cargo run -p yapp-server -- serve --migrate            # http://127.0.0.1:7171
 cargo run -p yapp-server -- seed --profile demo         # idempotent
-cargo run -p yapp-server -- admin create-user --username dana   # password on stdin
+cargo run -p yapp-server -- admin create-user --username dana   # password on stdin; --admin
+cargo run -p yapp-server -- admin set-admin --username alice    # may create invites
+cargo run -p yapp-server -- admin invite --workspace "Dev Collective"   # prints a link
 ```
 
 - `serve --bind ADDR` changes the address. A non-loopback address is refused unless you

@@ -74,6 +74,10 @@ id_type!(
     SessionId
 );
 id_type!(
+    /// An invitation to create an account.
+    InviteId
+);
+id_type!(
     /// Client-generated idempotency key for a message send (ADR-0004).
     ClientMessageId
 );

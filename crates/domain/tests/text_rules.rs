@@ -76,3 +76,20 @@ fn new_passwords_need_8_to_256_characters_and_no_nul() {
         "correct horse"
     );
 }
+
+#[test]
+fn display_names_are_trimmed_1_to_64_characters_without_control_characters() {
+    use yapp_domain::{DisplayName, DisplayNameError};
+    assert_eq!(DisplayName::parse("  Dana Ö  ").unwrap().as_str(), "Dana Ö");
+    assert_eq!(DisplayName::parse("   "), Err(DisplayNameError::Empty));
+    assert!(DisplayName::parse(&"é".repeat(64)).is_ok());
+    assert_eq!(
+        DisplayName::parse(&"é".repeat(65)),
+        Err(DisplayNameError::TooLong)
+    );
+    assert_eq!(
+        DisplayName::parse("a\u{7}b"),
+        Err(DisplayNameError::Control)
+    );
+    assert_eq!(DisplayName::parse("a\nb"), Err(DisplayNameError::Control));
+}

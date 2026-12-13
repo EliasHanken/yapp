@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "invalid_invite",
+    "message": "invite is invalid, used or expired"
+  }
+}

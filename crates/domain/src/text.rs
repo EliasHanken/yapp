@@ -148,3 +148,41 @@ impl std::fmt::Debug for NewPassword {
         f.write_str("NewPassword(<redacted>)")
     }
 }
+
+/// Longest display name, in Unicode scalar values.
+pub const MAX_DISPLAY_NAME_CHARS: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DisplayNameError {
+    #[error("display name is empty")]
+    Empty,
+    #[error("display name must be at most {MAX_DISPLAY_NAME_CHARS} characters")]
+    TooLong,
+    #[error("display name contains a control character")]
+    Control,
+}
+
+/// The name people see next to messages: trimmed, 1 to 64 characters, single line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct DisplayName(String);
+
+impl DisplayName {
+    pub fn parse(input: &str) -> Result<Self, DisplayNameError> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Err(DisplayNameError::Empty);
+        }
+        if trimmed.chars().any(char::is_control) {
+            return Err(DisplayNameError::Control);
+        }
+        if trimmed.chars().count() > MAX_DISPLAY_NAME_CHARS {
+            return Err(DisplayNameError::TooLong);
+        }
+        Ok(Self(trimmed.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}

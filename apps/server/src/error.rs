@@ -18,6 +18,12 @@ pub enum AppError {
     RateLimited { retry_after_s: u64 },
     #[error("current password is wrong")]
     WrongPassword,
+    #[error("forbidden")]
+    Forbidden,
+    #[error("invite is invalid, used or expired")]
+    InvalidInvite,
+    #[error("username is taken")]
+    UsernameTaken,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -37,6 +43,9 @@ impl AppError {
             AppError::PayloadTooLarge => ErrorCode::PayloadTooLarge,
             AppError::RateLimited { .. } => ErrorCode::RateLimited,
             AppError::WrongPassword => ErrorCode::WrongPassword,
+            AppError::Forbidden => ErrorCode::Forbidden,
+            AppError::InvalidInvite => ErrorCode::InvalidInvite,
+            AppError::UsernameTaken => ErrorCode::UsernameTaken,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -48,7 +57,9 @@ impl AppError {
             AppError::InvalidRequest(_) => StatusCode::BAD_REQUEST,
             AppError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             AppError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
-            AppError::WrongPassword => StatusCode::FORBIDDEN,
+            AppError::WrongPassword | AppError::Forbidden => StatusCode::FORBIDDEN,
+            AppError::InvalidInvite => StatusCode::BAD_REQUEST,
+            AppError::UsernameTaken => StatusCode::CONFLICT,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

@@ -246,3 +246,53 @@ async fn a_login_verified_against_a_since_changed_password_gets_no_session(pool:
     let late = create_session_if_password_unchanged(&pool, s.alice, None, &verified).await;
     assert!(matches!(late, Err(AppError::Unauthorized)), "{late:?}");
 }
+
+#[test]
+fn failed_logins_add_a_growing_capped_delay_until_a_success() {
+    use std::time::Instant;
+    use yapp_server::auth::LoginBackoff;
+    let b = LoginBackoff::new(3, Duration::from_secs(8));
+    let t0 = Instant::now();
+    let at = |s: u64| t0 + Duration::from_secs(s);
+    let ip = "203.0.113.9";
+    for _ in 0..3 {
+        assert!(
+            b.check("alice", ip, t0).is_ok(),
+            "the first failures are free"
+        );
+        b.failed("alice", t0);
+    }
+    // 3 failures: wait 1 s; then 2, 4, and capped at 8.
+    assert_eq!(b.check("alice", ip, t0).unwrap_err().0, 1);
+    assert!(b.check("alice", ip, at(1)).is_ok());
+    b.failed("alice", at(1));
+    assert_eq!(b.check("alice", ip, at(1)).unwrap_err().0, 2);
+    b.failed("alice", at(3));
+    b.failed("alice", at(7));
+    b.failed("alice", at(15));
+    assert_eq!(b.check("alice", ip, at(15)).unwrap_err().0, 8, "capped");
+    assert!(b.check("bob", ip, at(15)).is_ok(), "per account");
+    b.succeeded("alice", ip, at(15));
+    assert!(b.check("alice", ip, at(15)).is_ok(), "a success resets it");
+}
+
+#[test]
+fn guessing_from_elsewhere_never_delays_the_owner_on_a_network_they_signed_in_from() {
+    use std::time::Instant;
+    use yapp_server::auth::LoginBackoff;
+    let b = LoginBackoff::new(3, Duration::from_secs(300));
+    let t0 = Instant::now();
+    b.succeeded("alice", "home", t0);
+    for _ in 0..10 {
+        b.failed("alice", t0); // an attacker guessing from elsewhere
+    }
+    assert!(b.check("alice", "attacker", t0).is_err());
+    assert!(
+        b.check("alice", "home", t0).is_ok(),
+        "the owner is not locked out"
+    );
+    assert!(
+        b.check("alice", "cafe", t0).is_err(),
+        "only networks that signed in before"
+    );
+}

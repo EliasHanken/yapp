@@ -11,7 +11,8 @@ use serde::Serialize;
 use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, ChannelKind, ClientMessageId, MessageId, Role, Seq, SessionId, UserId, WorkspaceId,
+    ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, Role, Seq, SessionId, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::gateway::{ClientFrame, Hello, Ready, ServerFrame};
 use yapp_protocol::http::*;
@@ -256,6 +257,79 @@ fn golden_sessions_and_password_change() {
 }
 
 #[test]
+fn golden_invites_and_registration() {
+    let invite = InviteDto {
+        id: InviteId::from_uuid(uid(11)),
+        workspace_id: Some(WorkspaceId::from_uuid(uid(2))),
+        workspace_name: Some("Dev Collective".into()),
+        max_uses: 1,
+        uses: 0,
+        created_at: datetime!(2026-12-13 10:00:00 UTC),
+        expires_at: datetime!(2026-12-20 10:00:00 UTC),
+    };
+    check(
+        "create_invite_request",
+        &CreateInviteRequest {
+            workspace_id: Some(WorkspaceId::from_uuid(uid(2))),
+            max_uses: Some(1),
+            expires_in_hours: Some(168),
+        },
+    );
+    check(
+        "create_invite_response",
+        &CreateInviteResponse {
+            invite: invite.clone(),
+            code: "yapp_i_example".into(),
+        },
+    );
+    check(
+        "list_invites_response",
+        &ListInvitesResponse {
+            invites: vec![invite],
+        },
+    );
+    check(
+        "register_request",
+        &RegisterRequest {
+            invite: "yapp_i_example".into(),
+            username: "dana".into(),
+            display_name: "Dana".into(),
+            password: "a long password".into(),
+        },
+    );
+    check(
+        "account_response",
+        &AccountDto {
+            user: user(),
+            instance_admin: true,
+        },
+    );
+    for (name, code, message) in [
+        (
+            "error_invalid_invite",
+            ErrorCode::InvalidInvite,
+            "invite is invalid, used or expired",
+        ),
+        (
+            "error_username_taken",
+            ErrorCode::UsernameTaken,
+            "username is taken",
+        ),
+        ("error_forbidden", ErrorCode::Forbidden, "forbidden"),
+    ] {
+        check(
+            name,
+            &ErrorBody {
+                error: ErrorDetail {
+                    code,
+                    message: message.into(),
+                },
+            },
+        );
+    }
+}
+
+#[test]
 fn secrets_never_appear_in_debug_output() {
     let login = LoginRequest {
         username: "alice".into(),
@@ -270,12 +344,33 @@ fn secrets_never_appear_in_debug_output() {
         expires_at: datetime!(2026-12-20 10:00:00 UTC),
         user: user(),
     };
-    let all = format!("{login:?} {change:?} {response:?}");
+    let register = RegisterRequest {
+        invite: "yapp_i_invite-secret".into(),
+        username: "alice".into(),
+        display_name: "Alice".into(),
+        password: "register-secret".into(),
+    };
+    let created = CreateInviteResponse {
+        invite: InviteDto {
+            id: InviteId::from_uuid(uid(11)),
+            workspace_id: None,
+            workspace_name: None,
+            max_uses: 1,
+            uses: 0,
+            created_at: datetime!(2026-12-13 10:00:00 UTC),
+            expires_at: datetime!(2026-12-20 10:00:00 UTC),
+        },
+        code: "yapp_i_created-secret".into(),
+    };
+    let all = format!("{login:?} {change:?} {response:?} {register:?} {created:?}");
     for secret in [
         "hunter2-secret",
         "old-secret",
         "new-secret",
         "yapp_s_secret",
+        "invite-secret",
+        "register-secret",
+        "created-secret",
     ] {
         assert!(!all.contains(secret), "{secret} leaked: {all}");
     }

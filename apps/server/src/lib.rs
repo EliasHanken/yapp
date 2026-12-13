@@ -12,6 +12,7 @@ pub mod error;
 pub mod gateway;
 pub mod http;
 pub mod hub;
+pub mod invites;
 pub mod messaging;
 pub mod seed;
 #[cfg(feature = "testing")]

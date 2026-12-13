@@ -96,9 +96,9 @@ pub enum SeedOutcome {
     AlreadySeeded,
 }
 
-/// Demo profile: alice, bob, carol (password `password-<name>-dev`); "Dev Collective"
-/// (alice owner, bob member; #general public, #private alice-only) and "Studio North"
-/// (carol). Idempotent.
+/// Demo profile: alice (instance admin), bob, carol (password `password-<name>-dev`);
+/// "Dev Collective" (alice owner, bob member; #general public, #private alice-only) and
+/// "Studio North" (carol). Idempotent.
 pub async fn seed_demo(pool: &PgPool) -> anyhow::Result<SeedOutcome> {
     if user_exists(pool, "alice").await? {
         return Ok(SeedOutcome::AlreadySeeded);
@@ -110,6 +110,10 @@ pub async fn seed_demo(pool: &PgPool) -> anyhow::Result<SeedOutcome> {
         ids.push(insert_user(pool, name, &display, &hash).await?);
     }
     let (alice, bob, carol) = (ids[0], ids[1], ids[2]);
+    sqlx::query("UPDATE users SET instance_admin = true WHERE id = $1")
+        .bind(alice.as_uuid())
+        .execute(pool)
+        .await?;
     let dev = insert_workspace(pool, "Dev Collective").await?;
     add_member(pool, dev, alice, "owner").await?;
     add_member(pool, dev, bob, "member").await?;

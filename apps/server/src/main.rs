@@ -7,8 +7,9 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use clap::{Parser, Subcommand, ValueEnum};
 use yapp_domain::Username;
+use yapp_protocol::http::CreateInviteRequest;
 use yapp_server::seed::{self, SeedOutcome};
-use yapp_server::{config, db};
+use yapp_server::{config, db, invites};
 
 #[derive(Parser)]
 #[command(
@@ -67,6 +68,31 @@ enum AdminCommand {
     CreateUser {
         #[arg(long)]
         username: String,
+        /// Make the user an instance admin (may create invites).
+        #[arg(long)]
+        admin: bool,
+    },
+    /// Make a user an instance admin, or with --revoke stop being one.
+    SetAdmin {
+        #[arg(long)]
+        username: String,
+        #[arg(long)]
+        revoke: bool,
+    },
+    /// Create an invite and print its link.
+    Invite {
+        /// Workspace (by name) that people who use the invite join.
+        #[arg(long)]
+        workspace: Option<String>,
+        /// How many accounts the invite may create.
+        #[arg(long, default_value_t = invites::DEFAULT_MAX_USES)]
+        uses: u32,
+        /// Hours until it expires.
+        #[arg(long, default_value_t = invites::DEFAULT_HOURS)]
+        hours: u32,
+        /// The server address people will use, for the link.
+        #[arg(long, default_value = "http://127.0.0.1:7171")]
+        origin: String,
     },
 }
 
@@ -122,7 +148,60 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Admin {
-            command: AdminCommand::CreateUser { username },
+            command: AdminCommand::SetAdmin { username, revoke },
+        } => {
+            let username = Username::parse(&username)?;
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            if !invites::set_instance_admin(&pool, &username, !revoke).await? {
+                anyhow::bail!("no user {}", username.as_str());
+            }
+            let what = if revoke { "is no longer" } else { "is now" };
+            println!("{} {what} an instance admin", username.as_str());
+            Ok(())
+        }
+        Command::Admin {
+            command:
+                AdminCommand::Invite {
+                    workspace,
+                    uses,
+                    hours,
+                    origin,
+                },
+        } => {
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            let workspace_id = match &workspace {
+                Some(name) => Some(
+                    invites::workspace_by_name(&pool, name)
+                        .await?
+                        .with_context(|| format!("no workspace named {name:?}"))?,
+                ),
+                None => None,
+            };
+            let req = CreateInviteRequest {
+                workspace_id,
+                max_uses: Some(uses),
+                expires_in_hours: Some(hours),
+            };
+            let (code, invite) = invites::create(&pool, None, &req).await?;
+            println!("{}", yapp_protocol::invite::link(&origin, &code));
+            eprintln!(
+                "{} use(s), expires {}{}",
+                invite.max_uses,
+                invite
+                    .expires_at
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap_or_default(),
+                invite
+                    .workspace_name
+                    .map(|w| format!(", joins {w}"))
+                    .unwrap_or_default()
+            );
+            Ok(())
+        }
+        Command::Admin {
+            command: AdminCommand::CreateUser { username, admin },
         } => {
             let username = Username::parse(&username)?;
             let mut password = String::new();
@@ -131,7 +210,11 @@ async fn main() -> anyhow::Result<()> {
             let pool = db::connect(&url, 2).await?;
             db::MIGRATOR.run(&pool).await?;
             let id = seed::create_user(&pool, &username, password).await?;
-            println!("created user {} ({id})", username.as_str());
+            if admin {
+                invites::set_instance_admin(&pool, &username, true).await?;
+            }
+            let role = if admin { " (instance admin)" } else { "" };
+            println!("created user {}{role} ({id})", username.as_str());
             Ok(())
         }
     }

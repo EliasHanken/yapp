@@ -31,6 +31,17 @@ account lifecycle (signup, reset, MFA, device management) is M1+.
   with a `label` (the login's User-Agent, control characters dropped, at most 80 characters)
   and marks the current one. `DELETE /v1/sessions/{id}` revokes one of the caller's own
   sessions and closes its gateways; any other id, including another user's, is 404.
+- **Accounts by invite (M1, 2026-12-13):** no open signup. Instance admins
+  (`users.instance_admin`; set with `yapp-server admin set-admin` or
+  `create-user --admin`) create invites with `POST /v1/invites` (1 to 100 uses, 1 to 720
+  hours, optionally joining a workspace), list usable ones and revoke them. Codes are
+  `yapp_i_` plus 256 random bits, stored only as SHA-256 hashes, shown once; links are
+  `<origin>/i/<code>`. `POST /v1/accounts {invite, username, display_name, password}`
+  creates the account and signs it in. Claiming the invite, creating the user, joining
+  the workspace and creating the session commit in one transaction, so a taken
+  username (409 `username_taken`) leaves the invite unused. Unknown, revoked, used-up
+  and expired codes all get 400 `invalid_invite`. A bad code is rejected before any
+  password hashing, and attempts are limited per client address.
 - **Password change (M1):** `POST /v1/account/password {current_password, new_password}`.
   The new password must be 8 to 256 characters (`yapp_domain::NewPassword`). A wrong
   current password is 403 `wrong_password`, so clients don't mistake it for an expired

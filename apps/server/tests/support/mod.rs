@@ -5,6 +5,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use yapp_protocol::http::LoginResponse;
+use yapp_server::app::Config;
 use yapp_server::app::{AppState, RunningServer, spawn};
 use yapp_server::auth::hash_password;
 use yapp_server::testing::{Seeded, seed_basic_with_hash};
@@ -19,10 +20,17 @@ pub struct Ctx {
 
 impl Ctx {
     pub async fn new(pool: PgPool) -> Ctx {
+        Ctx::with_config(pool, Config::default()).await
+    }
+
+    pub async fn with_config(pool: PgPool, config: Config) -> Ctx {
         let s = seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
-        let srv = spawn(AppState::new(pool), "127.0.0.1:0".parse().unwrap())
-            .await
-            .unwrap();
+        let srv = spawn(
+            AppState::with_config(pool, config),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .await
+        .unwrap();
         Ctx {
             srv,
             http: reqwest::Client::new(),

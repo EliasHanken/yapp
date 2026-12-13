@@ -7,10 +7,11 @@ mod model;
 mod text;
 
 pub use ids::{
-    ChannelId, ClientMessageId, IdParseError, MessageId, SessionId, UserId, WorkspaceId,
+    ChannelId, ClientMessageId, IdParseError, InviteId, MessageId, SessionId, UserId, WorkspaceId,
 };
 pub use model::{ChannelKind, Message, Role, Seq, SeqError};
 pub use text::{
-    BodyError, MAX_BODY_BYTES, MAX_BODY_CHARS, MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, MessageBody,
-    NewPassword, PasswordError, Username, UsernameError,
+    BodyError, DisplayName, DisplayNameError, MAX_BODY_BYTES, MAX_BODY_CHARS,
+    MAX_DISPLAY_NAME_CHARS, MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, MessageBody, NewPassword,
+    PasswordError, Username, UsernameError,
 };

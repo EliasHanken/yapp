@@ -12,7 +12,7 @@ use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::auth::LoginLimiter;
+use crate::auth::{LoginBackoff, LoginLimiter};
 use crate::error::AppError;
 use crate::http;
 use crate::hub::Hub;
@@ -31,6 +31,10 @@ pub struct Config {
     pub login_attempts: (usize, Duration),
     /// Login attempts per IP, across usernames.
     pub login_attempts_per_ip: (usize, Duration),
+    /// Consecutive failed logins per account before each further attempt must wait.
+    pub login_backoff_free: u32,
+    /// Longest wait the per-account login delay grows to.
+    pub login_backoff_max: Duration,
     /// Message posts per user, across all of the user's sessions.
     pub sends_per_user: (usize, Duration),
     /// Frames buffered per gateway connection before it is evicted as slow.
@@ -50,6 +54,8 @@ impl Default for Config {
         Self {
             login_attempts: (10, Duration::from_secs(60)),
             login_attempts_per_ip: (30, Duration::from_secs(60)),
+            login_backoff_free: 5,
+            login_backoff_max: Duration::from_secs(300),
             sends_per_user: (20, Duration::from_secs(10)),
             gateway_queue: GATEWAY_QUEUE,
             hello_timeout: Duration::from_secs(5),
@@ -70,6 +76,8 @@ pub struct AppState {
     pub login_limiter: Arc<LoginLimiter>,
     /// Per-IP login limiter.
     pub login_ip_limiter: Arc<LoginLimiter>,
+    /// Per-account delay after repeated failed logins.
+    pub login_backoff: Arc<LoginBackoff>,
     pub send_limiter: Arc<LoginLimiter>,
     pub config: Arc<Config>,
     /// Cancelled when the server begins shutting down.
@@ -95,6 +103,10 @@ impl AppState {
                 config.login_attempts_per_ip.0,
                 config.login_attempts_per_ip.1,
             )),
+            login_backoff: Arc::new(LoginBackoff::new(
+                config.login_backoff_free,
+                config.login_backoff_max,
+            )),
             send_limiter: Arc::new(LoginLimiter::new(
                 config.sends_per_user.0,
                 config.sends_per_user.1,
@@ -118,7 +130,14 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions", post(http::login).get(http::list_sessions))
         .route("/v1/sessions/current", delete(http::logout))
         .route("/v1/sessions/{id}", delete(http::revoke_session))
+        .route("/v1/account", get(http::account))
         .route("/v1/account/password", post(http::change_password))
+        .route("/v1/accounts", post(http::register))
+        .route(
+            "/v1/invites",
+            post(http::create_invite).get(http::list_invites),
+        )
+        .route("/v1/invites/{id}", delete(http::revoke_invite))
         .route("/v1/workspaces", get(http::list_workspaces))
         .route(
             "/v1/channels/{id}/messages",
@@ -131,6 +150,13 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .merge(api)
         .route("/healthz", get(|| async { "ok" }))
+        // An invite link opened in a browser: explain, without saying if the code works.
+        .route(
+            "/i/{code}",
+            get(|| async {
+                "This is an invite to a YAPP server.\n\nOpen the YAPP app, choose \"Create an account\", and paste this link.\n"
+            }),
+        )
         .route("/v1/gateway", get(crate::gateway::upgrade))
         .fallback(|| async { AppError::NotFound })
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))

@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "username_taken",
+    "message": "username is taken"
+  }
+}

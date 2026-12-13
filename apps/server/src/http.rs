@@ -10,12 +10,17 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use yapp_domain::{ChannelId, MessageBody, NewPassword, Seq, SessionId, Username};
+use yapp_domain::{
+    ChannelId, DisplayName, InviteId, MessageBody, NewPassword, Seq, SessionId, Username,
+};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
-    ChangePasswordRequest, HistoryResponse, ListSessionsResponse, ListWorkspacesResponse,
-    LoginRequest, LoginResponse, PostMessageRequest,
+    AccountDto, ChangePasswordRequest, CreateInviteRequest, CreateInviteResponse, HistoryResponse,
+    ListInvitesResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
+    PostMessageRequest, RegisterRequest,
 };
+
+use crate::invites::{self, Registration};
 
 use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
@@ -93,12 +98,30 @@ pub async fn login(
     let limited = |r: auth::RetryAfter| AppError::RateLimited { retry_after_s: r.0 };
     state.login_ip_limiter.check(&keys[0]).map_err(limited)?;
     state.login_limiter.check(&keys[1]).map_err(limited)?;
+    let account = username.as_str();
+    let client = client_key(peer.ip());
+    state
+        .login_backoff
+        .check(account, &client, std::time::Instant::now())
+        .map_err(limited)?;
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
     let label = auth::session_label(user_agent);
     let (token, session, user) =
-        auth::login(&state.pool, &username, &req.password, label.as_deref()).await?;
+        match auth::login(&state.pool, &username, &req.password, label.as_deref()).await {
+            Ok(ok) => {
+                (state.login_backoff).succeeded(account, &client, std::time::Instant::now());
+                ok
+            }
+            Err(AppError::Unauthorized) => {
+                state
+                    .login_backoff
+                    .failed(account, std::time::Instant::now());
+                return Err(AppError::Unauthorized);
+            }
+            Err(e) => return Err(e),
+        };
     Ok(Json(LoginResponse {
         token,
         expires_at: session.expires_at,
@@ -164,6 +187,91 @@ pub async fn change_password(
         state.hub.revoke_session(id);
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn account(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<AccountDto>, AppError> {
+    let instance_admin = invites::is_instance_admin(&state.pool, session.user.id).await?;
+    Ok(Json(AccountDto {
+        user: session.user,
+        instance_admin,
+    }))
+}
+
+/// Deny-by-default gate for instance administration.
+async fn require_instance_admin(state: &AppState, session: &AuthedSession) -> Result<(), AppError> {
+    if invites::is_instance_admin(&state.pool, session.user.id).await? {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
+pub async fn create_invite(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<CreateInviteRequest>, JsonRejection>,
+) -> Result<Json<CreateInviteResponse>, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    require_instance_admin(&state, &session).await?;
+    let (code, invite) = invites::create(&state.pool, Some(session.user.id), &req).await?;
+    Ok(Json(CreateInviteResponse { invite, code }))
+}
+
+pub async fn list_invites(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<ListInvitesResponse>, AppError> {
+    require_instance_admin(&state, &session).await?;
+    let invites = invites::list_usable(&state.pool).await?;
+    Ok(Json(ListInvitesResponse { invites }))
+}
+
+pub async fn revoke_invite(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+) -> Result<StatusCode, AppError> {
+    require_instance_admin(&state, &session).await?;
+    let id: InviteId = id.parse().map_err(|_| AppError::NotFound)?;
+    invites::revoke(&state.pool, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Create an account with an invite; the answer signs it in.
+pub async fn register(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Result<Json<RegisterRequest>, JsonRejection>,
+) -> Result<Json<LoginResponse>, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    // Codes are unguessable, but attempts still cost a database lookup (and, with a
+    // valid code, a password hash): limit them per address like logins.
+    state
+        .login_ip_limiter
+        .check(&format!("register:{}", client_key(peer.ip())))
+        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+    let invalid = |e: &dyn std::fmt::Display| AppError::InvalidRequest(e.to_string());
+    let registration = Registration {
+        invite: &req.invite,
+        username: Username::parse(&req.username).map_err(|e| invalid(&e))?,
+        display_name: DisplayName::parse(&req.display_name).map_err(|e| invalid(&e))?,
+        password: NewPassword::parse(&req.password).map_err(|e| invalid(&e))?,
+    };
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok());
+    let label = auth::session_label(user_agent);
+    let (token, session, user) =
+        invites::register(&state.pool, registration, label.as_deref()).await?;
+    Ok(Json(LoginResponse {
+        token,
+        expires_at: session.expires_at,
+        user,
+    }))
 }
 
 pub async fn list_workspaces(
