@@ -10,6 +10,7 @@ mod client;
 mod engine;
 pub mod error;
 pub mod paths;
+mod profiles;
 mod reads;
 mod session;
 
@@ -17,4 +18,5 @@ pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, NewAccount,
 };
 pub use error::ClientError;
+pub use profiles::ProfileImage;
 pub use session::TokenStore;

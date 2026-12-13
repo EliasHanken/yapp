@@ -11,8 +11,8 @@ use serde::Serialize;
 use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, Role, Seq,
-    SessionId, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, ProfileImageId,
+    Role, Seq, SessionId, UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::{ClientFrame, Hello, Ready, ServerFrame};
 use yapp_protocol::http::*;
@@ -27,6 +27,7 @@ fn user() -> UserDto {
         id: UserId::from_uuid(uid(1)),
         username: "alice".into(),
         display_name: "Alice".into(),
+        avatar: None,
     }
 }
 
@@ -526,6 +527,32 @@ fn editing_types() {
             channel_id: ChannelId::from_uuid(uid(3)),
             rev: 7,
         },
+    );
+}
+
+#[test]
+fn profile_types() {
+    let mut pictured = user();
+    pictured.avatar = Some(ProfileImageId::from_uuid(uid(10)));
+    check("user_with_avatar", &pictured);
+    check(
+        "profile",
+        &ProfileDto {
+            user: pictured.clone(),
+            bio: "Builds things.\nLikes trains.".into(),
+            banner: Some(ProfileImageId::from_uuid(uid(11))),
+        },
+    );
+    check(
+        "update_profile_request",
+        &UpdateProfileRequest {
+            display_name: Some("Alice L.".into()),
+            bio: None,
+        },
+    );
+    check(
+        "user_updated_frame",
+        &ServerFrame::UserUpdated { user: pictured },
     );
 }
 

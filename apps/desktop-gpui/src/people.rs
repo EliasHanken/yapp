@@ -30,6 +30,7 @@ mod tests {
             id: UserId::new(),
             username: username.into(),
             display_name: display.into(),
+            avatar: None,
         }
     }
 

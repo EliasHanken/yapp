@@ -47,14 +47,14 @@ const MAX_ANIMATED_PREVIEW_BYTES: u64 = 10 * 1024 * 1024;
 const OCTET_STREAM: &str = "application/octet-stream";
 
 /// What the screen decided about an upload.
-struct Screened {
-    size: u64,
-    content_type: &'static str,
-    image: Option<ImageInfo>,
+pub(crate) struct Screened {
+    pub size: u64,
+    pub content_type: &'static str,
+    pub image: Option<ImageInfo>,
 }
 
 /// Look at the bytes: a previewable image, or a plain file.
-fn screen(path: &Path, size: u64) -> Screened {
+pub(crate) fn screen(path: &Path, size: u64) -> Screened {
     let image = std::fs::File::open(path).ok().and_then(|f| {
         let mut reader = std::io::BufReader::new(f);
         let kind = imagesize::reader_type(&mut reader).ok()?;
@@ -209,14 +209,22 @@ pub async fn download(
         .map_err(|e| AppError::Internal(e.into()))?
         .ok_or(AppError::NotFound)?;
     let inline = content_type != OCTET_STREAM;
+    let headers = served_file_headers(&content_type, size, &content_disposition(inline, &name))?;
+    Ok((headers, Body::from_stream(ReaderStream::new(file))))
+}
+
+/// Headers for serving a stored file: its type as the screen decided it, and the
+/// protections every download carries (no sniffing, sandboxed if opened as a page).
+pub(crate) fn served_file_headers(
+    content_type: &str,
+    size: i64,
+    disposition: &str,
+) -> Result<HeaderMap, AppError> {
     let mut headers = HeaderMap::new();
     let value = |s: &str| HeaderValue::from_str(s).map_err(|e| AppError::Internal(e.into()));
-    headers.insert(header::CONTENT_TYPE, value(&content_type)?);
+    headers.insert(header::CONTENT_TYPE, value(content_type)?);
     headers.insert(header::CONTENT_LENGTH, value(&size.to_string())?);
-    headers.insert(
-        header::CONTENT_DISPOSITION,
-        value(&content_disposition(inline, &name))?,
-    );
+    headers.insert(header::CONTENT_DISPOSITION, value(disposition)?);
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -230,7 +238,7 @@ pub async fn download(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=31536000, immutable"),
     );
-    Ok((headers, Body::from_stream(ReaderStream::new(file))))
+    Ok(headers)
 }
 
 /// Remove stored files (after their rows are gone). Failures are logged: a leftover

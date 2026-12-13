@@ -41,6 +41,8 @@ pub enum ClientError {
     RateLimited { retry_after_s: u64 },
     #[error("invalid message: {0}")]
     InvalidMessage(String),
+    #[error("{0}")]
+    InvalidProfile(String),
     #[error("that file is larger than the server accepts")]
     FileTooLarge,
     #[error("keychain error: {0}")]

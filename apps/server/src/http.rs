@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelName, DisplayName, InviteId, MessageBody, MessageId,
-    NewPassword, Seq, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
+    NewPassword, ProfileImageId, Seq, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
@@ -24,7 +24,8 @@ use yapp_protocol::http::{
     JoinWorkspaceRequest, JoinWorkspaceResponse, ListChannelMembersResponse, ListInvitesResponse,
     ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
     LoginRequest, LoginResponse, MarkReadRequest, MessageDto, OpenDirectRequest,
-    OpenDirectResponse, PostMessageRequest, RegisterRequest, SetRoleRequest,
+    OpenDirectResponse, PostMessageRequest, ProfileDto, RegisterRequest, SetRoleRequest,
+    UpdateProfileRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -33,6 +34,7 @@ use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
 use crate::error::AppError;
 use crate::messaging::{self, Page, PostOutcome};
+use crate::profiles::{self, ProfileImage};
 use crate::{attachments, channel_members, direct, reading, workspaces};
 
 impl FromRequestParts<AppState> for AuthedSession {
@@ -601,6 +603,84 @@ pub async fn download_attachment(
 ) -> Result<(HeaderMap, Body), AppError> {
     let id = parse_id::<AttachmentId>(&id)?;
     attachments::download(&state, session.user.id, id).await
+}
+
+pub async fn user_profile(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(user): Path<String>,
+) -> Result<Json<ProfileDto>, AppError> {
+    let user = parse_id::<UserId>(&user)?;
+    Ok(Json(
+        profiles::profile(&state.pool, session.user.id, user).await?,
+    ))
+}
+
+pub async fn update_profile(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<UpdateProfileRequest>, JsonRejection>,
+) -> Result<Json<ProfileDto>, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    Ok(Json(profiles::update(&state, session.user.id, req).await?))
+}
+
+pub async fn set_avatar(
+    state: State<AppState>,
+    session: AuthedSession,
+    body: Body,
+) -> Result<Json<ProfileDto>, AppError> {
+    set_profile_image(state, session, ProfileImage::Avatar, body).await
+}
+
+pub async fn set_banner(
+    state: State<AppState>,
+    session: AuthedSession,
+    body: Body,
+) -> Result<Json<ProfileDto>, AppError> {
+    set_profile_image(state, session, ProfileImage::Banner, body).await
+}
+
+async fn set_profile_image(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    which: ProfileImage,
+    body: Body,
+) -> Result<Json<ProfileDto>, AppError> {
+    state
+        .send_limiter
+        .check(&format!("upload:{}", session.user.id))
+        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+    Ok(Json(
+        profiles::set_image(&state, session.user.id, which, body).await?,
+    ))
+}
+
+pub async fn remove_avatar(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<ProfileDto>, AppError> {
+    Ok(Json(
+        profiles::remove_image(&state, session.user.id, ProfileImage::Avatar).await?,
+    ))
+}
+
+pub async fn remove_banner(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<ProfileDto>, AppError> {
+    Ok(Json(
+        profiles::remove_image(&state, session.user.id, ProfileImage::Banner).await?,
+    ))
+}
+
+pub async fn download_profile_image(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+) -> Result<(HeaderMap, Body), AppError> {
+    let id = parse_id::<ProfileImageId>(&id)?;
+    profiles::download_image(&state, session.user.id, id).await
 }
 
 /// An id from the path; a malformed one names nothing, so it is `NotFound`.

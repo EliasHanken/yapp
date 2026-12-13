@@ -222,6 +222,49 @@ impl DisplayName {
     }
 }
 
+pub const MAX_BIO_CHARS: usize = 300;
+pub const MAX_BIO_LINES: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BioError {
+    #[error("a bio is at most {MAX_BIO_CHARS} characters")]
+    TooLong,
+    #[error("a bio is at most {MAX_BIO_LINES} lines")]
+    TooManyLines,
+    #[error("a bio can't contain control characters")]
+    Control,
+}
+
+/// A few words about yourself on your profile: trimmed, may be empty, at most
+/// [`MAX_BIO_CHARS`] characters on [`MAX_BIO_LINES`] lines (line endings become LF).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Bio(String);
+
+impl Bio {
+    pub fn parse(input: &str) -> Result<Self, BioError> {
+        let text = input.replace("\r\n", "\n").replace('\r', "\n");
+        let text = text.trim();
+        if text
+            .chars()
+            .any(|c| (c.is_control() && c != '\n') || is_bidi_control(c))
+        {
+            return Err(BioError::Control);
+        }
+        if text.chars().count() > MAX_BIO_CHARS {
+            return Err(BioError::TooLong);
+        }
+        if text.lines().count() > MAX_BIO_LINES {
+            return Err(BioError::TooManyLines);
+        }
+        Ok(Self(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 enum LineError {
     Empty,
     Control,

@@ -8,8 +8,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, Role, Seq,
-    SessionId, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, ProfileImageId,
+    Role, Seq, SessionId, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
@@ -18,8 +18,8 @@ use yapp_protocol::http::{
     HistoryResponse, InviteDto, JoinWorkspaceRequest, JoinWorkspaceResponse,
     ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
     ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
-    MemberDto, MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest,
-    RegisterRequest, SessionDto, SetRoleRequest, UserDto, WorkspaceDto,
+    MemberDto, MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto,
+    RegisterRequest, SessionDto, SetRoleRequest, UpdateProfileRequest, UserDto, WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -599,6 +599,71 @@ impl Api {
             .await
             .map_err(transport)?;
         check(resp).await.map(drop)
+    }
+
+    pub(crate) async fn profile(&self, user: UserId) -> Result<ProfileDto, ApiError> {
+        let resp = self
+            .http
+            .get(join(&self.base, &format!("/v1/users/{user}/profile")))
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn update_profile(
+        &self,
+        req: &UpdateProfileRequest,
+    ) -> Result<ProfileDto, ApiError> {
+        let resp = self
+            .http
+            .patch(join(&self.base, "/v1/account/profile"))
+            .bearer_auth(self.token.expose())
+            .json(req)
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    /// `kind` is `avatar` or `banner`; `bytes` of `None` removes it.
+    pub(crate) async fn set_profile_image(
+        &self,
+        kind: &str,
+        bytes: Option<Vec<u8>>,
+    ) -> Result<ProfileDto, ApiError> {
+        let url = join(&self.base, &format!("/v1/account/{kind}"));
+        let req = match bytes {
+            Some(bytes) => self.http.put(url).body(bytes).timeout(TRANSFER_TIMEOUT),
+            None => self.http.delete(url),
+        };
+        let resp = req
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn download_profile_image(
+        &self,
+        id: ProfileImageId,
+    ) -> Result<Vec<u8>, ApiError> {
+        let resp = self
+            .http
+            .get(join(&self.base, &format!("/v1/profile-images/{id}")))
+            .bearer_auth(self.token.expose())
+            .timeout(TRANSFER_TIMEOUT)
+            .send()
+            .await
+            .map_err(transport)?;
+        Ok(check(resp)
+            .await?
+            .bytes()
+            .await
+            .map_err(transport)?
+            .to_vec())
     }
 
     pub(crate) async fn logout(&self) -> Result<(), ApiError> {

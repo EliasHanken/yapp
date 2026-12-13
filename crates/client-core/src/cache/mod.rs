@@ -16,18 +16,18 @@ use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ClientMessageId, MessageBody, Role, Seq, UserId,
-    WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ClientMessageId, MessageBody, ProfileImageId, Role, Seq,
+    UserId, WorkspaceId,
 };
 use yapp_protocol::http::{AttachmentDto, DirectDto, MessageDto, UserDto, WorkspaceDto};
 
 use crate::error::{ClientError, Result};
-use codec::{blob, unix_ms, uuid_at};
+use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
 pub use view::{ChannelView, DeliveryState, MessageView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -153,6 +153,16 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        6 => {
+            // v7: profile pictures (M1 slice 7b).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE users ADD COLUMN avatar_id BLOB;
+                 PRAGMA user_version = 7;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         5 => {
@@ -384,18 +394,27 @@ impl Cache {
             .await
     }
 
+    /// Store a user's current name and picture (they changed, or we learned them).
+    pub async fn store_user(&self, user: UserDto) -> Result<()> {
+        self.inner
+            .writer
+            .run(move |conn| upsert_user(conn, &user))
+            .await
+    }
+
     /// A cached user, if known.
     pub fn user(&self, id: yapp_domain::UserId) -> Result<Option<UserDto>> {
         self.inner.reads.with(|conn| {
             Ok(conn
                 .query_row(
-                    "SELECT username, display_name FROM users WHERE id = ?1",
+                    "SELECT username, display_name, avatar_id FROM users WHERE id = ?1",
                     [blob(id.as_uuid())],
                     |r| {
                         Ok(UserDto {
                             id,
                             username: r.get(0)?,
                             display_name: r.get(1)?,
+                            avatar: opt_uuid_at(r, 2)?.map(ProfileImageId::from_uuid),
                         })
                     },
                 )
@@ -674,7 +693,7 @@ impl Cache {
                 })
                 .collect::<Result<_>>()?;
             let mut members = conn.prepare_cached(
-                "SELECT d.channel_id, u.id, u.username, u.display_name FROM direct_members d
+                "SELECT d.channel_id, u.id, u.username, u.display_name, u.avatar_id FROM direct_members d
                  JOIN users u ON u.id = d.user_id ORDER BY d.position",
             )?;
             let rows = members.query_map([], |r| {
@@ -684,6 +703,7 @@ impl Cache {
                         id: UserId::from_uuid(uuid_at(r, 1)?),
                         username: r.get(2)?,
                         display_name: r.get(3)?,
+                        avatar: opt_uuid_at(r, 4)?.map(ProfileImageId::from_uuid),
                     },
                 ))
             })?;
@@ -1031,11 +1051,17 @@ fn channel_exists(tx: &Transaction<'_>, channel: ChannelId) -> Result<bool> {
         .is_some())
 }
 
-fn upsert_user(tx: &Transaction<'_>, u: &UserDto) -> Result<()> {
-    tx.execute(
-        "INSERT INTO users (id, username, display_name) VALUES (?1, ?2, ?3)
-         ON CONFLICT (id) DO UPDATE SET username = excluded.username, display_name = excluded.display_name",
-        params![blob(u.id.as_uuid()), u.username, u.display_name],
+fn upsert_user(conn: &Connection, u: &UserDto) -> Result<()> {
+    conn.execute(
+        "INSERT INTO users (id, username, display_name, avatar_id) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (id) DO UPDATE SET username = excluded.username,
+             display_name = excluded.display_name, avatar_id = excluded.avatar_id",
+        params![
+            blob(u.id.as_uuid()),
+            u.username,
+            u.display_name,
+            u.avatar.map(|a| blob(a.as_uuid()))
+        ],
     )?;
     Ok(())
 }

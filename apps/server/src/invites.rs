@@ -257,6 +257,7 @@ pub async fn register(
         id,
         username: r.username.as_str().to_owned(),
         display_name: r.display_name.as_str().to_owned(),
+        avatar: None,
     };
     Ok((token, session, user))
 }

@@ -15,9 +15,10 @@ use uuid::Uuid;
 use yapp_domain::{
     ChannelId, ChannelKind, ChannelName, Role, Seq, UserId, WorkspaceId, WorkspaceName,
 };
-use yapp_protocol::http::{ChannelDto, MemberDto, UserDto};
+use yapp_protocol::http::{ChannelDto, MemberDto};
 
 use crate::error::AppError;
+use crate::profiles::user_dto;
 
 /// Workspaces one user may own.
 pub const MAX_OWNED_WORKSPACES: i64 = 50;
@@ -176,8 +177,8 @@ pub async fn members(
     if role_of(&mut conn, viewer, workspace).await?.is_none() {
         return Err(AppError::NotFound);
     }
-    let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
-        "SELECT u.id, u.username, u.display_name, m.role FROM memberships m \
+    let rows: Vec<(Uuid, String, String, Option<Uuid>, String)> = sqlx::query_as(
+        "SELECT u.id, u.username, u.display_name, u.avatar_id, m.role FROM memberships m \
          JOIN users u ON u.id = m.user_id WHERE m.workspace_id = $1 \
          ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, \
                   lower(u.username)",
@@ -186,13 +187,9 @@ pub async fn members(
     .fetch_all(&mut *conn)
     .await?;
     rows.into_iter()
-        .map(|(id, username, display_name, role)| {
+        .map(|(id, username, display_name, avatar, role)| {
             Ok(MemberDto {
-                user: UserDto {
-                    id: UserId::from_uuid(id),
-                    username,
-                    display_name,
-                },
+                user: user_dto(id, username, display_name, avatar),
                 role: parse_role(&role)?,
             })
         })

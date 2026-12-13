@@ -20,8 +20,8 @@ use yapp_client_core::cache::{
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{AttachmentId, ChannelId, ChannelKind, Seq};
 
-use crate::account::{AccountEvent, AccountPanel};
 use crate::attachments::{LocalFile, PendingFile};
+use crate::avatar::ProfileImages;
 use crate::bench;
 use crate::editing::Editing;
 use crate::form;
@@ -34,6 +34,7 @@ use crate::people::conversation_name;
 use crate::search::{ChannelEntry, SearchEvent, SearchOverlay};
 use crate::selectable_text::{SelectEvent, SelectableText};
 use crate::selection::{TextPoint, TextSelection};
+use crate::settings::{SettingsEvent, SettingsPanel};
 use crate::text_input::{Cancel, EmptyUp, InputColors, PastedFiles, Submit, TextInput};
 use crate::theme::Theme;
 use crate::unread;
@@ -46,7 +47,7 @@ actions!(
         PrevChannel,
         ToggleInspector,
         CopyMessage,
-        OpenAccount,
+        OpenSettings,
         Quit
     ]
 );
@@ -54,7 +55,7 @@ actions!(
 #[derive(Clone, Copy, PartialEq)]
 enum ModalKind {
     Search,
-    Account,
+    Settings,
     NewItem,
     NewDirect,
     Members,
@@ -133,6 +134,8 @@ pub struct Shell {
     pub(crate) uploading: bool,
     /// Local copies of messages' files, as fetched.
     pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
+    /// Local copies of profile pictures and banners, as fetched.
+    pub(crate) profile_images: ProfileImages,
     /// The message whose Delete was clicked once (a second click deletes it).
     pub(crate) confirm_delete: Option<i64>,
     modal: Option<Modal>,
@@ -219,6 +222,7 @@ impl Shell {
             pending_files: Vec::new(),
             uploading: false,
             local_files: HashMap::new(),
+            profile_images: ProfileImages::default(),
             modal: None,
             inspector: true,
             focus: cx.focus_handle(),
@@ -309,6 +313,8 @@ impl Shell {
                 }
             }
             Some(ClientEvent::ReadChanged { channel_id }) => self.refresh_unread(channel_id),
+            // Names and pictures on messages come from the cache: re-read what's shown.
+            Some(ClientEvent::UserChanged { .. }) => self.refresh_list(),
             Some(ClientEvent::Connection(ConnectionState::AuthExpired)) => {
                 self.connection = ConnectionState::AuthExpired;
                 let notice = "You were signed out: your session ended or was signed out from another device.";
@@ -541,17 +547,17 @@ impl Shell {
         self.modal.as_ref().is_some_and(|m| m.kind == kind)
     }
 
-    fn toggle_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.modal_is(ModalKind::Account) || self.fixture {
+    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_is(ModalKind::Settings) || self.fixture {
             return self.close_modal(window, cx);
         }
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let workspace = (self.workspaces.get(self.ws_ix)).map(|w| (w.id, w.name.clone()));
-        let panel = cx.new(|cx| AccountPanel::new(rt, client, theme, workspace, window, cx));
-        let sub = cx.subscribe_in(&panel, window, |this, _, _: &AccountEvent, window, cx| {
+        let panel = cx.new(|cx| SettingsPanel::new(rt, client, theme, workspace, window, cx));
+        let sub = cx.subscribe_in(&panel, window, |this, _, _: &SettingsEvent, window, cx| {
             this.close_modal(window, cx)
         });
-        self.open_modal(ModalKind::Account, panel, sub, window, cx);
+        self.open_modal(ModalKind::Settings, panel, sub, window, cx);
     }
 
     fn open_new_item(&mut self, item: NewItem, window: &mut Window, cx: &mut Context<Self>) {
@@ -729,7 +735,7 @@ impl Shell {
         };
         let prev = ix.checked_sub(1).and_then(|p| list.row(p));
         let layout = layout_for(prev.as_ref(), &row, &self.tz);
-        let me = self.client.user().id;
+        let me = self.client.user_id();
         let new_line = self
             .new_after
             .is_some_and(|after| unread::starts_new(prev.as_ref(), &row, after, me));
@@ -770,7 +776,9 @@ impl Shell {
         let highlight = selection.and_then(|sel| sel.range_in_row(ix, row.body.len()));
         let drag_active = selection.is_some_and(|sel| sel.dragging);
         let avatar = t.layout.avatar_size;
-        let initials: String = name.chars().take(2).collect::<String>().to_uppercase();
+        let author_avatar = layout
+            .header
+            .then(|| self.render_avatar(&row.author, avatar, cx));
         let editable = can_edit(&row, me);
         let deletable = can_delete(&row, me, self.moderator_role());
         let confirming = self.confirm_delete == Some(local_id);
@@ -842,21 +850,9 @@ impl Shell {
                         window.focus(&this.list_focus, cx);
                         cx.notify();
                     }))
-                    .child(if layout.header {
-                        div()
-                            .flex_none()
-                            .size(px(avatar))
-                            .rounded(px(t.radius.md))
-                            .bg(c.surface_hover)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(t.size.small))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c.ink_muted)
-                            .child(initials)
-                    } else {
-                        div().flex_none().w(px(avatar))
+                    .child(match author_avatar {
+                        Some(picture) => picture,
+                        None => div().flex_none().w(px(avatar)).into_any_element(),
                     })
                     .child(
                         div()
@@ -1069,9 +1065,12 @@ impl Shell {
             })
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
+        let me_user = self.client.user();
+        let my_avatar = self.render_avatar(&me_user, 28.0, cx);
+        let me = me_user.display_name;
         let ws = self.workspaces.get(self.ws_ix);
         let (status, status_color) = match (&self.connection, self.fixture) {
             (_, true) => ("Offline fixture".to_string(), c.ink_muted),
@@ -1083,7 +1082,6 @@ impl Shell {
             ),
             (ConnectionState::AuthExpired, _) => ("Session expired".to_string(), c.danger),
         };
-        let me = self.client.user().display_name.clone();
         div()
             .flex_none()
             .w(px(t.layout.sidebar_width))
@@ -1199,18 +1197,23 @@ impl Shell {
                                 div()
                                     .id("account-button")
                                     .role(Role::Button)
-                                    .aria_label("Account")
+                                    .aria_label("Settings")
                                     .tab_stop(true)
                                     .text_size(px(t.size.small))
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .flex()
+                                    .items_center()
+                                    .gap(Theme::space(2))
+                                    .min_w_0()
                                     .when(!self.fixture, |d| {
                                         d.cursor_pointer()
                                             .hover(|s| s.text_color(c.accent))
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                this.toggle_account(window, cx)
+                                                this.toggle_settings(window, cx)
                                             }))
                                     })
-                                    .child(me),
+                                    .child(my_avatar)
+                                    .child(div().truncate().child(me)),
                             )
                             .when(!self.fixture, |d| {
                                 d.child(
@@ -1543,7 +1546,7 @@ impl Render for Shell {
                 cx.listener(|this, _: &ToggleSearch, window, cx| this.toggle_search(window, cx)),
             )
             .on_action(
-                cx.listener(|this, _: &OpenAccount, window, cx| this.toggle_account(window, cx)),
+                cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_settings(window, cx)),
             )
             .on_action(cx.listener(|this, _: &NextChannel, _, cx| this.step_channel(1, cx)))
             .on_action(cx.listener(|this, _: &PrevChannel, _, cx| this.step_channel(-1, cx)))

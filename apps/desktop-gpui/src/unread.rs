@@ -117,6 +117,7 @@ mod tests {
                 id: author,
                 username: "u".into(),
                 display_name: "U".into(),
+                avatar: None,
             },
             body: "b".into(),
             created_at_ms: 0,

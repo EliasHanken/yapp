@@ -292,6 +292,15 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 Err(e) => tracing::warn!(error = %e, "storing a read mark failed"),
             }
         }
+        ServerFrame::UserUpdated { user } => {
+            let user_id = user.id;
+            match sh.cache.store_user(user).await {
+                Ok(()) => {
+                    let _ = sh.events.send(ClientEvent::UserChanged { user_id });
+                }
+                Err(e) => tracing::warn!(error = %e, "storing a user failed"),
+            }
+        }
         ServerFrame::ChannelRevised { channel_id, rev } => {
             if let Err(e) = sh.cache.set_revision(channel_id, rev).await {
                 tracing::warn!(error = %e, "storing the revision cursor failed");

@@ -14,6 +14,7 @@ use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::{ChannelId, InviteId, Role, UserId, WorkspaceId};
 use yapp_protocol::http::{InviteDto, MemberDto, UserDto};
 
+use crate::avatar::{self, ProfileImages};
 use crate::errors;
 use crate::form;
 use crate::message_list::now_ms;
@@ -72,11 +73,27 @@ pub struct MembersPanel {
     confirming: Option<Confirm>,
     busy: bool,
     error: Option<String>,
+    images: ProfileImages,
     focus: FocusHandle,
     _tasks: Vec<Task<()>>,
 }
 
 impl MembersPanel {
+    /// Start fetching the pictures of everyone listed, so rows can show them.
+    fn fetch_pictures(&mut self, cx: &mut Context<Self>) {
+        let mut ids: Vec<_> = Vec::new();
+        if let Remote::Loaded(list) = &self.members {
+            ids.extend(list.iter().filter_map(|m| m.user.avatar));
+        }
+        if let Some(Remote::Loaded(list)) = &self.channel_members {
+            ids.extend(list.iter().filter_map(|u| u.avatar));
+        }
+        for id in ids {
+            self.images
+                .get(id, &self.client, &self.rt, cx, |p| &mut p.images);
+        }
+    }
+
     pub fn new(
         rt: tokio::runtime::Handle,
         client: ClientHandle,
@@ -87,7 +104,7 @@ impl MembersPanel {
         let mut panel = MembersPanel {
             theme,
             rt,
-            me: client.user().id,
+            me: client.user_id(),
             client,
             channel_members: target.private_channel.as_ref().map(|_| Remote::Loading),
             invites: target.my_role.manages_channels().then_some(Remote::Loading),
@@ -97,6 +114,7 @@ impl MembersPanel {
             confirming: None,
             busy: false,
             error: None,
+            images: ProfileImages::default(),
             focus: cx.focus_handle(),
             _tasks: Vec::new(),
         };
@@ -358,7 +376,7 @@ impl MembersPanel {
                         let acts = actions_for(self.me, self.target.my_role, m);
                         let id = m.user.id;
                         let removing = self.confirming == Some(Confirm::Remove(id));
-                        person_row(&m.user, role_badge(m.role), &t)
+                        person_row(&m.user, role_badge(m.role), &self.images, &t)
                             .child(
                                 div()
                                     .flex()
@@ -443,7 +461,7 @@ impl MembersPanel {
                             (false, false) => "Remove",
                             (false, true) => "Click again to remove",
                         };
-                        person_row(u, None, &t)
+                        person_row(u, None, &self.images, &t)
                             .when(me || manages, |d| {
                                 d.child(
                                     form::link(("channel-remove", i), label, c.danger, &t)
@@ -472,7 +490,7 @@ impl MembersPanel {
             .enumerate()
             .map(|(i, u)| {
                 let id = u.id;
-                person_row(u, None, &t)
+                person_row(u, None, &self.images, &t)
                     .child(
                         form::link(("channel-add", i), "Add", c.accent, &t).on_click(
                             cx.listener(move |this, _, _, cx| this.add_to_channel(channel, id, cx)),
@@ -568,14 +586,21 @@ fn section(title: String, t: &Theme) -> gpui::Div {
 }
 
 /// A person, with an optional badge; actions are added as further children.
-fn person_row(user: &UserDto, badge: Option<&'static str>, t: &Theme) -> gpui::Div {
+fn person_row(
+    user: &UserDto,
+    badge: Option<&'static str>,
+    images: &ProfileImages,
+    t: &Theme,
+) -> gpui::Div {
     let c = t.colors;
+    let picture = user.avatar.and_then(|id| images.ready(id));
     div().flex().items_center().gap(Theme::space(3)).child(
         div()
             .flex_1()
             .flex()
             .items_center()
             .gap(Theme::space(2))
+            .child(avatar::avatar(user, picture, 24.0))
             .child(
                 div()
                     .font_weight(FontWeight::MEDIUM)
@@ -609,6 +634,7 @@ impl Focusable for MembersPanel {
 
 impl Render for MembersPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fetch_pictures(cx);
         let t = self.theme;
         let c = t.colors;
         div()
@@ -672,6 +698,7 @@ mod tests {
                 id: UserId::new(),
                 username: "x".into(),
                 display_name: "X".into(),
+                avatar: None,
             },
             role,
         }

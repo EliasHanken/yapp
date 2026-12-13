@@ -17,6 +17,7 @@ use yapp_domain::{NewPassword, SessionId, UserId, Username};
 use yapp_protocol::http::{SessionDto, UserDto};
 
 use crate::error::AppError;
+use crate::profiles::user_dto;
 
 /// Prefix of every session token, so leaked tokens are recognizable by scanners.
 pub const TOKEN_PREFIX: &str = "yapp_s_";
@@ -105,15 +106,15 @@ pub async fn login(
     password: &str,
     meta: SessionMeta<'_>,
 ) -> Result<(String, SessionRow, UserDto), AppError> {
-    let row: Option<(Uuid, String, String, String)> = sqlx::query_as(
-        "SELECT id, username, display_name, password_hash FROM users WHERE lower(username) = $1",
+    let row: Option<(Uuid, String, String, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT id, username, display_name, password_hash, avatar_id FROM users WHERE lower(username) = $1",
     )
     .bind(username.as_str())
     .fetch_optional(pool)
     .await?;
 
     let (phc, found) = match &row {
-        Some((_, _, _, h)) => (h.clone(), true),
+        Some((_, _, _, h, _)) => (h.clone(), true),
         None => (dummy_hash().to_owned(), false),
     };
     let password = password.to_owned();
@@ -121,15 +122,11 @@ pub async fn login(
     let ok = tokio::task::spawn_blocking(move || verify_password(&password, &phc))
         .await
         .context("password verification task")?;
-    let Some((id, uname, display_name, _)) = row.filter(|_| ok && found) else {
+    let Some((id, uname, display_name, _, avatar)) = row.filter(|_| ok && found) else {
         return Err(AppError::Unauthorized);
     };
 
-    let user = UserDto {
-        id: UserId::from_uuid(id),
-        username: uname,
-        display_name,
-    };
+    let user = user_dto(id, uname, display_name, avatar);
     let session = create_session_if_password_unchanged(pool, user.id, meta, &verified_hash).await?;
     Ok((session.0, session.1, user))
 }
@@ -206,22 +203,19 @@ pub async fn authenticate(pool: &PgPool, token: &str) -> Result<AuthedSession, A
     if !token.starts_with(TOKEN_PREFIX) {
         return Err(AppError::Unauthorized);
     }
-    let row: Option<(Uuid, OffsetDateTime, Uuid, String, String)> = sqlx::query_as(
-        "SELECT s.id, s.expires_at, u.id, u.username, u.display_name \
+    let row: Option<(Uuid, OffsetDateTime, Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT s.id, s.expires_at, u.id, u.username, u.display_name, u.avatar_id \
          FROM sessions s JOIN users u ON u.id = s.user_id \
          WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()",
     )
     .bind(token_hash(token))
     .fetch_optional(pool)
     .await?;
-    let (sid, expires_at, uid, username, display_name) = row.ok_or(AppError::Unauthorized)?;
+    let (sid, expires_at, uid, username, display_name, avatar) =
+        row.ok_or(AppError::Unauthorized)?;
     Ok(AuthedSession {
         session_id: SessionId::from_uuid(sid),
-        user: UserDto {
-            id: UserId::from_uuid(uid),
-            username,
-            display_name,
-        },
+        user: user_dto(uid, username, display_name, avatar),
         expires_at,
     })
 }

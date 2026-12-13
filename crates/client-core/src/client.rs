@@ -101,12 +101,16 @@ pub enum ClientEvent {
     ReadChanged {
         channel_id: ChannelId,
     },
+    /// Someone's name or picture changed (yours included).
+    UserChanged {
+        user_id: UserId,
+    },
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
 #[derive(Clone)]
 pub struct ClientHandle {
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
@@ -351,6 +355,7 @@ impl ClientHandle {
             id: user,
             username: "offline".into(),
             display_name: "Offline".into(),
+            avatar: None,
         });
         let nowhere = Url::parse("http://offline.invalid")
             .map_err(|e| ClientError::Corrupt(e.to_string()))?;
@@ -375,8 +380,17 @@ impl ClientHandle {
         })
     }
 
-    pub fn user(&self) -> &UserDto {
-        &self.shared.user
+    /// Your id (cheap: for checks per message).
+    pub fn user_id(&self) -> UserId {
+        self.shared.user.id
+    }
+
+    /// You, as others see you now (your name and picture follow your changes).
+    pub fn user(&self) -> UserDto {
+        match self.shared.cache.user(self.shared.user.id) {
+            Ok(Some(me)) => me,
+            _ => self.shared.user.clone(),
+        }
     }
 
     pub fn workspaces(&self) -> Result<Vec<WorkspaceView>> {

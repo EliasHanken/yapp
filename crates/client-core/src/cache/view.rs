@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use rusqlite::{Connection, params};
-use yapp_domain::{ChannelId, MessageId, Seq, UserId};
+use yapp_domain::{ChannelId, MessageId, ProfileImageId, Seq, UserId};
 use yapp_protocol::http::{AttachmentDto, UserDto};
 
 use super::Inner;
@@ -57,7 +57,7 @@ pub struct ChannelView {
 
 pub(super) const SELECT_ROWS: &str = "SELECT m.local_id, m.id, m.seq, m.author_id, coalesce(u.username, ''), \
      coalesce(u.display_name, ''), m.body, m.created_at_ms, m.state, m.fail_reason, \
-     m.edited_at_ms, m.attachments FROM messages m LEFT JOIN users u ON u.id = m.author_id ";
+     m.edited_at_ms, m.attachments, u.avatar_id FROM messages m LEFT JOIN users u ON u.id = m.author_id ";
 
 pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
     let state: String = r.get(8)?;
@@ -70,6 +70,7 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
             id: UserId::from_uuid(uuid_at(r, 3)?),
             username: r.get(4)?,
             display_name: r.get(5)?,
+            avatar: opt_uuid_at(r, 12)?.map(ProfileImageId::from_uuid),
         },
         body: r.get(6)?,
         created_at_ms: r.get(7)?,

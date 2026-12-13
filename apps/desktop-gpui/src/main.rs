@@ -6,8 +6,8 @@
 // Same as yapp-tauri: no console window for Windows release builds (UX, launch parity).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod account;
 mod attachments;
+mod avatar;
 mod bench;
 mod bridge;
 mod composer;
@@ -20,11 +20,13 @@ mod message_list;
 mod new_direct;
 mod new_item;
 mod people;
+mod profile_editor;
 mod remote;
 mod root;
 mod search;
 mod selectable_text;
 mod selection;
+mod settings;
 mod shell;
 mod sign_in;
 mod text_input;
@@ -38,7 +40,7 @@ use gpui::{App, AppContext as _, Bounds, KeyBinding, WindowBounds, WindowOptions
 
 use crate::root::Root;
 use crate::shell::{
-    CopyMessage, NextChannel, OpenAccount, PrevChannel, Quit, SwitchWorkspace, ToggleInspector,
+    CopyMessage, NextChannel, OpenSettings, PrevChannel, Quit, SwitchWorkspace, ToggleInspector,
     ToggleSearch,
 };
 
@@ -95,8 +97,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-k", ToggleSearch, shell),
         KeyBinding::new("alt-up", PrevChannel, shell),
         KeyBinding::new("alt-down", NextChannel, shell),
-        KeyBinding::new("cmd-,", OpenAccount, shell),
-        KeyBinding::new("ctrl-,", OpenAccount, shell),
+        KeyBinding::new("cmd-,", OpenSettings, shell),
+        KeyBinding::new("ctrl-,", OpenSettings, shell),
         KeyBinding::new("cmd-i", ToggleInspector, shell),
         KeyBinding::new("ctrl-i", ToggleInspector, shell),
         KeyBinding::new("cmd-c", CopyMessage, Some("MessageList")),

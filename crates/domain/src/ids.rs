@@ -82,6 +82,10 @@ id_type!(
     AttachmentId
 );
 id_type!(
+    /// A profile picture or banner.
+    ProfileImageId
+);
+id_type!(
     /// Client-generated idempotency key for a message send (ADR-0004).
     ClientMessageId
 );

@@ -41,7 +41,7 @@ impl Shell {
 
     /// Up in an empty composer: edit your newest message here.
     pub(crate) fn edit_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let me = self.client.user().id;
+        let me = self.client.user_id();
         let Some(list) = self.list.as_mut() else {
             return;
         };

@@ -25,6 +25,7 @@ fn user(name: &str) -> UserDto {
         id: UserId::new(),
         username: name.into(),
         display_name: name.into(),
+        avatar: None,
     }
 }
 
@@ -572,7 +573,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
     assert!(cache.workspaces(UserId::new()).unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -691,6 +692,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              DROP TABLE direct_members;
              DROP INDEX messages_author;
              ALTER TABLE messages DROP COLUMN attachments;
+             ALTER TABLE users DROP COLUMN avatar_id;
              ALTER TABLE messages DROP COLUMN edited_at_ms;
              ALTER TABLE messages DROP COLUMN deleted;
              ALTER TABLE messages DROP COLUMN rev;

@@ -146,6 +146,14 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{id}", delete(http::revoke_session))
         .route("/v1/account", get(http::account))
         .route("/v1/account/password", post(http::change_password))
+        .route(
+            "/v1/account/profile",
+            axum::routing::patch(http::update_profile),
+        )
+        .route("/v1/account/avatar", delete(http::remove_avatar))
+        .route("/v1/account/banner", delete(http::remove_banner))
+        .route("/v1/users/{id}/profile", get(http::user_profile))
+        .route("/v1/profile-images/{id}", get(http::download_profile_image))
         .route("/v1/accounts", post(http::register))
         .route(
             "/v1/invites",
@@ -206,6 +214,8 @@ pub fn router(state: AppState) -> Router {
             "/v1/channels/{id}/attachments",
             post(http::upload_attachment),
         )
+        .route("/v1/account/avatar", axum::routing::put(http::set_avatar))
+        .route("/v1/account/banner", axum::routing::put(http::set_banner))
         .layer(DefaultBodyLimit::disable())
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,

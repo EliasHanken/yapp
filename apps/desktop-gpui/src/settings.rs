@@ -2,9 +2,10 @@
 //! devices signed in to your account, and, for instance admins, invite people.
 
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div, px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
@@ -13,22 +14,56 @@ use yapp_protocol::http::{InviteDto, SessionDto};
 
 use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
+use crate::profile_editor::{Dismiss, ProfileEditor};
 use crate::remote::Remote;
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
 
-pub enum AccountEvent {
+/// The settings window's tabs, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Profile,
+    Account,
+    Devices,
+    Invites,
+}
+
+impl SettingsTab {
+    /// The tabs this person has: invites only for instance admins.
+    pub fn visible(instance_admin: bool) -> Vec<SettingsTab> {
+        let mut tabs = vec![
+            SettingsTab::Profile,
+            SettingsTab::Account,
+            SettingsTab::Devices,
+        ];
+        if instance_admin {
+            tabs.push(SettingsTab::Invites);
+        }
+        tabs
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SettingsTab::Profile => "Profile",
+            SettingsTab::Account => "Account",
+            SettingsTab::Devices => "Devices",
+            SettingsTab::Invites => "Invites",
+        }
+    }
+}
+
+pub enum SettingsEvent {
     Dismiss,
 }
 
-impl EventEmitter<AccountEvent> for AccountPanel {}
+impl EventEmitter<SettingsEvent> for SettingsPanel {}
 
 /// How long a new invite link works, and for how many people.
 const INVITE_HOURS: u32 = 7 * 24;
 const INVITE_USES: u32 = 1;
 
-pub struct AccountPanel {
+pub struct SettingsPanel {
     theme: Theme,
     rt: tokio::runtime::Handle,
     client: ClientHandle,
@@ -47,12 +82,14 @@ pub struct AccountPanel {
     /// Outcome of the last password change: a confirmation or an error.
     password_result: Option<Result<String, String>>,
     changing: bool,
+    tab: SettingsTab,
+    profile: Entity<ProfileEditor>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
 
-impl AccountPanel {
+impl SettingsPanel {
     pub fn new(
         rt: tokio::runtime::Handle,
         client: ClientHandle,
@@ -65,16 +102,22 @@ impl AccountPanel {
         let current = cx.new(|cx| TextInput::new("Current password", colors, cx).masked());
         let new = cx.new(|cx| TextInput::new("At least 8 characters", colors, cx).masked());
         let confirm = cx.new(|cx| TextInput::new("Repeat the new password", colors, cx).masked());
-        let mut subs = Vec::new();
+        let profile =
+            cx.new(|cx| ProfileEditor::new(rt.clone(), client.clone(), theme, window, cx));
+        let mut subs = vec![cx.subscribe(&profile, |_, _, _: &Dismiss, cx| {
+            cx.emit(SettingsEvent::Dismiss)
+        })];
         for input in [&current, &new, &confirm] {
             subs.push(
                 cx.subscribe_in(input, window, |this, _, _: &Submit, window, cx| {
                     this.change_password(window, cx)
                 }),
             );
-            subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| cx.emit(AccountEvent::Dismiss)));
+            subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| {
+                cx.emit(SettingsEvent::Dismiss)
+            }));
         }
-        let mut panel = AccountPanel {
+        let mut panel = SettingsPanel {
             theme,
             rt,
             client,
@@ -88,6 +131,8 @@ impl AccountPanel {
             confirm,
             password_result: None,
             changing: false,
+            tab: SettingsTab::Profile,
+            profile,
             focus: cx.focus_handle(),
             _subs: subs,
             _tasks: Vec::new(),
@@ -325,7 +370,7 @@ impl AccountPanel {
     }
 }
 
-impl AccountPanel {
+impl SettingsPanel {
     /// Shown to instance admins only.
     fn render_invites(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let invites = self.invites.as_ref()?;
@@ -426,14 +471,18 @@ fn session_title(s: &SessionDto) -> String {
     s.label.clone().unwrap_or_else(|| "Unknown device".into())
 }
 
-impl Focusable for AccountPanel {
+impl Focusable for SettingsPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.current.focus_handle(cx)
     }
 }
 
-impl Render for AccountPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl SettingsPanel {
+    fn render_password(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
         let button: SharedString = if self.changing {
@@ -448,12 +497,122 @@ impl Render for AccountPanel {
                 .font_weight(FontWeight::MEDIUM)
                 .child(e),
         });
+        section(&t, "Change password")
+            .child(form::field(
+                "Current password",
+                &self.current,
+                &t,
+                window,
+                cx,
+            ))
+            .child(form::field("New password", &self.new, &t, window, cx))
+            .child(form::field(
+                "Repeat new password",
+                &self.confirm,
+                &t,
+                window,
+                cx,
+            ))
+            .children(result)
+            .child(
+                div().flex().child(
+                    form::primary_button("change-password", button, !self.changing, &t).on_click(
+                        cx.listener(|this, _, window, cx| this.change_password(window, cx)),
+                    ),
+                ),
+            )
+    }
+
+    /// The tab list down the left, with who you are and Close at the bottom.
+    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let tabs = SettingsTab::visible(self.invites.is_some());
         div()
-            .id("account")
+            .flex_none()
+            .w(px(168.0))
+            .h_full()
+            .bg(c.surface_side)
+            .border_r_1()
+            .border_color(c.line)
+            .p(Theme::space(3))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .px(Theme::space(2))
+                    .pb(Theme::space(2))
+                    .text_size(px(t.size.caption))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.ink_muted)
+                    .child("SETTINGS"),
+            )
+            .children(tabs.into_iter().enumerate().map(|(i, tab)| {
+                let selected = tab == self.tab;
+                div()
+                    .id(("settings-tab", i))
+                    .role(Role::Tab)
+                    .tab_stop(true)
+                    .px(Theme::space(2))
+                    .py(px(5.0))
+                    .rounded(px(t.radius.sm))
+                    .cursor_pointer()
+                    .border_l_2()
+                    .border_color(if selected {
+                        c.accent
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .when(selected, |d| {
+                        d.bg(c.surface_hover).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .hover(|s| s.bg(c.surface_hover))
+                    .focus_visible(|s| s.bg(c.surface_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tab = tab;
+                        cx.notify();
+                    }))
+                    .child(tab.label())
+            }))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .px(Theme::space(2))
+                    .pb(Theme::space(2))
+                    .text_size(px(t.size.caption))
+                    .text_color(c.ink_muted)
+                    .truncate()
+                    .child(format!("@{}", self.client.user().username)),
+            )
+            .child(
+                div().px(Theme::space(2)).child(
+                    form::secondary_button("settings-close", "Close", &t)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Dismiss))),
+                ),
+            )
+    }
+}
+
+impl Render for SettingsPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let c = t.colors;
+        let content: AnyElement = match self.tab {
+            SettingsTab::Profile => self.profile.clone().into_any_element(),
+            SettingsTab::Account => self.render_password(window, cx).into_any_element(),
+            SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
+            SettingsTab::Invites => match self.render_invites(cx) {
+                Some(invites) => invites.into_any_element(),
+                None => div().into_any_element(),
+            },
+        };
+        div()
+            .id("settings")
             .key_context(form::KEY_CONTEXT)
             .track_focus(&self.focus)
             .role(Role::Dialog)
-            .aria_label("Account")
+            .aria_label("Settings")
             .on_action(cx.listener(|this, _: &FocusNextField, window, cx| {
                 form::step_focus(&this.fields(), 1, window, cx);
                 cx.notify();
@@ -462,76 +621,50 @@ impl Render for AccountPanel {
                 form::step_focus(&this.fields(), -1, window, cx);
                 cx.notify();
             }))
-            .w(px(440.0))
-            .max_h(px(620.0))
-            .overflow_y_scroll()
-            .p(Theme::space(5))
+            .w(px(720.0))
+            .h(px(560.0))
             .flex()
-            .flex_col()
-            .gap(Theme::space(5))
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
+            .overflow_hidden()
             .bg(c.surface_base)
             .text_color(c.ink)
             .text_size(px(t.size.small))
+            .child(self.render_tabs(cx))
             .child(
                 div()
+                    .id("settings-content")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .p(Theme::space(5))
                     .flex()
-                    .items_center()
-                    .justify_between()
+                    .flex_col()
+                    .gap(Theme::space(5))
                     .child(
                         div()
                             .text_size(px(t.size.title))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Account"),
+                            .child(self.tab.label()),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(Theme::space(3))
-                            .child(
-                                div()
-                                    .text_size(px(t.size.caption))
-                                    .text_color(c.ink_muted)
-                                    .child(format!("@{}", self.client.user().username)),
-                            )
-                            .child(
-                                form::secondary_button("account-close", "Close", &t).on_click(
-                                    cx.listener(|_, _, _, cx| cx.emit(AccountEvent::Dismiss)),
-                                ),
-                            ),
-                    ),
+                    .child(content),
             )
-            .child(
-                section(&t, "Change password")
-                    .child(form::field(
-                        "Current password",
-                        &self.current,
-                        &t,
-                        window,
-                        cx,
-                    ))
-                    .child(form::field("New password", &self.new, &t, window, cx))
-                    .child(form::field(
-                        "Repeat new password",
-                        &self.confirm,
-                        &t,
-                        window,
-                        cx,
-                    ))
-                    .children(result)
-                    .child(
-                        div().flex().child(
-                            form::primary_button("change-password", button, !self.changing, &t)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.change_password(window, cx)
-                                })),
-                        ),
-                    ),
-            )
-            .child(self.render_sessions(cx))
-            .children(self.render_invites(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invites_are_only_for_instance_admins() {
+        use SettingsTab::*;
+        assert_eq!(SettingsTab::visible(false), vec![Profile, Account, Devices]);
+        assert_eq!(
+            SettingsTab::visible(true),
+            vec![Profile, Account, Devices, Invites]
+        );
     }
 }

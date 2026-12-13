@@ -8,11 +8,12 @@ use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ClientMessageId, MAX_ATTACHMENTS_PER_MESSAGE,
     MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
 };
-use yapp_protocol::http::{AttachmentDto, ChannelDto, MessageDto, UserDto, WorkspaceDto};
+use yapp_protocol::http::{AttachmentDto, ChannelDto, MessageDto, WorkspaceDto};
 
 use crate::authz;
 use crate::db::is_unique_violation;
 use crate::error::AppError;
+use crate::profiles::user_dto;
 use crate::workspaces;
 
 /// Result of a post: a new message, or the original one for a repeated idempotency key.
@@ -52,6 +53,7 @@ struct MessageRow {
     author_id: Uuid,
     username: String,
     display_name: String,
+    avatar_id: Option<Uuid>,
     attachments: sqlx::types::Json<Vec<AttachmentDto>>,
 }
 
@@ -61,11 +63,12 @@ impl MessageRow {
             id: MessageId::from_uuid(self.id),
             channel_id: ChannelId::from_uuid(self.channel_id),
             seq: Seq::try_from(self.seq).map_err(|e| AppError::Internal(e.into()))?,
-            author: UserDto {
-                id: UserId::from_uuid(self.author_id),
-                username: self.username,
-                display_name: self.display_name,
-            },
+            author: user_dto(
+                self.author_id,
+                self.username,
+                self.display_name,
+                self.avatar_id,
+            ),
             client_message_id: ClientMessageId::from_uuid(self.client_message_id),
             body: self.body,
             created_at: self.created_at,
@@ -81,7 +84,7 @@ impl MessageRow {
 macro_rules! select_messages {
     () => {
         "SELECT m.id, m.channel_id, m.seq, m.client_message_id, m.body, m.created_at, \
-         m.edited_at, m.deleted_at, m.rev, m.author_id, u.username, u.display_name, \
+         m.edited_at, m.deleted_at, m.rev, m.author_id, u.username, u.display_name, u.avatar_id, \
          coalesce((SELECT json_agg(json_build_object('id', a.id, 'name', a.name, \
              'size', a.size, 'content_type', a.content_type, 'image', CASE WHEN a.width IS NULL \
              THEN NULL ELSE json_build_object('width', a.width, 'height', a.height) END) \

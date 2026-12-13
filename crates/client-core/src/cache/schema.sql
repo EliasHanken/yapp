@@ -1,10 +1,11 @@
--- Client cache schema v6 (ADR-0005). The cache is rebuildable from the server except
+-- Client cache schema v7 (ADR-0005). The cache is rebuildable from the server except
 -- for unsent outbox rows.
 
 CREATE TABLE users (
     id           BLOB PRIMARY KEY,
     username     TEXT NOT NULL,
-    display_name TEXT NOT NULL
+    display_name TEXT NOT NULL,
+    avatar_id    BLOB
 );
 
 CREATE TABLE workspaces (

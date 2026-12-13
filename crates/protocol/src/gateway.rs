@@ -76,6 +76,10 @@ pub enum ServerFrame {
     /// connections.
     #[serde(rename = "read.updated")]
     ReadUpdated { channel_id: ChannelId, seq: Seq },
+    /// Someone you share a workspace or conversation with (or you) changed their name
+    /// or picture.
+    #[serde(rename = "user.updated")]
+    UserUpdated { user: UserDto },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -102,6 +106,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "message.updated",
     "channel.revised",
     "read.updated",
+    "user.updated",
     "channel.reset",
     "channel.unavailable",
     "resync_required",

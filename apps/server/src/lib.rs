@@ -18,6 +18,7 @@ pub mod http;
 pub mod hub;
 pub mod invites;
 pub mod messaging;
+pub mod profiles;
 pub mod reading;
 pub mod seed;
 pub mod storage;

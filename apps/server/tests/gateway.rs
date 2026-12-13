@@ -907,3 +907,36 @@ async fn a_read_reaches_your_other_devices_and_no_one_else(pool: PgPool) {
         "someone else's reading is private"
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_profile_change_reaches_people_who_share_something_and_no_one_else(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob, carol) = (c.s.alice, c.s.bob, c.s.carol);
+    let mut own = c.connect(alice, BTreeMap::new()).await;
+    let mut colleague = c.connect(bob, BTreeMap::new()).await;
+    let mut stranger = c.connect(carol, BTreeMap::new()).await;
+
+    let status = reqwest::Client::new()
+        .patch(format!("http://{}/v1/account/profile", c.srv().addr))
+        .bearer_auth(c.token(alice).await)
+        .json(&json!({ "display_name": "Alice L." }))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, reqwest::StatusCode::OK);
+    for ws in [&mut own, &mut colleague] {
+        match next_frame(ws, Duration::from_secs(2)).await {
+            Some(ServerFrame::UserUpdated { user }) => {
+                assert_eq!((user.id, user.display_name.as_str()), (alice, "Alice L."))
+            }
+            other => panic!("expected user.updated, got {other:?}"),
+        }
+    }
+    assert!(
+        next_frame(&mut stranger, Duration::from_millis(300))
+            .await
+            .is_none(),
+        "carol shares nothing with alice"
+    );
+}

@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use yapp_domain::{
-    BodyError, ChannelId, MAX_FILE_NAME_BYTES, MessageBody, Seq, Username, clean_file_name,
+    Bio, BioError, BodyError, ChannelId, MAX_FILE_NAME_BYTES, MessageBody, Seq, Username,
+    clean_file_name,
 };
 
 #[test]
@@ -191,4 +192,27 @@ fn file_names_lose_paths_and_control_characters() {
     let cleaned = clean_file_name(&long);
     assert!(cleaned.len() <= MAX_FILE_NAME_BYTES);
     assert!(cleaned.starts_with('é'), "cut on a character boundary");
+}
+
+#[test]
+fn bios_are_short_trimmed_and_may_be_empty() {
+    assert_eq!(Bio::parse("  ").unwrap().as_str(), "");
+    assert_eq!(
+        Bio::parse("  hi\r\nthere \n").unwrap().as_str(),
+        "hi\nthere"
+    );
+    assert!(Bio::parse(&"é".repeat(300)).is_ok());
+    assert_eq!(Bio::parse(&"é".repeat(301)), Err(BioError::TooLong));
+    assert!(Bio::parse(&["a"; 8].join("\n")).is_ok());
+    assert_eq!(
+        Bio::parse(&["a"; 9].join("\n")),
+        Err(BioError::TooManyLines)
+    );
+    assert_eq!(Bio::parse("tab\there"), Err(BioError::Control));
+    assert_eq!(Bio::parse("bell\u{7}"), Err(BioError::Control));
+    assert_eq!(
+        Bio::parse("swap \u{202E}txt"),
+        Err(BioError::Control),
+        "bidi override"
+    );
 }

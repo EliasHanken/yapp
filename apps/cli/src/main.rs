@@ -316,7 +316,11 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         false
                     }
                     Ok(ClientEvent::MessagesChanged { channel_id }) => channel_id == id,
-                    Ok(ClientEvent::ChannelsChanged | ClientEvent::ReadChanged { .. }) => false,
+                    Ok(
+                        ClientEvent::ChannelsChanged
+                        | ClientEvent::ReadChanged { .. }
+                        | ClientEvent::UserChanged { .. },
+                    ) => false,
                     Err(RecvError::Lagged(_)) => true,
                     Err(RecvError::Closed) => break,
                 };
@@ -515,6 +519,7 @@ mod tests {
                 id: UserId::new(),
                 username: "a".into(),
                 display_name: "A".into(),
+                avatar: None,
             },
             body: format!("m{seq}"),
             created_at_ms: 0,

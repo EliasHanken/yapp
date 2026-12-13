@@ -371,6 +371,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                 FIRST[i % FIRST.len()],
                 LAST[(i / FIRST.len()) % LAST.len()]
             ),
+            avatar: None,
         })
         .collect();
 
