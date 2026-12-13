@@ -130,3 +130,70 @@ async fn only_owners_and_admins_invite_and_bad_codes_all_look_alike(pool: PgPool
     }
     assert!(!c.in_workspace(&carol, c.s.ws_a).await);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_admins_links_stop_working_when_they_lose_the_role(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let make_admin = || async {
+        let path = format!("/v1/workspaces/{}/members/{}/role", c.s.ws_a, c.s.bob);
+        let r = c
+            .http
+            .put(c.url(&path))
+            .bearer_auth(&alice)
+            .json(&json!({"role": "admin"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    };
+    let bobs_link = || async {
+        let r: CreateInviteResponse = c
+            .workspace_invite(&bob, c.s.ws_a)
+            .await
+            .json()
+            .await
+            .unwrap();
+        r.code
+    };
+
+    // Demoted: bob's link dies.
+    make_admin().await;
+    let link = bobs_link().await;
+    let path = format!("/v1/workspaces/{}/members/{}/role", c.s.ws_a, c.s.bob);
+    let r = c
+        .http
+        .put(c.url(&path))
+        .bearer_auth(&alice)
+        .json(&json!({"role": "member"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        c.join(&carol, &link).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Removed: likewise.
+    make_admin().await;
+    let link = bobs_link().await;
+    let path = format!("/v1/workspaces/{}/members/{}", c.s.ws_a, c.s.bob);
+    let r = c
+        .http
+        .delete(c.url(&path))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        c.join(&carol, &link).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert!(!c.in_workspace(&carol, c.s.ws_a).await);
+}

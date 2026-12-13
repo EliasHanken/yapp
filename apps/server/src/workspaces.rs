@@ -4,6 +4,8 @@
 //! - only the owner sets roles, and only to admin or member;
 //! - the owner removes anyone else, admins remove members, and anyone but the owner may
 //!   leave; leaving a workspace also leaves its private channels;
+//! - join links work only while their maker may invite: removing or demoting an admin
+//!   revokes the links they made;
 //! - to someone outside a workspace it does not exist (`NotFound`, never `Forbidden`).
 //!
 //! Every change returns the users whose view changed, for [`crate::hub::Hub::access_changed`].
@@ -244,7 +246,27 @@ pub async fn set_role(
     if done.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
+    if !role.manages_channels() {
+        revoke_links_by(&mut conn, workspace, target).await?;
+    }
     Ok(target)
+}
+
+/// Revoke the join links `user` made for `workspace` (they may no longer invite).
+async fn revoke_links_by(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    user: UserId,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "UPDATE invites SET revoked_at = now() WHERE workspace_id = $1 AND created_by = $2 \
+         AND NOT creates_accounts AND revoked_at IS NULL",
+    )
+    .bind(workspace.as_uuid())
+    .bind(user.as_uuid())
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// Remove `target` from `workspace`, or leave it when `target` is `actor`. Their access to
@@ -299,6 +321,7 @@ pub async fn remove_member(
         .bind(target.as_uuid())
         .execute(&mut *tx)
         .await?;
+    revoke_links_by(&mut tx, workspace, target).await?;
     tx.commit().await?;
     Ok(target)
 }
