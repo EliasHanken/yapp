@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Golden fixtures freeze the serialized form of every wire type (ADR-0007).
 //! Regenerate with `UPDATE_GOLDEN=1 cargo test -p yapp-protocol`, then review the diff:
 //! a changed golden file is a protocol change.

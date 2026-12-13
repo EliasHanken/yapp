@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use yapp_domain::{BodyError, ChannelId, MessageBody, Seq, Username};
 
 #[test]
