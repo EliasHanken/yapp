@@ -105,7 +105,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let theme = Theme::for_appearance(window.appearance());
-        let composer = cx.new(|cx| TextInput::new("Message", input_colors(&theme), cx));
+        let composer =
+            cx.new(|cx| TextInput::new("Message", input_colors(&theme), cx).multiline(10));
         let subs = vec![
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.theme = Theme::for_appearance(window.appearance());

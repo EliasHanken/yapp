@@ -13,6 +13,7 @@ mod message_list;
 mod search;
 mod shell;
 mod text_input;
+mod text_model;
 mod theme;
 mod views;
 
