@@ -13,8 +13,9 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelName, DisplayName, InviteId, MessageBody, MessageId,
-    NewPassword, ProfileImageId, Seq, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
+    AttachmentId, ChannelId, ChannelName, DisplayName, InviteId, MAX_ATTACHMENTS_PER_MESSAGE,
+    MessageBody, MessageId, NewPassword, ProfileImageId, Seq, SessionId, UserId, Username,
+    WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
@@ -529,21 +530,32 @@ pub async fn edit_message(
     let channel = parse_id::<ChannelId>(&channel)?;
     let message = parse_id::<MessageId>(&message)?;
     let Json(req) = body.map_err(json_error)?;
-    let text =
-        MessageBody::parse(&req.body).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    let text = MessageBody::parse_optional(&req.body)
+        .map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    if req.remove_attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
+        return Err(AppError::InvalidRequest("too many files to remove".into()));
+    }
     state
         .send_limiter
         .check(&format!("user:{}", session.user.id))
         .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
-    let edited =
-        messaging::edit_message(&state.pool, session.user.id, channel, message, text).await?;
+    let edited = messaging::edit_message(
+        &state.pool,
+        session.user.id,
+        channel,
+        message,
+        text,
+        &req.remove_attachments,
+    )
+    .await?;
+    attachments::delete_objects(&state, &edited.files).await;
     state.hub.publish(
         channel,
         &ServerFrame::MessageUpdated {
-            message: edited.clone(),
+            message: edited.message.clone(),
         },
     );
-    Ok(Json(edited))
+    Ok(Json(edited.message))
 }
 
 pub async fn delete_message(

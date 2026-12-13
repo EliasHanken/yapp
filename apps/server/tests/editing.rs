@@ -175,3 +175,142 @@ async fn in_a_conversation_people_delete_only_their_own(pool: PgPool) {
         StatusCode::OK
     );
 }
+
+mod with_files {
+    use super::*;
+    use yapp_domain::AttachmentId;
+    use yapp_protocol::http::AttachmentDto;
+
+    impl Ctx {
+        async fn uploaded(&self, token: &str, ch: ChannelId, name: &str) -> AttachmentDto {
+            let r = self
+                .http
+                .post(self.url(&format!("/v1/channels/{ch}/attachments")))
+                .query(&[("name", name)])
+                .bearer_auth(token)
+                .body(format!("contents of {name}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::CREATED);
+            r.json().await.unwrap()
+        }
+
+        /// Send `text` with freshly uploaded files named `names`.
+        async fn say_with(
+            &self,
+            token: &str,
+            ch: ChannelId,
+            text: &str,
+            names: &[&str],
+        ) -> MessageDto {
+            let mut ids = Vec::new();
+            for name in names {
+                ids.push(self.uploaded(token, ch, name).await.id);
+            }
+            let body = json!({
+                "client_message_id": ClientMessageId::new(),
+                "body": text,
+                "attachment_ids": ids,
+            });
+            let r = self
+                .post_json(token, &format!("/v1/channels/{ch}/messages"), &body)
+                .await;
+            assert_eq!(r.status(), StatusCode::CREATED);
+            r.json().await.unwrap()
+        }
+
+        async fn edit_files(
+            &self,
+            token: &str,
+            ch: ChannelId,
+            m: MessageId,
+            text: &str,
+            remove: &[AttachmentId],
+        ) -> reqwest::Response {
+            self.http
+                .patch(self.url(&format!("/v1/channels/{ch}/messages/{m}")))
+                .bearer_auth(token)
+                .json(&json!({ "body": text, "remove_attachments": remove }))
+                .send()
+                .await
+                .unwrap()
+        }
+
+        async fn download_status(&self, token: &str, id: AttachmentId) -> StatusCode {
+            self.get(token, &format!("/v1/attachments/{id}"))
+                .await
+                .status()
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_message_of_only_files_can_be_given_text_and_back(pool: PgPool) {
+        let c = Ctx::new(pool).await;
+        let (alice, ch) = (c.login("alice").await, c.s.a_general);
+        let gif = c.say_with(&alice, ch, "", &["dance.gif"]).await;
+        let r = c.edit(&alice, ch, gif.id, "look at this").await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let edited: MessageDto = r.json().await.unwrap();
+        assert_eq!(edited.body, "look at this");
+        assert_eq!(edited.attachments.len(), 1, "the file stays");
+        let r = c.edit(&alice, ch, gif.id, "  ").await;
+        assert_eq!(
+            r.status(),
+            StatusCode::OK,
+            "blank again: the file carries it"
+        );
+        assert_eq!(r.json::<MessageDto>().await.unwrap().body, "");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn files_can_be_removed_while_editing_and_are_gone(pool: PgPool) {
+        let c = Ctx::new(pool).await;
+        let (alice, ch) = (c.login("alice").await, c.s.a_general);
+        let m = c
+            .say_with(&alice, ch, "two files", &["a.txt", "b.txt"])
+            .await;
+        let (a, b) = (m.attachments[0].id, m.attachments[1].id);
+        let r = c.edit_files(&alice, ch, m.id, "one file", &[a]).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let edited: MessageDto = r.json().await.unwrap();
+        assert_eq!(edited.body, "one file");
+        assert_eq!(
+            edited.attachments.iter().map(|f| f.id).collect::<Vec<_>>(),
+            vec![b]
+        );
+        assert_eq!(c.download_status(&alice, a).await, StatusCode::NOT_FOUND);
+        assert_eq!(c.download_status(&alice, b).await, StatusCode::OK);
+        assert_eq!(c.history_of(&alice, ch).await[0].attachments.len(), 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_edit_cannot_leave_a_message_empty(pool: PgPool) {
+        let c = Ctx::new(pool).await;
+        let (alice, ch) = (c.login("alice").await, c.s.a_general);
+        let m = c.say_with(&alice, ch, "", &["only.txt"]).await;
+        let only = m.attachments[0].id;
+        let r = c.edit_files(&alice, ch, m.id, "", &[only]).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "delete it instead");
+        assert_eq!(
+            c.download_status(&alice, only).await,
+            StatusCode::OK,
+            "unchanged"
+        );
+        let text = c.say(&alice, ch, "words").await;
+        let r = c.edit(&alice, ch, text.id, " ").await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn only_this_messages_files_can_be_removed(pool: PgPool) {
+        let c = Ctx::new(pool).await;
+        let (alice, ch) = (c.login("alice").await, c.s.a_general);
+        let mine = c.say_with(&alice, ch, "mine", &["keep.txt"]).await;
+        let other = c.say_with(&alice, ch, "other", &["other.txt"]).await;
+        let theirs = other.attachments[0].id;
+        let r = c.edit_files(&alice, ch, mine.id, "mine", &[theirs]).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(c.download_status(&alice, theirs).await, StatusCode::OK);
+    }
+}

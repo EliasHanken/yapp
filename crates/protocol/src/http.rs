@@ -430,7 +430,11 @@ pub struct MarkReadRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EditMessageRequest {
+    /// May be blank while the message still carries files.
     pub body: String,
+    /// The message's files to remove (deleted for good).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_attachments: Vec<AttachmentId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

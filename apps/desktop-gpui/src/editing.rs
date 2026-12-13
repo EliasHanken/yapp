@@ -1,20 +1,42 @@
-//! Editing and deleting messages from the chat: Edit puts a message's text in the
-//! composer (Enter saves, Escape cancels; Up in an empty composer edits your newest
-//! message); Delete asks for a second click.
+//! Editing and deleting messages from the chat. Edit opens the message's text in place,
+//! in a box of its own (Enter saves, Escape cancels; Up in an empty composer edits your
+//! newest message), so a draft in the composer is left alone. While editing, files can
+//! be removed. Delete asks for a second click.
 
-use gpui::{Context, Window};
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Role, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+};
 use yapp_client_core::cache::MessageView;
-use yapp_domain::{ChannelId, MessageBody, MessageId};
+use yapp_domain::{AttachmentId, ChannelId, MessageBody, MessageId};
 
 use crate::errors;
 use crate::message_actions::last_editable;
-use crate::shell::Shell;
+use crate::shell::{Shell, input_colors};
+use crate::text_input::{Cancel, Submit, TextInput};
+use crate::theme::Theme;
 
-/// The message the composer is editing.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A message being edited in place.
 pub struct Editing {
     pub channel: ChannelId,
     pub message: MessageId,
+    pub input: Entity<TextInput>,
+    /// The message's files when editing began.
+    pub files: Vec<AttachmentId>,
+    /// Files marked for removal, removed on save.
+    pub removed: Vec<AttachmentId>,
+    /// Why the last save failed, or why it can't be saved.
+    pub error: Option<String>,
+    pub saving: bool,
+    _subs: [Subscription; 2],
+}
+
+impl Editing {
+    /// Is this the edit of `message`?
+    pub fn is(&self, message: Option<MessageId>) -> bool {
+        Some(self.message) == message
+    }
 }
 
 /// How far back Up looks for your newest message.
@@ -30,12 +52,33 @@ impl Shell {
         let (Some(channel), Some(message)) = (self.channel, row.id) else {
             return;
         };
-        self.editing = Some(Editing { channel, message });
-        self.composer_error = None;
-        self.confirm_delete = None;
+        let colors = input_colors(&self.theme);
         let body = row.body.clone();
-        self.composer.update(cx, |c, cx| c.set_text(body, cx));
-        self.focus_composer(window, cx);
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new("Edit message", colors, cx).multiline(10);
+            input.set_text(body, cx);
+            input
+        });
+        let subs = [
+            cx.subscribe_in(&input, window, |this, _, _: &Submit, window, cx| {
+                this.save_edit(window, cx)
+            }),
+            cx.subscribe_in(&input, window, |this, _, _: &Cancel, window, cx| {
+                this.cancel_edit(window, cx)
+            }),
+        ];
+        window.focus(&input.focus_handle(cx), cx);
+        self.editing = Some(Editing {
+            channel,
+            message,
+            input,
+            files: row.attachments.iter().map(|f| f.id).collect(),
+            removed: Vec::new(),
+            error: None,
+            saving: false,
+            _subs: subs,
+        });
+        self.confirm_delete = None;
         cx.notify();
     }
 
@@ -56,53 +99,146 @@ impl Shell {
 
     pub(crate) fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing.take().is_some() {
-            self.composer_error = None;
-            self.composer.update(cx, |c, cx| c.clear(window, cx));
+            self.focus_composer(window, cx);
             cx.notify();
         }
     }
 
-    /// Enter while editing: save the new text. The draft stays until the server accepts it.
-    pub(crate) fn save_edit(
-        &mut self,
-        editing: Editing,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let text = self.composer.read(cx).text().to_string();
-        if let Err(e) = MessageBody::parse(&text) {
-            self.composer_error = Some(format!("Can't save: {e}"));
+    /// Mark one of the edited message's files for removal, or bring it back.
+    pub(crate) fn toggle_removed(&mut self, file: AttachmentId, cx: &mut Context<Self>) {
+        if let Some(e) = self.editing.as_mut() {
+            match e.removed.iter().position(|f| *f == file) {
+                Some(i) => {
+                    e.removed.remove(i);
+                }
+                None => e.removed.push(file),
+            }
+            e.error = None;
+            cx.notify();
+        }
+    }
+
+    /// Enter while editing: save. The edit stays open until the server accepts it.
+    pub(crate) fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = self.editing.as_mut() else {
+            return;
+        };
+        if editing.saving {
+            return;
+        }
+        let text = editing.input.read(cx).text().to_string();
+        let files_left = editing.files.len() - editing.removed.len();
+        if let Err(e) = check_edit(&text, files_left) {
+            editing.error = Some(e);
             cx.notify();
             return;
         }
+        editing.saving = true;
+        editing.error = None;
+        let (channel, message, removed) =
+            (editing.channel, editing.message, editing.removed.clone());
         let client = self.client.clone();
         let job = self.rt.spawn(async move {
             client
-                .edit_message(editing.channel, editing.message, &text)
+                .edit_message_with(channel, message, &text, &removed)
                 .await
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = job.await;
             let _ = this.update_in(cx, |s, window, cx| {
-                match result {
-                    Ok(Ok(())) => {
-                        if s.editing == Some(editing) {
-                            s.editing = None;
-                            s.composer.update(cx, |c, cx| c.clear(window, cx));
-                        }
+                let failed = match result {
+                    Ok(Ok(())) => None,
+                    Ok(Err(e)) => Some(errors::user_message(&e, "the server")),
+                    Err(e) => Some(e.to_string()),
+                };
+                match (failed, s.editing.as_mut()) {
+                    (None, Some(e)) if e.message == message => {
+                        s.editing = None;
+                        s.focus_composer(window, cx);
                     }
-                    Ok(Err(e)) => {
-                        s.composer_error = Some(format!(
-                            "Not saved: {}",
-                            errors::user_message(&e, "the server")
-                        ))
+                    (Some(why), Some(e)) if e.message == message => {
+                        e.saving = false;
+                        e.error = Some(format!("Not saved: {why}"));
                     }
-                    Err(e) => s.composer_error = Some(format!("Not saved: {e}")),
+                    _ => {}
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The edit box that stands in for the message's text, with how to leave it.
+    pub(crate) fn render_edit_box(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(editing) = self.editing.as_ref() else {
+            return div().into_any_element();
+        };
+        let t = self.theme;
+        let c = t.colors;
+        let link = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .tab_stop(true)
+                .text_color(c.accent)
+                .cursor_pointer()
+                .hover(|s| s.underline())
+                .focus_visible(|s| s.underline())
+                .child(label)
+        };
+        let help = if editing.saving {
+            div().child("Saving…").into_any_element()
+        } else {
+            div()
+                .flex()
+                .gap(px(3.0))
+                .child("Esc to")
+                .child(
+                    link("edit-cancel", "cancel")
+                        .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
+                )
+                .child("· Enter to")
+                .child(
+                    link("edit-save", "save")
+                        .on_click(cx.listener(|this, _, window, cx| this.save_edit(window, cx))),
+                )
+                .into_any_element()
+        };
+        div()
+            // A click on a row focuses the message list; inside the edit it must not.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .pt(px(2.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .px(Theme::space(3))
+                    .py(Theme::space(2))
+                    .rounded(px(t.radius.md))
+                    .border_1()
+                    .border_color(c.accent)
+                    .bg(c.surface_base)
+                    .text_size(px(t.size.body))
+                    .child(editing.input.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(t.size.caption))
+                    .text_color(c.ink_muted)
+                    .child(help),
+            )
+            .when_some(editing.error.clone(), |d, e| {
+                d.child(
+                    div()
+                        .id("edit-error")
+                        .role(Role::Alert)
+                        .text_size(px(t.size.caption))
+                        .text_color(c.danger)
+                        .child(e),
+                )
+            })
+            .into_any_element()
     }
 
     /// Delete on a message: the first click asks, the second deletes.
@@ -135,5 +271,33 @@ impl Shell {
             });
         })
         .detach();
+    }
+}
+
+/// Whether an edit leaving `text` and `files_left` files can be saved, or why not (said
+/// before asking the server, which checks the same).
+pub fn check_edit(text: &str, files_left: usize) -> Result<(), String> {
+    match MessageBody::parse_optional(text) {
+        Err(e) => Err(errors::sentence(&e.to_string())),
+        Ok(None) if files_left == 0 => {
+            Err("A message needs text or a file. To remove it all, delete it.".into())
+        }
+        Ok(_) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edit_needs_text_or_a_file() {
+        assert!(check_edit("new words", 0).is_ok());
+        assert!(check_edit("", 1).is_ok(), "the file carries it");
+        assert!(check_edit("  \n", 2).is_ok());
+        let empty = check_edit(" ", 0).unwrap_err();
+        assert!(empty.contains("delete"), "{empty}");
+        let long = "x".repeat(yapp_domain::MAX_BODY_CHARS + 1);
+        assert!(check_edit(&long, 1).is_err(), "too long even with a file");
     }
 }

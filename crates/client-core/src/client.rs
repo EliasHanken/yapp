@@ -11,9 +11,9 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 use yapp_domain::{
-    BodyError, ChannelId, ChannelKind, ChannelName, ClientMessageId, DisplayName, InviteId,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, Role, Seq, SessionId, UserId,
-    Username, WorkspaceId, WorkspaceName,
+    AttachmentId, BodyError, ChannelId, ChannelKind, ChannelName, ClientMessageId, DisplayName,
+    InviteId, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, Role, Seq,
+    SessionId, UserId, Username, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, CreateInviteRequest, CreateWorkspaceInviteRequest, ErrorCode,
@@ -497,12 +497,30 @@ impl ClientHandle {
         message: MessageId,
         text: &str,
     ) -> Result<()> {
-        let body =
-            MessageBody::parse(text).map_err(|e| ClientError::InvalidMessage(e.to_string()))?;
+        MessageBody::parse(text).map_err(|e| ClientError::InvalidMessage(e.to_string()))?;
+        self.edit_message_with(channel, message, text, &[]).await
+    }
+
+    /// Edit a message's text and remove some of its files (deleted for good). The text
+    /// may be blank while files remain; the server refuses an edit that leaves nothing.
+    pub async fn edit_message_with(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        text: &str,
+        remove: &[AttachmentId],
+    ) -> Result<()> {
+        let body = MessageBody::parse_optional(text)
+            .map_err(|e| ClientError::InvalidMessage(e.to_string()))?;
         let edited = self
             .shared
             .api
-            .edit_message(channel, message, body.as_str())
+            .edit_message(
+                channel,
+                message,
+                body.as_ref().map_or("", MessageBody::as_str),
+                remove,
+            )
             .await?;
         self.apply_change(edited).await
     }

@@ -535,8 +535,12 @@ impl Api {
         channel: ChannelId,
         message: MessageId,
         body: &str,
+        remove_attachments: &[AttachmentId],
     ) -> Result<MessageDto, ApiError> {
-        let req = EditMessageRequest { body: body.into() };
+        let req = EditMessageRequest {
+            body: body.into(),
+            remove_attachments: remove_attachments.to_vec(),
+        };
         let path = format!("/v1/channels/{channel}/messages/{message}");
         let resp = self.send_json(reqwest::Method::PATCH, &path, &req).await?;
         resp.json().await.map_err(transport)

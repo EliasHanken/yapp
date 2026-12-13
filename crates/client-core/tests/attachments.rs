@@ -130,3 +130,43 @@ async fn a_file_over_the_limit_is_refused_with_a_reason(pool: PgPool) {
         Err(ClientError::FileTooLarge)
     ));
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn editing_adds_text_to_files_and_removes_files(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let ch = env.s.a_general;
+    let mut files = Vec::new();
+    for name in ["a.txt", "b.txt"] {
+        let f = file(&env, name, name.as_bytes());
+        files.push(alice.upload_attachment(ch, &f).await.unwrap());
+    }
+    alice.send_message_with(ch, "", files).await.unwrap();
+    assert!(
+        eventually(T, || async {
+            rows(&alice, ch).first().is_some_and(|r| r.id.is_some())
+        })
+        .await
+    );
+    let sent = rows(&alice, ch).remove(0);
+    let (gone, kept) = (sent.attachments[0].id, sent.attachments[1].id);
+
+    alice
+        .edit_message_with(ch, sent.id.unwrap(), "just b now", &[gone])
+        .await
+        .unwrap();
+    let row = rows(&alice, ch).remove(0);
+    assert_eq!(row.body, "just b now", "at once, here");
+    assert_eq!(
+        row.attachments.iter().map(|f| f.id).collect::<Vec<_>>(),
+        vec![kept]
+    );
+
+    assert!(matches!(
+        alice
+            .edit_message_with(ch, sent.id.unwrap(), " ", &[kept])
+            .await,
+        Err(ClientError::Refused(_))
+    ));
+}

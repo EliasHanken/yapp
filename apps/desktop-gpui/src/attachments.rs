@@ -344,6 +344,93 @@ impl Shell {
             .children(items)
     }
 
+    /// The edited message's files, each with a button to remove it on save; removed
+    /// ones are hidden, with a way to bring them back.
+    pub(crate) fn render_attachments_editing(
+        &mut self,
+        files: &[AttachmentDto],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let removed = self
+            .editing
+            .as_ref()
+            .map(|e| e.removed.clone())
+            .unwrap_or_default();
+        let mut items = Vec::new();
+        for (i, f) in files.iter().enumerate() {
+            if removed.contains(&f.id) {
+                continue;
+            }
+            let item = match f.image {
+                Some(info) => {
+                    let (w, h) = fit_within(info.width, info.height, IMAGE_MAX_W, IMAGE_MAX_H);
+                    self.render_image(f, w, h, cx)
+                }
+                None => self.render_file(f, &t, cx),
+            };
+            let id = f.id;
+            items.push(
+                div()
+                    .relative()
+                    .flex()
+                    .child(item)
+                    .child(
+                        div().absolute().top(px(6.0)).left(px(6.0)).child(
+                            icon_button(("remove-file", i), Icon::Delete, "Remove file", &t)
+                                .bg(c.surface_base)
+                                .border_color(c.line)
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.toggle_removed(id, cx)),
+                                ),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let n = removed.len();
+        div()
+            // Keep focus in the edit box (a click on a row focuses the message list).
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col()
+            .gap(Theme::space(2))
+            .pt(Theme::space(1))
+            .children(items)
+            .when(n > 0, |d| {
+                let what = if n == 1 {
+                    "1 file".to_owned()
+                } else {
+                    format!("{n} files")
+                };
+                d.child(
+                    div()
+                        .flex()
+                        .gap(px(3.0))
+                        .text_size(px(t.size.caption))
+                        .text_color(c.ink_muted)
+                        .child(format!("{what} will be removed when you save ·"))
+                        .child(
+                            div()
+                                .id("undo-remove")
+                                .role(gpui::Role::Button)
+                                .tab_stop(true)
+                                .text_color(c.accent)
+                                .cursor_pointer()
+                                .hover(|s| s.underline())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    for f in removed.clone() {
+                                        this.toggle_removed(f, cx);
+                                    }
+                                }))
+                                .child("Undo"),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
     fn render_image(
         &mut self,
         file: &AttachmentDto,

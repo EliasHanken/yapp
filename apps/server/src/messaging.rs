@@ -397,8 +397,9 @@ pub async fn edit_message(
     actor: UserId,
     channel: ChannelId,
     message: MessageId,
-    body: MessageBody,
-) -> Result<MessageDto, AppError> {
+    body: Option<MessageBody>,
+    remove: &[AttachmentId],
+) -> Result<Edited, AppError> {
     let mut tx = pool.begin().await?;
     let found = lock_for_change(&mut tx, actor, channel, message).await?;
     if found.author != actor {
@@ -407,13 +408,46 @@ pub async fn edit_message(
     if found.deleted {
         return Err(AppError::NotFound);
     }
+    let ids: Vec<Uuid> = remove.iter().map(|f| f.as_uuid()).collect();
+    let removed: Vec<Uuid> = sqlx::query_scalar(
+        "DELETE FROM attachments WHERE message_id = $1 AND id = ANY($2) RETURNING id",
+    )
+    .bind(message.as_uuid())
+    .bind(&ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    if removed.len() != remove.len() {
+        // Dropping the transaction rolls the removal back.
+        return Err(AppError::InvalidRequest(
+            "only this message's own files can be removed".into(),
+        ));
+    }
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM attachments WHERE message_id = $1")
+        .bind(message.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
+    if body.is_none() && left == 0 {
+        return Err(AppError::InvalidRequest(
+            "a message needs text or a file: delete it instead".into(),
+        ));
+    }
     sqlx::query("UPDATE messages SET body = $2, edited_at = now(), rev = $3 WHERE id = $1")
         .bind(message.as_uuid())
-        .bind(body.as_str())
+        .bind(body.as_ref().map_or("", MessageBody::as_str))
         .bind(found.rev)
         .execute(&mut *tx)
         .await?;
-    finish_change(tx, channel, message, found.rev).await
+    Ok(Edited {
+        message: finish_change(tx, channel, message, found.rev).await?,
+        files: removed.into_iter().map(AttachmentId::from_uuid).collect(),
+    })
+}
+
+/// What [`edit_message`] did.
+pub struct Edited {
+    pub message: MessageDto,
+    /// The files it removed, whose rows are gone: delete their stored bytes.
+    pub files: Vec<AttachmentId>,
 }
 
 /// Delete a message: your own, or any in a workspace channel when you are its owner or an

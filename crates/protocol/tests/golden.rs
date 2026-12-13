@@ -512,6 +512,14 @@ fn editing_types() {
         "edit_message_request",
         &EditMessageRequest {
             body: "hello, edited".into(),
+            remove_attachments: Vec::new(),
+        },
+    );
+    check(
+        "edit_message_request_removing_files",
+        &EditMessageRequest {
+            body: String::new(),
+            remove_attachments: vec![AttachmentId::from_uuid(uid(8))],
         },
     );
     let mut edited = message();

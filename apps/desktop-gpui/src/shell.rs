@@ -37,7 +37,7 @@ use crate::selectable_text::{SelectEvent, SelectableText};
 use crate::selection::{TextPoint, TextSelection};
 use crate::settings::{SettingsEvent, SettingsPanel};
 use crate::status;
-use crate::text_input::{Cancel, EmptyUp, InputColors, PastedFiles, Submit, TextInput};
+use crate::text_input::{EmptyUp, InputColors, PastedFiles, Submit, TextInput};
 use crate::theme::Theme;
 use crate::unread;
 
@@ -127,7 +127,7 @@ pub struct Shell {
     text_selection: Option<TextSelection>,
     pub(crate) composer: Entity<TextInput>,
     pub(crate) composer_error: Option<String>,
-    /// The message the composer is editing instead of composing.
+    /// The message being edited in place.
     pub(crate) editing: Option<Editing>,
     /// Where you had read the open channel up to when you opened it (the "New
     /// messages" line goes after it); `None` if nothing was unread.
@@ -182,6 +182,9 @@ impl Shell {
                 this.theme = Theme::for_appearance(window.appearance());
                 let colors = input_colors(&this.theme);
                 this.composer.update(cx, |c, cx| c.set_colors(colors, cx));
+                if let Some(e) = &this.editing {
+                    e.input.update(cx, |c, cx| c.set_colors(colors, cx));
+                }
                 cx.notify();
             }),
             cx.subscribe_in(&composer, window, |this, _, _: &Submit, window, cx| {
@@ -191,16 +194,11 @@ impl Shell {
                 this.window_active = window.is_window_active();
                 this.mark_seen_if_watching(cx);
             }),
-            cx.subscribe_in(&composer, window, |this, _, _: &Cancel, window, cx| {
-                this.cancel_edit(window, cx)
-            }),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
                 this.edit_last(window, cx)
             }),
             cx.subscribe(&composer, |this, _, pasted: &PastedFiles, cx| {
-                if this.editing.is_none() {
-                    this.add_pasted(pasted.0.clone(), cx)
-                }
+                this.add_pasted(pasted.0.clone(), cx)
             }),
         ];
         let mut shell = Shell {
@@ -412,11 +410,8 @@ impl Shell {
         if !self.uploading {
             self.pending_files.clear();
         }
-        // An edit belongs to the channel being left: drop it, not the draft of a new message.
-        if self.editing.take().is_some() {
-            self.composer_error = None;
-            self.composer.update(cx, |c, cx| c.set_text("", cx));
-        }
+        // An edit belongs to the channel being left.
+        self.editing = None;
         match crate::views::take_or_open(
             &mut self.views,
             channel,
@@ -772,10 +767,16 @@ impl Shell {
             "{name}, {time}: {}{files}",
             row.body.chars().take(280).collect::<String>()
         );
-        let attachments = (!row.attachments.is_empty()).then(|| {
-            self.render_attachments(&row.attachments, cx)
-                .into_any_element()
-        });
+        let being_edited = self.editing.as_ref().is_some_and(|e| e.is(row.id));
+        let attachments = match (row.attachments.is_empty(), being_edited) {
+            (true, _) => None,
+            (false, true) => Some(self.render_attachments_editing(&row.attachments, cx)),
+            (false, false) => Some(
+                self.render_attachments(&row.attachments, cx)
+                    .into_any_element(),
+            ),
+        };
+        let edit_box = being_edited.then(|| self.render_edit_box(cx));
         // A send still in flight looks sent until it has taken noticeably long.
         let state = match &row.state {
             DeliveryState::Pending if !shows_pending(row.created_at_ms, now_ms()) => {
@@ -799,7 +800,6 @@ impl Shell {
         let editable = can_edit(&row, me);
         let deletable = can_delete(&row, me, self.moderator_role());
         let confirming = self.confirm_delete == Some(local_id);
-        let being_edited = self.editing.is_some_and(|e| Some(e.message) == row.id);
         let group: SharedString = format!("row-{local_id}").into();
         div()
             .id(("msg", local_id as u64 as usize))
@@ -901,7 +901,7 @@ impl Shell {
                                 div()
                                     .text_size(px(t.size.body))
                                     .line_height(relative(1.45))
-                                    .when(row.body.is_empty(), |d| d.hidden())
+                                    .when(row.body.is_empty() || being_edited, |d| d.hidden())
                                     .child(
                                         SelectableText::new(row.body.clone(), body_color, {
                                             let shell = cx.entity().downgrade();
@@ -922,6 +922,7 @@ impl Shell {
                                         )
                                     }),
                             )
+                            .children(edit_box)
                             .children(attachments)
                             .map(|d| match &state {
                                 DeliveryState::Sent => d,

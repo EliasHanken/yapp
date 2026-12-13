@@ -843,9 +843,16 @@ async fn reconnecting_catches_up_on_edits_and_deletes_since_last_time(pool: PgPo
     .unwrap()
     .0;
     let body = MessageBody::parse("m1, edited").unwrap();
-    yapp_server::messaging::edit_message(&c.pool, c.s.alice, c.s.a_general, page[0].id, body)
-        .await
-        .unwrap();
+    yapp_server::messaging::edit_message(
+        &c.pool,
+        c.s.alice,
+        c.s.a_general,
+        page[0].id,
+        Some(body),
+        &[],
+    )
+    .await
+    .unwrap();
     yapp_server::messaging::delete_message(&c.pool, c.s.alice, c.s.a_general, page[1].id)
         .await
         .unwrap();
