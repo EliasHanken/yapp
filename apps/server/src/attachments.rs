@@ -75,7 +75,7 @@ fn screen(path: &Path, size: u64) -> Screened {
             return None;
         }
         reader.seek(SeekFrom::Start(0)).ok()?;
-        let frames = frame_count(content_type, &mut reader)?;
+        let frames = frame_count(content_type, &mut reader, (w, h))?;
         let previewable = frames.saturating_mul(w * h) <= MAX_PREVIEW_PIXELS;
         previewable.then_some((
             content_type,
