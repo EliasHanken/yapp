@@ -1,51 +1,99 @@
-//! Spike: open a window, print marks, quit. Replaced by the real prototype.
+//! YAPP desktop prototype on GPUI (M0 UI comparison; ADR-0008).
+//!
+//! `YAPP_FIXTURE=<cache>` opens a fixture with no network (benchmarks); otherwise the
+//! session saved by `yapp-cli login` is restored. `--bench-scroll` / `--bench-switch`
+//! run the benchmarks in docs/benchmarks/README.md and write `YAPP_BENCH_OUT`.
 
-use std::time::Instant;
+mod bench;
+mod bridge;
+mod composer;
+mod message_list;
+mod search;
+mod shell;
+mod text_input;
+mod theme;
 
-use gpui::{
-    App, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+use gpui::{App, AppContext as _, Bounds, KeyBinding, WindowBounds, WindowOptions, px, size};
+
+use crate::shell::{
+    CopyMessage, NextChannel, PrevChannel, Quit, Shell, SwitchWorkspace, ToggleInspector,
+    ToggleSearch,
 };
 
-struct Hello;
-
-impl Render for Hello {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .size_full()
-            .justify_center()
-            .items_center()
-            .bg(rgb(0x1b1d22))
-            .text_color(rgb(0xe8eaed))
-            .child("YAPP · GPUI spike — 今日は 👨‍👩‍👧‍👦 مرحبا")
-    }
-}
-
 fn main() {
-    let t0 = Instant::now();
-    println!("YAPP_MARK process_start 0");
+    yapp_marks::init();
+    yapp_marks::mark("process_start");
+
+    let bench = bench::Mode::from_args(std::env::args());
+    let source = match bridge::source_from_env() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("yapp-gpui: {e}");
+            std::process::exit(2);
+        }
+    };
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("yapp-client")
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("yapp-gpui: starting the client runtime failed: {e}");
+            std::process::exit(1);
+        }
+    };
+    let handle = rt.handle().clone();
+
     gpui_platform::application().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(640.0), px(400.0)), cx);
+        bind_keys(cx);
+        text_input::bind_keys(cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                focus: true,
                 ..Default::default()
             },
-            move |window, cx| {
-                window.on_next_frame(move |_, cx| {
-                    println!("YAPP_MARK first_frame {}", t0.elapsed().as_nanos());
-                    cx.spawn(async move |cx| {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_secs(2))
-                            .await;
-                        cx.update(|cx| cx.quit());
-                    })
-                    .detach();
-                });
-                cx.new(|_| Hello)
-            },
+            move |window, cx| cx.new(|cx| Shell::new(handle, source, bench, window, cx)),
         )
-        .detach_and_log_err(cx);
+        .detach();
         cx.activate(true);
     });
+    drop(rt);
+}
+
+fn bind_keys(cx: &mut App) {
+    let shell = Some("Shell");
+    let mut keys = vec![
+        KeyBinding::new("cmd-k", ToggleSearch, shell),
+        KeyBinding::new("ctrl-k", ToggleSearch, shell),
+        KeyBinding::new("alt-up", PrevChannel, shell),
+        KeyBinding::new("alt-down", NextChannel, shell),
+        KeyBinding::new("cmd-i", ToggleInspector, shell),
+        KeyBinding::new("ctrl-i", ToggleInspector, shell),
+        KeyBinding::new("cmd-c", CopyMessage, Some("MessageList")),
+        KeyBinding::new("ctrl-c", CopyMessage, Some("MessageList")),
+        KeyBinding::new("up", search::SelectPrev, Some("Search")),
+        KeyBinding::new("down", search::SelectNext, Some("Search")),
+        KeyBinding::new("cmd-q", Quit, None),
+    ];
+    const WORKSPACE_KEYS: [(&str, &str); 9] = [
+        ("cmd-1", "ctrl-1"),
+        ("cmd-2", "ctrl-2"),
+        ("cmd-3", "ctrl-3"),
+        ("cmd-4", "ctrl-4"),
+        ("cmd-5", "ctrl-5"),
+        ("cmd-6", "ctrl-6"),
+        ("cmd-7", "ctrl-7"),
+        ("cmd-8", "ctrl-8"),
+        ("cmd-9", "ctrl-9"),
+    ];
+    for (index, (mac, other)) in WORKSPACE_KEYS.into_iter().enumerate() {
+        keys.push(KeyBinding::new(mac, SwitchWorkspace { index }, shell));
+        keys.push(KeyBinding::new(other, SwitchWorkspace { index }, shell));
+    }
+    cx.bind_keys(keys);
 }

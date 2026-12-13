@@ -17,6 +17,19 @@ path = "src/main.rs"
 # docs/benchmarks/notes/gpui.md for the provenance check; gpui-pre was rejected).
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["font-kit"] }
+yapp-client-core = { path = "../../crates/client-core" }
+yapp-domain = { path = "../../crates/domain" }
+yapp-marks = { path = "../../crates/marks" }
+yapp-protocol = { path = "../../crates/protocol" }
+dirs = "7"
+jiff = "0.2"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+unicode-segmentation = "1"
+url = "2"
+uuid = "1"
 
 [features]
 # Compile Metal shaders at startup instead of at build time. On by default because the

@@ -7029,8 +7029,28 @@ dependencies = [
 name = "yapp-gpui"
 version = "0.0.1"
 dependencies = [
+ "dirs 7.0.0",
  "gpui",
  "gpui_platform",
+ "jiff",
+ "log",
+ "serde",
+ "serde_json",
+ "tokio",
+ "unicode-segmentation",
+ "url",
+ "uuid",
+ "yapp-client-core",
+ "yapp-domain",
+ "yapp-marks",
+ "yapp-protocol",
+]
+
+[[package]]
+name = "yapp-marks"
+version = "0.0.1"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

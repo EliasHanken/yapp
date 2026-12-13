@@ -1,0 +1,15 @@
+[package]
+name = "yapp-marks"
+version = "0.0.1"
+description = "Benchmark marks: `YAPP_MARK <name> <ns since process start>` with the OS-reported process start."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "Apache-2.0 OR MIT"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

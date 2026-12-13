@@ -170,6 +170,32 @@ impl ChannelView {
         })
     }
 
+    /// Index of the row with `local_id` in this view, if it belongs to this channel and
+    /// is in the index (e.g. to jump to a search hit). `None` for unknown rows.
+    pub fn position_of(&self, local_id: i64) -> Result<Option<usize>> {
+        let channel = blob(self.channel.as_uuid());
+        let found: Option<Option<i64>> = self.inner.reads().with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT seq FROM messages WHERE local_id = ?1 AND channel_id = ?2",
+            )?;
+            let mut rows = stmt.query_map(params![local_id, &channel], |r| r.get(0))?;
+            Ok(rows.next().transpose()?)
+        })?;
+        Ok(match found {
+            None => None,
+            Some(Some(seq)) => self.keys[..self.sent_count]
+                .binary_search_by_key(&seq, |k| match k {
+                    RowKey::Sent(s) => *s,
+                    RowKey::Local(_) => i64::MAX,
+                })
+                .ok(),
+            Some(None) => self.keys[self.sent_count..]
+                .iter()
+                .position(|k| *k == RowKey::Local(local_id))
+                .map(|i| i + self.sent_count),
+        })
+    }
+
     /// Pick up rows added or changed since the index was built.
     pub fn refresh(&mut self) -> Result<()> {
         let channel = blob(self.channel.as_uuid());

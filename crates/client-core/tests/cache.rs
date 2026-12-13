@@ -602,3 +602,45 @@ async fn message_by_client_id_tracks_delivery_for_its_author_only() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn position_of_finds_sent_and_pending_rows_of_this_channel_only() {
+    let f = fixture().await;
+    let a = user("a");
+    f.cache
+        .apply_messages(
+            (1..=50)
+                .map(|n| msg(f.x, n, &a, &format!("m{n}")))
+                .chain([msg(f.y, 1, &a, "elsewhere")])
+                .collect(),
+        )
+        .await
+        .unwrap();
+    f.cache
+        .enqueue_send(
+            f.x,
+            ClientMessageId::new(),
+            MessageBody::parse("p1").unwrap(),
+            f.me.clone(),
+            1,
+        )
+        .await
+        .unwrap();
+    let view = f.cache.open_channel(f.x).unwrap();
+    for ix in [0usize, 17, 49, 50] {
+        let row = &view.rows(ix..ix + 1).unwrap()[0];
+        assert_eq!(
+            view.position_of(row.local_id).unwrap(),
+            Some(ix),
+            "row {ix}"
+        );
+    }
+    let other = f.cache.open_channel(f.y).unwrap();
+    let foreign = other.rows(0..1).unwrap()[0].local_id;
+    assert_eq!(
+        view.position_of(foreign).unwrap(),
+        None,
+        "row of another channel"
+    );
+    assert_eq!(view.position_of(i64::MAX).unwrap(), None, "unknown row");
+}

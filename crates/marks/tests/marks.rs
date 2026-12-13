@@ -1,0 +1,25 @@
+use std::time::{Duration, Instant};
+
+#[test]
+fn time_since_process_start_is_plausible_and_monotonic() {
+    let entered = Instant::now();
+    let a = yapp_marks::since_process_start();
+    std::thread::sleep(Duration::from_millis(20));
+    let b = yapp_marks::since_process_start();
+    assert!(a > Duration::ZERO && a < Duration::from_secs(600), "{a:?}");
+    assert!(b >= a + Duration::from_millis(15), "{a:?} then {b:?}");
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    assert!(
+        b >= entered.elapsed(),
+        "the OS start precedes this test function: {b:?} vs {:?}",
+        entered.elapsed()
+    );
+}
+
+#[test]
+fn mark_line_format() {
+    assert_eq!(
+        yapp_marks::format_mark("interactive", Duration::from_nanos(412_345_678)),
+        "YAPP_MARK interactive 412345678"
+    );
+}

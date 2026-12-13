@@ -1,0 +1,253 @@
+//! Virtualized message list over a `ChannelView`: rows are fetched in chunks on demand
+//! and measured lazily by GPUI's `ListState`, so a 100k-row channel costs the visible
+//! rows, not all of them.
+
+use std::collections::HashMap;
+
+use gpui::{FollowMode, ListAlignment, ListState, px};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use yapp_client_core::cache::{ChannelView, MessageView};
+
+/// Consecutive messages by one author less than this far apart share a header.
+pub const GROUP_GAP_MS: i64 = 5 * 60 * 1000;
+const CHUNK: usize = 128;
+const MAX_CHUNKS: usize = 64;
+/// After a refresh, this many trailing rows are re-measured (pending rows that became
+/// sent, or changed delivery state, live at the tail).
+const TAIL_REMEASURE: usize = 50;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RowLayout {
+    /// Day label to draw above this row.
+    pub day_separator: Option<String>,
+    /// Draw author and time (start of a group).
+    pub header: bool,
+}
+
+pub fn layout_for(prev: Option<&MessageView>, row: &MessageView, tz: &TimeZone) -> RowLayout {
+    let day = |m: &MessageView| local(m.created_at_ms, tz).map(|z| z.date());
+    let new_day = match prev {
+        None => true,
+        Some(p) => day(p) != day(row),
+    };
+    let header = new_day
+        || prev.is_none_or(|p| {
+            p.author.id != row.author.id || row.created_at_ms - p.created_at_ms >= GROUP_GAP_MS
+        });
+    RowLayout {
+        day_separator: new_day.then(|| day_label(row.created_at_ms, tz)),
+        header,
+    }
+}
+
+fn local(ms: i64, tz: &TimeZone) -> Option<jiff::Zoned> {
+    Timestamp::from_millisecond(ms)
+        .ok()
+        .map(|t| t.to_zoned(tz.clone()))
+}
+
+pub fn day_label(ms: i64, tz: &TimeZone) -> String {
+    local(ms, tz).map_or_else(
+        || "Unknown date".into(),
+        |z| z.strftime("%A, %-d %B %Y").to_string(),
+    )
+}
+
+pub fn time_label(ms: i64, tz: &TimeZone) -> String {
+    local(ms, tz).map_or_else(String::new, |z| z.strftime("%H:%M").to_string())
+}
+
+pub struct MessageList {
+    pub view: ChannelView,
+    pub state: ListState,
+    chunks: HashMap<usize, Vec<MessageView>>,
+}
+
+impl MessageList {
+    pub fn new(view: ChannelView) -> MessageList {
+        let state = ListState::new(view.len(), ListAlignment::Bottom, px(800.0));
+        state.set_follow_mode(FollowMode::Tail);
+        MessageList {
+            view,
+            state,
+            chunks: HashMap::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.view.len()
+    }
+
+    /// Row `ix`, fetched with its chunk on a miss. `None` if out of range or on a read
+    /// error (logged); the list then draws an empty row rather than failing the frame.
+    pub fn row(&mut self, ix: usize) -> Option<MessageView> {
+        let chunk = ix / CHUNK;
+        if !self.chunks.contains_key(&chunk) {
+            if self.chunks.len() >= MAX_CHUNKS {
+                self.chunks.clear();
+            }
+            let start = chunk * CHUNK;
+            match self.view.rows(start..start + CHUNK) {
+                Ok(rows) => {
+                    self.chunks.insert(chunk, rows);
+                }
+                Err(e) => {
+                    log::warn!("reading rows {start}..: {e}");
+                    return None;
+                }
+            }
+        }
+        self.chunks.get(&chunk)?.get(ix % CHUNK).cloned()
+    }
+
+    /// Re-read the channel index and tell the list which items changed, keeping the
+    /// scroll position: rows loaded above are spliced in at the top, and the tail is
+    /// re-measured.
+    pub fn refresh(&mut self) -> yapp_client_core::error::Result<()> {
+        let old_len = self.view.len();
+        let old_first = self.row(0).map(|r| r.local_id);
+        self.view.refresh()?;
+        self.chunks.clear();
+        let new_len = self.view.len();
+        let prepended = match old_first {
+            Some(id) => self.view.position_of(id)?.unwrap_or(0),
+            None => 0,
+        };
+        match splice_plan(old_len, new_len, prepended) {
+            Some(plan) => {
+                if plan.prepend > 0 {
+                    self.state.splice(0..0, plan.prepend);
+                }
+                self.state.splice(plan.tail_old, plan.tail_new);
+            }
+            None => self.state.reset(new_len),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SplicePlan {
+    pub prepend: usize,
+    /// Item range (after the prepend) to replace...
+    pub tail_old: std::ops::Range<usize>,
+    /// ...with this many items.
+    pub tail_new: usize,
+}
+
+/// How to update the list's items from `old_len` to `new_len` rows when `prepended`
+/// rows were added above the old first row. `None`: counts don't fit; reset the list.
+pub fn splice_plan(old_len: usize, new_len: usize, prepended: usize) -> Option<SplicePlan> {
+    let base = prepended + old_len;
+    let tail_start = base - old_len.min(TAIL_REMEASURE);
+    let tail_new = new_len.checked_sub(tail_start)?;
+    Some(SplicePlan {
+        prepend: prepended,
+        tail_old: tail_start..base,
+        tail_new,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yapp_client_core::cache::DeliveryState;
+    use yapp_domain::UserId;
+    use yapp_protocol::http::UserDto;
+
+    fn m(author: UserId, ms: i64) -> MessageView {
+        MessageView {
+            local_id: ms,
+            id: None,
+            seq: None,
+            author: UserDto {
+                id: author,
+                username: "u".into(),
+                display_name: "U".into(),
+            },
+            body: "b".into(),
+            created_at_ms: ms,
+            state: DeliveryState::Sent,
+        }
+    }
+
+    // 2025-01-06 09:00:00 UTC
+    const T0: i64 = 1_736_154_000_000;
+
+    #[test]
+    fn groups_by_author_within_five_minutes_and_separates_days() {
+        let tz = TimeZone::UTC;
+        let (a, b) = (UserId::new(), UserId::new());
+        let first = layout_for(None, &m(a, T0), &tz);
+        assert_eq!(
+            first.day_separator.as_deref(),
+            Some("Monday, 6 January 2025")
+        );
+        assert!(first.header);
+
+        let same = layout_for(Some(&m(a, T0)), &m(a, T0 + GROUP_GAP_MS - 1), &tz);
+        assert_eq!(
+            same,
+            RowLayout {
+                day_separator: None,
+                header: false
+            }
+        );
+
+        let late = layout_for(Some(&m(a, T0)), &m(a, T0 + GROUP_GAP_MS), &tz);
+        assert!(late.header && late.day_separator.is_none());
+
+        let other = layout_for(Some(&m(a, T0)), &m(b, T0 + 1000), &tz);
+        assert!(other.header);
+
+        let next_day = layout_for(Some(&m(a, T0)), &m(a, T0 + 15 * 3_600_000), &tz);
+        assert_eq!(
+            next_day.day_separator.as_deref(),
+            Some("Tuesday, 7 January 2025")
+        );
+        assert!(next_day.header, "a new day always starts a group");
+        assert_eq!(time_label(T0, &tz), "09:00");
+    }
+
+    #[test]
+    fn splice_plan_keeps_old_rows_and_remeasures_the_tail() {
+        // One message appended to a long channel.
+        assert_eq!(
+            splice_plan(1000, 1001, 0),
+            Some(SplicePlan {
+                prepend: 0,
+                tail_old: 950..1000,
+                tail_new: 51
+            })
+        );
+        // 100 older rows loaded above, nothing new below.
+        assert_eq!(
+            splice_plan(1000, 1100, 100),
+            Some(SplicePlan {
+                prepend: 100,
+                tail_old: 1050..1100,
+                tail_new: 50
+            })
+        );
+        // Empty channel gets its first row.
+        assert_eq!(
+            splice_plan(0, 1, 0),
+            Some(SplicePlan {
+                prepend: 0,
+                tail_old: 0..0,
+                tail_new: 1
+            })
+        );
+        // A pending row disappeared (e.g. channel purge): shrinking past the tail resets.
+        assert_eq!(
+            splice_plan(10, 0, 0),
+            Some(SplicePlan {
+                prepend: 0,
+                tail_old: 0..10,
+                tail_new: 0
+            })
+        );
+        assert_eq!(splice_plan(1000, 10, 0), None);
+    }
+}

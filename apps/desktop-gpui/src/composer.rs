@@ -1,0 +1,90 @@
+//! Composer: validates locally, queues through client-core, shows errors and delivery
+//! hints. Delivery state of sent messages is shown on the rows themselves.
+
+use gpui::{
+    Context, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
+    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder, px,
+};
+use yapp_domain::MessageBody;
+
+use crate::shell::Shell;
+use crate::theme::Theme;
+
+impl Shell {
+    pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(client), Some(channel)) = (self.client.clone(), self.channel) else {
+            return;
+        };
+        let text = self.composer.read(cx).text().to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        // Validate before clearing, so a rejected draft stays editable.
+        if let Err(e) = MessageBody::parse(&text) {
+            self.composer_error = Some(format!("Can't send: {e}"));
+            cx.notify();
+            return;
+        }
+        self.composer_error = None;
+        self.composer.update(cx, |c, cx| c.clear(window, cx));
+        let job = self
+            .rt
+            .spawn(async move { client.send_message(channel, &text).await });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |s, cx| {
+                let err = match result {
+                    Ok(Ok(_)) => None,
+                    Ok(Err(e)) => Some(e.to_string()),
+                    Err(e) => Some(e.to_string()),
+                };
+                if let Some(e) = err {
+                    s.composer_error = Some(format!("Not queued: {e}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn render_composer(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let focused = self.composer.focus_handle(cx).is_focused(window);
+        let hint = match &self.composer_error {
+            Some(e) => div().text_color(c.danger).child(e.clone()),
+            None => div().text_color(c.ink_muted).child("Enter to send"),
+        };
+        div()
+            .flex_none()
+            .px(Theme::space(4))
+            .pb(Theme::space(3))
+            .child(
+                div()
+                    .id("composer")
+                    .role(Role::TextInput)
+                    .aria_label("Message composer")
+                    .px(Theme::space(3))
+                    .py(Theme::space(2))
+                    .rounded(px(t.radius.md))
+                    .border_1()
+                    .border_color(if focused { c.focus_ring } else { c.line })
+                    .bg(c.surface_base)
+                    .text_size(px(t.size.body))
+                    .child(self.composer.clone()),
+            )
+            .child(
+                div()
+                    .pt(Theme::space(1))
+                    .text_size(px(t.size.caption))
+                    .when(self.composer_error.is_some(), |d| {
+                        d.font_weight(FontWeight::MEDIUM)
+                    })
+                    .child(hint),
+            )
+    }
+}
