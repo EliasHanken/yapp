@@ -123,6 +123,13 @@ async fn main() -> anyhow::Result<()> {
             let pool = db::connect(&url, 32).await?;
             if migrate {
                 db::MIGRATOR.run(&pool).await?;
+            } else {
+                let pending = db::pending_migrations(&pool).await?;
+                anyhow::ensure!(
+                    pending.is_empty(),
+                    "the database is missing migrations {pending:?}; \
+                     run `serve --migrate` to apply them"
+                );
             }
             yapp_server::app::serve(pool, bind).await
         }
