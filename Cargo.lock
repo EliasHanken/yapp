@@ -7232,6 +7232,7 @@ dependencies = [
  "sha2",
  "socket2",
  "sqlx",
+ "tempfile",
  "thiserror",
  "time",
  "tokio",

@@ -12,6 +12,7 @@ pub mod config;
 pub mod db;
 pub mod direct;
 pub mod error;
+pub mod frames;
 pub mod gateway;
 pub mod http;
 pub mod hub;

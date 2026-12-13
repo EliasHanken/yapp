@@ -9,6 +9,7 @@
 //!   never runs it as a page.
 //! - An unsent upload is visible only to its uploader, and is swept after a day.
 
+use std::io::{Seek as _, SeekFrom};
 use std::path::Path;
 use std::time::Duration;
 
@@ -23,15 +24,22 @@ use yapp_protocol::http::{AttachmentDto, ImageInfo};
 use crate::app::AppState;
 use crate::authz::{self, readable_predicate};
 use crate::error::AppError;
-use crate::storage::PutError;
+use crate::frames::frame_count;
+use crate::storage::{PutError, PutLimits};
 
 /// How long an upload may wait to be sent before it is swept.
 pub const UNSENT_TTL_HOURS: i32 = 24;
 /// How often the sweep runs.
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
+/// A staging file this old belongs to no upload still running (uploads time out
+/// sooner), so it was left by a crash.
+const STALE_STAGING: Duration = Duration::from_secs(3600);
+/// How long an upload may pause between chunks before it is cut off.
+pub const UPLOAD_IDLE: Duration = Duration::from_secs(30);
 
 /// Images larger than this are offered as plain files: clients decode every frame
-/// into memory, so a huge or long animation could exhaust it.
+/// into memory, so a huge or long animation could exhaust it. The pixel budget counts
+/// every frame at the canvas size.
 const MAX_PREVIEW_SIDE: u64 = 8192;
 const MAX_PREVIEW_PIXELS: u64 = 40_000_000;
 const MAX_ANIMATED_PREVIEW_BYTES: u64 = 10 * 1024 * 1024;
@@ -60,12 +68,15 @@ fn screen(path: &Path, size: u64) -> Screened {
         let dims = kind.reader_size(&mut reader).ok()?;
         let (w, h) = (dims.width as u64, dims.height as u64);
         let animated = matches!(content_type, "image/gif" | "image/webp");
-        let previewable = w > 0
-            && h > 0
-            && w <= MAX_PREVIEW_SIDE
-            && h <= MAX_PREVIEW_SIDE
-            && w * h <= MAX_PREVIEW_PIXELS
-            && (!animated || size <= MAX_ANIMATED_PREVIEW_BYTES);
+        if w == 0 || h == 0 || w > MAX_PREVIEW_SIDE || h > MAX_PREVIEW_SIDE {
+            return None;
+        }
+        if animated && size > MAX_ANIMATED_PREVIEW_BYTES {
+            return None;
+        }
+        reader.seek(SeekFrom::Start(0)).ok()?;
+        let frames = frame_count(content_type, &mut reader)?;
+        let previewable = frames.saturating_mul(w * h) <= MAX_PREVIEW_PIXELS;
         previewable.then_some((
             content_type,
             ImageInfo {
@@ -109,15 +120,43 @@ pub async fn upload(
         .put(
             &key,
             body.into_data_stream(),
-            state.config.max_attachment_bytes,
+            PutLimits {
+                max_bytes: state.config.max_attachment_bytes,
+                idle: UPLOAD_IDLE,
+            },
             screen,
         )
         .await
         .map_err(|e| match e {
             PutError::TooLarge { .. } => AppError::PayloadTooLarge,
+            PutError::Idle => AppError::InvalidRequest("the upload stalled".into()),
             PutError::Body(why) => AppError::InvalidRequest(why),
             PutError::Io(e) => AppError::Internal(e.into()),
         })?;
+    // The file is stored: record it in a task of its own, so a client hanging up now
+    // can't leave a stored file with no row.
+    let record = tokio::spawn(record_upload(
+        state.clone(),
+        id,
+        channel,
+        user,
+        name,
+        screened,
+    ));
+    record
+        .await
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("recording an upload: {e}")))?
+}
+
+async fn record_upload(
+    state: AppState,
+    id: AttachmentId,
+    channel: ChannelId,
+    user: UserId,
+    name: String,
+    screened: Screened,
+) -> Result<AttachmentDto, AppError> {
+    let key = id.to_string();
     let stored = sqlx::query(
         "INSERT INTO attachments (id, channel_id, uploader_id, name, size, content_type, width, height) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
@@ -204,12 +243,21 @@ pub async fn delete_objects(state: &AppState, ids: &[AttachmentId]) {
     }
 }
 
-/// Delete uploads older than [`UNSENT_TTL_HOURS`] that were never sent. Returns how
-/// many.
+/// Delete uploads older than [`UNSENT_TTL_HOURS`] that were never sent, and staging
+/// files a crash left. Returns how many uploads.
 pub async fn sweep_unsent(state: &AppState) -> Result<u64, AppError> {
+    sweep_staging(state).await;
     let ids = sweep_rows(&state.pool).await?;
     delete_objects(state, &ids).await;
     Ok(ids.len() as u64)
+}
+
+async fn sweep_staging(state: &AppState) {
+    match state.objects.sweep_staging(STALE_STAGING).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(removed = n, "removed staging files left by a crash"),
+        Err(e) => tracing::warn!(error = %e, "sweeping staging files failed"),
+    }
 }
 
 async fn sweep_rows(pool: &PgPool) -> Result<Vec<AttachmentId>, AppError> {
@@ -223,9 +271,10 @@ async fn sweep_rows(pool: &PgPool) -> Result<Vec<AttachmentId>, AppError> {
     Ok(ids.into_iter().map(AttachmentId::from_uuid).collect())
 }
 
-/// Sweep unsent uploads every hour until shutdown.
+/// Sweep unsent uploads every hour until shutdown (staging files also once at start).
 pub fn spawn_sweeper(state: AppState) {
     tokio::spawn(async move {
+        sweep_staging(&state).await;
         let start = tokio::time::Instant::now() + SWEEP_EVERY;
         let mut every = tokio::time::interval_at(start, SWEEP_EVERY);
         loop {

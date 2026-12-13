@@ -22,6 +22,9 @@ use crate::storage::ObjectStore;
 pub const MAX_REQUEST_BYTES: usize = 32 * 1024;
 /// Per-request timeout for API routes.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Uploads get longer, to move a large file on a slow link; a client that stops
+/// sending is cut off sooner ([`crate::attachments::UPLOAD_IDLE`]).
+pub const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 /// Bounded queue per gateway connection (ADR-0004).
 pub const GATEWAY_QUEUE: usize = 256;
 
@@ -177,11 +180,6 @@ pub fn router(state: AppState) -> Router {
             "/v1/channels/{id}/read",
             axum::routing::put(http::mark_read),
         )
-        .route(
-            "/v1/channels/{id}/attachments",
-            // Streamed to storage under its own limit (Config::max_attachment_bytes).
-            post(http::upload_attachment).layer(DefaultBodyLimit::disable()),
-        )
         .route("/v1/attachments/{id}", get(http::download_attachment))
         .route("/v1/channels/{id}/members", get(http::list_channel_members))
         .route("/v1/invites/join", post(http::join_workspace))
@@ -201,8 +199,21 @@ pub fn router(state: AppState) -> Router {
             axum::http::StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,
         ));
+    // Streamed to storage under its own size limit (Config::max_attachment_bytes) and
+    // timeouts, so it stays out of the API router's body limit and 10 s timeout.
+    let uploads = Router::new()
+        .route(
+            "/v1/channels/{id}/attachments",
+            post(http::upload_attachment),
+        )
+        .layer(DefaultBodyLimit::disable())
+        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+            axum::http::StatusCode::REQUEST_TIMEOUT,
+            UPLOAD_TIMEOUT,
+        ));
     Router::new()
         .merge(api)
+        .merge(uploads)
         .route("/healthz", get(|| async { "ok" }))
         // An invite link opened in a browser: explain, without saying if the code works.
         .route(

@@ -220,6 +220,38 @@ async fn an_upload_goes_once_into_its_own_channel_by_its_uploader(pool: PgPool) 
     );
 }
 
+/// A GIF with a `w`×`h` canvas and `frames` tiny frames: small on disk, but clients
+/// decode every frame at the canvas size.
+fn gif(w: u16, h: u16, frames: usize) -> Vec<u8> {
+    let mut b = b"GIF89a".to_vec();
+    b.extend(w.to_le_bytes());
+    b.extend(h.to_le_bytes());
+    b.extend([0x80, 0, 0, 0, 0, 0, 255, 255, 255]);
+    for _ in 0..frames {
+        b.extend([0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4C, 0x01, 0]);
+    }
+    b.push(0x3B);
+    b
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn animations_too_big_to_decode_download_as_files(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let ok = c
+        .uploaded(&alice, c.s.a_general, "ok.gif", &gif(2000, 2000, 2))
+        .await;
+    assert_eq!(ok.content_type, "image/gif", "8 MP of frames is fine");
+    let bomb = c
+        .uploaded(&alice, c.s.a_general, "bomb.gif", &gif(2000, 2000, 20))
+        .await;
+    assert_eq!(
+        bomb.content_type, "application/octet-stream",
+        "80 MP of frames is not"
+    );
+    assert_eq!(bomb.image, None);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn too_big_uploads_are_refused_and_not_kept(pool: PgPool) {
     let config = Config {
