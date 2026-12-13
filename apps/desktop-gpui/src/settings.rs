@@ -14,6 +14,7 @@ use yapp_protocol::http::{InviteDto, SessionDto};
 
 use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
+use crate::icons::{Icon, icon, icon_button};
 use crate::profile_editor::{Dismiss, ProfileEditor};
 use crate::remote::Remote;
 use crate::shell::input_colors;
@@ -43,6 +44,15 @@ impl SettingsTab {
         tabs
     }
 
+    fn icon(self) -> Icon {
+        match self {
+            SettingsTab::Profile => Icon::Profile,
+            SettingsTab::Account => Icon::Account,
+            SettingsTab::Devices => Icon::Devices,
+            SettingsTab::Invites => Icon::Invites,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             SettingsTab::Profile => "Profile",
@@ -55,6 +65,8 @@ impl SettingsTab {
 
 pub enum SettingsEvent {
     Dismiss,
+    /// Sign this device out (the shell owns the session).
+    SignOut,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
@@ -576,6 +588,14 @@ impl SettingsPanel {
                         this.tab = tab;
                         cx.notify();
                     }))
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .child(icon(
+                        tab.icon(),
+                        15.0,
+                        if selected { c.ink } else { c.ink_muted },
+                    ))
                     .child(tab.label())
             }))
             .child(div().flex_1())
@@ -589,10 +609,23 @@ impl SettingsPanel {
                     .child(format!("@{}", self.client.user().username)),
             )
             .child(
-                div().px(Theme::space(2)).child(
-                    form::secondary_button("settings-close", "Close", &t)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Dismiss))),
-                ),
+                div()
+                    .id("settings-sign-out")
+                    .role(Role::Button)
+                    .tab_stop(true)
+                    .px(Theme::space(2))
+                    .py(px(5.0))
+                    .rounded(px(t.radius.sm))
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .text_color(c.danger)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c.surface_hover))
+                    .focus_visible(|s| s.bg(c.surface_hover))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::SignOut)))
+                    .child(icon(Icon::SignOut, 15.0, c.danger))
+                    .child("Sign out"),
             )
     }
 }
@@ -648,9 +681,21 @@ impl Render for SettingsPanel {
                     .gap(Theme::space(5))
                     .child(
                         div()
-                            .text_size(px(t.size.title))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.tab.label()),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(t.size.title))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(self.tab.label()),
+                            )
+                            .child(
+                                icon_button("settings-close", Icon::Close, "Close (Esc)", &t)
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Dismiss)),
+                                    ),
+                            ),
                     )
                     .child(content),
             )

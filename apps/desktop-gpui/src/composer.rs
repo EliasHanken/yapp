@@ -9,8 +9,9 @@ use yapp_domain::MessageBody;
 
 use std::time::Duration;
 
+use crate::icons::{Icon, icon_button};
 use crate::message_list::PENDING_GRACE_MS;
-use crate::shell::{Shell, add_button};
+use crate::shell::Shell;
 use crate::theme::Theme;
 
 impl Shell {
@@ -115,11 +116,26 @@ impl Shell {
                     .gap(Theme::space(2))
                     .when(self.editing.is_none(), |d| {
                         d.child(
-                            add_button("attach", "Attach files", 22.0, &t)
+                            icon_button("attach", Icon::Attach, "Attach files", &t)
+                                .size(px(22.0))
                                 .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
                         )
                     })
-                    .child(div().flex_1().min_w_0().child(self.composer.clone())),
+                    .child(div().flex_1().min_w_0().child(self.composer.clone()))
+                    .child(
+                        icon_button(
+                            "send",
+                            Icon::Send,
+                            if self.editing.is_some() {
+                                "Save (Enter)"
+                            } else {
+                                "Send (Enter)"
+                            },
+                            &t,
+                        )
+                        .size(px(22.0))
+                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    ),
             )
             .child(
                 div()

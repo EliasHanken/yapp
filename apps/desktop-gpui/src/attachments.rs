@@ -15,6 +15,7 @@ use yapp_protocol::http::AttachmentDto;
 
 use crate::errors;
 use crate::form;
+use crate::icons::{Icon, icon, icon_button};
 use crate::shell::Shell;
 use crate::text_input::PastedFile;
 use crate::theme::Theme;
@@ -398,6 +399,7 @@ impl Shell {
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
+            .child(icon(Icon::File, 24.0, c.ink_muted))
             .child(
                 div()
                     .flex_1()
@@ -418,10 +420,10 @@ impl Shell {
                     ),
             )
             .child(
-                form::link(
+                icon_button(
                     SharedString::from(format!("save-{}", file.id)),
+                    Icon::Download,
                     "Save…",
-                    c.accent,
                     t,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.save_file(save.clone(), cx))),

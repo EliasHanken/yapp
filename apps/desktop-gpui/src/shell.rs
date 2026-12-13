@@ -25,6 +25,7 @@ use crate::avatar::ProfileImages;
 use crate::bench;
 use crate::editing::Editing;
 use crate::form;
+use crate::icons::{Icon, icon, icon_button};
 use crate::members::{MembersEvent, MembersPanel, MembersTarget};
 use crate::message_actions::{can_delete, can_edit};
 use crate::message_list::{MessageList, Refreshed, layout_for, now_ms, shows_pending, time_label};
@@ -554,9 +555,16 @@ impl Shell {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let workspace = (self.workspaces.get(self.ws_ix)).map(|w| (w.id, w.name.clone()));
         let panel = cx.new(|cx| SettingsPanel::new(rt, client, theme, workspace, window, cx));
-        let sub = cx.subscribe_in(&panel, window, |this, _, _: &SettingsEvent, window, cx| {
-            this.close_modal(window, cx)
-        });
+        let sub = cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, event: &SettingsEvent, window, cx| {
+                this.close_modal(window, cx);
+                if let SettingsEvent::SignOut = event {
+                    this.sign_out(cx);
+                }
+            },
+        );
         self.open_modal(ModalKind::Settings, panel, sub, window, cx);
     }
 
@@ -910,16 +918,22 @@ impl Shell {
                                 DeliveryState::Sent => d,
                                 DeliveryState::Pending => d.child(
                                     div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(Theme::space(1))
                                         .text_size(px(t.size.caption))
                                         .text_color(c.pending)
-                                        .child("◷ Sending…"),
+                                        .child(icon(Icon::Pending, 12.0, c.pending))
+                                        .child("Sending…"),
                                 ),
                                 DeliveryState::Failed { reason } => d.child(
                                     div()
                                         .flex()
-                                        .gap(Theme::space(2))
+                                        .items_center()
+                                        .gap(Theme::space(1))
                                         .text_size(px(t.size.caption))
                                         .text_color(c.danger)
+                                        .child(icon(Icon::Failed, 12.0, c.danger))
                                         .child(format!("Not sent: {reason}"))
                                         .child(
                                             div()
@@ -935,6 +949,10 @@ impl Shell {
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.retry(local_id, cx)
                                                 }))
+                                                .flex()
+                                                .items_center()
+                                                .gap(Theme::space(1))
+                                                .child(icon(Icon::Retry, 12.0, c.danger))
                                                 .child("Retry"),
                                         ),
                                 ),
@@ -972,13 +990,13 @@ impl Shell {
         let id = row.local_id as u64 as usize;
         div()
             .absolute()
-            .top(px(-6.0))
+            .top(px(-14.0))
             .right(Theme::space(4))
             .flex()
-            .gap(Theme::space(2))
-            .px(Theme::space(2))
-            .py(px(2.0))
-            .rounded(px(t.radius.sm))
+            .items_center()
+            .gap(px(2.0))
+            .p(px(2.0))
+            .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
             .bg(c.surface_base)
@@ -988,21 +1006,22 @@ impl Shell {
             })
             .when(editable, |d| {
                 let row = row.clone();
-                d.child(form::link(("msg-edit", id), "Edit", c.accent, &t).on_click(
-                    cx.listener(move |this, _, window, cx| this.start_edit(&row, window, cx)),
-                ))
+                d.child(
+                    icon_button(("msg-edit", id), Icon::Edit, "Edit", &t).on_click(
+                        cx.listener(move |this, _, window, cx| this.start_edit(&row, window, cx)),
+                    ),
+                )
             })
             .when(deletable, |d| {
                 let row = row.clone();
-                let label = if confirming {
-                    "Delete for everyone?"
+                let delete = cx.listener(move |this, _, _, cx| this.delete_row(&row, cx));
+                d.child(if confirming {
+                    form::link(("msg-delete", id), "Delete for everyone?", c.danger, &t)
+                        .px(Theme::space(2))
+                        .on_click(delete)
                 } else {
-                    "Delete"
-                };
-                d.child(
-                    form::link(("msg-delete", id), label, c.danger, &t)
-                        .on_click(cx.listener(move |this, _, _, cx| this.delete_row(&row, cx))),
-                )
+                    icon_button(("msg-delete", id), Icon::Delete, "Delete", &t).on_click(delete)
+                })
             })
     }
 
@@ -1058,9 +1077,13 @@ impl Shell {
             }))
             .when(!self.fixture, |d| {
                 d.child(
-                    add_button("new-workspace", "New workspace", 40.0, &t).on_click(cx.listener(
-                        |this, _, window, cx| this.open_new_item(NewItem::Workspace, window, cx),
-                    )),
+                    icon_button("new-workspace", Icon::Add, "New workspace", &t)
+                        .size(px(40.0))
+                        .rounded(px(t.radius.md))
+                        .border_color(c.line)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_new_item(NewItem::Workspace, window, cx)
+                        })),
                 )
             })
     }
@@ -1117,9 +1140,13 @@ impl Shell {
                     .when(
                         !self.fixture && ws.is_some_and(|w| w.role.manages_channels()),
                         |d| {
-                            d.child(add_button("new-channel", "New channel", 20.0, &t).on_click(
-                                cx.listener(|this, _, window, cx| this.new_channel(window, cx)),
-                            ))
+                            d.child(
+                                icon_button("new-channel", Icon::Add, "New channel", &t)
+                                    .size(px(20.0))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.new_channel(window, cx)
+                                    })),
+                            )
                         },
                     ),
             )
@@ -1140,11 +1167,17 @@ impl Shell {
                             .enumerate()
                             .map(|(i, ch)| {
                                 self.sidebar_item(
-                                    ("channel", i),
-                                    ch.id,
-                                    format!("Channel {}", ch.name),
-                                    format!("# {}", ch.name),
-                                    ch.unread,
+                                    SidebarItem {
+                                        id: ("channel", i),
+                                        channel: ch.id,
+                                        glyph: Some(match ch.kind {
+                                            ChannelKind::Public => Icon::Channel,
+                                            ChannelKind::Private => Icon::PrivateChannel,
+                                        }),
+                                        aria: format!("Channel {}", ch.name),
+                                        label: ch.name.clone(),
+                                        unread: ch.unread,
+                                    },
                                     cx,
                                 )
                             }),
@@ -1162,19 +1195,26 @@ impl Shell {
                             .text_color(c.ink_muted)
                             .child("DIRECT MESSAGES")
                             .when(!self.fixture, |d| {
-                                d.child(add_button("new-direct", "New message", 20.0, &t).on_click(
-                                    cx.listener(|this, _, window, cx| this.new_direct(window, cx)),
-                                ))
+                                d.child(
+                                    icon_button("new-direct", Icon::NewMessage, "New message", &t)
+                                        .size(px(20.0))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.new_direct(window, cx)
+                                        })),
+                                )
                             }),
                     )
                     .children(self.directs.iter().enumerate().map(|(i, d)| {
                         let name = conversation_name(&d.others);
                         self.sidebar_item(
-                            ("direct", i),
-                            d.id,
-                            format!("Conversation with {name}"),
-                            name,
-                            d.unread,
+                            SidebarItem {
+                                id: ("direct", i),
+                                channel: d.id,
+                                glyph: None,
+                                aria: format!("Conversation with {name}"),
+                                label: name,
+                                unread: d.unread,
+                            },
                             cx,
                         )
                     })),
@@ -1217,20 +1257,10 @@ impl Shell {
                             )
                             .when(!self.fixture, |d| {
                                 d.child(
-                                    div()
-                                        .id("sign-out")
-                                        .role(Role::Button)
-                                        .tab_stop(true)
-                                        .text_size(px(t.size.caption))
-                                        .text_color(c.ink_muted)
-                                        .hover(|s| s.text_color(c.ink))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx)))
-                                        .child(if self.signing_out {
-                                            "Signing out…"
-                                        } else {
-                                            "Sign out"
-                                        }),
+                                    icon_button("open-settings", Icon::Settings, "Settings", &t)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_settings(window, cx)
+                                        })),
                                 )
                             }),
                     )
@@ -1244,15 +1274,15 @@ impl Shell {
     }
 
     /// One channel or conversation in the sidebar list.
-    fn sidebar_item(
-        &self,
-        id: (&'static str, usize),
-        channel: ChannelId,
-        aria: String,
-        label: String,
-        unread: u32,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn sidebar_item(&self, item: SidebarItem, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let SidebarItem {
+            id,
+            channel,
+            glyph,
+            aria,
+            label,
+            unread,
+        } = item;
         let t = self.theme;
         let c = t.colors;
         let active = self.channel == Some(channel);
@@ -1287,7 +1317,18 @@ impl Shell {
             .when(badge.is_some(), |d| {
                 d.text_color(c.ink).font_weight(FontWeight::SEMIBOLD)
             })
-            .child(div().min_w_0().truncate().child(label))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .when_some(glyph, |d, glyph| {
+                        d.child(icon(glyph, 15.0, if active { c.ink } else { c.ink_muted }))
+                    })
+                    .child(div().min_w_0().truncate().child(label)),
+            )
             .when_some(badge, |d, n| {
                 d.child(
                     div()
@@ -1353,10 +1394,7 @@ impl Shell {
             .child(div().flex_1())
             .when(!self.fixture && self.current_channel().is_some(), |d| {
                 d.child(
-                    form::secondary_button("open-members", "Members", &t)
-                        .text_size(px(t.size.small))
-                        .py(px(6.0))
-                        .px(Theme::space(3))
+                    icon_button("open-members", Icon::Members, "Members", &t)
                         .on_click(cx.listener(|this, _, window, cx| this.open_members(window, cx))),
                 )
             })
@@ -1377,6 +1415,10 @@ impl Shell {
                     .focus_visible(|s| s.border_color(c.focus_ring))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)))
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .child(icon(Icon::Search, 14.0, c.ink_muted))
                     .child(if cfg!(target_os = "macos") {
                         "Search  ⌘K"
                     } else {
@@ -1657,29 +1699,14 @@ pub fn when_painted(
     });
 }
 
-/// A square "+" button (new workspace, new channel).
-pub(crate) fn add_button(
-    id: &'static str,
-    label: &'static str,
-    size: f32,
-    t: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    let c = t.colors;
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .tab_stop(true)
-        .size(px(size))
-        .rounded(px(t.radius.sm))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(c.ink_muted)
-        .border_1()
-        .border_color(c.line)
-        .hover(|s| s.text_color(c.ink).bg(c.surface_hover))
-        .focus_visible(|s| s.border_color(c.focus_ring))
-        .cursor_pointer()
-        .child("+")
+/// One channel or conversation in the sidebar list.
+struct SidebarItem {
+    id: (&'static str, usize),
+    channel: ChannelId,
+    /// A channel's kind; conversations have none.
+    glyph: Option<Icon>,
+    /// What a screen reader announces (before the unread count).
+    aria: String,
+    label: String,
+    unread: u32,
 }

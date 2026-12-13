@@ -17,6 +17,7 @@ use yapp_protocol::http::{InviteDto, MemberDto, UserDto};
 use crate::avatar::{self, ProfileImages};
 use crate::errors;
 use crate::form;
+use crate::icons::{Icon, icon_button};
 use crate::message_list::now_ms;
 use crate::remote::Remote;
 use crate::theme::Theme;
@@ -667,7 +668,7 @@ impl Render for MembersPanel {
                             .child("Members"),
                     )
                     .child(
-                        form::secondary_button("members-close", "Close", &t)
+                        icon_button("members-close", Icon::Close, "Close", &t)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(MembersEvent::Dismiss))),
                     ),
             )
