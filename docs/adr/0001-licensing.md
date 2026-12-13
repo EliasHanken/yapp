@@ -1,0 +1,55 @@
+# ADR-0001: Licensing and dependency policy
+
+- Status: **accepted**
+- Date: 2026-12-13
+- Deciders: founder
+
+## Context
+
+YAPP must stay free and open, and official hosting must run the same code as self-hosted
+instances. A permissive product license would let a third party run a closed, modified
+hosted fork. At the same time, bot authors, alternative clients and integrators need to
+embed our contracts without copyleft obligations. The brief names AGPL-3.0 for the
+product with permissive SDKs as the candidate.
+
+## Decision
+
+1. **Product code is `AGPL-3.0-only`.** This covers `apps/*` (server, desktop apps, CLI),
+   `benchmarks/*` and future server modules. It is the workspace default in `Cargo.toml`.
+2. **Shared-contract crates are `Apache-2.0 OR MIT`.** This covers `crates/domain`,
+   `crates/protocol`, `crates/client-core`, `crates/fixtures`, and future
+   `extension-sdk` and TypeScript SDK packages. Each declares the license in its own
+   `Cargo.toml` / `package.json`.
+3. Permissively licensed crates must never depend on AGPL crates, so the dependency
+   direction is product → contracts only.
+4. **`-only`, not `-or-later`.** We do not pre-accept future license versions we haven't
+   read. Moving to a later version would require a deliberate relicensing decision, which
+   rule 6 keeps possible.
+5. **Allowed dependency licenses** (enforced by `cargo deny`, and by a checked npm list for
+   the Tauri frontend): MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause,
+   BSD-3-Clause, ISC, Zlib, Unicode-3.0, CC0-1.0, MPL-2.0 (file-level copyleft; allowed
+   in product code only), OpenSSL-compatible terms only if unavoidable. Anything else —
+   including GPL-2.0-only (incompatible with AGPL-3.0), SSPL, BUSL, Commons Clause, or no
+   license — requires a new ADR.
+6. **Contributions use the Developer Certificate of Origin** (`Signed-off-by`). No CLA.
+   We accept that relicensing would then require contributor consent.
+7. Codec, media and font licensing (H.264, AV1, bundled fonts) is audited per milestone
+   before distribution.
+
+## Alternatives considered
+
+- **Apache-2.0 / MIT everywhere:** maximises adoption, but allows closed hosted forks that
+  undercut the self-hosted promise.
+- **AGPL everywhere:** would force bots and third-party clients that link our SDK under
+  AGPL, which suppresses the ecosystem.
+- **Source-available (BUSL and similar):** not open source; it conflicts with the product
+  contract.
+
+## Consequences
+
+- Hosted modified forks must offer their source to their users.
+- `client-core` is permissive, so a future third-party or mobile client can embed it. That
+  keeps the core of any client experience reusable, deliberately.
+- Every new dependency gets a license check. A provenance check is needed for republished
+  forks (for example the `gpui-pre` crate used by `gpui-component`; see the M0 plan).
+- Revisit if a key dependency's license changes, or before the first public release.

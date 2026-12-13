@@ -1,0 +1,53 @@
+# ADR-0005: Portable client core and SQLite cache
+
+- Status: proposed
+- Date: 2026-12-13
+
+## Context
+
+Both UI candidates, the CLI and a future mobile client must share one implementation of
+auth, sync, caching and outbox logic. UIs should render typed state and issue typed
+commands, and know nothing about the wire protocol or storage.
+
+## Decision
+
+- **`crates/client-core`** (Apache-2.0 OR MIT) owns a Tokio runtime handle, the HTTP and
+  gateway connections, the SQLite cache and the outbox. Its public API is a
+  `ClientHandle` with async commands and a broadcast stream of `ClientEvent`s. Read
+  queries for rendering (pages of messages and channel lists) are synchronous and run
+  against a read connection, so a UI can fetch a viewport window inside a frame budget.
+  The exact API is in the M0 plan, Task 7–8.
+- **SQLite via `rusqlite` with the `bundled` feature.** This gives the same SQLite version
+  with FTS5 on every OS. WAL mode and `synchronous=NORMAL`. One **writer thread** owns the
+  write connection and receives jobs over a channel. Up to 4 read-only connections serve
+  queries.
+- **One cache file per (instance origin, user):**
+  `<platform data dir>/yapp/instances/<hex(sha256(origin))[0..16]>/<user_id>.sqlite3`,
+  created with user-only permissions on Unix. Logout deletes it. This prevents account
+  mixing and keeps multi-instance support simple.
+- **Schema migrations** use `PRAGMA user_version` plus forward-only embedded SQL. An
+  incompatible cache is deleted and rebuilt from the server. The cache is a cache, not a
+  source of truth, except for unsent outbox rows. Those are exported to a sidecar JSON
+  before a rebuild.
+- **Local search:** an FTS5 virtual table over cached message bodies, for the search
+  overlay. Server search is M1.
+- **HTTP:** `reqwest` with rustls. **WebSocket:** `tokio-tungstenite` with rustls.
+  Reconnect uses backoff from 250 ms to 30 s with full jitter, so a server restart doesn't
+  cause a thundering herd.
+
+## Alternatives considered
+
+- **`sqlx` with SQLite:** async, but its pooled-async model adds overhead, and its bundled
+  FTS5 support is less direct. rusqlite on a dedicated thread is predictable.
+- **Per-UI implementations of sync:** this would double the bug surface and invalidate the
+  UI comparison.
+- **An embedded KV store (sled, redb):** no FTS and no ad-hoc query; SQLite is the proven
+  choice for chat caches.
+
+## Consequences
+
+- UI apps embed a Tokio runtime. GPUI has its own executor, so client-core events are
+  bridged into it. Tauri emits them to the webview. The bridging code is the only
+  per-UI sync code.
+- The cache is unencrypted at rest in M0 (threat model T8). OS-keychain-wrapped encryption
+  (for example SQLCipher or page-level encryption) is evaluated in M1.

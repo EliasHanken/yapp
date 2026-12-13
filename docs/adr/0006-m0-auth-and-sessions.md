@@ -1,0 +1,47 @@
+# ADR-0006: M0 authentication and sessions
+
+- Status: proposed
+- Date: 2026-12-13
+
+## Context
+
+M0 may use local test accounts only, but must not build habits we'd have to unlearn:
+proper password hashing, opaque revocable sessions, and no tokens in URLs or logs. Full
+account lifecycle (signup, reset, MFA, device management) is M1+.
+
+## Decision
+
+- **Accounts:** created only by `yapp-server seed` (dev) or `yapp-server admin
+  create-user`. There is no public signup in M0. Passwords are hashed with **Argon2id**
+  (`argon2` crate) with **explicitly set** parameters m=19456 KiB, t=2, p=1 (the OWASP
+  minimum) rather than relying on crate defaults, and a per-hash random salt. Hashes use
+  the PHC string format, so parameters can be raised later and old hashes re-hashed on
+  login.
+- **Login:** `POST /v1/sessions {username, password}` returns `{token, expires_at, user}`.
+  It runs constant-time verification and returns the same error for an unknown user or a
+  wrong password. Rate limit: 10 attempts per minute per username and per source IP.
+- **Tokens:** 32 random bytes from the OS CSPRNG, base64url, prefixed `yapp_s_`. The server
+  stores only `sha256(token)` plus `(user_id, created_at, expires_at, revoked_at)`.
+  Lifetime is 7 days in M0. Rotation and refresh tokens arrive in M1.
+- **Transport:** HTTP uses `Authorization: Bearer <token>`. The gateway uses the token in
+  the first `hello` frame, never in the URL. The gateway must receive `hello` within 5 s.
+- **Logout:** `DELETE /v1/sessions/current` sets `revoked_at`. Open gateways for that
+  session are closed.
+- **Network exposure:** the server binds `127.0.0.1:7171` by default. A non-loopback bind
+  without TLS fails at startup unless `--insecure-dev-allow-nonlocal` is passed, which
+  logs a prominent warning. This is how the founder's own LAN machines can test against
+  the Mac. TLS termination arrives in M1.
+- **Client token storage (M0):** a file next to the cache with user-only permissions. M1
+  moves to Keychain, Credential Manager or Secret Service via the `keyring` crate.
+
+## Alternatives considered
+
+- **JWT access tokens:** stateless, but revocation needs a denylist anyway. Opaque tokens
+  with a hashed lookup are simpler and revocable.
+- **OAuth/OIDC now:** the right path for hosted SSO later, but it isn't needed to prove
+  sync.
+
+## Consequences
+
+Every authenticated request costs one indexed lookup on the token hash. That is
+acceptable; a short-TTL in-memory cache can be added if measurements demand it.

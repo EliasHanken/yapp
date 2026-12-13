@@ -1,0 +1,22 @@
+# Architecture decision records
+
+One decision per file, numbered, never deleted. A superseded ADR links to its successor.
+Statuses: **proposed** (awaiting review), **accepted**, **open** (decision pending
+evidence), **deferred** (direction recorded, decided at a later milestone),
+**superseded**.
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-licensing.md) | Licensing and dependency policy | accepted |
+| [0002](0002-server-stack.md) | Server stack and process model | proposed |
+| [0003](0003-identifiers.md) | Identifiers | proposed |
+| [0004](0004-sync-and-ordering.md) | Message ordering, idempotency and sync | proposed |
+| [0005](0005-client-core-and-cache.md) | Portable client core and SQLite cache | proposed |
+| [0006](0006-m0-auth-and-sessions.md) | M0 authentication and sessions | proposed |
+| [0007](0007-wire-protocol.md) | Wire protocol and versioning | proposed |
+| [0008](0008-desktop-ui-framework.md) | Desktop UI framework | open |
+| [0009](0009-media-sfu.md) | Voice and media stack | deferred |
+| [0010](0010-extension-model.md) | Extension model | deferred |
+| [0011](0011-object-storage.md) | Object storage | deferred |
+
+Template: [0000-template.md](0000-template.md).

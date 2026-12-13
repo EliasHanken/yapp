@@ -1,0 +1,119 @@
+# ADR-0004: Message ordering, idempotency and sync
+
+- Status: proposed
+- Date: 2026-12-13
+
+## Context
+
+M0 must show that two clients exchange persisted messages, that cached history scrolls,
+and that reconnecting never duplicates or loses a message. The brief requires: an ack only
+after commit, idempotency keys, per-channel ordered sequence plus a resumable cursor, gap
+detection, a snapshot when the cursor expires, and deduplication.
+
+The obvious "global event log with a `bigserial` cursor" has a known flaw. Sequence values
+are allocated at insert time but become visible at commit time. A reader can see event 11
+before event 10 commits, advance its cursor past 10, and lose it forever.
+
+## Decision
+
+### Ordering
+
+- Each channel has `channels.last_seq bigint`. Posting a message runs **one transaction**:
+  1. Check that the author may post in the channel (membership join, same transaction).
+  2. `SELECT ... FROM channels WHERE id = $1 FOR UPDATE`. Holding this row lock
+     serializes writers per channel.
+  3. Look for an existing `(author_id, client_message_id)`. If one exists, return it
+     unchanged (the idempotent replay path). It can't be in flight concurrently, because
+     the channel lock is held.
+  4. `seq = last_seq + 1`; insert the message; update `last_seq`.
+  5. Commit, and only then respond `201` (new) or `200` (replay) with the full message,
+     including `seq`.
+- Because the seq is assigned under the row lock and published only after commit, **seq
+  order equals commit order within a channel, and seqs have no gaps.** A unique index on
+  `(channel_id, seq)` and another on `(author_id, client_message_id)` back this up.
+- Different channels do not contend. A hot channel limits only itself.
+- There is no ordering promise across channels.
+
+### Live delivery
+
+- After commit, the request handler publishes `message.created` to the in-process hub.
+  The hub maps `ChannelId → set of connection senders`. Each gateway connection has a
+  **bounded queue of 256 frames**. If `try_send` fails because the queue is full, the
+  connection is closed with `resync_required`. The client reconnects and resumes, so a
+  slow consumer never blocks a writer or other readers.
+- Two commits in one channel can publish out of order (seq 6 can arrive before seq 5), so
+  clients order by seq, not by arrival.
+
+### Client cursor and gaps
+
+- For each channel, the client stores messages keyed by `(channel_id, seq)` and tracks
+  **`contiguous_seq`**: the highest seq `n` such that every seq up to `n` within the
+  loaded window is present. Messages above a hole are stored and displayed, but do not
+  advance the cursor.
+- Since seqs have no gaps, **a hole is self-describing**: a missing integer. A hole that
+  remains 2 s after it appears (allowing for out-of-order publishing) triggers a backfill
+  via `GET /v1/channels/{id}/messages?after_seq=…`.
+- Inserts are idempotent (`INSERT OR IGNORE` on `(channel_id, seq)`), so replays,
+  duplicates and HTTP-plus-gateway double delivery are harmless.
+
+### Resume
+
+- The gateway `hello` frame carries `resume: { channel_id: contiguous_seq, … }` for cached
+  channels.
+- The server first registers the connection with the hub, then for each channel the user
+  can **currently** read: if `latest_seq - cursor ≤ 500`, it replays `seq > cursor` in
+  order; otherwise it sends `channel.reset { channel_id, latest_seq }`. Channels in
+  `resume` that the user can no longer read are answered with `channel.unavailable`
+  (identical for "never existed" and "forbidden"). Live events may interleave with the
+  replay, which is safe because clients dedupe by seq.
+- On `channel.reset`, the client fetches the newest page over HTTP. Older cached messages
+  stay, with a hole between them that is backfilled lazily when scrolled into. Holes are
+  derivable from seqs, so no extra bookkeeping is needed.
+
+### Outbox and retries (client)
+
+- The outbox row and the optimistic message (state `pending`, no seq) are written in **one
+  SQLite transaction** with a fresh `ClientMessageId`.
+- Sends are FIFO per channel, so a user's messages keep their order. Retry policy:
+  - network error, timeout, 5xx: exponential backoff starting at 500 ms, full jitter,
+    capped at 30 s, retried indefinitely while the session is valid;
+  - `429`: honor `Retry-After`;
+  - `400`/`404`/`413`: permanent; mark `failed` and show a retry/discard action;
+  - `401`: pause the outbox and surface re-authentication.
+- On success (from the HTTP response or the gateway echo, whichever comes first), the
+  client finds the row by `client_message_id`, assigns the server `MessageId` and `seq`,
+  and marks it `sent`. Both paths are idempotent.
+
+### Pagination and retention
+
+- `GET /v1/channels/{id}/messages?before_seq=N&limit=L` and `?after_seq=N&limit=L`, with
+  `L ≤ 100` (default 50). Results are ascending by seq, with `has_more`.
+- M0 has no edits, deletes or retention limits. In M1, edits and deletes become
+  channel-sequenced events (`message.updated`, `message.deleted`), so the cursor and gap
+  machinery covers them unchanged. Read cursors and unread counts arrive in M1 as
+  `last_read_seq` per (user, channel).
+
+### Permission revocation (target behaviour; implemented in M1)
+
+When a membership is removed, the hub drops that connection's subscriptions for the
+affected channels and sends `channel.unavailable`. The client then purges that channel
+from its cache (quarantine: deleted locally, with a notice). We acknowledge that content
+already copied or exported cannot be recalled.
+
+## Alternatives considered
+
+- **Global `bigserial` event cursor:** flawed under concurrent commits, as described above.
+  Fixable with commit-ordered logical decoding or "safe horizon" tracking, which is more
+  complexity than M0 needs. We will revisit when we need an account-level cursor
+  (cross-channel notifications, DMs at scale). The likely design is a per-user inbox
+  sequence assigned the same way as channel seq.
+- **Timestamp ordering:** clock skew and ties make it unsafe.
+- **CRDT or operational-transform chat:** unnecessary, because the server is
+  authoritative for chat.
+
+## Consequences
+
+- Resume cost grows with the number of cached channels (the `resume` map). That is fine
+  for communities of M0/M1 size. Revisit past about 1,000 channels per user.
+- Every write to a channel serializes on its row lock. Hot-channel throughput is bounded
+  by single-row lock turnover. The M0 server benchmark measures this explicitly.
