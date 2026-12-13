@@ -19,10 +19,18 @@ them (see `README.md`: stable multi-run baselines come first).
 | Command | `scripts/bench-server.sh` (60 s per scenario) |
 | Raw output | `raw/mac-m5pro/2026-12-13-load-*.json`, `raw/mac-m5pro/2026-12-13-load-environment.txt` |
 
-`small` and `slow_consumer` come from one script run, so the p95 comparison uses a single
-server process. `hot`, `reconnect_burst` and `restart` come from the previous run, with
-the same server build and the same `yapp-load` delivery accounting. That run is the one
-where `slow_consumer` first gained per-outcome reporting.
+**Provenance.** The results come from two runs of `scripts/bench-server.sh`, minutes
+apart on the same machine, with the same server build:
+
+- `hot`, `reconnect_burst` and `restart` come from a full run at 04:34–04:39.
+- `small` and `slow_consumer` come from a run at 04:41–04:43 (`SCENARIOS="small
+  slow_consumer"`), so the p95 comparison uses one server process.
+
+Between the two runs, only `slow_consumer`'s per-session outcome reporting was added to
+`yapp-load`; the scenarios in the first run don't use it. Both runs used an uncommitted
+working tree on top of `40bb840`. The `yapp-load` and script sources of the second run
+were committed in `d69ba32`, and only a doc comment changed after it. The environment
+file was rewritten by the second run, so it records only that run.
 
 ## What is measured
 
@@ -44,9 +52,13 @@ outbox, they retry network errors and 5xx with the same `client_message_id` unti
   drain of up to 15 s. **Must be 0.**
 - **duplicates:** one send (nonce) stored under two seqs, i.e. a double commit. **Must be 0.**
 - **wire re-deliveries:** the same seq arriving again on one socket. The protocol allows
-  this. During resume, the gateway registers for live messages *before* replaying, so a
-  message committed in that window arrives both ways (ADR-0004, "clients dedupe").
-  client-core dedupes by seq (`INSERT OR IGNORE`). It is reported, not failed.
+  this. After authenticating, the gateway sends `ready` first, and only then reads the
+  user's channels, registers for live messages and replays from the resume cursor (in
+  that order, ADR-0004). So `ready` means "authenticated", not "subscribed".
+  `yapp-load` starts traffic at `ready`, and a message can arrive twice: once live, after
+  registration, and again from the replay's database read. A message committed before
+  registration arrives only from replay, so nothing is lost. client-core dedupes by seq
+  (`INSERT OR IGNORE`). Re-deliveries are reported, not failed.
 - **server RSS/CPU:** `sysinfo` samples of the server process once a second. CPU is a
   percentage of one core.
 
@@ -54,15 +66,15 @@ outbox, they retry network errors and 5xx with the same `client_message_id` unti
 
 Latencies are in ms, as nearest-rank percentiles over every sample.
 
-| Scenario | Rate (msg/s) | Deliveries/s | Lost | Dups | Re-deliv. | post→ack p50 / p95 / p99 | send→delivery p50 / p95 / p99 (max) | commit→delivery p95 | Server RSS max | Server CPU mean / max |
+| Scenario | Rate (msg/s) | Deliveries/s | Lost | Dups | Re-deliv. | post→ack p50 / p95 / p99 | send→delivery p50 / p95 / p99 (max) | commit→delivery p95 | Server RSS max (MiB) | Server CPU mean / max |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `small` | 200 | 2,000 | 0 | 0 | 0 | 2.79 / 3.31 / 4.93 | 2.79 / 3.30 / 4.94 (59) | 2.94 | 158 MB | 14 % / 17 % |
-| `hot` (1000-member fan-out) | 20 | 20,014 | 0 | 0 | 36 | 8.26 / 12.3 / 16.1 | 11.1 / 16.5 / 18.9 (62) | 13.8 | 180 MB | 30 % / 44 % |
-| `slow_consumer` | 200 | 2,000 | 0 | 0 | 0 | 2.80 / 3.33 / 4.89 | 2.80 / 3.32 / 4.91 (57) | 2.65 | 164 MB | 14 % / 18 % |
-| `reconnect_burst` | 200 | 2,000 | 0 | 0 | 81 | 2.81 / 3.33 / 5.96 | 2.81 / 3.32 / 6.04 (380) | 2.60 | 214 MB | 15 % / 44 % |
-| `restart` | 200 | 2,000 | 0 | 0 | 18 | 2.79 / 3.40 / 6.17 | 2.80 / 3.48 / 39.6 (2,193) | 2.73 | 209 MB | 14 % / 17 % |
+| `small` | 200 | 2,000 | 0 | 0 | 0 | 2.79 / 3.31 / 4.93 | 2.79 / 3.30 / 4.94 (59) | 2.94 | 158 | 14 % / 17 % |
+| `hot` (1000-member fan-out) | 20 | 20,014 | 0 | 0 | 36 | 8.26 / 12.3 / 16.1 | 11.1 / 16.5 / 18.9 (62) | 13.8 | 180 | 30 % / 44 % |
+| `slow_consumer` | 200 | 2,000 | 0 | 0 | 0 | 2.80 / 3.33 / 4.89 | 2.80 / 3.32 / 4.91 (57) | 2.65 | 164 | 14 % / 18 % |
+| `reconnect_burst` | 200 | 2,000 | 0 | 0 | 81 | 2.81 / 3.33 / 5.96 | 2.81 / 3.32 / 6.04 (380) | 2.60 | 214 | 15 % / 44 % |
+| `restart` | 200 | 2,000 | 0 | 0 | 18 | 2.79 / 3.40 / 6.17 | 2.80 / 3.48 / 39.6 (2,193) | 2.73 | 209 | 14 % / 17 % |
 
-All 1000 connections reached `ready` in 274–295 ms in every scenario. No posts failed, and
+All 1000 connections reached `ready` in 274–275 ms in every scenario (`connect_all_ms`). No posts failed, and
 none were rate-limited.
 
 ### Per scenario

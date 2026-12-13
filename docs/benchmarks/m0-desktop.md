@@ -16,6 +16,9 @@ machine JSON, sizes) next to the raw reports in `raw/mac-m5pro/`.
 
 ## Package size (measured 2026-12-13)
 
+These are the builds from the Task 13/14 session. Later rebuilds differ slightly; for
+example, the xplat run log shows a 13,749,648 B GPUI executable from a later commit.
+
 | | GPUI (`yapp-gpui`) | Tauri (`yapp-tauri`) |
 |---|---|---|
 | Executable | 13,562,464 B (12.9 MiB) | 10,863,984 B (10.4 MiB) |

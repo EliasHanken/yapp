@@ -14,7 +14,7 @@ building **the same timeboxed workload** in both leading candidates.
 | Candidate | Version at start | Licence | Notes |
 |---|---|---|---|
 | **GPUI** (Zed) | `gpui` 0.3.0 on crates.io | Apache-2.0 | Native GPU rendering (Metal; Vulkan/DX on others). Pre-1.0 API. Component kit `gpui-component` 0.13 depends on `gpui-pre` =0.3.16, a republished fork. Its **provenance must be verified** before adoption, otherwise we use official `gpui` alone. |
-| **Tauri 2 + React + TypeScript** | `tauri` 2.13.1, React 19.3, Vite 8, TS 7 | Apache-2.0 OR MIT | System webview (WKWebView, WebView2, WebKitGTK). Mature text, IME and a11y via the browser engine. Higher memory, from webview helper processes. Tauri 3 is alpha, so it is excluded. |
+| **Tauri 2 + React + TypeScript** | `tauri` 2.13.1, React 19.3, Vite 8, TS 6 | Apache-2.0 OR MIT | System webview (WKWebView, WebView2, WebKitGTK). Mature text, IME and a11y via the browser engine. Higher memory, from webview helper processes. Tauri 3 is alpha, so it is excluded. |
 
 No third toolkit is evaluated unless both fail the must-pass gates.
 
@@ -59,8 +59,10 @@ observation linked:
 ## Decision
 
 **Status at the end of M0: still open. The evidence needed to decide does not exist yet,
-and this ADR does not pretend otherwise.** Both prototypes build and run the workload
-on macOS. The overnight session ran with the screen locked, so macOS delivered no
+and this ADR does not pretend otherwise.** Both prototypes build on macOS and implement the
+workload. Only startup to the ready shell over the fixture has been verified (GPUI
+rendered it; a Tauri probe build reached `ready`). The interactive workload has not
+been exercised in either app. The overnight session ran with the screen locked, so macOS delivered no
 display-link ticks or `requestAnimationFrame` callbacks. That means no launch, memory,
 scroll, switch or idle measurement, no screenshot and no manual gate check could run
 (see `docs/benchmarks/notes/{gpui,tauri}.md`). Windows and Linux have not been run yet.

@@ -51,6 +51,21 @@ display refresh rate.
   Reports p50, p95, p99 and the count of frames over 16.7 ms and 33.4 ms.
 - **Channel switch:** `--bench-switch` switches between 10 cached channels 200 times and
   measures command dispatch → first presented frame showing the target channel.
+- **Workload parity (GPUI vs Tauri):**
+  - **Switch:** both keep a channel's row index across switches and refresh it on a
+    revisit (GPUI `views.rs`, Tauri `channel_open`). The first visit builds it.
+  - **Scroll:** GPUI fetches rows synchronously while rendering, so a slow fetch shows up
+    as a long frame. Tauri fetches rows asynchronously over IPC and draws placeholders,
+    so a slow fetch shows up as `blank_frames` (frames with at least one visible
+    placeholder) while the frame times stay smooth. Read the two together.
+  - **Thread policy:** both read the local SQLite cache synchronously on the app's main
+    or UI thread. That is GPUI's render, and Tauri 2's non-`async` commands, which run on
+    the main thread. Neither prototype moves cache reads off the UI thread.
+  - **Windows:** both release builds use the Windows GUI subsystem, so neither opens a
+    console window.
+- **Warm summary:** `yapp-bench` records every run, but its `summary` skips the first
+  `summary_warmup_runs` runs: 1 for launch (so warm means runs 2–11), 0 for scroll and
+  switch. Override with `--warmup`.
 - **Typing latency:** keydown → next presented frame with the glyph, via in-app
   instrumentation. Reported, not gated, in M0.
 

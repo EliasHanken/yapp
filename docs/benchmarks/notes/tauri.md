@@ -98,6 +98,11 @@
   - `painted_*`: dispatch → after paint.
   - `next_frame_*`: dispatch → the following rAF.
   - The same definitions as GPUI; this toolkit pays IPC and JSON costs that GPUI doesn't.
+  - `channel_open` builds a channel's index on its first visit and refreshes the kept view
+    afterwards, as GPUI does. Commands are synchronous, so they run on the main thread.
+- `--bench-scroll` also reports `blank_frames`: frames in which a visible row was still a
+  placeholder (rows arrive asynchronously). See "Workload parity" in
+  `docs/benchmarks/README.md`.
 
 ### Known gaps
 
