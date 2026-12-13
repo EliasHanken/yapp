@@ -1,0 +1,65 @@
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+use crate::{ChannelId, ClientMessageId, MessageBody, MessageId, UserId};
+
+/// Per-channel, gap-free sequence number (ADR-0004). Never negative.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct Seq(i64);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("sequence numbers cannot be negative")]
+pub struct SeqError;
+
+impl Seq {
+    pub const ZERO: Seq = Seq(0);
+
+    #[must_use]
+    pub fn next(self) -> Seq {
+        Seq(self.0 + 1)
+    }
+
+    pub fn get(self) -> i64 {
+        self.0
+    }
+}
+
+impl TryFrom<i64> for Seq {
+    type Error = SeqError;
+    fn try_from(v: i64) -> Result<Self, Self::Error> {
+        if v < 0 { Err(SeqError) } else { Ok(Seq(v)) }
+    }
+}
+
+impl<'de> Deserialize<'de> for Seq {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Seq::try_from(i64::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelKind {
+    Public,
+    Private,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Owner,
+    Member,
+}
+
+/// A persisted message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub id: MessageId,
+    pub channel_id: ChannelId,
+    pub seq: Seq,
+    pub author_id: UserId,
+    pub client_message_id: ClientMessageId,
+    pub body: MessageBody,
+    pub created_at: OffsetDateTime,
+}

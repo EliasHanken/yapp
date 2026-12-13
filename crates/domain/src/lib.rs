@@ -1,0 +1,13 @@
+//! YAPP domain types: identifiers, entities and validation rules.
+//!
+//! This crate has no IO, UI or database dependencies (see docs/architecture.md).
+
+mod ids;
+mod model;
+mod text;
+
+pub use ids::{
+    ChannelId, ClientMessageId, IdParseError, MessageId, SessionId, UserId, WorkspaceId,
+};
+pub use model::{ChannelKind, Message, Role, Seq, SeqError};
+pub use text::{BodyError, MAX_BODY_BYTES, MAX_BODY_CHARS, MessageBody, Username, UsernameError};

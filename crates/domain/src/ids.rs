@@ -1,0 +1,79 @@
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Error parsing an identifier from its string form.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid identifier")]
+pub struct IdParseError;
+
+macro_rules! id_type {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        ///
+        /// Opaque UUIDv7 identifier (ADR-0003). Serialized as a lowercase hyphenated string.
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(Uuid);
+
+        impl $name {
+            /// Generate a new time-ordered identifier.
+            #[allow(clippy::new_without_default)]
+            pub fn new() -> Self {
+                Self(Uuid::now_v7())
+            }
+            pub const fn from_uuid(uuid: Uuid) -> Self {
+                Self(uuid)
+            }
+            pub const fn as_uuid(&self) -> Uuid {
+                self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&self.0.hyphenated(), f)
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, concat!(stringify!($name), "({})"), self.0.hyphenated())
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = IdParseError;
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                Uuid::parse_str(s).map(Self).map_err(|_| IdParseError)
+            }
+        }
+    };
+}
+
+id_type!(
+    /// A user, scoped to one instance.
+    UserId
+);
+id_type!(
+    /// A workspace (community, team, project).
+    WorkspaceId
+);
+id_type!(
+    /// A channel within a workspace.
+    ChannelId
+);
+id_type!(
+    /// A server-assigned message identifier.
+    MessageId
+);
+id_type!(
+    /// An authenticated session.
+    SessionId
+);
+id_type!(
+    /// Client-generated idempotency key for a message send (ADR-0004).
+    ClientMessageId
+);
