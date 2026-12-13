@@ -147,6 +147,29 @@ fn all_rows(c: &ClientHandle, channel: ChannelId) -> Result<Vec<MessageView>> {
     Ok(v.rows(0..v.len())?)
 }
 
+/// Make server-supplied text safe to print to a terminal: control characters and bidi
+/// overrides are shown escaped, and continuation lines are indented so a message body
+/// cannot forge another row.
+fn terminal_safe(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\n    "),
+            '\t' => out.push('\t'),
+            '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{61c}' => {
+                out.push_str(&c.escape_unicode().to_string());
+            }
+            c if c.is_control() => out.push_str(&c.escape_unicode().to_string()),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn print_row(r: &MessageView) {
     let seq = r
         .seq
@@ -156,7 +179,12 @@ fn print_row(r: &MessageView) {
         DeliveryState::Pending => " (pending)".into(),
         DeliveryState::Failed { reason } => format!(" (failed: {reason})"),
     };
-    println!("{seq} {}: {}{mark}", r.author.username, r.body);
+    println!(
+        "{seq} {}: {}{}",
+        r.author.username,
+        terminal_safe(&r.body),
+        terminal_safe(&mark)
+    );
 }
 
 async fn run(cli: Cli) -> Result<ExitCode> {
@@ -187,8 +215,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 for ch in &w.channels {
                     println!(
                         "{}/{}\t{:?}\tlatest_seq={}",
-                        w.name,
-                        ch.name,
+                        terminal_safe(&w.name),
+                        terminal_safe(&ch.name),
                         ch.kind,
                         ch.latest_seq.get()
                     );
@@ -208,7 +236,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         break ExitCode::SUCCESS;
                     }
                     Some((DeliveryState::Failed { reason }, _)) => {
-                        eprintln!("rejected: {reason}");
+                        eprintln!("rejected: {}", terminal_safe(&reason));
                         break ExitCode::FAILURE;
                     }
                     _ if Instant::now() >= deadline => {
@@ -333,5 +361,28 @@ async fn main() -> ExitCode {
             eprintln!("error: {e:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::terminal_safe;
+
+    #[test]
+    fn terminal_safe_neutralises_controls_and_forged_rows() {
+        // OSC 52 clipboard write, CSI colour, bell, bidi override, forged next row.
+        let hostile = "hi\u{1b}]52;c;ZXZpbA==\u{7}\u{1b}[31mred\u{202e}txt.exe\n21 alice: forged";
+        let out = terminal_safe(hostile);
+        assert!(!out.chars().any(|c| c.is_control() && c != '\n'), "{out:?}");
+        assert!(!out.contains('\u{202e}'));
+        assert!(out.contains("\\u{1b}]52"), "escapes stay visible: {out:?}");
+        assert!(
+            out.contains("\n    21 alice: forged"),
+            "continuation lines are indented: {out:?}"
+        );
+        assert_eq!(
+            terminal_safe("héllo 👋🏽 世界 مرحبا\ttab"),
+            "héllo 👋🏽 世界 مرحبا\ttab"
+        );
     }
 }
