@@ -62,6 +62,23 @@ the password changed) does the same and returns to sign-in.
   because the binary's signature changes.
 - `YAPP_FIXTURE=<cache.sqlite3>`: open a fixture with no network (benchmarks).
 
+## Simulating a bad network
+
+`yapp-cli dev netsim` is a proxy in front of the server that adds delay, jitter and a
+bandwidth cap, and can go offline, cut connections or lose replies. HTTP and the live
+gateway both go through it. It only runs between loopback addresses.
+
+```sh
+cargo run -q -p yapp-cli -- dev netsim --preset slow     # listens on 127.0.0.1:7172
+YAPP_SERVER=http://127.0.0.1:7172 cargo run --release -p yapp-gpui
+```
+
+Type at its prompt: `o` offline on/off, `x` cut connections, `r` lose replies on/off,
+`fast` / `slow` / `awful` presets, `rtt 300`, `jitter 100`, `kbps 64`, `kbps off`, `q`.
+
+For a slow computer, run a debug build (`cargo run -p yapp-gpui`), or keep the release
+build on the efficiency cores: `taskpolicy -c background target/release/yapp-gpui`.
+
 ## CLI client
 
 `yapp-cli` is a headless client built on the same `yapp-client-core` sync engine and

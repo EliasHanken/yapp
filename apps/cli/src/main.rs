@@ -3,7 +3,10 @@
 //! Each command is one short-lived process over the same local cache that a desktop
 //! client would use, so it exercises the real sync engine (ADR-0005).
 
+mod netsim;
+
 use std::collections::HashSet;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -58,6 +61,22 @@ enum Cmd {
     /// Deterministic benchmark fixtures.
     #[command(subcommand)]
     Fixture(FixtureCmd),
+    /// Development tools.
+    #[command(subcommand)]
+    Dev(DevCmd),
+}
+
+#[derive(Subcommand)]
+enum DevCmd {
+    /// A proxy to `--server` that makes the network worse on purpose. Start an app with
+    /// YAPP_SERVER=http://<listen>; type `?` at the prompt for the controls.
+    Netsim {
+        #[arg(long, default_value = "127.0.0.1:7172")]
+        listen: SocketAddr,
+        /// Start from a preset: fast, slow or awful.
+        #[arg(long, default_value = "fast")]
+        preset: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -340,6 +359,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             c.shutdown().await;
         }
         Cmd::Fixture(FixtureCmd::Build { out }) => fixture_build(out).await?,
+        Cmd::Dev(DevCmd::Netsim { listen, preset }) => {
+            netsim_prompt(&cli.server, *listen, preset).await?
+        }
         Cmd::Logout => match ClientHandle::restore(config(&cli)?).await? {
             Some(c) => {
                 c.logout().await?;
@@ -411,6 +433,50 @@ async fn shutdown_signal() {
         }
     }
     let _ = tokio::signal::ctrl_c().await;
+}
+
+/// Run the network simulator in front of `server` until `q` or Ctrl-C.
+async fn netsim_prompt(server: &Url, listen: SocketAddr, preset: &str) -> Result<()> {
+    use netsim::{Command, Conditions, NetSim, parse_command};
+    use tokio::io::AsyncBufReadExt as _;
+
+    let upstream = server
+        .socket_addrs(|| None)?
+        .into_iter()
+        .next()
+        .context("server address does not resolve")?;
+    // Tokens cross this proxy in cleartext: keep both ends on this machine.
+    if !upstream.ip().is_loopback() || !listen.ip().is_loopback() {
+        bail!("netsim only runs between loopback addresses (got {listen} -> {upstream})");
+    }
+    let Ok(Command::Set(start)) = parse_command(preset, Conditions::default()) else {
+        bail!("unknown preset `{preset}` (fast, slow or awful)");
+    };
+    let net = NetSim::start(listen, upstream, start)
+        .await
+        .with_context(|| format!("listening on {listen}"))?;
+    println!("netsim: {} -> {upstream}", net.addr());
+    println!("start an app with YAPP_SERVER=http://{}", net.addr());
+    println!("{}\n[{}]", netsim::HELP, net.conditions());
+    let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+    loop {
+        let line = tokio::select! {
+            line = lines.next_line() => line?,
+            _ = tokio::signal::ctrl_c() => None,
+        };
+        let Some(line) = line else { return Ok(()) };
+        match parse_command(&line, net.conditions()) {
+            Ok(Command::Set(c)) => net.set(c),
+            Ok(Command::Cut) => {
+                net.cut();
+                println!("cut open connections");
+            }
+            Ok(Command::Help) => println!("{}", netsim::HELP),
+            Ok(Command::Quit) => return Ok(()),
+            Err(e) => println!("{e}"),
+        }
+        println!("[{}]", net.conditions());
+    }
 }
 
 #[tokio::main]
