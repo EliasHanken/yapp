@@ -116,7 +116,10 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
     let channels: Vec<ChannelId> = readable.keys().copied().collect();
     let features = version::intersect_features(&hello.features);
     let wants_presence = features.iter().any(|f| f == version::PRESENCE);
-    let (chosen, watchers) = presence_of(state, &session).await?;
+    let user = session.user.id;
+    let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
+        .await
+        .map_err(presence_failed)?;
 
     // Register before replay so nothing published meanwhile is missed; clients dedupe.
     let hub = &state.hub;
@@ -132,19 +135,29 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         tx,
         kill: kill.clone(),
         presence: chosen,
+        presence_rev: chosen_rev,
         wants_presence,
     });
-    hub.announce_presence(session.user.id, &watchers);
-    // Ready only after registering: from here on any access change resyncs this
-    // connection, and anything changed before is in what the client fetches on Ready.
-    let ready = ServerFrame::Ready(Ready {
-        protocol,
-        features,
-        user: session.user.clone(),
-        session_expires_at: session.expires_at,
-        presence: chosen,
-    });
     let result = async {
+        // Read the choice again now that a change would reach this connection: one made
+        // while connecting must not be lost (the hub keeps the newer of the two).
+        let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
+            .await
+            .map_err(presence_failed)?;
+        hub.set_presence(user, chosen, chosen_rev);
+        let watchers = presence::watchers_of(&state.pool, user)
+            .await
+            .map_err(presence_failed)?;
+        hub.announce_presence(user, &watchers);
+        // Ready only after registering: from here on any access change resyncs this
+        // connection, and anything changed before is in what the client fetches on Ready.
+        let ready = ServerFrame::Ready(Ready {
+            protocol,
+            features,
+            user: session.user.clone(),
+            session_expires_at: session.expires_at,
+            presence: chosen,
+        });
         send_frame(socket, &ready, state.config.send_timeout)
             .await
             .map_err(|_| close::BAD_FRAME)?;
@@ -164,28 +177,22 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
     }
     .await;
     hub.unregister(conn);
-    // Whoever watched at connect time hears it if this was the last device.
-    hub.announce_presence(session.user.id, &watchers);
+    // If that was the last device, tell whoever shares something with them now (not at
+    // connect time: someone removed meanwhile must not hear it). The hub records the
+    // change even if no one can be told.
+    let watchers = presence::watchers_of(&state.pool, user)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "reading watchers at disconnect failed");
+            Vec::new()
+        });
+    hub.announce_presence(user, &watchers);
     result
 }
 
-/// The status `session`'s user chose, and who sees it.
-async fn presence_of(
-    state: &AppState,
-    session: &AuthedSession,
-) -> Result<(yapp_domain::Presence, Vec<yapp_domain::UserId>), u16> {
-    let failed = |e: AppError| {
-        tracing::error!(error = %e, "reading presence failed");
-        close::SERVER_RESTART
-    };
-    let chosen = presence::chosen(&state.pool, session.user.id)
-        .await
-        .map_err(failed)?;
-    let mut conn = state.pool.acquire().await.map_err(|e| failed(e.into()))?;
-    let watchers = presence::watchers(&mut conn, session.user.id)
-        .await
-        .map_err(failed)?;
-    Ok((chosen, watchers))
+fn presence_failed(e: AppError) -> u16 {
+    tracing::error!(error = %e, "reading presence failed");
+    close::SERVER_RESTART
 }
 
 async fn resume(

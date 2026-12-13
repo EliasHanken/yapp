@@ -541,6 +541,7 @@ fn revoke_during_registration_window_is_honoured() {
         tx,
         kill: kill.clone(),
         presence: Default::default(),
+        presence_rev: 0,
         wants_presence: false,
     });
     assert!(kill.is_killed());
@@ -565,6 +566,7 @@ fn access_changed_after_reading_channels_resyncs_on_register() {
             tx,
             kill: kill.clone(),
             presence: Default::default(),
+            presence_rev: 0,
             wants_presence: false,
         });
         kill.is_killed()

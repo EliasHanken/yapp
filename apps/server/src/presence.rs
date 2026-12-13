@@ -10,14 +10,16 @@ use yapp_domain::{Presence, UserId};
 use crate::app::AppState;
 use crate::error::AppError;
 
-/// The status `user` chose.
-pub async fn chosen(pool: &PgPool, user: UserId) -> Result<Presence, AppError> {
-    let stored: String = sqlx::query_scalar("SELECT presence FROM users WHERE id = $1")
-        .bind(user.as_uuid())
-        .fetch_one(pool)
-        .await?;
-    Presence::parse(&stored)
-        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("stored presence {stored:?}")))
+/// The status `user` chose, and its change counter.
+pub async fn chosen(pool: &PgPool, user: UserId) -> Result<(Presence, i64), AppError> {
+    let (stored, rev): (String, i64) =
+        sqlx::query_as("SELECT presence, presence_rev FROM users WHERE id = $1")
+            .bind(user.as_uuid())
+            .fetch_one(pool)
+            .await?;
+    let presence = Presence::parse(&stored)
+        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("stored presence {stored:?}")))?;
+    Ok((presence, rev))
 }
 
 /// Everyone who shares a workspace or conversation with `user`, not `user`.
@@ -34,16 +36,25 @@ pub async fn watchers(conn: &mut PgConnection, user: UserId) -> Result<Vec<UserI
     Ok(ids.into_iter().map(UserId::from_uuid).collect())
 }
 
+/// [`watchers`] on a connection of its own.
+pub async fn watchers_of(pool: &PgPool, user: UserId) -> Result<Vec<UserId>, AppError> {
+    let mut conn = pool.acquire().await?;
+    watchers(&mut conn, user).await
+}
+
 /// `user` chooses `presence`: store it, tell their own devices, and show it to watchers.
 pub async fn set(state: &AppState, user: UserId, presence: Presence) -> Result<(), AppError> {
     let mut conn = state.pool.acquire().await?;
-    sqlx::query("UPDATE users SET presence = $2 WHERE id = $1")
-        .bind(user.as_uuid())
-        .bind(presence.as_str())
-        .execute(&mut *conn)
-        .await?;
+    let rev: i64 = sqlx::query_scalar(
+        "UPDATE users SET presence = $2, presence_rev = presence_rev + 1 WHERE id = $1 \
+         RETURNING presence_rev",
+    )
+    .bind(user.as_uuid())
+    .bind(presence.as_str())
+    .fetch_one(&mut *conn)
+    .await?;
     let watchers = watchers(&mut conn, user).await?;
-    state.hub.set_presence(user, presence);
+    state.hub.set_presence(user, presence, rev);
     state.hub.send_presence_set(user, presence);
     state.hub.announce_presence(user, &watchers);
     Ok(())

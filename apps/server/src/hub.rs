@@ -88,8 +88,9 @@ pub struct Registration {
     pub channels_as_of: Instant,
     pub tx: mpsc::Sender<EncodedFrame>,
     pub kill: KillSwitch,
-    /// The status the user chose, as stored.
+    /// The status the user chose, as stored, and the change counter it was read at.
     pub presence: Presence,
+    pub presence_rev: i64,
     /// The client negotiated `presence.v1`.
     pub wants_presence: bool,
 }
@@ -115,8 +116,9 @@ struct Inner {
     /// When each user's access last changed, for the same window: a connection whose
     /// channel list was read before the change, but registers after it, resyncs.
     access_changed: HashMap<UserId, Instant>,
-    /// The status each connected user chose.
-    chosen: HashMap<UserId, Presence>,
+    /// The status each connected user chose, with its change counter: an older value
+    /// (read by a device that was connecting while the choice changed) never wins.
+    chosen: HashMap<UserId, (Presence, i64)>,
     /// What others were last told of each user; missing means offline.
     shown: HashMap<UserId, Status>,
 }
@@ -125,8 +127,16 @@ impl Inner {
     /// What others should see of `user` now.
     fn status_of(&self, user: UserId) -> Status {
         let connected = self.by_user.contains_key(&user);
-        let chosen = self.chosen.get(&user).copied().unwrap_or_default();
+        let chosen = self.chosen.get(&user).map(|(p, _)| *p).unwrap_or_default();
         chosen.shown(connected)
+    }
+
+    /// Record `presence` unless what's held is as new or newer.
+    fn choose(&mut self, user: UserId, presence: Presence, rev: i64) {
+        let held = self.chosen.entry(user).or_insert((presence, rev));
+        if rev > held.1 {
+            *held = (presence, rev);
+        }
     }
 }
 
@@ -175,6 +185,7 @@ impl Hub {
             tx,
             kill,
             presence,
+            presence_rev,
             wants_presence,
         } = r;
         let handle = Conn {
@@ -205,7 +216,7 @@ impl Hub {
             .entry(user)
             .or_default()
             .insert(conn, handle.clone());
-        inner.chosen.insert(user, presence);
+        inner.choose(user, presence, presence_rev);
         inner.conns.insert(
             conn,
             ConnEntry {
@@ -249,12 +260,13 @@ impl Hub {
         self.offer(frame, |inner| inner.by_user.get(&user))
     }
 
-    /// The status `user` chose, while they are connected (another device may have
-    /// connected with the old one).
-    pub fn set_presence(&self, user: UserId, presence: Presence) {
+    /// `user` chose `presence` (change counter `rev`). Kept while they are connected;
+    /// ignored if a newer choice is already held. A device that connects later reads
+    /// the stored choice itself.
+    pub fn set_presence(&self, user: UserId, presence: Presence, rev: i64) {
         let mut inner = self.write();
         if inner.by_user.contains_key(&user) {
-            inner.chosen.insert(user, presence);
+            inner.choose(user, presence, rev);
         }
     }
 

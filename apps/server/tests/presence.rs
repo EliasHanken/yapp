@@ -172,3 +172,50 @@ async fn clients_that_did_not_ask_get_no_presence_frames(pool: PgPool) {
     let (_alice, _, _) = join(&c, &c.login("alice").await).await;
     expect_quiet(&mut old_client, "no updates without presence.v1").await;
 }
+
+/// A device that read the stored status before a newer choice was made must not bring
+/// the old one back (it would show an invisible person as online).
+#[test]
+fn an_older_status_never_replaces_a_newer_one() {
+    use yapp_server::hub::{Hub, KillSwitch, Registration};
+    let hub = Hub::new(4);
+    let (alice, bob) = (UserId::new(), UserId::new());
+    let register = |user, presence, presence_rev| {
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        hub.register(Registration {
+            conn: hub.next_conn_id(),
+            user,
+            session: yapp_domain::SessionId::new(),
+            channels: vec![],
+            channels_as_of: std::time::Instant::now(),
+            tx,
+            kill: KillSwitch::new(),
+            presence,
+            presence_rev,
+            wants_presence: true,
+        });
+        rx
+    };
+    let _bob = register(bob, Presence::Online, 0);
+    let _laptop = register(alice, Presence::Invisible, 2);
+    let _phone = register(alice, Presence::Online, 1);
+    hub.announce_presence(alice, &[bob]);
+    assert!(hub.statuses(&[alice]).is_empty(), "still invisible");
+
+    hub.set_presence(alice, Presence::Online, 1);
+    hub.announce_presence(alice, &[bob]);
+    assert!(
+        hub.statuses(&[alice]).is_empty(),
+        "an older choice is ignored"
+    );
+
+    hub.set_presence(alice, Presence::Idle, 3);
+    hub.announce_presence(alice, &[bob]);
+    assert_eq!(
+        hub.statuses(&[alice]),
+        vec![PresenceEntry {
+            user_id: alice,
+            status: Status::Idle
+        }]
+    );
+}
