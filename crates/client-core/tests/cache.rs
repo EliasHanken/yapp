@@ -473,3 +473,70 @@ async fn channel_view_100k_rows_window_under_budget() {
     assert!(window.as_millis() < 5, "rows took {window:?}");
     assert!(open.as_millis() < 100, "open took {open:?}");
 }
+
+#[tokio::test]
+async fn foreign_message_reusing_my_client_message_id_is_not_reconciled() {
+    let f = fixture().await;
+    let mallory = user("mallory");
+    let k = ClientMessageId::new();
+    f.cache
+        .enqueue_send(f.x, k, MessageBody::parse("mine").unwrap(), f.me.clone(), 1)
+        .await
+        .unwrap();
+    let mut mine = msg(f.x, 1, &f.me, "mine");
+    mine.client_message_id = k;
+    f.cache.apply_messages(vec![mine.clone()]).await.unwrap();
+
+    // Another member copies my (publicly visible) key; the server allows it because
+    // idempotency keys are unique per author.
+    let mut forged = msg(f.x, 2, &mallory, "forged");
+    forged.client_message_id = k;
+    f.cache.apply_messages(vec![forged]).await.unwrap();
+    // A pending row must also only reconcile with the same author.
+    let k2 = ClientMessageId::new();
+    f.cache
+        .enqueue_send(
+            f.x,
+            k2,
+            MessageBody::parse("pending").unwrap(),
+            f.me.clone(),
+            2,
+        )
+        .await
+        .unwrap();
+    let mut forged2 = msg(f.x, 3, &mallory, "forged2");
+    forged2.client_message_id = k2;
+    f.cache.apply_messages(vec![forged2]).await.unwrap();
+
+    let view = f.cache.open_channel(f.x).unwrap();
+    let rows = view.rows(0..view.len()).unwrap();
+    let got: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.seq.map(|s| s.get()),
+                r.author.username.as_str(),
+                r.body.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (Some(1), "me", "mine"),
+            (Some(2), "mallory", "forged"),
+            (Some(3), "mallory", "forged2"),
+            (None, "me", "pending")
+        ]
+    );
+    assert_eq!(
+        f.cache.resume_map().unwrap()[&f.x],
+        seq(3),
+        "no hole left behind"
+    );
+    assert_eq!(
+        f.cache.next_outbox(i64::MAX).unwrap().len(),
+        1,
+        "my pending send is still queued"
+    );
+}

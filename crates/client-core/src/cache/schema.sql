@@ -33,12 +33,15 @@ CREATE TABLE messages (
     channel_id        BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
     seq               INTEGER,
     author_id         BLOB NOT NULL,
-    client_message_id BLOB UNIQUE,
+    client_message_id BLOB NOT NULL,
     body              TEXT NOT NULL,
     created_at_ms     INTEGER NOT NULL,
     state             TEXT NOT NULL CHECK (state IN ('pending', 'sent', 'failed')),
     fail_reason       TEXT,
-    UNIQUE (channel_id, seq)
+    UNIQUE (channel_id, seq),
+    -- Idempotency keys are unique per author on the server, so only per author here:
+    -- another member may reuse a key they saw on one of our messages.
+    UNIQUE (author_id, client_message_id)
 );
 CREATE INDEX messages_local ON messages (channel_id, local_id) WHERE seq IS NULL;
 

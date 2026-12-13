@@ -599,8 +599,13 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
         }
         let pending: Option<i64> = tx
             .query_row(
-                "SELECT local_id FROM messages WHERE client_message_id = ?1",
-                [blob(m.client_message_id.as_uuid())],
+                "SELECT local_id FROM messages WHERE client_message_id = ?1 AND author_id = ?2
+                 AND channel_id = ?3 AND seq IS NULL",
+                params![
+                    blob(m.client_message_id.as_uuid()),
+                    blob(m.author.id.as_uuid()),
+                    blob(m.channel_id.as_uuid())
+                ],
                 |r| r.get(0),
             )
             .optional()?;
@@ -627,6 +632,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 ],
             )?;
             if n == 0 {
+                // Only a server that reuses a seq or a per-author key can cause this.
+                tracing::warn!(channel = %m.channel_id, seq = m.seq.get(), "conflicting message ignored");
                 continue;
             }
             delta.inserted += 1;
