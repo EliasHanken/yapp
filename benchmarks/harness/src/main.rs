@@ -14,7 +14,7 @@ use serde::Serialize;
 use yapp_bench::machine::{self, MachineInfo};
 use yapp_bench::marks::parse_mark;
 use yapp_bench::proc_tree::{self, Attribution};
-use yapp_bench::stats::{Stats, summarize};
+use yapp_bench::stats::{Stats, summarize_runs};
 
 #[derive(Parser)]
 #[command(name = "yapp-bench", version, about = "YAPP benchmark harness")]
@@ -74,6 +74,10 @@ struct DesktopArgs {
     /// Idle-CPU measurement window.
     #[arg(long, default_value_t = 60)]
     idle_s: u64,
+    /// Runs excluded from the summary (still recorded in `runs`). Default: 1 for launch
+    /// (warm = runs 2..N, docs/benchmarks/README.md), 0 for scroll and switch.
+    #[arg(long)]
+    warmup: Option<usize>,
     /// Give up on a run if `interactive` (launch) or exit (scroll/switch) takes longer.
     #[arg(long, default_value_t = 120)]
     timeout_s: u64,
@@ -86,6 +90,8 @@ struct Report {
     machine: MachineInfo,
     app: AppInfo,
     runs: Vec<RunResult>,
+    /// Leading runs left out of `summary`.
+    summary_warmup_runs: usize,
     summary: BTreeMap<String, Stats>,
 }
 
@@ -299,22 +305,11 @@ fn desktop(a: DesktopArgs) -> Result<()> {
         eprintln!("run {run}/{}: {:?}", a.runs, r.metrics);
         runs.push(r);
     }
-    let mut keys: Vec<String> = runs
-        .iter()
-        .flat_map(|r| r.metrics.keys().cloned())
-        .collect();
-    keys.sort();
-    keys.dedup();
-    let summary = keys
-        .into_iter()
-        .filter_map(|k| {
-            let values: Vec<f64> = runs
-                .iter()
-                .filter_map(|r| r.metrics.get(&k).copied())
-                .collect();
-            summarize(&values).map(|s| (k, s))
-        })
-        .collect();
+    let warmup = a
+        .warmup
+        .unwrap_or(if a.mode == Mode::Launch { 1 } else { 0 });
+    let metrics: Vec<_> = runs.iter().map(|r| r.metrics.clone()).collect();
+    let summary = summarize_runs(&metrics, warmup);
     let report = Report {
         schema: 1,
         machine_id: a.machine.clone(),
@@ -326,6 +321,7 @@ fn desktop(a: DesktopArgs) -> Result<()> {
             fixture: a.fixture.as_deref().map(yapp_bench::redact::for_report),
         },
         runs,
+        summary_warmup_runs: if metrics.len() > warmup { warmup } else { 0 },
         summary,
     };
     if let Some(dir) = a.out.parent() {

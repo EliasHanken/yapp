@@ -3,6 +3,8 @@
 //! `YAPP_FIXTURE=<cache>` opens a fixture with no network (benchmarks); otherwise the
 //! session saved by `yapp-cli login` is restored. `--bench-scroll` / `--bench-switch`
 //! run the benchmarks in docs/benchmarks/README.md and write `YAPP_BENCH_OUT`.
+// Same as yapp-tauri: no console window for Windows release builds (UX, launch parity).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bench;
 mod bridge;
@@ -12,6 +14,7 @@ mod search;
 mod shell;
 mod text_input;
 mod theme;
+mod views;
 
 use gpui::{App, AppContext as _, Bounds, KeyBinding, WindowBounds, WindowOptions, px, size};
 

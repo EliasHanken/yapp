@@ -2,7 +2,7 @@
 //! inspector and the search overlay (docs/design/README.md, "Shell anatomy").
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -14,7 +14,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
-use yapp_client_core::cache::{ChannelSummary, DeliveryState, WorkspaceView};
+use yapp_client_core::cache::{ChannelSummary, ChannelView, DeliveryState, WorkspaceView};
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::ChannelId;
 
@@ -88,6 +88,8 @@ pub struct Shell {
     tz: TimeZone,
     loading_older: bool,
     history_complete: HashSet<ChannelId>,
+    /// Views of channels visited before, kept across switches (see `views.rs`).
+    views: HashMap<ChannelId, ChannelView>,
     bench: Option<bench::Mode>,
     pub(crate) probe: Rc<Cell<Option<Instant>>>,
     _subs: Vec<Subscription>,
@@ -147,6 +149,7 @@ impl Shell {
             tz: TimeZone::system(),
             loading_older: false,
             history_complete: HashSet::new(),
+            views: HashMap::new(),
             bench,
             probe: probe.clone(),
             _subs: subs,
@@ -228,6 +231,13 @@ impl Shell {
             Some(ClientEvent::Connection(state)) => self.connection = state,
             Some(ClientEvent::ChannelsChanged) | None => {
                 self.reload_workspaces();
+                // Drop kept views of channels that are gone (their cache rows are purged).
+                let workspaces = &self.workspaces;
+                self.views.retain(|id, _| {
+                    workspaces
+                        .iter()
+                        .any(|w| w.channels.iter().any(|c| c.id == *id))
+                });
                 let still_there = self.channel.is_some_and(|ch| {
                     self.workspaces
                         .iter()
@@ -237,6 +247,7 @@ impl Shell {
                     self.refresh_list();
                 } else if let Some((ws, ch)) = self.initial_channel() {
                     self.ws_ix = ws;
+                    self.list = None; // the vanished channel's view is not kept
                     self.select_channel(ch, cx);
                 } else {
                     self.channel = None;
@@ -281,10 +292,19 @@ impl Shell {
         {
             self.ws_ix = ws;
         }
+        // Keep the view being left, so a revisit refreshes instead of rebuilding.
+        if let (Some(prev), Some(list)) = (self.channel, self.list.take()) {
+            self.views.insert(prev, list.view);
+        }
         self.channel = Some(channel);
         self.selected = None;
         self.loading_older = false;
-        match client.open_channel(channel) {
+        match crate::views::take_or_open(
+            &mut self.views,
+            channel,
+            || client.open_channel(channel),
+            ChannelView::refresh,
+        ) {
             Ok(view) => {
                 let list = MessageList::new(view);
                 let this = cx.entity().downgrade();
