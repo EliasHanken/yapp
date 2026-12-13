@@ -183,37 +183,7 @@ impl Cache {
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
-                let mut keep_ws = BTreeSet::new();
-                let mut keep_ch = BTreeSet::new();
-                for (wpos, ws) in workspaces.iter().enumerate() {
-                    keep_ws.insert(blob(ws.id.as_uuid()));
-                    tx.execute(
-                        "INSERT INTO workspaces (id, name, role, position) VALUES (?1, ?2, ?3, ?4)
-                         ON CONFLICT (id) DO UPDATE SET name = excluded.name, role = excluded.role,
-                         position = excluded.position",
-                        params![blob(ws.id.as_uuid()), ws.name, role_str(ws.role), wpos as i64],
-                    )?;
-                    for (cpos, ch) in ws.channels.iter().enumerate() {
-                        keep_ch.insert(blob(ch.id.as_uuid()));
-                        tx.execute(
-                            "INSERT INTO channels (id, workspace_id, name, kind, position, latest_seq)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                             ON CONFLICT (id) DO UPDATE SET workspace_id = excluded.workspace_id,
-                             name = excluded.name, kind = excluded.kind, position = excluded.position,
-                             latest_seq = max(latest_seq, excluded.latest_seq)",
-                            params![
-                                blob(ch.id.as_uuid()),
-                                blob(ws.id.as_uuid()),
-                                ch.name,
-                                kind_str(ch.kind),
-                                cpos as i64,
-                                ch.latest_seq.get()
-                            ],
-                        )?;
-                    }
-                }
-                delete_missing(&tx, "channels", &keep_ch)?;
-                delete_missing(&tx, "workspaces", &keep_ws)?;
+                upsert_workspaces_in_tx(&tx, &workspaces)?;
                 tx.commit()?;
                 Ok(())
             })
@@ -257,6 +227,71 @@ impl Cache {
                 Ok(delta)
             })
             .await
+    }
+
+    /// Bulk-load a complete snapshot (e.g. a benchmark fixture) in one transaction. All
+    /// messages are stored as sent and every channel's cursor is set from its rows.
+    pub async fn import_snapshot(
+        &self,
+        workspaces: Vec<WorkspaceDto>,
+        users: Vec<UserDto>,
+        messages: Vec<MessageDto>,
+    ) -> Result<()> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let tx = conn.transaction()?;
+                upsert_workspaces_in_tx(&tx, &workspaces)?;
+                for u in &users {
+                    upsert_user(&tx, u)?;
+                }
+                let mut max: BTreeMap<ChannelId, i64> = BTreeMap::new();
+                {
+                    let mut stmt = tx.prepare(
+                        "INSERT OR IGNORE INTO messages
+                         (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent')",
+                    )?;
+                    for m in &messages {
+                        stmt.execute(params![
+                            blob(m.id.as_uuid()),
+                            blob(m.channel_id.as_uuid()),
+                            m.seq.get(),
+                            blob(m.author.id.as_uuid()),
+                            blob(m.client_message_id.as_uuid()),
+                            m.body,
+                            unix_ms(m.created_at)
+                        ])?;
+                        let e = max.entry(m.channel_id).or_insert(0);
+                        *e = (*e).max(m.seq.get());
+                    }
+                }
+                for (channel, top) in max {
+                    advance_contiguous(&tx, channel, top)?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// A cached user, if known.
+    pub fn user(&self, id: yapp_domain::UserId) -> Result<Option<UserDto>> {
+        self.inner.reads.with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT username, display_name FROM users WHERE id = ?1",
+                    [blob(id.as_uuid())],
+                    |r| {
+                        Ok(UserDto {
+                            id,
+                            username: r.get(0)?,
+                            display_name: r.get(1)?,
+                        })
+                    },
+                )
+                .optional()?)
+        })
     }
 
     /// Drop a channel's sent messages (keeping unsent ones) and its cursors, for when
@@ -692,6 +727,46 @@ fn delete_missing(tx: &Transaction<'_>, table: &str, keep: &BTreeSet<Vec<u8>>) -
     for id in ids.into_iter().filter(|id| !keep.contains(id)) {
         tx.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [id])?;
     }
+    Ok(())
+}
+
+fn upsert_workspaces_in_tx(tx: &Transaction<'_>, workspaces: &[WorkspaceDto]) -> Result<()> {
+    let mut keep_ws = BTreeSet::new();
+    let mut keep_ch = BTreeSet::new();
+    for (wpos, ws) in workspaces.iter().enumerate() {
+        keep_ws.insert(blob(ws.id.as_uuid()));
+        tx.execute(
+            "INSERT INTO workspaces (id, name, role, position) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, role = excluded.role,
+             position = excluded.position",
+            params![
+                blob(ws.id.as_uuid()),
+                ws.name,
+                role_str(ws.role),
+                wpos as i64
+            ],
+        )?;
+        for (cpos, ch) in ws.channels.iter().enumerate() {
+            keep_ch.insert(blob(ch.id.as_uuid()));
+            tx.execute(
+                "INSERT INTO channels (id, workspace_id, name, kind, position, latest_seq)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (id) DO UPDATE SET workspace_id = excluded.workspace_id,
+                 name = excluded.name, kind = excluded.kind, position = excluded.position,
+                 latest_seq = max(latest_seq, excluded.latest_seq)",
+                params![
+                    blob(ch.id.as_uuid()),
+                    blob(ws.id.as_uuid()),
+                    ch.name,
+                    kind_str(ch.kind),
+                    cpos as i64,
+                    ch.latest_seq.get()
+                ],
+            )?;
+        }
+    }
+    delete_missing(tx, "channels", &keep_ch)?;
+    delete_missing(tx, "workspaces", &keep_ws)?;
     Ok(())
 }
 

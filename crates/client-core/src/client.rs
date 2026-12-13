@@ -10,7 +10,7 @@ use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
-use yapp_domain::{ChannelId, ClientMessageId, MessageBody};
+use yapp_domain::{ChannelId, ClientMessageId, MessageBody, UserId};
 use yapp_protocol::http::{ErrorCode, UserDto};
 
 use crate::api::{self, Api, ApiError, Page, Token};
@@ -150,24 +150,21 @@ impl ClientHandle {
     ) -> Result<ClientHandle> {
         let cache_file = cache_path(&config.data_dir, &config.server_origin, saved.user.id);
         let cache = Cache::open(&cache_file)?;
-        let (events, _) = broadcast::channel(1024);
-        let (state, _) = watch::channel(ConnectionState::Connecting);
-        let shared = Arc::new(Shared {
-            api: Api::new(
-                http,
-                config.server_origin.clone(),
-                Token::new(saved.token.clone()),
-            ),
+        let api = Api::new(
+            http,
+            config.server_origin.clone(),
+            Token::new(saved.token.clone()),
+        );
+        let shared = Self::shared(
+            api,
             cache,
-            user: saved.user.clone(),
-            events,
-            state,
-            outbox_wake: Notify::new(),
-            cancel: CancellationToken::new(),
-            request_timeout: config.request_timeout,
-            cache_path: cache_file,
-            session_path: session_path(config),
-        });
+            saved.user.clone(),
+            ConnectionState::Connecting,
+            config.request_timeout,
+            cache_file,
+            session_path(config),
+            false,
+        );
         let tasks = vec![
             tokio::spawn(engine::gateway_loop(shared.clone())),
             tokio::spawn(engine::outbox_loop(shared.clone())),
@@ -176,6 +173,66 @@ impl ClientHandle {
         Ok(ClientHandle {
             shared,
             tasks: Arc::new(Mutex::new(tasks)),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn shared(
+        api: Api,
+        cache: Cache,
+        user: UserDto,
+        initial: ConnectionState,
+        request_timeout: Duration,
+        cache_path: PathBuf,
+        session_path: PathBuf,
+        offline: bool,
+    ) -> Arc<Shared> {
+        let (events, _) = broadcast::channel(1024);
+        let (state, _) = watch::channel(initial);
+        Arc::new(Shared {
+            api,
+            cache,
+            user,
+            events,
+            state,
+            outbox_wake: Notify::new(),
+            cancel: CancellationToken::new(),
+            request_timeout,
+            cache_path,
+            session_path,
+            offline,
+        })
+    }
+
+    /// Open an existing cache with no network at all (benchmarks, fixtures). Reads work
+    /// as usual; `connection()` stays `Offline` and sends stay `Pending`.
+    pub async fn open_offline(cache_path: &Path, user: UserId) -> Result<ClientHandle> {
+        let cache = Cache::open(cache_path)?;
+        let user = cache.user(user)?.unwrap_or_else(|| UserDto {
+            id: user,
+            username: "offline".into(),
+            display_name: "Offline".into(),
+        });
+        let nowhere = Url::parse("http://offline.invalid")
+            .map_err(|e| ClientError::Corrupt(e.to_string()))?;
+        let api = Api::new(
+            api::http_client(Duration::from_secs(1)),
+            nowhere,
+            Token::new(String::new()),
+        );
+        let shared = Self::shared(
+            api,
+            cache,
+            user,
+            ConnectionState::Offline { retry_in_ms: 0 },
+            Duration::from_secs(1),
+            cache_path.to_path_buf(),
+            cache_path.with_extension("offline-session"),
+            true,
+        );
+        Ok(ClientHandle {
+            shared,
+            tasks: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -272,7 +329,9 @@ impl ClientHandle {
     /// Revoke the session on the server (best effort), then delete all local data for
     /// this account: cache rows, cache files and the saved token.
     pub async fn logout(self) -> Result<()> {
-        if let Err(e) = self.shared.api.logout().await {
+        if self.shared.offline {
+            // Nothing to revoke: this handle never had a server session.
+        } else if let Err(e) = self.shared.api.logout().await {
             tracing::warn!(error = %e, "server logout failed; deleting local data anyway");
         }
         self.stop().await;

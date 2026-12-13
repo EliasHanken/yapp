@@ -1,0 +1,27 @@
+[package]
+name = "yapp-fixtures"
+version = "0.0.1"
+description = "Deterministic YAPP benchmark fixtures (frozen specs; identical output for identical seeds)."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+yapp-domain = { path = "../domain" }
+yapp-protocol = { path = "../protocol" }
+# Pinned exactly: a different stream would silently change frozen fixture digests.
+rand_chacha = "=0.10.0"
+serde_json = "1"
+sha2 = "0.11"
+time = "0.3"
+uuid = "1"
+
+[dev-dependencies]
+yapp-client-core = { path = "../client-core" }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

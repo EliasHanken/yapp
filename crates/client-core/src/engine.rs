@@ -41,6 +41,8 @@ pub(crate) struct Shared {
     pub(crate) request_timeout: Duration,
     pub(crate) cache_path: PathBuf,
     pub(crate) session_path: PathBuf,
+    /// Opened with `open_offline`: no server session, no background tasks.
+    pub(crate) offline: bool,
 }
 
 impl Shared {

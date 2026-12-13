@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 yapp-client-core = { path = "../../crates/client-core" }
 yapp-domain = { path = "../../crates/domain" }
+yapp-fixtures = { path = "../../crates/fixtures" }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "7"

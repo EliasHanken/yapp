@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 # Crates are added by the M0 plan (docs/plans/2026-12-13-m0.md) as vertical slices need them.
-members = ["crates/domain", "crates/protocol", "crates/client-core", "apps/server", "apps/cli"]
+members = ["crates/domain", "crates/protocol", "crates/client-core", "crates/fixtures", "apps/server", "apps/cli"]
 
 [workspace.package]
 edition = "2024"

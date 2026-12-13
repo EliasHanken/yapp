@@ -54,6 +54,18 @@ enum Cmd {
     },
     /// Revoke the session and delete this account's local data.
     Logout,
+    /// Deterministic benchmark fixtures.
+    #[command(subcommand)]
+    Fixture(FixtureCmd),
+}
+
+#[derive(Subcommand)]
+enum FixtureCmd {
+    /// Generate fixture spec v1 into a new cache database at PATH.
+    Build {
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Serialize)]
@@ -320,6 +332,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             }
             c.shutdown().await;
         }
+        Cmd::Fixture(FixtureCmd::Build { out }) => fixture_build(out).await?,
         Cmd::Logout => match ClientHandle::restore(config(&cli)?).await? {
             Some(c) => {
                 c.logout().await?;
@@ -329,6 +342,52 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         },
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn fixture_build(out: &std::path::Path) -> Result<()> {
+    if out.exists() {
+        bail!("{} already exists; remove it first", out.display());
+    }
+    let spec = yapp_fixtures::FixtureSpec::v1();
+    let t = Instant::now();
+    let data = yapp_fixtures::generate(&spec);
+    let generated = t.elapsed();
+    let digest: String = data.digest().iter().map(|b| format!("{b:02x}")).collect();
+    let t = Instant::now();
+    let cache = yapp_client_core::cache::Cache::open(out)?;
+    cache
+        .import_snapshot(
+            data.workspaces.clone(),
+            data.users.clone(),
+            data.messages.clone(),
+        )
+        .await?;
+    cache.close().await;
+    let imported = t.elapsed();
+    let size = std::fs::metadata(out)?.len();
+    println!(
+        "spec           v{} seed {:#x} ({})",
+        spec.version, spec.seed, spec.seed
+    );
+    println!("digest         {digest}");
+    println!("users          {}", data.users.len());
+    println!("workspaces     {}", data.workspaces.len());
+    println!("channels       {}", data.channels().count());
+    println!("messages       {}", data.messages.len());
+    for ch in data.channels() {
+        println!("  {:<14} {}", ch.name, ch.latest_seq.get());
+    }
+    println!("generate       {:.2} s", generated.as_secs_f64());
+    println!("import (sqlite+fts) {:.2} s", imported.as_secs_f64());
+    println!(
+        "file size      {size} bytes ({:.1} MiB)",
+        size as f64 / 1_048_576.0
+    );
+    println!(
+        "viewer user id {}  (for ClientHandle::open_offline)",
+        data.users[0].id
+    );
+    Ok(())
 }
 
 /// Ctrl-C, or SIGTERM on Unix (background jobs of non-interactive shells ignore SIGINT).
