@@ -320,10 +320,10 @@ fn desktop(a: DesktopArgs) -> Result<()> {
         machine_id: a.machine.clone(),
         machine: machine::describe(),
         app: AppInfo {
-            exe: a.app.display().to_string(),
+            exe: yapp_bench::redact::for_report(&a.app),
             args: a.app_args.split_whitespace().map(str::to_owned).collect(),
             mode: a.mode,
-            fixture: a.fixture.as_ref().map(|f| f.display().to_string()),
+            fixture: a.fixture.as_deref().map(yapp_bench::redact::for_report),
         },
         runs,
         summary,

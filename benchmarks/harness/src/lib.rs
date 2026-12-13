@@ -3,4 +3,5 @@
 pub mod machine;
 pub mod marks;
 pub mod proc_tree;
+pub mod redact;
 pub mod stats;

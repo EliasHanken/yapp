@@ -51,7 +51,7 @@ ENV="$OUT/$DATE-environment.txt"
   stat -f "  %z %N" "$GPUI" "$TAURI"
   du -sk "target/release/bundle/macos/YAPP Tauri prototype.app" | awk '{print "  " $1 " KiB tauri .app"}'
   ls -l target/release/bundle/dmg/*.dmg | awk '{print "  " $5 " tauri .dmg"}'
-} > "$ENV"
+} | sed -e "s|$PWD/||g" -e "s|$HOME|~|g" > "$ENV"  # committed: no home path
 echo "environment: $ENV"
 
 run() { # app-name exe extra-harness-args...
