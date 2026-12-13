@@ -24,6 +24,8 @@ pub enum AppError {
     InvalidInvite,
     #[error("username is taken")]
     UsernameTaken,
+    #[error("a channel with that name exists")]
+    NameTaken,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -46,6 +48,7 @@ impl AppError {
             AppError::Forbidden => ErrorCode::Forbidden,
             AppError::InvalidInvite => ErrorCode::InvalidInvite,
             AppError::UsernameTaken => ErrorCode::UsernameTaken,
+            AppError::NameTaken => ErrorCode::NameTaken,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -59,7 +62,7 @@ impl AppError {
             AppError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             AppError::WrongPassword | AppError::Forbidden => StatusCode::FORBIDDEN,
             AppError::InvalidInvite => StatusCode::BAD_REQUEST,
-            AppError::UsernameTaken => StatusCode::CONFLICT,
+            AppError::UsernameTaken | AppError::NameTaken => StatusCode::CONFLICT,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

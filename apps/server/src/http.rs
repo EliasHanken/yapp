@@ -12,13 +12,16 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use yapp_domain::{
-    ChannelId, DisplayName, InviteId, MessageBody, NewPassword, Seq, SessionId, Username,
+    ChannelId, ChannelName, DisplayName, InviteId, MessageBody, NewPassword, Seq, SessionId,
+    UserId, Username, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
-    AccountDto, ChangePasswordRequest, CreateInviteRequest, CreateInviteResponse, HistoryResponse,
-    ListInvitesResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
-    PostMessageRequest, RegisterRequest,
+    AccountDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
+    CreateInviteRequest, CreateInviteResponse, CreateWorkspaceRequest, CreateWorkspaceResponse,
+    HistoryResponse, ListInvitesResponse, ListMembersResponse, ListSessionsResponse,
+    ListWorkspacesResponse, LoginRequest, LoginResponse, PostMessageRequest, RegisterRequest,
+    SetRoleRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -27,6 +30,7 @@ use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
 use crate::error::AppError;
 use crate::messaging::{self, Page, PostOutcome};
+use crate::workspaces;
 
 impl FromRequestParts<AppState> for AuthedSession {
     type Rejection = AppError;
@@ -293,6 +297,72 @@ pub async fn list_workspaces(
 ) -> Result<Json<ListWorkspacesResponse>, AppError> {
     let workspaces = messaging::list_workspaces(&state.pool, session.user.id).await?;
     Ok(Json(ListWorkspacesResponse { workspaces }))
+}
+
+pub async fn create_workspace(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<CreateWorkspaceRequest>, JsonRejection>,
+) -> Result<Json<CreateWorkspaceResponse>, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    let name =
+        WorkspaceName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    let me = session.user.id;
+    let id = workspaces::create_workspace(&state.pool, me, &name).await?;
+    state.hub.access_changed(&[me]);
+    let workspace = messaging::list_workspaces(&state.pool, me)
+        .await?
+        .into_iter()
+        .find(|w| w.id == id)
+        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("new workspace not listed")))?;
+    Ok(Json(CreateWorkspaceResponse { workspace }))
+}
+
+pub async fn create_channel(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(workspace): Path<String>,
+    body: Result<Json<CreateChannelRequest>, JsonRejection>,
+) -> Result<Json<CreateChannelResponse>, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let Json(req) = body.map_err(json_error)?;
+    let name =
+        ChannelName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    let (channel, can_see) =
+        workspaces::create_channel(&state.pool, session.user.id, workspace, &name, req.kind)
+            .await?;
+    state.hub.access_changed(&can_see);
+    Ok(Json(CreateChannelResponse { channel }))
+}
+
+pub async fn list_members(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(workspace): Path<String>,
+) -> Result<Json<ListMembersResponse>, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let members = workspaces::members(&state.pool, session.user.id, workspace).await?;
+    Ok(Json(ListMembersResponse { members }))
+}
+
+pub async fn set_role(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((workspace, user)): Path<(String, String)>,
+    body: Result<Json<SetRoleRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let target = parse_id::<UserId>(&user)?;
+    let Json(req) = body.map_err(json_error)?;
+    let changed =
+        workspaces::set_role(&state.pool, session.user.id, workspace, target, req.role).await?;
+    state.hub.access_changed(&[changed]);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// An id from the path; a malformed one names nothing, so it is `NotFound`.
+fn parse_id<T: std::str::FromStr>(s: &str) -> Result<T, AppError> {
+    s.parse().map_err(|_| AppError::NotFound)
 }
 
 #[derive(Debug, Deserialize)]

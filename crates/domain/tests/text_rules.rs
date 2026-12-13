@@ -93,3 +93,69 @@ fn display_names_are_trimmed_1_to_64_characters_without_control_characters() {
     );
     assert_eq!(DisplayName::parse("a\nb"), Err(DisplayNameError::Control));
 }
+
+#[test]
+fn workspace_names_are_trimmed_single_line_and_bounded() {
+    use yapp_domain::{WorkspaceName, WorkspaceNameError};
+    assert_eq!(
+        WorkspaceName::parse("  Dev Collective ").unwrap().as_str(),
+        "Dev Collective"
+    );
+    assert_eq!(WorkspaceName::parse("   "), Err(WorkspaceNameError::Empty));
+    assert_eq!(
+        WorkspaceName::parse("a\nb"),
+        Err(WorkspaceNameError::Control)
+    );
+    assert_eq!(
+        WorkspaceName::parse(&"x".repeat(65)),
+        Err(WorkspaceNameError::TooLong)
+    );
+    assert!(
+        WorkspaceName::parse(&"é".repeat(64)).is_ok(),
+        "counts characters, not bytes"
+    );
+}
+
+#[test]
+fn channel_names_are_normalised_to_lowercase_slugs() {
+    use yapp_domain::{ChannelName, ChannelNameError};
+    assert_eq!(
+        ChannelName::parse(" Game Night ").unwrap().as_str(),
+        "game-night"
+    );
+    assert_eq!(
+        ChannelName::parse("#Dev_Ops").unwrap().as_str(),
+        "dev_ops",
+        "a leading # is dropped"
+    );
+    assert_eq!(
+        ChannelName::parse("café").unwrap().as_str(),
+        "café",
+        "letters in any script"
+    );
+    assert_eq!(ChannelName::parse(" # "), Err(ChannelNameError::Empty));
+    assert_eq!(
+        ChannelName::parse("what?"),
+        Err(ChannelNameError::Character('?'))
+    );
+    assert_eq!(
+        ChannelName::parse(&"x".repeat(81)),
+        Err(ChannelNameError::TooLong)
+    );
+    assert_eq!(
+        ChannelName::parse("a  b").unwrap().as_str(),
+        "a-b",
+        "runs of spaces become one -"
+    );
+}
+
+#[test]
+fn roles_round_trip_and_say_who_manages_channels() {
+    use yapp_domain::Role;
+    for role in [Role::Owner, Role::Admin, Role::Member] {
+        assert_eq!(Role::parse(role.as_str()), Some(role));
+    }
+    assert_eq!(Role::parse("superuser"), None);
+    assert!(Role::Owner.manages_channels() && Role::Admin.manages_channels());
+    assert!(!Role::Member.manages_channels());
+}

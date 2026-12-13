@@ -4,13 +4,18 @@ use std::fmt;
 use std::time::Duration;
 
 use reqwest::{Response, StatusCode};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use url::Url;
-use yapp_domain::{ChannelId, ClientMessageId, InviteId, Seq, SessionId};
+use yapp_domain::{
+    ChannelId, ChannelKind, ClientMessageId, InviteId, Role, Seq, SessionId, UserId, WorkspaceId,
+};
 use yapp_protocol::http::{
-    AccountDto, ChangePasswordRequest, CreateInviteRequest, CreateInviteResponse, ErrorBody,
-    ErrorCode, HistoryResponse, InviteDto, ListInvitesResponse, ListSessionsResponse,
-    ListWorkspacesResponse, LoginRequest, LoginResponse, MessageDto, PostMessageRequest,
-    RegisterRequest, SessionDto, WorkspaceDto,
+    AccountDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
+    CreateInviteRequest, CreateInviteResponse, CreateWorkspaceRequest, CreateWorkspaceResponse,
+    ErrorBody, ErrorCode, HistoryResponse, InviteDto, ListInvitesResponse, ListMembersResponse,
+    ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MemberDto,
+    MessageDto, PostMessageRequest, RegisterRequest, SessionDto, SetRoleRequest, WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -309,6 +314,80 @@ impl Api {
             .await
             .map_err(transport)?;
         check(resp).await.map(drop)
+    }
+
+    /// Authenticated GET of `path`, decoding the JSON reply.
+    async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
+        let resp = self
+            .http
+            .get(join(&self.base, path))
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    /// Authenticated request with a JSON body.
+    async fn send_json(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<Response, ApiError> {
+        let resp = self
+            .http
+            .request(method, join(&self.base, path))
+            .bearer_auth(self.token.expose())
+            .json(body)
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await
+    }
+
+    pub(crate) async fn create_workspace(&self, name: &str) -> Result<WorkspaceDto, ApiError> {
+        let req = CreateWorkspaceRequest { name: name.into() };
+        let resp = self
+            .send_json(reqwest::Method::POST, "/v1/workspaces", &req)
+            .await?;
+        let body: CreateWorkspaceResponse = resp.json().await.map_err(transport)?;
+        Ok(body.workspace)
+    }
+
+    pub(crate) async fn create_channel(
+        &self,
+        workspace: WorkspaceId,
+        name: &str,
+        kind: ChannelKind,
+    ) -> Result<ChannelId, ApiError> {
+        let req = CreateChannelRequest {
+            name: name.into(),
+            kind,
+        };
+        let path = format!("/v1/workspaces/{workspace}/channels");
+        let resp = self.send_json(reqwest::Method::POST, &path, &req).await?;
+        let body: CreateChannelResponse = resp.json().await.map_err(transport)?;
+        Ok(body.channel.id)
+    }
+
+    pub(crate) async fn members(&self, workspace: WorkspaceId) -> Result<Vec<MemberDto>, ApiError> {
+        let body: ListMembersResponse = self
+            .get_json(&format!("/v1/workspaces/{workspace}/members"))
+            .await?;
+        Ok(body.members)
+    }
+
+    pub(crate) async fn set_role(
+        &self,
+        workspace: WorkspaceId,
+        user: UserId,
+        role: Role,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/members/{user}/role");
+        self.send_json(reqwest::Method::PUT, &path, &SetRoleRequest { role })
+            .await
+            .map(drop)
     }
 
     pub(crate) fn base(&self) -> &Url {

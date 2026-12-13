@@ -379,3 +379,61 @@ fn secrets_never_appear_in_debug_output() {
         "non-secret fields stay visible: {all}"
     );
 }
+
+#[test]
+fn workspace_management_types() {
+    let channel = ChannelDto {
+        id: ChannelId::from_uuid(uid(3)),
+        workspace_id: WorkspaceId::from_uuid(uid(2)),
+        name: "game-night".into(),
+        kind: ChannelKind::Private,
+        latest_seq: Seq::ZERO,
+    };
+    check(
+        "create_workspace_request",
+        &CreateWorkspaceRequest {
+            name: "Board Games".into(),
+        },
+    );
+    check(
+        "create_workspace_response",
+        &CreateWorkspaceResponse {
+            workspace: WorkspaceDto {
+                id: WorkspaceId::from_uuid(uid(2)),
+                name: "Board Games".into(),
+                role: Role::Owner,
+                channels: vec![channel.clone()],
+            },
+        },
+    );
+    check(
+        "create_channel_request",
+        &CreateChannelRequest {
+            name: "Game Night".into(),
+            kind: ChannelKind::Private,
+        },
+    );
+    check(
+        "create_channel_response",
+        &CreateChannelResponse { channel },
+    );
+    check(
+        "list_members_response",
+        &ListMembersResponse {
+            members: vec![MemberDto {
+                user: user(),
+                role: Role::Admin,
+            }],
+        },
+    );
+    check("set_role_request", &SetRoleRequest { role: Role::Admin });
+    check(
+        "error_name_taken",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::NameTaken,
+                message: "a channel with that name exists".into(),
+            },
+        },
+    );
+}

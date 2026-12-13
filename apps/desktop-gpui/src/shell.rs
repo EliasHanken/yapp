@@ -21,6 +21,7 @@ use yapp_domain::ChannelId;
 use crate::account::{AccountEvent, AccountPanel};
 use crate::bench;
 use crate::message_list::{MessageList, Refreshed, layout_for, time_label};
+use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
 use crate::search::{ChannelEntry, SearchEvent, SearchOverlay};
 use crate::selectable_text::{SelectEvent, SelectableText};
 use crate::selection::{TextPoint, TextSelection};
@@ -44,6 +45,7 @@ actions!(
 enum ModalKind {
     Search,
     Account,
+    NewItem,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -474,6 +476,39 @@ impl Shell {
         self.open_modal(ModalKind::Account, panel, sub, window, cx);
     }
 
+    fn open_new_item(&mut self, item: NewItem, window: &mut Window, cx: &mut Context<Self>) {
+        let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+        let dialog = cx.new(|cx| NewItemDialog::new(rt, client, theme, item, window, cx));
+        let sub = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, event: &NewItemEvent, window, cx| {
+                this.close_modal(window, cx);
+                this.reload_workspaces();
+                match *event {
+                    NewItemEvent::Dismiss => {}
+                    NewItemEvent::CreatedChannel(channel) => this.select_channel(channel, cx),
+                    NewItemEvent::CreatedWorkspace(workspace) => {
+                        if let Some(i) = this.workspaces.iter().position(|w| w.id == workspace) {
+                            this.switch_workspace(i, cx);
+                        }
+                    }
+                }
+            },
+        );
+        self.open_modal(ModalKind::NewItem, dialog, sub, window, cx);
+    }
+
+    fn new_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(w) = self.workspaces.get(self.ws_ix) {
+            let item = NewItem::Channel {
+                workspace: w.id,
+                workspace_name: w.name.clone(),
+            };
+            self.open_new_item(item, window, cx);
+        }
+    }
+
     fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is(ModalKind::Search) {
             return self.close_modal(window, cx);
@@ -777,6 +812,13 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, _, cx| this.switch_workspace(i, cx)))
                     .child(initials)
             }))
+            .when(!self.fixture, |d| {
+                d.child(
+                    add_button("new-workspace", "New workspace", 40.0, &t).on_click(cx.listener(
+                        |this, _, window, cx| this.open_new_item(NewItem::Workspace, window, cx),
+                    )),
+                )
+            })
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -814,6 +856,26 @@ impl Shell {
                     .text_size(px(t.size.title))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(ws.map(|w| w.name.clone()).unwrap_or_default()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(Theme::space(4))
+                    .pt(Theme::space(3))
+                    .text_size(px(t.size.caption))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.ink_muted)
+                    .child("CHANNELS")
+                    .when(
+                        !self.fixture && ws.is_some_and(|w| w.role.manages_channels()),
+                        |d| {
+                            d.child(add_button("new-channel", "New channel", 20.0, &t).on_click(
+                                cx.listener(|this, _, window, cx| this.new_channel(window, cx)),
+                            ))
+                        },
+                    ),
             )
             .child(
                 div()
@@ -1248,4 +1310,31 @@ pub fn when_painted(
         Some(at) if at > after => f(at, window, cx),
         _ => when_painted(window, probe, after, f),
     });
+}
+
+/// A square "+" button (new workspace, new channel).
+fn add_button(
+    id: &'static str,
+    label: &'static str,
+    size: f32,
+    t: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let c = t.colors;
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_stop(true)
+        .size(px(size))
+        .rounded(px(t.radius.sm))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(c.ink_muted)
+        .border_1()
+        .border_color(c.line)
+        .hover(|s| s.text_color(c.ink).bg(c.surface_hover))
+        .focus_visible(|s| s.border_color(c.focus_ring))
+        .cursor_pointer()
+        .child("+")
 }

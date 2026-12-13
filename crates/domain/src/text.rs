@@ -169,17 +169,124 @@ pub struct DisplayName(String);
 
 impl DisplayName {
     pub fn parse(input: &str) -> Result<Self, DisplayNameError> {
+        match single_line(input, MAX_DISPLAY_NAME_CHARS) {
+            Ok(name) => Ok(Self(name)),
+            Err(LineError::Empty) => Err(DisplayNameError::Empty),
+            Err(LineError::Control) => Err(DisplayNameError::Control),
+            Err(LineError::TooLong) => Err(DisplayNameError::TooLong),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+enum LineError {
+    Empty,
+    Control,
+    TooLong,
+}
+
+/// `input` trimmed, if it is non-empty, has no control characters (so no line breaks)
+/// and is at most `max` characters long.
+fn single_line(input: &str, max: usize) -> Result<String, LineError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(LineError::Empty);
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(LineError::Control);
+    }
+    if trimmed.chars().count() > max {
+        return Err(LineError::TooLong);
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Longest workspace name, in Unicode scalar values.
+pub const MAX_WORKSPACE_NAME_CHARS: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WorkspaceNameError {
+    #[error("workspace name is empty")]
+    Empty,
+    #[error("workspace name must be at most {MAX_WORKSPACE_NAME_CHARS} characters")]
+    TooLong,
+    #[error("workspace name must be a single line")]
+    Control,
+}
+
+/// A workspace's name: trimmed, 1 to 64 characters, single line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct WorkspaceName(String);
+
+impl WorkspaceName {
+    pub fn parse(input: &str) -> Result<Self, WorkspaceNameError> {
+        match single_line(input, MAX_WORKSPACE_NAME_CHARS) {
+            Ok(name) => Ok(Self(name)),
+            Err(LineError::Empty) => Err(WorkspaceNameError::Empty),
+            Err(LineError::Control) => Err(WorkspaceNameError::Control),
+            Err(LineError::TooLong) => Err(WorkspaceNameError::TooLong),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Longest channel name, in Unicode scalar values.
+pub const MAX_CHANNEL_NAME_CHARS: usize = 80;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ChannelNameError {
+    #[error("channel name is empty")]
+    Empty,
+    #[error("channel name must be at most {MAX_CHANNEL_NAME_CHARS} characters")]
+    TooLong,
+    #[error("channel names can only use letters, digits, - and _ (not “{0}”)")]
+    Character(char),
+}
+
+/// A channel's name as shown after `#`: lowercase letters (any script), digits, `-` and
+/// `_`, 1 to 80 characters. Parsing normalises what people type: a leading `#` is
+/// dropped, letters are lowercased, and runs of spaces become one `-`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct ChannelName(String);
+
+impl ChannelName {
+    pub fn parse(input: &str) -> Result<Self, ChannelNameError> {
         let trimmed = input.trim();
-        if trimmed.is_empty() {
-            return Err(DisplayNameError::Empty);
+        let trimmed = trimmed.strip_prefix('#').unwrap_or(trimmed).trim();
+        let mut name = String::with_capacity(trimmed.len());
+        let mut after_space = false;
+        for c in trimmed.chars() {
+            if c == ' ' {
+                after_space = true;
+                continue;
+            }
+            if after_space {
+                name.push('-');
+                after_space = false;
+            }
+            if c.is_alphanumeric() {
+                name.extend(c.to_lowercase());
+            } else if c == '-' || c == '_' {
+                name.push(c);
+            } else {
+                return Err(ChannelNameError::Character(c));
+            }
         }
-        if trimmed.chars().any(char::is_control) {
-            return Err(DisplayNameError::Control);
+        if name.is_empty() {
+            return Err(ChannelNameError::Empty);
         }
-        if trimmed.chars().count() > MAX_DISPLAY_NAME_CHARS {
-            return Err(DisplayNameError::TooLong);
+        if name.chars().count() > MAX_CHANNEL_NAME_CHARS {
+            return Err(ChannelNameError::TooLong);
         }
-        Ok(Self(trimmed.to_owned()))
+        Ok(Self(name))
     }
 
     pub fn as_str(&self) -> &str {

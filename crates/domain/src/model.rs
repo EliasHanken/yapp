@@ -48,8 +48,36 @@ pub enum ChannelKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
+    /// Created the workspace; sets roles. Exactly one per workspace.
     Owner,
+    /// Manages channels.
+    Admin,
     Member,
+}
+
+impl Role {
+    /// The stored and wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Owner => "owner",
+            Role::Admin => "admin",
+            Role::Member => "member",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Role> {
+        match s {
+            "owner" => Some(Role::Owner),
+            "admin" => Some(Role::Admin),
+            "member" => Some(Role::Member),
+            _ => None,
+        }
+    }
+
+    /// May create channels and manage who is in private ones.
+    pub fn manages_channels(self) -> bool {
+        matches!(self, Role::Owner | Role::Admin)
+    }
 }
 
 /// A persisted message.

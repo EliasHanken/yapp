@@ -26,6 +26,8 @@ pub type EncodedFrame = Utf8Bytes;
 pub enum KillReason {
     SlowConsumer,
     SessionRevoked,
+    /// The user's workspaces or channels changed: the device refetches and reconnects.
+    AccessChanged,
 }
 
 /// Per-connection kill switch with a reason, shared between hub and gateway task.
@@ -43,6 +45,7 @@ impl KillSwitch {
         let code = match reason {
             KillReason::SlowConsumer => 1,
             KillReason::SessionRevoked => 2,
+            KillReason::AccessChanged => 3,
         };
         // First reason wins.
         let _ = self
@@ -57,6 +60,7 @@ impl KillSwitch {
         self.token.cancelled().await;
         match self.reason.load(Ordering::Acquire) {
             2 => KillReason::SessionRevoked,
+            3 => KillReason::AccessChanged,
             _ => KillReason::SlowConsumer,
         }
     }
@@ -69,6 +73,7 @@ struct Conn {
 }
 
 struct ConnEntry {
+    user: UserId,
     session: SessionId,
     channels: Vec<ChannelId>,
     kill: KillSwitch,
@@ -83,6 +88,9 @@ struct Inner {
     /// Sessions revoked recently. A connection that authenticated just before its
     /// session was revoked, but registers just after, is killed on register.
     recently_revoked: HashMap<SessionId, Instant>,
+    /// When each user's access last changed, for the same window: a connection whose
+    /// channel list was read before the change, but registers after it, resyncs.
+    access_changed: HashMap<UserId, Instant>,
 }
 
 /// How long a revocation is remembered for the authenticate→register window.
@@ -119,6 +127,8 @@ impl Hub {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// Subscribe `conn` to `channels`, the user's readable channels as read at
+    /// `channels_as_of`.
     #[allow(clippy::too_many_arguments)]
     pub fn register(
         &self,
@@ -126,10 +136,10 @@ impl Hub {
         user: UserId,
         session: SessionId,
         channels: &[ChannelId],
+        channels_as_of: Instant,
         tx: mpsc::Sender<EncodedFrame>,
         kill: KillSwitch,
     ) {
-        let _ = user; // reserved for per-user revocation (membership changes, M1)
         let handle = Conn {
             tx: tx.clone(),
             kill: kill.clone(),
@@ -137,6 +147,13 @@ impl Hub {
         let mut inner = self.write();
         if inner.recently_revoked.contains_key(&session) {
             kill.kill(KillReason::SessionRevoked);
+        }
+        if inner
+            .access_changed
+            .get(&user)
+            .is_some_and(|at| *at >= channels_as_of)
+        {
+            kill.kill(KillReason::AccessChanged);
         }
         for ch in channels {
             inner
@@ -148,6 +165,7 @@ impl Hub {
         inner.conns.insert(
             conn,
             ConnEntry {
+                user,
                 session,
                 channels: channels.to_vec(),
                 kill,
@@ -219,6 +237,24 @@ impl Hub {
         for entry in inner.conns.values() {
             if entry.session == session {
                 entry.kill.kill(KillReason::SessionRevoked);
+            }
+        }
+    }
+
+    /// The workspaces or channels `users` can see changed: their devices refetch them and
+    /// reconnect, which also updates what they are subscribed to.
+    pub fn access_changed(&self, users: &[UserId]) {
+        let now = Instant::now();
+        let mut inner = self.write();
+        inner
+            .access_changed
+            .retain(|_, at| now.duration_since(*at) < REVOCATION_MEMORY);
+        for user in users {
+            inner.access_changed.insert(*user, now);
+        }
+        for entry in inner.conns.values() {
+            if users.contains(&entry.user) {
+                entry.kill.kill(KillReason::AccessChanged);
             }
         }
     }

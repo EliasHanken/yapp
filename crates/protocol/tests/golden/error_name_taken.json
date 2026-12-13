@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "name_taken",
+    "message": "a channel with that name exists"
+  }
+}

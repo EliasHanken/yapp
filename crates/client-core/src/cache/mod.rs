@@ -490,7 +490,7 @@ impl Cache {
                     Ok(WorkspaceView {
                         id: WorkspaceId::from_uuid(uuid_at(r, 0)?),
                         name: r.get(1)?,
-                        role: if r.get::<_, String>(2)? == "owner" { Role::Owner } else { Role::Member },
+                        role: Role::parse(&r.get::<_, String>(2)?).unwrap_or(Role::Member),
                         channels: Vec::new(),
                     })
                 })?
@@ -704,13 +704,6 @@ impl Inner {
     }
 }
 
-fn role_str(r: Role) -> &'static str {
-    match r {
-        Role::Owner => "owner",
-        Role::Member => "member",
-    }
-}
-
 fn kind_str(k: ChannelKind) -> &'static str {
     match k {
         ChannelKind::Public => "public",
@@ -742,7 +735,7 @@ fn upsert_workspaces_in_tx(tx: &Transaction<'_>, workspaces: &[WorkspaceDto]) ->
             params![
                 blob(ws.id.as_uuid()),
                 ws.name,
-                role_str(ws.role),
+                ws.role.as_str(),
                 wpos as i64
             ],
         )?;

@@ -17,3 +17,4 @@ pub mod messaging;
 pub mod seed;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod workspaces;

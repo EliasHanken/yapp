@@ -27,6 +27,12 @@ pub enum ClientError {
     InvalidAccount(String),
     #[error("you are not allowed to do that")]
     Forbidden,
+    #[error("that no longer exists, or you are no longer a member")]
+    NotFound,
+    #[error("a channel with that name already exists")]
+    NameTaken,
+    #[error("{0}")]
+    InvalidName(String),
     #[error("{0}")]
     InvalidPassword(String),
     #[error("too many attempts; retry in {retry_after_s} s")]
@@ -51,6 +57,14 @@ impl From<crate::api::ApiError> for ClientError {
                 code: ErrorCode::Forbidden,
                 ..
             } => ClientError::Forbidden,
+            ApiError::Status {
+                code: ErrorCode::NotFound,
+                ..
+            } => ClientError::NotFound,
+            ApiError::Status {
+                code: ErrorCode::NameTaken,
+                ..
+            } => ClientError::NameTaken,
             ApiError::Status {
                 code: ErrorCode::RateLimited,
                 retry_after_s,

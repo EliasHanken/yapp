@@ -103,16 +103,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
                 close::SERVER_RESTART
             }
         })?;
-    let ready = ServerFrame::Ready(Ready {
-        protocol,
-        features: version::intersect_features(&hello.features),
-        user: session.user.clone(),
-        session_expires_at: session.expires_at,
-    });
-    send_frame(socket, &ready, state.config.send_timeout)
-        .await
-        .map_err(|_| close::BAD_FRAME)?;
-
+    let channels_as_of = std::time::Instant::now();
     let readable: HashMap<ChannelId, Seq> = authz::readable_channels(&state.pool, session.user.id)
         .await
         .map_err(|e| {
@@ -133,9 +124,25 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         session.user.id,
         session.session_id,
         &channels,
+        channels_as_of,
         tx,
         kill.clone(),
     );
+    // Ready only after registering: from here on any access change resyncs this
+    // connection, and anything changed before is in what the client fetches on Ready.
+    let ready = ServerFrame::Ready(Ready {
+        protocol,
+        features: version::intersect_features(&hello.features),
+        user: session.user.clone(),
+        session_expires_at: session.expires_at,
+    });
+    if send_frame(socket, &ready, state.config.send_timeout)
+        .await
+        .is_err()
+    {
+        hub.unregister(conn);
+        return Err(close::BAD_FRAME);
+    }
     let result = async {
         resume(socket, state, &session, &hello, &readable).await?;
         pump(socket, state, rx, &kill, session.expires_at).await
@@ -213,7 +220,7 @@ async fn resume(
 
 async fn kill_close(socket: &mut WebSocket, reason: KillReason, limit: Duration) -> u16 {
     match reason {
-        KillReason::SlowConsumer => {
+        KillReason::SlowConsumer | KillReason::AccessChanged => {
             let _ = send_frame(socket, &ServerFrame::ResyncRequired {}, limit).await;
             close::RESYNC_REQUIRED
         }

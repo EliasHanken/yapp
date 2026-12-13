@@ -269,10 +269,9 @@ pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<Worksp
     workspaces
         .into_iter()
         .map(|(id, name, role)| {
-            let role = match role.as_str() {
-                "owner" => Role::Owner,
-                _ => Role::Member,
-            };
+            let role = Role::parse(&role).ok_or_else(|| {
+                AppError::Internal(anyhow::anyhow!("unknown role {role:?} in database"))
+            })?;
             let chans = channels
                 .iter()
                 .filter(|c| c.workspace_id == id)

@@ -18,6 +18,9 @@ pub fn user_message(e: &ClientError, server: &str) -> String {
         ClientError::UsernameTaken => "That username is taken.".into(),
         ClientError::InvalidPassword(why) | ClientError::InvalidAccount(why) => sentence(why),
         ClientError::Forbidden => "You don't have permission to do that.".into(),
+        ClientError::NameTaken => "A channel with that name already exists.".into(),
+        ClientError::NotFound => "That's gone, or you're no longer a member.".into(),
+        ClientError::InvalidName(why) => sentence(why),
         other => sentence(&other.to_string()),
     }
 }

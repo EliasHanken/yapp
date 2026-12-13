@@ -210,6 +210,21 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 return Some(Outcome::AuthExpired);
             }
             *attempt = 0;
+            // The server registered this connection before Ready, so changes from now on
+            // arrive as a resync; this fetch catches any made since the one before connecting.
+            match sh.api.workspaces().await {
+                Ok(ws) => {
+                    if let Err(e) = sh.cache.upsert_workspaces(ws).await {
+                        tracing::warn!(error = %e, "storing workspaces failed");
+                        return Some(Outcome::Retry);
+                    }
+                    let _ = sh.events.send(ClientEvent::ChannelsChanged);
+                }
+                Err(e) => {
+                    tracing::debug!(error = %e, "workspace refresh after ready failed");
+                    return Some(Outcome::Retry);
+                }
+            }
             sh.set_state(ConnectionState::Online);
             if let Err(e) = sh.cache.make_outbox_due(now_ms()).await {
                 tracing::warn!(error = %e, "rescheduling outbox failed");

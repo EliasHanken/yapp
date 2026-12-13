@@ -138,7 +138,16 @@ pub fn router(state: AppState) -> Router {
             post(http::create_invite).get(http::list_invites),
         )
         .route("/v1/invites/{id}", delete(http::revoke_invite))
-        .route("/v1/workspaces", get(http::list_workspaces))
+        .route(
+            "/v1/workspaces",
+            get(http::list_workspaces).post(http::create_workspace),
+        )
+        .route("/v1/workspaces/{id}/channels", post(http::create_channel))
+        .route("/v1/workspaces/{id}/members", get(http::list_members))
+        .route(
+            "/v1/workspaces/{id}/members/{user_id}/role",
+            axum::routing::put(http::set_role),
+        )
         .route(
             "/v1/channels/{id}/messages",
             get(http::history).post(http::post_message),

@@ -523,10 +523,38 @@ fn revoke_during_registration_window_is_honoured() {
         yapp_domain::UserId::new(),
         session,
         &[],
+        std::time::Instant::now(),
         tx,
         kill.clone(),
     );
     assert!(kill.is_killed());
+}
+
+#[test]
+fn access_changed_after_reading_channels_resyncs_on_register() {
+    // Channels read, then access changes, then the connection registers: it must resync.
+    use yapp_server::hub::{Hub, KillSwitch};
+    let hub = Hub::new(4);
+    let user = yapp_domain::UserId::new();
+    let register = |as_of| {
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let kill = KillSwitch::new();
+        let session = yapp_domain::SessionId::new();
+        hub.register(
+            hub.next_conn_id(),
+            user,
+            session,
+            &[],
+            as_of,
+            tx,
+            kill.clone(),
+        );
+        kill.is_killed()
+    };
+    let read_before = std::time::Instant::now();
+    hub.access_changed(&[user]);
+    assert!(register(read_before), "stale channel list");
+    assert!(!register(std::time::Instant::now()), "fresh channel list");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -709,5 +737,33 @@ async fn password_change_closes_the_other_sessions_gateways_with_4004(pool: PgPo
     assert_eq!(
         close_code(&mut elsewhere, Duration::from_secs(3)).await,
         Some(close::SESSION_REVOKED)
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_new_channel_makes_members_devices_resync_and_no_one_elses(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let mut bob = c.connect(c.s.bob, BTreeMap::new()).await;
+    let mut carol = c.connect(c.s.carol, BTreeMap::new()).await;
+    let alice = c.token(c.s.alice).await;
+    let addr = c.srv.as_ref().unwrap().addr;
+    let r = reqwest::Client::new()
+        .post(format!("http://{addr}/v1/workspaces/{}/channels", c.s.ws_a))
+        .bearer_auth(&alice)
+        .json(&serde_json::json!({"name": "news", "kind": "public"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        close_code(&mut bob, Duration::from_secs(3)).await,
+        Some(close::RESYNC_REQUIRED),
+        "bob's device refetches the channel list"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), carol.next())
+            .await
+            .is_err(),
+        "carol is in another workspace: her connection carries on"
     );
 }

@@ -13,6 +13,7 @@ mod composer;
 mod errors;
 mod form;
 mod message_list;
+mod new_item;
 mod root;
 mod search;
 mod selectable_text;

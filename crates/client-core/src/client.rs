@@ -11,12 +11,12 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 use yapp_domain::{
-    ChannelId, ClientMessageId, DisplayName, InviteId, MessageBody, NewPassword, SessionId, UserId,
-    Username, WorkspaceId,
+    ChannelId, ChannelKind, ChannelName, ClientMessageId, DisplayName, InviteId, MessageBody,
+    NewPassword, Role, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::http::{
-    AccountDto, CreateInviteRequest, ErrorCode, InviteDto, LoginResponse, RegisterRequest,
-    SessionDto, UserDto,
+    AccountDto, CreateInviteRequest, ErrorCode, InviteDto, LoginResponse, MemberDto,
+    RegisterRequest, SessionDto, UserDto,
 };
 
 use crate::api::{self, Api, ApiError, Page, Token};
@@ -474,6 +474,52 @@ impl ClientHandle {
             link: yapp_protocol::invite::link(&origin, &created.code),
             invite: created.invite,
         })
+    }
+
+    /// Create a workspace you own, with a `#general` channel. It is in
+    /// [`workspaces`](Self::workspaces) when this returns.
+    pub async fn create_workspace(&self, name: &str) -> Result<WorkspaceId> {
+        let name =
+            WorkspaceName::parse(name).map_err(|e| ClientError::InvalidName(e.to_string()))?;
+        let created = self.shared.api.create_workspace(name.as_str()).await?;
+        self.refresh_workspaces().await?;
+        Ok(created.id)
+    }
+
+    /// Create a channel (owners and admins). It is in [`workspaces`](Self::workspaces)
+    /// when this returns; other members' clients pick it up live.
+    pub async fn create_channel(
+        &self,
+        workspace: WorkspaceId,
+        name: &str,
+        kind: ChannelKind,
+    ) -> Result<ChannelId> {
+        let name = ChannelName::parse(name).map_err(|e| ClientError::InvalidName(e.to_string()))?;
+        let id = self
+            .shared
+            .api
+            .create_channel(workspace, name.as_str(), kind)
+            .await?;
+        self.refresh_workspaces().await?;
+        Ok(id)
+    }
+
+    /// The members of a workspace you belong to, owner first.
+    pub async fn members(&self, workspace: WorkspaceId) -> Result<Vec<MemberDto>> {
+        Ok(self.shared.api.members(workspace).await?)
+    }
+
+    /// Make a member an admin or a member again (the owner only).
+    pub async fn set_role(&self, workspace: WorkspaceId, user: UserId, role: Role) -> Result<()> {
+        Ok(self.shared.api.set_role(workspace, user, role).await?)
+    }
+
+    /// Refetch the workspace and channel list now, rather than at the next resync.
+    async fn refresh_workspaces(&self) -> Result<()> {
+        let workspaces = self.shared.api.workspaces().await?;
+        self.shared.cache.upsert_workspaces(workspaces).await?;
+        let _ = self.shared.events.send(ClientEvent::ChannelsChanged);
+        Ok(())
     }
 
     /// Invites that can still create accounts (instance admins).

@@ -1,0 +1,235 @@
+//! Workspaces, channels and roles (M1 slice 4). The rules:
+//! - anyone signed in may create a workspace and becomes its only owner;
+//! - the owner and admins create channels; a private channel starts with its creator;
+//! - only the owner sets roles, and only to admin or member;
+//! - to someone outside a workspace it does not exist (`NotFound`, never `Forbidden`).
+//!
+//! Every change returns the users whose view changed, for [`crate::hub::Hub::access_changed`].
+
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+use yapp_domain::{
+    ChannelId, ChannelKind, ChannelName, Role, Seq, UserId, WorkspaceId, WorkspaceName,
+};
+use yapp_protocol::http::{ChannelDto, MemberDto, UserDto};
+
+use crate::error::AppError;
+
+/// Workspaces one user may own.
+pub const MAX_OWNED_WORKSPACES: i64 = 50;
+/// Channels one workspace may have.
+pub const MAX_CHANNELS: i64 = 500;
+
+/// Create a workspace owned by `owner`, with a public `#general`.
+pub async fn create_workspace(
+    pool: &PgPool,
+    owner: UserId,
+    name: &WorkspaceName,
+) -> Result<WorkspaceId, AppError> {
+    let mut tx = pool.begin().await?;
+    // Serialize one user's creations so the cap holds under concurrency.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+        .bind(owner.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    let owned: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM memberships WHERE user_id = $1 AND role = 'owner'",
+    )
+    .bind(owner.as_uuid())
+    .fetch_one(&mut *tx)
+    .await?;
+    if owned >= MAX_OWNED_WORKSPACES {
+        return Err(AppError::InvalidRequest(format!(
+            "you can own at most {MAX_OWNED_WORKSPACES} workspaces"
+        )));
+    }
+    let id = WorkspaceId::new();
+    sqlx::query("INSERT INTO workspaces (id, name) VALUES ($1, $2)")
+        .bind(id.as_uuid())
+        .bind(name.as_str())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, 'owner')")
+        .bind(id.as_uuid())
+        .bind(owner.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO channels (id, workspace_id, name, kind) VALUES ($1, $2, 'general', 'public')",
+    )
+    .bind(ChannelId::new().as_uuid())
+    .bind(id.as_uuid())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// `user`'s role in `workspace`, if they are a member.
+pub async fn role_of(
+    db: &mut PgConnection,
+    user: UserId,
+    workspace: WorkspaceId,
+) -> Result<Option<Role>, AppError> {
+    let role: Option<String> =
+        sqlx::query_scalar("SELECT role FROM memberships WHERE workspace_id = $1 AND user_id = $2")
+            .bind(workspace.as_uuid())
+            .bind(user.as_uuid())
+            .fetch_optional(db)
+            .await?;
+    role.map(|r| parse_role(&r)).transpose()
+}
+
+fn parse_role(stored: &str) -> Result<Role, AppError> {
+    Role::parse(stored)
+        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("unknown role {stored:?} in database")))
+}
+
+/// Create a channel in `workspace` as `actor`. Returns it and the users who can now see it.
+pub async fn create_channel(
+    pool: &PgPool,
+    actor: UserId,
+    workspace: WorkspaceId,
+    name: &ChannelName,
+    kind: ChannelKind,
+) -> Result<(ChannelDto, Vec<UserId>), AppError> {
+    let mut tx = pool.begin().await?;
+    match role_of(&mut tx, actor, workspace).await? {
+        None => return Err(AppError::NotFound),
+        Some(role) if !role.manages_channels() => return Err(AppError::Forbidden),
+        Some(_) => {}
+    }
+    // Serialize channel creation per workspace so the cap holds under concurrency.
+    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE")
+        .bind(workspace.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM channels WHERE workspace_id = $1")
+        .bind(workspace.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
+    if count >= MAX_CHANNELS {
+        return Err(AppError::InvalidRequest(format!(
+            "a workspace can have at most {MAX_CHANNELS} channels"
+        )));
+    }
+    let id = ChannelId::new();
+    let kind_str = match kind {
+        ChannelKind::Public => "public",
+        ChannelKind::Private => "private",
+    };
+    let inserted = sqlx::query(
+        "INSERT INTO channels (id, workspace_id, name, kind) VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (workspace_id, name) DO NOTHING",
+    )
+    .bind(id.as_uuid())
+    .bind(workspace.as_uuid())
+    .bind(name.as_str())
+    .bind(kind_str)
+    .execute(&mut *tx)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(AppError::NameTaken);
+    }
+    let can_see = match kind {
+        ChannelKind::Private => {
+            sqlx::query("INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2)")
+                .bind(id.as_uuid())
+                .bind(actor.as_uuid())
+                .execute(&mut *tx)
+                .await?;
+            vec![actor]
+        }
+        ChannelKind::Public => member_ids(&mut tx, workspace).await?,
+    };
+    tx.commit().await?;
+    let channel = ChannelDto {
+        id,
+        workspace_id: workspace,
+        name: name.as_str().to_owned(),
+        kind,
+        latest_seq: Seq::ZERO,
+    };
+    Ok((channel, can_see))
+}
+
+async fn member_ids(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+) -> Result<Vec<UserId>, AppError> {
+    let ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT user_id FROM memberships WHERE workspace_id = $1")
+            .bind(workspace.as_uuid())
+            .fetch_all(db)
+            .await?;
+    Ok(ids.into_iter().map(UserId::from_uuid).collect())
+}
+
+/// The members of `workspace`, owner first, then admins, then members, by username.
+pub async fn members(
+    pool: &PgPool,
+    viewer: UserId,
+    workspace: WorkspaceId,
+) -> Result<Vec<MemberDto>, AppError> {
+    let mut conn = pool.acquire().await?;
+    if role_of(&mut conn, viewer, workspace).await?.is_none() {
+        return Err(AppError::NotFound);
+    }
+    let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT u.id, u.username, u.display_name, m.role FROM memberships m \
+         JOIN users u ON u.id = m.user_id WHERE m.workspace_id = $1 \
+         ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, \
+                  lower(u.username)",
+    )
+    .bind(workspace.as_uuid())
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.into_iter()
+        .map(|(id, username, display_name, role)| {
+            Ok(MemberDto {
+                user: UserDto {
+                    id: UserId::from_uuid(id),
+                    username,
+                    display_name,
+                },
+                role: parse_role(&role)?,
+            })
+        })
+        .collect()
+}
+
+/// Make `target` an admin or a member of `workspace`. Only the owner may, and the owner's
+/// own role never changes. Returns the user whose view changed.
+pub async fn set_role(
+    pool: &PgPool,
+    actor: UserId,
+    workspace: WorkspaceId,
+    target: UserId,
+    role: Role,
+) -> Result<UserId, AppError> {
+    let mut conn = pool.acquire().await?;
+    match role_of(&mut conn, actor, workspace).await? {
+        None => return Err(AppError::NotFound),
+        Some(Role::Owner) => {}
+        Some(_) => return Err(AppError::Forbidden),
+    }
+    if role == Role::Owner {
+        return Err(AppError::InvalidRequest("a workspace has one owner".into()));
+    }
+    if target == actor {
+        return Err(AppError::InvalidRequest(
+            "the owner's role can't change".into(),
+        ));
+    }
+    let done =
+        sqlx::query("UPDATE memberships SET role = $3 WHERE workspace_id = $1 AND user_id = $2")
+            .bind(workspace.as_uuid())
+            .bind(target.as_uuid())
+            .bind(role.as_str())
+            .execute(&mut *conn)
+            .await?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(target)
+}

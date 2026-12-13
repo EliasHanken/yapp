@@ -194,6 +194,52 @@ pub struct ChannelDto {
     pub latest_seq: Seq,
 }
 
+/// `POST /v1/workspaces`: the caller becomes its owner; it starts with `#general`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateWorkspaceRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateWorkspaceResponse {
+    pub workspace: WorkspaceDto,
+}
+
+/// `POST /v1/workspaces/{id}/channels` (owners and admins). The name is normalised
+/// (see `yapp_domain::ChannelName`). The creator of a private channel is its first member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateChannelRequest {
+    pub name: String,
+    pub kind: ChannelKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateChannelResponse {
+    pub channel: ChannelDto,
+}
+
+/// A workspace member, as other members see them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberDto {
+    pub user: UserDto,
+    pub role: Role,
+}
+
+/// `GET /v1/workspaces/{id}/members` (members).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListMembersResponse {
+    pub members: Vec<MemberDto>,
+}
+
+/// `PUT /v1/workspaces/{id}/members/{user_id}/role` (the owner): admin or member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetRoleRequest {
+    pub role: Role,
+}
+
 /// Body of `POST /v1/channels/{id}/messages`. The author always comes from the session;
 /// unknown fields (such as an author) are rejected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +294,8 @@ pub enum ErrorCode {
     /// The invite code is unknown, revoked, used up or expired (one answer for all).
     InvalidInvite,
     UsernameTaken,
+    /// A workspace already has a channel with that name.
+    NameTaken,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
