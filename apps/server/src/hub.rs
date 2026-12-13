@@ -4,9 +4,10 @@
 //! connection whose queue is full is cancelled (it reconnects and resumes) instead of
 //! slowing the publisher or other readers. Frames are encoded once and shared.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::Utf8Bytes;
 use tokio::sync::mpsc;
@@ -49,6 +50,9 @@ impl KillSwitch {
             .compare_exchange(0, code, Ordering::AcqRel, Ordering::Acquire);
         self.token.cancel();
     }
+    pub fn is_killed(&self) -> bool {
+        self.token.is_cancelled()
+    }
     pub async fn killed(&self) -> KillReason {
         self.token.cancelled().await;
         match self.reason.load(Ordering::Acquire) {
@@ -60,16 +64,29 @@ impl KillSwitch {
 
 #[derive(Clone)]
 struct Conn {
-    session: SessionId,
     tx: mpsc::Sender<EncodedFrame>,
     kill: KillSwitch,
+}
+
+struct ConnEntry {
+    session: SessionId,
+    channels: Vec<ChannelId>,
+    kill: KillSwitch,
+    /// Held so the connection's queue stays open even with no channel subscriptions.
+    _tx: mpsc::Sender<EncodedFrame>,
 }
 
 #[derive(Default)]
 struct Inner {
     by_channel: HashMap<ChannelId, HashMap<ConnId, Conn>>,
-    channels_of: HashMap<ConnId, (UserId, Vec<ChannelId>)>,
+    conns: HashMap<ConnId, ConnEntry>,
+    /// Sessions revoked recently. A connection that authenticated just before its
+    /// session was revoked, but registers just after, is killed on register.
+    recently_revoked: HashMap<SessionId, Instant>,
 }
+
+/// How long a revocation is remembered for the authenticate→register window.
+const REVOCATION_MEMORY: Duration = Duration::from_secs(60);
 
 /// Delivery counters returned by [`Hub::publish`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -112,8 +129,15 @@ impl Hub {
         tx: mpsc::Sender<EncodedFrame>,
         kill: KillSwitch,
     ) {
-        let handle = Conn { session, tx, kill };
+        let _ = user; // reserved for per-user revocation (membership changes, M1)
+        let handle = Conn {
+            tx: tx.clone(),
+            kill: kill.clone(),
+        };
         let mut inner = self.write();
+        if inner.recently_revoked.contains_key(&session) {
+            kill.kill(KillReason::SessionRevoked);
+        }
         for ch in channels {
             inner
                 .by_channel
@@ -121,13 +145,21 @@ impl Hub {
                 .or_default()
                 .insert(conn, handle.clone());
         }
-        inner.channels_of.insert(conn, (user, channels.to_vec()));
+        inner.conns.insert(
+            conn,
+            ConnEntry {
+                session,
+                channels: channels.to_vec(),
+                kill,
+                _tx: tx,
+            },
+        );
     }
 
     pub fn unregister(&self, conn: ConnId) {
         let mut inner = self.write();
-        if let Some((_, channels)) = inner.channels_of.remove(&conn) {
-            for ch in channels {
+        if let Some(entry) = inner.conns.remove(&conn) {
+            for ch in entry.channels {
                 if let Some(conns) = inner.by_channel.get_mut(&ch) {
                     conns.remove(&conn);
                     if conns.is_empty() {
@@ -175,22 +207,25 @@ impl Hub {
         stats
     }
 
-    /// Close every connection authenticated with `session`.
+    /// Close every connection authenticated with `session`, including connections that
+    /// register within the next minute (authenticate→register race).
     pub fn revoke_session(&self, session: SessionId) {
-        let inner = self.read();
-        let mut seen = HashSet::new();
-        for conns in inner.by_channel.values() {
-            for (id, conn) in conns {
-                if conn.session == session && seen.insert(*id) {
-                    conn.kill.kill(KillReason::SessionRevoked);
-                }
+        let now = Instant::now();
+        let mut inner = self.write();
+        inner
+            .recently_revoked
+            .retain(|_, at| now.duration_since(*at) < REVOCATION_MEMORY);
+        inner.recently_revoked.insert(session, now);
+        for entry in inner.conns.values() {
+            if entry.session == session {
+                entry.kill.kill(KillReason::SessionRevoked);
             }
         }
     }
 
     /// Number of registered connections (diagnostics and tests).
     pub fn connection_count(&self) -> usize {
-        self.read().channels_of.len()
+        self.read().conns.len()
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Inner> {

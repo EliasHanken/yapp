@@ -444,3 +444,87 @@ async fn shutdown_closes_with_1012(pool: PgPool) {
     );
     stopper.await.unwrap().unwrap();
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn logout_closes_gateway_even_without_channels(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    // dana belongs to no workspace, so her connection subscribes to no channels.
+    let dana = yapp_server::testing::insert_user(&c.pool, "dana", "!").await;
+    let token = c.token(dana).await;
+    let mut ws = c.connect_raw().await;
+    let hello = ClientFrame::Hello(Hello {
+        protocol: 1,
+        token: token.clone(),
+        features: vec![],
+        resume: BTreeMap::new(),
+    });
+    ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_frame(&mut ws, Duration::from_secs(2)).await,
+        Some(ServerFrame::Ready(_))
+    ));
+    let r = reqwest::Client::new()
+        .delete(format!("http://{}/v1/sessions/current", c.srv().addr))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), reqwest::StatusCode::NO_CONTENT);
+    assert_eq!(
+        close_code(&mut ws, Duration::from_secs(3)).await,
+        Some(close::SESSION_REVOKED)
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn session_expiry_closes_open_gateway(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (token, session) = create_session(&c.pool, c.s.bob).await.unwrap();
+    sqlx::query(
+        "UPDATE sessions SET expires_at = now() + interval '1500 milliseconds' WHERE id = $1",
+    )
+    .bind(session.id.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    let mut ws = c.connect_raw().await;
+    let hello = ClientFrame::Hello(Hello {
+        protocol: 1,
+        token,
+        features: vec![],
+        resume: BTreeMap::new(),
+    });
+    ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_frame(&mut ws, Duration::from_secs(2)).await,
+        Some(ServerFrame::Ready(_))
+    ));
+    assert_eq!(
+        close_code(&mut ws, Duration::from_secs(4)).await,
+        Some(close::SESSION_REVOKED)
+    );
+}
+
+#[test]
+fn revoke_during_registration_window_is_honoured() {
+    // A session revoked before its connection registers must be killed on register.
+    use yapp_server::hub::{Hub, KillSwitch};
+    let hub = Hub::new(4);
+    let session = yapp_domain::SessionId::new();
+    hub.revoke_session(session);
+    let (tx, _rx) = tokio::sync::mpsc::channel(4);
+    let kill = KillSwitch::new();
+    hub.register(
+        hub.next_conn_id(),
+        yapp_domain::UserId::new(),
+        session,
+        &[],
+        tx,
+        kill.clone(),
+    );
+    assert!(kill.is_killed());
+}

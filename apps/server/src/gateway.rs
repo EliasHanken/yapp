@@ -101,7 +101,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
     );
     let result = async {
         resume(socket, state, &session, &hello, &readable).await?;
-        pump(socket, state, rx, &kill).await
+        pump(socket, state, rx, &kill, session.expires_at).await
     }
     .await;
     hub.unregister(conn);
@@ -170,7 +170,12 @@ async fn pump(
     state: &AppState,
     mut rx: mpsc::Receiver<Utf8Bytes>,
     kill: &KillSwitch,
+    expires_at: time::OffsetDateTime,
 ) -> Result<(), u16> {
+    // Close when the session expires; the client must re-authenticate.
+    let remaining = (expires_at - time::OffsetDateTime::now_utc()).max(time::Duration::ZERO);
+    let expiry = tokio::time::sleep(std::time::Duration::try_from(remaining).unwrap_or_default());
+    tokio::pin!(expiry);
     let mut ping = tokio::time::interval(state.config.ping_interval);
     ping.tick().await;
     let mut last_seen = Instant::now();
@@ -187,6 +192,7 @@ async fn pump(
                 });
             }
             () = state.shutdown.cancelled() => return Err(close::SERVER_RESTART),
+            () = &mut expiry => return Err(close::SESSION_REVOKED),
             frame = rx.recv() => match frame {
                 Some(text) => {
                     if socket.send(Message::Text(text)).await.is_err() {
