@@ -7,6 +7,9 @@ use gpui::{
 };
 use yapp_domain::MessageBody;
 
+use std::time::Duration;
+
+use crate::message_list::PENDING_GRACE_MS;
 use crate::shell::Shell;
 use crate::theme::Theme;
 
@@ -44,6 +47,11 @@ impl Shell {
                     cx.notify();
                 }
             });
+            // Redraw once the grace period is over, so a send that is still in flight
+            // then shows "Sending…".
+            let grace = Duration::from_millis(PENDING_GRACE_MS as u64 + 20);
+            cx.background_executor().timer(grace).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
     }

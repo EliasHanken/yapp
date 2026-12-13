@@ -102,6 +102,31 @@ pub fn primary_button(
         .child(label.into())
 }
 
+/// A quiet button beside a primary one (Cancel, Close).
+pub fn secondary_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    t: &Theme,
+) -> Stateful<Div> {
+    let c = t.colors;
+    div()
+        .id(id)
+        .role(Role::Button)
+        .tab_stop(true)
+        .px(Theme::space(4))
+        .py(Theme::space(2))
+        .rounded(px(t.radius.md))
+        .border_1()
+        .border_color(c.line)
+        .text_color(c.ink)
+        .flex()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|s| s.bg(c.surface_hover))
+        .focus_visible(|s| s.border_color(c.focus_ring))
+        .child(label.into())
+}
+
 /// Why `password` can't be chosen as a password (`confirm` is the second entry), checked
 /// before asking the server.
 pub fn check_new_password(password: &str, confirm: &str) -> Result<(), String> {

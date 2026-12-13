@@ -167,7 +167,7 @@ pub fn router(state: AppState) -> Router {
             }),
         )
         .route("/v1/gateway", get(crate::gateway::upgrade))
-        .fallback(|| async { AppError::NotFound })
+        .fallback(|| async { AppError::UnknownEndpoint })
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .with_state(state)
 }

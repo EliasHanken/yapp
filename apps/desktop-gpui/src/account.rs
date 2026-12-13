@@ -504,9 +504,20 @@ impl Render for AccountPanel {
                     )
                     .child(
                         div()
-                            .text_size(px(t.size.caption))
-                            .text_color(c.ink_muted)
-                            .child(format!("@{}", self.client.user().username)),
+                            .flex()
+                            .items_center()
+                            .gap(Theme::space(3))
+                            .child(
+                                div()
+                                    .text_size(px(t.size.caption))
+                                    .text_color(c.ink_muted)
+                                    .child(format!("@{}", self.client.user().username)),
+                            )
+                            .child(
+                                form::secondary_button("account-close", "Close", &t).on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(AccountEvent::Dismiss)),
+                                ),
+                            ),
                     ),
             )
             .child(

@@ -33,6 +33,8 @@ pub enum ClientError {
     NameTaken,
     #[error("{0}")]
     InvalidName(String),
+    #[error("the server doesn't support this; it may be older than this app")]
+    ServerOutdated,
     #[error("{0}")]
     InvalidPassword(String),
     #[error("too many attempts; retry in {retry_after_s} s")]
@@ -65,6 +67,13 @@ impl From<crate::api::ApiError> for ClientError {
                 code: ErrorCode::NameTaken,
                 ..
             } => ClientError::NameTaken,
+            // An endpoint the server lacks, or a method it doesn't take there (405 has no
+            // JSON body): the server predates this client.
+            ApiError::Status {
+                code: ErrorCode::UnknownEndpoint,
+                ..
+            }
+            | ApiError::Status { status: 405, .. } => ClientError::ServerOutdated,
             ApiError::Status {
                 code: ErrorCode::RateLimited,
                 retry_after_s,

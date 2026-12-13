@@ -296,6 +296,8 @@ pub enum ErrorCode {
     UsernameTaken,
     /// A workspace already has a channel with that name.
     NameTaken,
+    /// The server has no such endpoint: it is probably older than the client.
+    UnknownEndpoint,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,

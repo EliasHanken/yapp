@@ -314,3 +314,16 @@ fn ipv6_limit_keys_cover_the_whole_slash_64() {
         login_limit_keys(mapped, "alice")
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_address_the_server_does_not_have_says_so_distinctly(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let token = c.login("alice").await;
+    let r = c.get(&token, "/v1/not-a-thing").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        error_code(r).await,
+        "unknown_endpoint",
+        "not the not_found of a missing object"
+    );
+}

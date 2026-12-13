@@ -238,10 +238,18 @@ impl Render for NewItemDialog {
                 )
             })
             .child(
-                div().flex().justify_end().child(
-                    form::primary_button("new-item-create", button, !self.busy, &t)
-                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                ),
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(Theme::space(2))
+                    .child(
+                        form::secondary_button("new-item-cancel", "Cancel", &t)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(NewItemEvent::Dismiss))),
+                    )
+                    .child(
+                        form::primary_button("new-item-create", button, !self.busy, &t)
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    ),
             )
     }
 }

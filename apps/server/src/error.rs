@@ -26,6 +26,8 @@ pub enum AppError {
     UsernameTaken,
     #[error("a channel with that name exists")]
     NameTaken,
+    #[error("this server has no such endpoint")]
+    UnknownEndpoint,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -49,6 +51,7 @@ impl AppError {
             AppError::InvalidInvite => ErrorCode::InvalidInvite,
             AppError::UsernameTaken => ErrorCode::UsernameTaken,
             AppError::NameTaken => ErrorCode::NameTaken,
+            AppError::UnknownEndpoint => ErrorCode::UnknownEndpoint,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -63,6 +66,7 @@ impl AppError {
             AppError::WrongPassword | AppError::Forbidden => StatusCode::FORBIDDEN,
             AppError::InvalidInvite => StatusCode::BAD_REQUEST,
             AppError::UsernameTaken | AppError::NameTaken => StatusCode::CONFLICT,
+            AppError::UnknownEndpoint => StatusCode::NOT_FOUND,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

@@ -21,6 +21,9 @@ pub fn user_message(e: &ClientError, server: &str) -> String {
         ClientError::NameTaken => "A channel with that name already exists.".into(),
         ClientError::NotFound => "That's gone, or you're no longer a member.".into(),
         ClientError::InvalidName(why) => sentence(why),
+        ClientError::ServerOutdated => {
+            "The server doesn't support this yet. Is it running the latest version?".into()
+        }
         other => sentence(&other.to_string()),
     }
 }

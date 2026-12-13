@@ -20,7 +20,7 @@ use yapp_domain::ChannelId;
 
 use crate::account::{AccountEvent, AccountPanel};
 use crate::bench;
-use crate::message_list::{MessageList, Refreshed, layout_for, time_label};
+use crate::message_list::{MessageList, Refreshed, layout_for, now_ms, shows_pending, time_label};
 use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
 use crate::search::{ChannelEntry, SearchEvent, SearchOverlay};
 use crate::selectable_text::{SelectEvent, SelectableText};
@@ -609,7 +609,14 @@ impl Shell {
             "{name}, {time}: {}",
             row.body.chars().take(280).collect::<String>()
         );
-        let body_color = match row.state {
+        // A send still in flight looks sent until it has taken noticeably long.
+        let state = match &row.state {
+            DeliveryState::Pending if !shows_pending(row.created_at_ms, now_ms()) => {
+                DeliveryState::Sent
+            }
+            other => other.clone(),
+        };
+        let body_color = match state {
             DeliveryState::Sent => c.ink,
             DeliveryState::Pending => c.pending,
             DeliveryState::Failed { .. } => c.danger,
@@ -724,7 +731,7 @@ impl Shell {
                                         .drag_active(drag_active),
                                     ),
                             )
-                            .map(|d| match &row.state {
+                            .map(|d| match &state {
                                 DeliveryState::Sent => d,
                                 DeliveryState::Pending => d.child(
                                     div()
