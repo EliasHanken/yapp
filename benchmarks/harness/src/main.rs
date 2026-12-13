@@ -26,7 +26,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Launch a desktop app N times and measure it.
-    Desktop(DesktopArgs),
+    Desktop(Box<DesktopArgs>),
     /// Print the machine description as JSON.
     Machine,
 }
@@ -334,7 +334,7 @@ fn desktop(a: DesktopArgs) -> Result<()> {
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
-        Cmd::Desktop(a) => desktop(a),
+        Cmd::Desktop(a) => desktop(*a),
         Cmd::Machine => {
             println!("{}", serde_json::to_string_pretty(&machine::describe())?);
             Ok(())

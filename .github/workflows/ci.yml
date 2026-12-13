@@ -67,7 +67,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo deny check
-      - run: cargo test --workspace
+      # Run every test binary, so one failure does not hide the others.
+      - run: cargo test --workspace --no-fail-fast
 
   windows:
     name: Windows (clippy, test)
@@ -94,4 +95,5 @@ jobs:
           # Keep the compiled dependencies even when a later step fails.
           cache-on-failure: true
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      # Run every test binary, so one failure does not hide the others.
+      - run: cargo test --workspace --no-fail-fast

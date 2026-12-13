@@ -22,6 +22,14 @@ dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
 
+# Password hashing (Argon2id) is deliberately expensive; unoptimised it is several times
+# slower still, which makes dev logins and tests sluggish on small machines and CI.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

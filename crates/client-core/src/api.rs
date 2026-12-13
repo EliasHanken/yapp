@@ -70,8 +70,17 @@ pub(crate) fn code_name(code: ErrorCode) -> String {
 }
 
 fn transport(e: reqwest::Error) -> ApiError {
-    // reqwest errors carry the URL but never headers, so the token cannot appear here.
-    ApiError::Transport(e.without_url().to_string())
+    // reqwest errors carry the URL but never headers, so the token cannot appear here;
+    // the causes below are connection and protocol errors, which carry neither.
+    let e = e.without_url();
+    let mut why = e.to_string();
+    let mut cause = std::error::Error::source(&e);
+    while let Some(c) = cause {
+        why.push_str(": ");
+        why.push_str(&c.to_string());
+        cause = c.source();
+    }
+    ApiError::Transport(why)
 }
 
 pub(crate) enum Page {
@@ -97,7 +106,9 @@ pub(crate) fn http_client(timeout: Duration, user_agent: &str) -> reqwest::Clien
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        // Fails only if the TLS backend cannot start. Never fall back to a default
+        // client: it would drop the no-proxy and no-redirect guarantees above.
+        .expect("the HTTP client could not be created")
 }
 
 async fn check(resp: Response) -> Result<Response, ApiError> {
@@ -358,5 +369,21 @@ impl Api {
             }
             Err(e) => Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_connection_says_why() {
+        // Nothing listens on port 1 of the loopback address.
+        let http = http_client(Duration::from_secs(5), "YAPP test");
+        let e = http.get("http://127.0.0.1:1/").send().await.unwrap_err();
+        let ApiError::Transport(why) = transport(e) else {
+            panic!("not a transport error")
+        };
+        assert!(why.contains("refused"), "{why}");
     }
 }

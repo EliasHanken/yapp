@@ -56,7 +56,8 @@ impl Env {
         ClientConfig {
             server_origin: origin,
             data_dir: self.dir.path().join(name),
-            request_timeout: Duration::from_secs(1),
+            // Generous: logins hash a password, slow on small CI machines.
+            request_timeout: Duration::from_secs(10),
             token_store: yapp_client_core::TokenStore::File,
             client_name: "YAPP test".into(),
         }
