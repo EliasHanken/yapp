@@ -15,11 +15,10 @@ Each run:
 1. checks prerequisites and prints the missing ones with install hints;
 2. runs `cargo test --workspace` (with Postgres in Docker when Docker is available;
    otherwise `yapp-server` is excluded and the summary says so);
-3. runs the Tauri front end's lint, unit tests and type check;
-4. builds `yapp-gpui`, `yapp-tauri`, `yapp-bench` and `yapp-cli` in release;
-5. builds the frozen benchmark fixture (`yapp-cli fixture build`) and prints its SHA-256;
-6. runs `yapp-bench` for both apps: launch ×11, scroll ×5, switch ×5;
-7. writes `docs/benchmarks/raw/<machine>/xplat-<stamp>.json` (step results), the
+3. builds `yapp-gpui`, `yapp-bench` and `yapp-cli` in release;
+4. builds the frozen benchmark fixture (`yapp-cli fixture build`) and prints its SHA-256;
+5. runs `yapp-bench` on the desktop app: launch ×11, scroll ×5, switch ×5;
+6. writes `docs/benchmarks/raw/<machine>/xplat-<stamp>.json` (step results), the
    per-mode reports, the full log and a zip of the log. The log is scrubbed of your home
    path, user name and host name so the folder can be committed.
 
@@ -39,8 +38,7 @@ and commit the folder or send it back.
 | | macOS | Linux (Debian/Ubuntu names) | Windows |
 |---|---|---|---|
 | Rust | rustup (stable) | rustup (stable) | rustup, MSVC toolchain |
-| Node | 26 + pnpm (corepack) | 26 + pnpm | 26 + pnpm |
-| Native | Xcode command line tools | `build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev` (Tauri); `libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers libasound2-dev` (GPUI) | Visual Studio Build Tools ("Desktop development with C++"), WebView2 runtime |
+| Native | Xcode command line tools | `build-essential pkg-config libssl-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers libasound2-dev` | Visual Studio Build Tools ("Desktop development with C++") |
 | Optional | Docker | Docker | Docker Desktop |
 
 The GPUI package list is taken from Zed's own Linux setup script and has not yet been

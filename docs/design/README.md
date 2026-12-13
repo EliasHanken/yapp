@@ -10,7 +10,7 @@ prototype.
 ## Tokens
 
 [`tokens.json`](tokens.json) is the single source of truth. Both M0 prototypes load it
-directly: GPUI via `include_str!` plus serde, Tauri by importing the JSON into TypeScript.
+directly: GPUI via `include_str!` plus serde.
 No codegen. Spacing scale: 4 / 8 / 12 / 16 / 24.
 
 ### Accessibility adjustments from the concepts

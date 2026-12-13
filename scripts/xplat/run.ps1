@@ -35,12 +35,6 @@ function Need($cmd, $hint) {
     if (Have $cmd) { Write-Host "ok      $cmd" } else { Write-Host "MISSING $cmd - $hint"; $script:missing = $true }
 }
 Need "cargo" "install rustup from https://rustup.rs (choose the MSVC toolchain)"
-Need "node" "install Node 26 (winget install OpenJS.NodeJS)"
-Need "pnpm" "corepack enable; corepack prepare pnpm@latest --activate"
-if (Have "node") {
-    $major = [int](node -p "process.versions.node.split('.')[0]")
-    if ($major -lt 26) { Write-Host "MISSING Node >= 26 (found $(node -v))"; $missing = $true }
-}
 # MSVC build tools: link.exe is found through vswhere, not PATH.
 $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
 $msvc = $null
@@ -49,13 +43,6 @@ if (Test-Path $vswhere) {
 }
 if ($msvc) { Write-Host "ok      MSVC build tools ($msvc)" }
 else { Write-Host "MISSING MSVC build tools - winget install Microsoft.VisualStudio.2022.BuildTools (workload: Desktop development with C++)"; $missing = $true }
-# WebView2 runtime (ships with Windows 11; Evergreen installer otherwise).
-$wv2 = @(
-    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
-    "HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
-) | Where-Object { Test-Path $_ }
-if ($wv2) { Write-Host "ok      WebView2 runtime" }
-else { Write-Host "MISSING WebView2 runtime - https://developer.microsoft.com/microsoft-edge/webview2/"; $missing = $true }
 $docker = $false
 if (Have "docker") {
     docker info *> $null
@@ -72,7 +59,7 @@ if ($missing) {
 Record "prerequisites" "ok"
 
 Step "machine and toolchain"
-rustc -Vv; node -v; pnpm -v
+rustc -Vv
 Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List
 Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores | Format-List
 Get-CimInstance Win32_VideoController | Select-Object Name, CurrentRefreshRate, CurrentHorizontalResolution, CurrentVerticalResolution | Format-List
@@ -88,40 +75,27 @@ if ($docker) {
     if ($LASTEXITCODE -eq 0) { Record "tests" "pass (server tests skipped: no docker)" } else { Record "tests" "FAIL" }
 }
 
-Step "web tests (Tauri front end)"
-Push-Location apps\desktop-tauri
-Run "web" { pnpm install --frozen-lockfile; if ($LASTEXITCODE -eq 0) { pnpm lint }; if ($LASTEXITCODE -eq 0) { pnpm test }; if ($LASTEXITCODE -eq 0) { pnpm exec tsc --noEmit } }
-Pop-Location
-
 Step "release builds"
 Run "build_gpui" { cargo build --release -p yapp-gpui -p yapp-bench -p yapp-cli }
-Push-Location apps\desktop-tauri
-# The configured bundle targets (.app/.dmg) are macOS-only; build the plain executable.
-Run "build_tauri" { pnpm tauri build --no-bundle }
-Pop-Location
 
 Step "fixture"
 if (-not (Test-Path $Fixture)) { .\target\release\yapp-cli.exe fixture build --out $Fixture }
 if (Test-Path $Fixture) { Record "fixture" "ok"; (Get-FileHash -Algorithm SHA256 $Fixture).Hash } else { Record "fixture" "FAIL" }
 
 $Gpui = Join-Path (Get-Location) "target\release\yapp-gpui.exe"
-$Tauri = Join-Path (Get-Location) "target\release\yapp-tauri.exe"
 
 Step "sizes"
-Get-Item $Gpui, $Tauri -ErrorAction SilentlyContinue | Select-Object Name, Length | Format-Table
+Get-Item $Gpui -ErrorAction SilentlyContinue | Select-Object Name, Length | Format-Table
 
 Step "yapp-bench"
 if ($env:SKIP_BENCH -eq "1") {
     Record "bench" "skipped (SKIP_BENCH=1)"
 } else {
     .\target\release\yapp-bench.exe machine | Tee-Object -FilePath (Join-Path $Out "xplat-$Stamp-machine.json")
-    foreach ($app in @("gpui", "tauri")) {
-        $exe = if ($app -eq "gpui") { $Gpui } else { $Tauri }
-        foreach ($mode in @("launch", "scroll", "switch")) {
-            $runs = if ($mode -eq "launch") { 11 } else { 5 }
-            $dest = Join-Path $Out "xplat-$Stamp-$app-$mode.json"
-            Run "bench_${app}_$mode" { .\target\release\yapp-bench.exe desktop --app $exe --fixture $Fixture --machine $Machine --runs $runs --mode $mode --out $dest }
-        }
+    foreach ($mode in @("launch", "scroll", "switch")) {
+        $runs = if ($mode -eq "launch") { 11 } else { 5 }
+        $dest = Join-Path $Out "xplat-$Stamp-gpui-$mode.json"
+        Run "bench_gpui_$mode" { .\target\release\yapp-bench.exe desktop --app $Gpui --fixture $Fixture --machine $Machine --runs $runs --mode $mode --out $dest }
     }
 }
 

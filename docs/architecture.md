@@ -36,13 +36,11 @@ A slow extension, upload or game must never degrade chat or calls.
 
 ```mermaid
 flowchart LR
-  subgraph Desktop["Desktop prototypes (one is chosen at the end of M0)"]
+  subgraph Desktop["Desktop app (GPUI, ADR-0008)"]
     GP[apps/desktop-gpui]
-    TA[apps/desktop-tauri<br/>Rust shell + React webview]
   end
   CLI[apps/cli]
   GP --> CC
-  TA --> CC
   CLI --> CC
   CC[crates/client-core<br/>sync engine, SQLite cache, outbox] --> PR[crates/protocol]
   CC --> DO[crates/domain]
@@ -61,8 +59,7 @@ flowchart LR
 | `crates/fixtures` | Apache-2.0 OR MIT | Deterministic, seeded test and benchmark data | domain |
 | `apps/server` | AGPL-3.0-only | HTTP API, realtime gateway, auth, authz, persistence | domain, protocol, axum, sqlx |
 | `apps/cli` | AGPL-3.0-only | Headless client for demos, tests and seeding | client-core |
-| `apps/desktop-gpui` | AGPL-3.0-only | GPUI prototype | client-core, gpui |
-| `apps/desktop-tauri` | AGPL-3.0-only | Tauri + React prototype | client-core, tauri |
+| `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, gpui |
 | `benchmarks/load` | AGPL-3.0-only | Server connection and message-rate load generator | client-core or protocol |
 
 Rules:

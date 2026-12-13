@@ -22,7 +22,7 @@ AI, games). Nothing in M0 is suitable for public exposure.
    cosmetic, and the server re-checks everything.
 2. Server ↔ PostgreSQL (local network / container).
 3. Client process ↔ local disk (SQLite cache readable by the OS user).
-4. Tauri prototype only: Rust shell ↔ webview JavaScript (IPC command surface).
+4. *(Retired 2026-12-13 with the Tauri prototype.)* Rust shell ↔ webview JavaScript.
 
 ## Threats and M0 mitigations
 

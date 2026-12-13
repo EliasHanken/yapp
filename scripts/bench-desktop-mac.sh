@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# M0 desktop benchmark matrix on macOS (docs/benchmarks/README.md, plan Task 14).
+# Desktop (GPUI) benchmark matrix on macOS (docs/benchmarks/README.md, plan Task 14).
 #
-#   scripts/bench-desktop-mac.sh               # warm launch ×11, scroll ×5, switch ×5, both apps
-#   COLD=1 scripts/bench-desktop-mac.sh        # also 5 cold launches each (asks for sudo for `purge`)
+#   scripts/bench-desktop-mac.sh               # warm launch ×11, scroll ×5, switch ×5
+#   COLD=1 scripts/bench-desktop-mac.sh        # also 5 cold launches (asks for sudo for `purge`)
 #
 # Needs an unlocked, awake screen (frame callbacks stop on a locked screen), power
-# connected, and Safari and other WebKit apps closed. Writes raw reports to
+# connected, other heavy apps closed. Writes raw reports to
 # docs/benchmarks/raw/<machine>/<date>-<app>-<mode>.json plus an environment file.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -15,15 +15,10 @@ DATE="$(date +%Y-%m-%d)"
 OUT="docs/benchmarks/raw/$MACHINE"
 FIXTURE="$PWD/benchmarks/out/fixture-v1.sqlite3"
 GPUI="$PWD/target/release/yapp-gpui"
-TAURI="$PWD/target/release/bundle/macos/YAPP Tauri prototype.app/Contents/MacOS/yapp-tauri"
 BENCH="$PWD/target/release/yapp-bench"
 
 if ioreg -n Root -d1 -a | grep -A1 CGSSessionScreenIsLocked | grep -q '<true/>'; then
   echo "The screen is locked: frame callbacks do not run, results would be invalid." >&2
-  exit 1
-fi
-if pgrep -xq Safari; then
-  echo "Safari is running; close it (WebKit helpers would be misattributed)." >&2
   exit 1
 fi
 if pmset -g batt | grep -q "Battery Power"; then
@@ -43,7 +38,6 @@ fi
 echo "==> build (release), gpui shaders: $SHADERS"
 cargo build --release -p yapp-bench
 cargo build --release -p yapp-gpui ${GPUI_FEATURES[@]+"${GPUI_FEATURES[@]}"}
-(cd apps/desktop-tauri && pnpm install --frozen-lockfile && pnpm tauri build)
 
 mkdir -p "$OUT"
 ENV="$OUT/$DATE-environment.txt"
@@ -57,9 +51,7 @@ ENV="$OUT/$DATE-environment.txt"
   system_profiler SPDisplaysDataType | grep -E "Resolution|Refresh|UI Looks like|Main Display" || true
   "$BENCH" machine
   echo "sizes (bytes):"
-  stat -f "  %z %N" "$GPUI" "$TAURI"
-  du -sk "target/release/bundle/macos/YAPP Tauri prototype.app" | awk '{print "  " $1 " KiB tauri .app"}'
-  ls -l target/release/bundle/dmg/*.dmg | awk '{print "  " $5 " tauri .dmg"}'
+  stat -f "  %z %N" "$GPUI"
 } | sed -e "s|$PWD/||g" -e "s|$HOME|~|g" > "$ENV"  # committed: no home path
 echo "environment: $ENV"
 
@@ -81,5 +73,4 @@ run() { # app-name exe extra-harness-args...
 }
 
 echo "==> gpui";  run gpui "$GPUI"
-echo "==> tauri"; run tauri "$TAURI" --webkit
 echo "done: reports in $OUT"

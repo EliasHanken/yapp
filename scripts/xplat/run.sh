@@ -37,8 +37,6 @@ need() { # cmd hint
   if have "$1"; then echo "ok      $1"; else echo "MISSING $1 — $2"; missing=1; fi
 }
 need cargo "install rustup: https://rustup.rs, then 'rustup default stable'"
-need node "install Node 26 (https://nodejs.org or your package manager / fnm / nvm)"
-need pnpm "corepack enable && corepack prepare pnpm@latest --activate"
 need zip "install zip (apt install zip / dnf install zip)"
 if have docker && docker info >/dev/null 2>&1; then
   echo "ok      docker (Postgres-backed tests will run)"
@@ -47,16 +45,12 @@ else
   echo "absent  docker — optional; Postgres-backed server tests will be SKIPPED"
   DOCKER=0
 fi
-if have node; then
-  major="$(node -p 'process.versions.node.split(".")[0]')"
-  [ "$major" -ge 26 ] || { echo "MISSING Node >= 26 (found $(node -v))"; missing=1; }
-fi
 if [ "$OS" = Linux ]; then
-  # Tauri 2 (WebKitGTK 4.1) and GPUI (X11/Wayland/Vulkan; list taken from Zed's
-  # script/linux — not yet verified on our side).
-  PKGS_DEB="build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers libasound2-dev"
+  # GPUI (X11/Wayland/Vulkan; list taken from Zed's script/linux — not yet verified
+  # on our side).
+  PKGS_DEB="build-essential pkg-config libssl-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers libasound2-dev"
   if have pkg-config; then
-    for pc in webkit2gtk-4.1 xkbcommon-x11 wayland-client x11-xcb fontconfig vulkan; do
+    for pc in xkbcommon-x11 wayland-client x11-xcb fontconfig vulkan; do
       if pkg-config --exists "$pc"; then echo "ok      pkg-config $pc"; else echo "MISSING pkg-config $pc"; missing=1; fi
     done
   else
@@ -76,7 +70,7 @@ fi
 record prerequisites ok
 
 step "machine and toolchain"
-rustc -Vv; node -v; pnpm -v
+rustc -Vv
 uname -srm
 [ "$OS" = Darwin ] && sw_vers
 [ -f /etc/os-release ] && cat /etc/os-release
@@ -91,15 +85,8 @@ else
   cargo test --workspace --exclude yapp-server && record tests "pass (server tests skipped: no docker)" || record tests FAIL
 fi
 
-step "web tests (Tauri front end)"
-( cd apps/desktop-tauri && pnpm install --frozen-lockfile && pnpm lint && pnpm test && pnpm exec tsc --noEmit ) \
-  && record web pass || record web FAIL
-
 step "release builds"
 cargo build --release -p yapp-gpui -p yapp-bench -p yapp-cli && record build_gpui pass || record build_gpui FAIL
-# The .app/.dmg bundle targets are macOS-only; elsewhere build the plain executable.
-if [ "$OS" = Darwin ]; then TAURI_ARGS=""; else TAURI_ARGS="--no-bundle"; fi
-( cd apps/desktop-tauri && pnpm tauri build $TAURI_ARGS ) && record build_tauri pass || record build_tauri FAIL
 
 step "fixture"
 if [ -f "$FIXTURE" ]; then
@@ -111,17 +98,9 @@ fi
 if have sha256sum; then sha256sum "$FIXTURE"; else shasum -a 256 "$FIXTURE"; fi
 
 GPUI="$PWD/target/release/yapp-gpui"
-if [ "$OS" = Darwin ]; then
-  TAURI="$PWD/target/release/bundle/macos/YAPP Tauri prototype.app/Contents/MacOS/yapp-tauri"
-  WEBKIT=--webkit
-else
-  TAURI="$PWD/target/release/yapp-tauri"
-  WEBKIT=
-fi
 
 step "sizes"
-for f in "$GPUI" "$TAURI"; do [ -f "$f" ] && ls -ln "$f"; done
-ls -ln target/release/bundle/*/* 2>/dev/null | grep -Ev '^total' || true
+[ -f "$GPUI" ] && ls -ln "$GPUI"
 
 step "yapp-bench"
 bench_ok=1
@@ -134,15 +113,11 @@ elif [ "$OS" = Linux ] && [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
 fi
 if [ "$bench_ok" = 1 ]; then
   ./target/release/yapp-bench machine | tee "$OUT/xplat-$STAMP-machine.json"
-  for app in gpui tauri; do
-    exe="$GPUI"; extra=""
-    [ "$app" = tauri ] && { exe="$TAURI"; extra="$WEBKIT"; }
-    for mode in launch scroll switch; do
-      runs=5; [ "$mode" = launch ] && runs=11
-      ./target/release/yapp-bench desktop --app "$exe" --fixture "$FIXTURE" --machine "$MACHINE" \
-        --runs "$runs" --mode "$mode" --out "$OUT/xplat-$STAMP-$app-$mode.json" $extra \
-        && record "bench_${app}_$mode" pass || record "bench_${app}_$mode" FAIL
-    done
+  for mode in launch scroll switch; do
+    runs=5; [ "$mode" = launch ] && runs=11
+    ./target/release/yapp-bench desktop --app "$GPUI" --fixture "$FIXTURE" --machine "$MACHINE" \
+      --runs "$runs" --mode "$mode" --out "$OUT/xplat-$STAMP-gpui-$mode.json" \
+      && record "bench_gpui_$mode" pass || record "bench_gpui_$mode" FAIL
   done
 fi
 

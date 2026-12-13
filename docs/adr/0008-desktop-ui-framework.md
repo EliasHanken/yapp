@@ -1,7 +1,30 @@
 # ADR-0008: Desktop UI framework
 
-- Status: **open** — macOS performance measured 2026-12-13; manual gate checks and Windows/Linux runs pending; decision rule fixed below
+- Status: **accepted — GPUI** (founder decision, 2026-12-13)
 - Date: 2026-12-13
+
+## Decision (2026-12-13)
+
+**GPUI.** The founder chose it after the macOS measurements, ending the bake-off: deciding
+now is worth more than finishing the evaluation matrix. On macOS GPUI used half Tauri's
+memory (122 vs 233 MiB), ~0 % vs 2.8 % idle CPU, rendered scrolling at 120 Hz with p95 8.4 ms
+(Tauri 25 ms at 60 Hz) and switched channels in 7.7 vs 23 ms p95; it led 54.2 to 49.0 on the
+68 points scored. The founder's hands-on check on macOS: ⌘K search, emoji and mixed
+scripts, and light/dark switching work, and the app "feels super quick and instant".
+
+Known gaps carried into M1, first in line before other UI work:
+
+- **Composer is single-line:** long text runs out of the box instead of wrapping, and
+  pasted line breaks become spaces (founder report). M1 builds a wrapping multi-line
+  composer (Shift+Enter for a new line).
+- **Message text selection:** only whole-message copy exists; partial selection needs a
+  selectable-text element.
+- **Unverified, accepted as risk:** IME composition (Japanese/Chinese) and screen-reader
+  access were not checked by hand. The founder skipped them; GPUI's input handler is the
+  path Zed uses for IME, so they are expected to work. Windows and Linux builds are not run.
+
+The Tauri prototype is removed from the tree; its code stays at tag `m0-ui-tauri`. The
+rest of this record is the evaluation as it stood when the decision was made.
 
 ## Context
 

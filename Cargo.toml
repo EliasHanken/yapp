@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 # Crates are added by the M0 plan (docs/plans/2026-12-13-m0.md) as vertical slices need them.
-members = ["crates/domain", "crates/protocol", "crates/client-core", "crates/fixtures", "crates/marks", "apps/server", "apps/cli", "apps/desktop-gpui", "apps/desktop-tauri/src-tauri", "benchmarks/harness", "benchmarks/load"]
+members = ["crates/domain", "crates/protocol", "crates/client-core", "crates/fixtures", "crates/marks", "apps/server", "apps/cli", "apps/desktop-gpui", "benchmarks/harness", "benchmarks/load"]
 
 [workspace.package]
 edition = "2024"
