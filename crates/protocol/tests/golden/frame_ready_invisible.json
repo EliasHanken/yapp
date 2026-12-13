@@ -1,0 +1,14 @@
+{
+  "d": {
+    "features": [],
+    "presence": "invisible",
+    "protocol": 1,
+    "session_expires_at": "2026-12-20T10:00:00Z",
+    "user": {
+      "display_name": "Alice",
+      "id": "01900000-0000-7000-8000-000000000001",
+      "username": "alice"
+    }
+  },
+  "t": "ready"
+}

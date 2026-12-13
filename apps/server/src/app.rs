@@ -150,6 +150,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/account/profile",
             axum::routing::patch(http::update_profile),
         )
+        .route(
+            "/v1/account/presence",
+            axum::routing::put(http::set_presence),
+        )
         .route("/v1/account/avatar", delete(http::remove_avatar))
         .route("/v1/account/banner", delete(http::remove_banner))
         .route("/v1/users/{id}/profile", get(http::user_profile))

@@ -1,0 +1,174 @@
+//! Presence (M1 slice 7b): people who share a workspace or conversation see each other's
+//! status; the choice is stored, being connected is not.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use reqwest::StatusCode;
+use serde_json::json;
+use sqlx::PgPool;
+use support::Ctx;
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use yapp_domain::{Presence, Status, UserId};
+use yapp_protocol::gateway::{ClientFrame, Hello, PresenceEntry, Ready, ServerFrame};
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+const QUIET: Duration = Duration::from_millis(300);
+const WAIT: Duration = Duration::from_secs(2);
+
+/// Connect as `token`'s user asking for `features`; returns the socket and `ready`.
+async fn connect(c: &Ctx, token: &str, features: &[&str]) -> (Ws, Ready) {
+    let url = format!("ws://{}/v1/gateway", c.srv.addr);
+    let mut ws = tokio_tungstenite::connect_async(url).await.unwrap().0;
+    let hello = ClientFrame::Hello(Hello {
+        protocol: 1,
+        token: token.into(),
+        features: features.iter().map(|f| (*f).to_owned()).collect(),
+        resume: Default::default(),
+        revisions: Default::default(),
+    });
+    ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
+        .await
+        .unwrap();
+    match next_frame(&mut ws, WAIT).await {
+        Some(ServerFrame::Ready(r)) => (ws, r),
+        other => panic!("expected ready, got {other:?}"),
+    }
+}
+
+/// Connect with presence, and return the snapshot that follows `ready`.
+async fn join(c: &Ctx, token: &str) -> (Ws, Ready, Vec<PresenceEntry>) {
+    let (mut ws, ready) = connect(c, token, &["resume.v1", "presence.v1"]).await;
+    match next_frame(&mut ws, WAIT).await {
+        Some(ServerFrame::PresenceSnapshot { statuses }) => (ws, ready, statuses),
+        other => panic!("expected presence.snapshot, got {other:?}"),
+    }
+}
+
+async fn next_frame(ws: &mut Ws, wait: Duration) -> Option<ServerFrame> {
+    loop {
+        match tokio::time::timeout(wait, ws.next()).await {
+            Ok(Some(Ok(Message::Text(t)))) => return ServerFrame::decode(&t).unwrap(),
+            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+            _ => return None,
+        }
+    }
+}
+
+async fn expect_status(ws: &mut Ws, user: UserId, status: Status) {
+    match next_frame(ws, WAIT).await {
+        Some(ServerFrame::PresenceUpdated(e)) => assert_eq!((e.user_id, e.status), (user, status)),
+        other => panic!("expected presence.updated {status:?}, got {other:?}"),
+    }
+}
+
+async fn expect_quiet(ws: &mut Ws, why: &str) {
+    let frame = next_frame(ws, QUIET).await;
+    assert!(frame.is_none(), "{why}: got {frame:?}");
+}
+
+async fn set_presence(c: &Ctx, token: &str, presence: &str) -> StatusCode {
+    c.http
+        .put(c.url("/v1/account/presence"))
+        .bearer_auth(token)
+        .json(&json!({ "presence": presence }))
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn people_who_share_something_see_you_come_and_go(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.s.alice, c.s.bob);
+    let (bob_token, carol_token) = (c.login("bob").await, c.login("carol").await);
+    let (mut colleague, _, before) = join(&c, &bob_token).await;
+    assert!(before.is_empty(), "no one else is connected yet");
+    let (mut stranger, _, _) = join(&c, &carol_token).await;
+    expect_quiet(&mut colleague, "carol shares nothing with bob").await;
+
+    let (own, ready, statuses) = join(&c, &c.login("alice").await).await;
+    assert_eq!(ready.presence, Presence::Online);
+    assert_eq!(
+        statuses,
+        vec![PresenceEntry {
+            user_id: bob,
+            status: Status::Online
+        }],
+        "alice sees bob, not carol"
+    );
+    expect_status(&mut colleague, alice, Status::Online).await;
+    expect_quiet(&mut stranger, "carol shares nothing with alice").await;
+
+    drop(own);
+    expect_status(&mut colleague, alice, Status::Offline).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_second_device_changes_nothing_for_others(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.s.alice;
+    let (mut colleague, _, _) = join(&c, &c.login("bob").await).await;
+    let token = c.login("alice").await;
+    let (laptop, _, _) = join(&c, &token).await;
+    expect_status(&mut colleague, alice, Status::Online).await;
+    let (desktop, _, _) = join(&c, &token).await;
+    expect_quiet(&mut colleague, "already online").await;
+    drop(laptop);
+    expect_quiet(&mut colleague, "still online on another device").await;
+    drop(desktop);
+    expect_status(&mut colleague, alice, Status::Offline).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_chosen_status_is_shown_stored_and_invisible_looks_offline(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.s.alice;
+    let (mut colleague, _, _) = join(&c, &c.login("bob").await).await;
+    let token = c.login("alice").await;
+    let (mut own, _, _) = join(&c, &token).await;
+    expect_status(&mut colleague, alice, Status::Online).await;
+
+    assert_eq!(
+        set_presence(&c, &token, "do_not_disturb").await,
+        StatusCode::NO_CONTENT
+    );
+    expect_status(&mut colleague, alice, Status::DoNotDisturb).await;
+    match next_frame(&mut own, WAIT).await {
+        Some(ServerFrame::PresenceSet { presence }) => assert_eq!(presence, Presence::DoNotDisturb),
+        other => panic!("expected presence.set, got {other:?}"),
+    }
+
+    assert_eq!(
+        set_presence(&c, &token, "invisible").await,
+        StatusCode::NO_CONTENT
+    );
+    expect_status(&mut colleague, alice, Status::Offline).await;
+    drop(own);
+    expect_quiet(&mut colleague, "already shown offline").await;
+
+    let (_back, ready, _) = join(&c, &token).await;
+    assert_eq!(ready.presence, Presence::Invisible, "the choice is stored");
+    expect_quiet(&mut colleague, "invisible stays offline when connecting").await;
+
+    assert_eq!(
+        set_presence(&c, &token, "away").await,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn clients_that_did_not_ask_get_no_presence_frames(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (mut old_client, _) = connect(&c, &c.login("bob").await, &["resume.v1"]).await;
+    expect_quiet(&mut old_client, "no snapshot without presence.v1").await;
+    let (_alice, _, _) = join(&c, &c.login("alice").await).await;
+    expect_quiet(&mut old_client, "no updates without presence.v1").await;
+}

@@ -105,6 +105,8 @@ pub enum ClientEvent {
     UserChanged {
         user_id: UserId,
     },
+    /// Someone's status changed, or yours, or we lost track of everyone's (offline).
+    PresenceChanged,
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
@@ -344,6 +346,7 @@ impl ClientHandle {
             cache_path,
             storage,
             offline,
+            presence: Default::default(),
         })
     }
 

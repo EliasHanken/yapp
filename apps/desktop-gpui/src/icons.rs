@@ -51,6 +51,7 @@ icons! {
     Add => "plus",
     Attach => "paperclip",
     Channel => "hash",
+    Check => "check",
     Close => "x",
     Delete => "trash-2",
     Devices => "monitor-smartphone",

@@ -11,10 +11,10 @@ use serde::Serialize;
 use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, ProfileImageId,
-    Role, Seq, SessionId, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, Presence,
+    ProfileImageId, Role, Seq, SessionId, Status, UserId, WorkspaceId,
 };
-use yapp_protocol::gateway::{ClientFrame, Hello, Ready, ServerFrame};
+use yapp_protocol::gateway::{ClientFrame, Hello, PresenceEntry, Ready, ServerFrame};
 use yapp_protocol::http::*;
 use yapp_protocol::version::{intersect_features, negotiate};
 
@@ -164,6 +164,7 @@ fn golden_gateway_frames() {
             features: vec!["resume.v1".into()],
             user: user(),
             session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
+            presence: Presence::Online,
         }),
     );
     check(
@@ -553,6 +554,48 @@ fn profile_types() {
     check(
         "user_updated_frame",
         &ServerFrame::UserUpdated { user: pictured },
+    );
+}
+
+#[test]
+fn presence_types() {
+    check(
+        "set_presence_request",
+        &SetPresenceRequest {
+            presence: Presence::DoNotDisturb,
+        },
+    );
+    check(
+        "frame_ready_invisible",
+        &ServerFrame::Ready(Ready {
+            protocol: 1,
+            features: vec![],
+            user: user(),
+            session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
+            presence: Presence::Invisible,
+        }),
+    );
+    check(
+        "frame_presence_snapshot",
+        &ServerFrame::PresenceSnapshot {
+            statuses: vec![PresenceEntry {
+                user_id: UserId::from_uuid(uid(2)),
+                status: Status::Idle,
+            }],
+        },
+    );
+    check(
+        "frame_presence_updated",
+        &ServerFrame::PresenceUpdated(PresenceEntry {
+            user_id: UserId::from_uuid(uid(2)),
+            status: Status::Offline,
+        }),
+    );
+    check(
+        "frame_presence_set",
+        &ServerFrame::PresenceSet {
+            presence: Presence::Idle,
+        },
     );
 }
 

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, Seq};
+use yapp_domain::{ChannelId, Presence, Seq, Status, UserId};
 
 use crate::http::{MessageDto, UserDto};
 
@@ -80,6 +80,16 @@ pub enum ServerFrame {
     /// or picture.
     #[serde(rename = "user.updated")]
     UserUpdated { user: UserDto },
+    /// Sent once after resume: everyone you share something with who is shown as
+    /// connected right now. Anyone missing is offline.
+    #[serde(rename = "presence.snapshot")]
+    PresenceSnapshot { statuses: Vec<PresenceEntry> },
+    /// Someone you share something with is now shown with another status.
+    #[serde(rename = "presence.updated")]
+    PresenceUpdated(PresenceEntry),
+    /// You (on any device) chose another status. Sent only to your own connections.
+    #[serde(rename = "presence.set")]
+    PresenceSet { presence: Presence },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -98,6 +108,20 @@ pub struct Ready {
     pub user: UserDto,
     #[serde(with = "time::serde::rfc3339")]
     pub session_expires_at: OffsetDateTime,
+    /// The status you chose (missing means online).
+    #[serde(default, skip_serializing_if = "is_online")]
+    pub presence: Presence,
+}
+
+fn is_online(p: &Presence) -> bool {
+    *p == Presence::Online
+}
+
+/// One person's status, as others see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresenceEntry {
+    pub user_id: UserId,
+    pub status: Status,
 }
 
 const KNOWN_SERVER_FRAMES: &[&str] = &[
@@ -107,6 +131,9 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "channel.revised",
     "read.updated",
     "user.updated",
+    "presence.snapshot",
+    "presence.updated",
+    "presence.set",
     "channel.reset",
     "channel.unavailable",
     "resync_required",

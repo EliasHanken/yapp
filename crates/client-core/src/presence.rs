@@ -1,0 +1,135 @@
+//! Presence from the client (M1 slice 7b): the statuses the server shows us, and the one
+//! we chose. Held in memory only: presence is ephemeral, and stale once disconnected.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use yapp_domain::{Presence, Status, UserId};
+use yapp_protocol::gateway::PresenceEntry;
+use yapp_protocol::http::SetPresenceRequest;
+
+use crate::client::{ClientEvent, ClientHandle};
+use crate::error::ClientError;
+
+impl ClientHandle {
+    /// How `user` is shown right now; offline when unknown or while we're disconnected.
+    pub fn status_of(&self, user: UserId) -> Status {
+        self.shared.presence.status(user)
+    }
+
+    /// The status you chose (as of the last connection, or your last change).
+    pub fn my_presence(&self) -> Presence {
+        self.shared.presence.mine()
+    }
+
+    /// Choose the status others see. Needs a connection.
+    pub async fn set_presence(&self, presence: Presence) -> Result<(), ClientError> {
+        self.shared
+            .api
+            .set_presence(&SetPresenceRequest { presence })
+            .await?;
+        self.shared.presence.set_mine(presence);
+        let _ = self.shared.events.send(ClientEvent::PresenceChanged);
+        Ok(())
+    }
+}
+
+/// Others' statuses as last told by the server, and our own choice.
+#[derive(Default)]
+pub(crate) struct Presences {
+    inner: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    others: HashMap<UserId, Status>,
+    mine: Presence,
+}
+
+impl Presences {
+    /// What `user` is shown as; anyone the server hasn't named is offline.
+    pub(crate) fn status(&self, user: UserId) -> Status {
+        self.lock().others.get(&user).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn mine(&self) -> Presence {
+        self.lock().mine
+    }
+
+    pub(crate) fn set_mine(&self, presence: Presence) {
+        self.lock().mine = presence;
+    }
+
+    /// A fresh snapshot replaces everything we knew.
+    pub(crate) fn replace(&self, statuses: Vec<PresenceEntry>) {
+        self.lock().others = statuses
+            .into_iter()
+            .map(|e| (e.user_id, e.status))
+            .collect();
+    }
+
+    pub(crate) fn update(&self, entry: PresenceEntry) {
+        let mut state = self.lock();
+        match entry.status {
+            Status::Offline => state.others.remove(&entry.user_id),
+            status => state.others.insert(entry.user_id, status),
+        };
+    }
+
+    /// Disconnected: we no longer know anyone's status. Returns whether anything changed.
+    pub(crate) fn forget(&self) -> bool {
+        let mut state = self.lock();
+        let had = !state.others.is_empty();
+        state.others.clear();
+        had
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(user: UserId, status: Status) -> PresenceEntry {
+        PresenceEntry {
+            user_id: user,
+            status,
+        }
+    }
+
+    #[test]
+    fn statuses_follow_the_snapshot_then_updates() {
+        let (a, b) = (UserId::new(), UserId::new());
+        let p = Presences::default();
+        assert_eq!(p.status(a), Status::Offline, "unknown until told");
+        p.replace(vec![entry(a, Status::Online), entry(b, Status::Idle)]);
+        assert_eq!((p.status(a), p.status(b)), (Status::Online, Status::Idle));
+        p.update(entry(a, Status::DoNotDisturb));
+        p.update(entry(b, Status::Offline));
+        assert_eq!(
+            (p.status(a), p.status(b)),
+            (Status::DoNotDisturb, Status::Offline)
+        );
+        p.replace(vec![]);
+        assert_eq!(
+            p.status(a),
+            Status::Offline,
+            "a snapshot replaces what we knew"
+        );
+    }
+
+    #[test]
+    fn disconnecting_forgets_others_but_keeps_your_choice() {
+        let a = UserId::new();
+        let p = Presences::default();
+        p.set_mine(Presence::Invisible);
+        p.replace(vec![entry(a, Status::Online)]);
+        assert!(p.forget());
+        assert!(!p.forget(), "nothing left to forget");
+        assert_eq!(p.status(a), Status::Offline);
+        assert_eq!(p.mine(), Presence::Invisible);
+    }
+}

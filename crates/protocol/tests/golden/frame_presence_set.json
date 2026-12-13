@@ -1,0 +1,6 @@
+{
+  "d": {
+    "presence": "idle"
+  },
+  "t": "presence.set"
+}

@@ -4,8 +4,11 @@ use std::ops::RangeInclusive;
 pub const PROTOCOL_VERSION: u32 = 1;
 /// Protocol versions this build can speak.
 pub const SUPPORTED_PROTOCOLS: RangeInclusive<u32> = 1..=1;
+/// Presence frames: `presence.snapshot`, `presence.updated`, `presence.set`.
+pub const PRESENCE: &str = "presence.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
-pub const FEATURES: &[&str] = &["resume.v1"];
+pub const FEATURES: &[&str] = &["resume.v1", PRESENCE];
 
 /// The version to speak with a peer requesting `client`, if supported.
 pub fn negotiate(client: u32) -> Option<u32> {

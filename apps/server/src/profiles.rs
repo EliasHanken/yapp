@@ -271,19 +271,10 @@ async fn announce(
     conn: &mut PgConnection,
     user: &UserDto,
 ) -> Result<(), AppError> {
-    let watchers: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT b.user_id FROM memberships a JOIN memberships b ON b.workspace_id = a.workspace_id \
-         WHERE a.user_id = $1 \
-         UNION SELECT b.user_id FROM channel_members a JOIN channel_members b ON b.channel_id = a.channel_id \
-         WHERE a.user_id = $1 \
-         UNION SELECT $1",
-    )
-    .bind(user.id.as_uuid())
-    .fetch_all(&mut *conn)
-    .await?;
+    let watchers = crate::presence::watchers(conn, user.id).await?;
     let frame = ServerFrame::UserUpdated { user: user.clone() };
-    for watcher in watchers {
-        state.hub.send_to_user(UserId::from_uuid(watcher), &frame);
+    for watcher in watchers.into_iter().chain([user.id]) {
+        state.hub.send_to_user(watcher, &frame);
     }
     Ok(())
 }

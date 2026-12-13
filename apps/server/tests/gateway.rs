@@ -526,43 +526,47 @@ async fn session_expiry_closes_open_gateway(pool: PgPool) {
 #[test]
 fn revoke_during_registration_window_is_honoured() {
     // A session revoked before its connection registers must be killed on register.
-    use yapp_server::hub::{Hub, KillSwitch};
+    use yapp_server::hub::{Hub, KillSwitch, Registration};
     let hub = Hub::new(4);
     let session = yapp_domain::SessionId::new();
     hub.revoke_session(session);
     let (tx, _rx) = tokio::sync::mpsc::channel(4);
     let kill = KillSwitch::new();
-    hub.register(
-        hub.next_conn_id(),
-        yapp_domain::UserId::new(),
+    hub.register(Registration {
+        conn: hub.next_conn_id(),
+        user: yapp_domain::UserId::new(),
         session,
-        &[],
-        std::time::Instant::now(),
+        channels: vec![],
+        channels_as_of: std::time::Instant::now(),
         tx,
-        kill.clone(),
-    );
+        kill: kill.clone(),
+        presence: Default::default(),
+        wants_presence: false,
+    });
     assert!(kill.is_killed());
 }
 
 #[test]
 fn access_changed_after_reading_channels_resyncs_on_register() {
     // Channels read, then access changes, then the connection registers: it must resync.
-    use yapp_server::hub::{Hub, KillSwitch};
+    use yapp_server::hub::{Hub, KillSwitch, Registration};
     let hub = Hub::new(4);
     let user = yapp_domain::UserId::new();
     let register = |as_of| {
         let (tx, _rx) = tokio::sync::mpsc::channel(4);
         let kill = KillSwitch::new();
         let session = yapp_domain::SessionId::new();
-        hub.register(
-            hub.next_conn_id(),
+        hub.register(Registration {
+            conn: hub.next_conn_id(),
             user,
             session,
-            &[],
-            as_of,
+            channels: vec![],
+            channels_as_of: as_of,
             tx,
-            kill.clone(),
-        );
+            kill: kill.clone(),
+            presence: Default::default(),
+            wants_presence: false,
+        });
         kill.is_killed()
     };
     let read_before = std::time::Instant::now();

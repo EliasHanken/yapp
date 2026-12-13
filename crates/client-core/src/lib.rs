@@ -10,6 +10,7 @@ mod client;
 mod engine;
 pub mod error;
 pub mod paths;
+mod presence;
 mod profiles;
 mod reads;
 mod session;

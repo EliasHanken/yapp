@@ -30,11 +30,13 @@ mod selection;
 mod settings;
 mod shell;
 mod sign_in;
+mod status;
 mod text_input;
 mod text_layout;
 mod text_model;
 mod theme;
 mod unread;
+mod user_card;
 mod views;
 
 use gpui::{App, AppContext as _, Bounds, KeyBinding, WindowBounds, WindowOptions, px, size};

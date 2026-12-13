@@ -24,8 +24,8 @@ use yapp_protocol::http::{
     JoinWorkspaceRequest, JoinWorkspaceResponse, ListChannelMembersResponse, ListInvitesResponse,
     ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
     LoginRequest, LoginResponse, MarkReadRequest, MessageDto, OpenDirectRequest,
-    OpenDirectResponse, PostMessageRequest, ProfileDto, RegisterRequest, SetRoleRequest,
-    UpdateProfileRequest,
+    OpenDirectResponse, PostMessageRequest, ProfileDto, RegisterRequest, SetPresenceRequest,
+    SetRoleRequest, UpdateProfileRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -34,6 +34,7 @@ use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
 use crate::error::AppError;
 use crate::messaging::{self, Page, PostOutcome};
+use crate::presence;
 use crate::profiles::{self, ProfileImage};
 use crate::{attachments, channel_members, direct, reading, workspaces};
 
@@ -614,6 +615,20 @@ pub async fn user_profile(
     Ok(Json(
         profiles::profile(&state.pool, session.user.id, user).await?,
     ))
+}
+
+pub async fn set_presence(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<SetPresenceRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    state
+        .send_limiter
+        .check(&format!("presence:{}", session.user.id))
+        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+    presence::set(&state, session.user.id, req.presence).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn update_profile(

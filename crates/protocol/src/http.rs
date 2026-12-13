@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, ProfileImageId,
-    Role, Seq, SessionId, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, Presence,
+    ProfileImageId, Role, Seq, SessionId, UserId, WorkspaceId,
 };
 
 /// Writes `<redacted>` in place of a secret field in `Debug` output.
@@ -224,6 +224,12 @@ pub struct ProfileDto {
     pub bio: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub banner: Option<ProfileImageId>,
+}
+
+/// `PUT /v1/account/presence`: the status you show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetPresenceRequest {
+    pub presence: Presence,
 }
 
 /// `PATCH /v1/account/profile`: change what is given, keep the rest.

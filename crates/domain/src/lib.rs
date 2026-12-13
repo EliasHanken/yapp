@@ -4,6 +4,7 @@
 
 mod ids;
 mod model;
+mod presence;
 mod text;
 
 pub use ids::{
@@ -13,6 +14,7 @@ pub use ids::{
 pub use model::{
     ChannelKind, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DIRECT_MEMBERS, Message, Role, Seq, SeqError,
 };
+pub use presence::{Presence, Status};
 pub use text::{
     Bio, BioError, BodyError, ChannelName, ChannelNameError, DisplayName, DisplayNameError,
     MAX_BIO_CHARS, MAX_BIO_LINES, MAX_BODY_BYTES, MAX_BODY_CHARS, MAX_CHANNEL_NAME_CHARS,

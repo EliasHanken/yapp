@@ -3,6 +3,10 @@
 //! Maps channels to live gateway connections. Each connection has a bounded queue; a
 //! connection whose queue is full is cancelled (it reconnects and resumes) instead of
 //! slowing the publisher or other readers. Frames are encoded once and shared.
+//!
+//! It also knows who is connected, so it decides presence: what others see of a person
+//! changes when their first device connects, their last one leaves, or they choose
+//! another status. Presence frames go only to connections that negotiated `presence.v1`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -12,8 +16,8 @@ use std::time::{Duration, Instant};
 use axum::extract::ws::Utf8Bytes;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use yapp_domain::{ChannelId, SessionId, UserId};
-use yapp_protocol::gateway::ServerFrame;
+use yapp_domain::{ChannelId, Presence, SessionId, Status, UserId};
+use yapp_protocol::gateway::{PresenceEntry, ServerFrame};
 
 /// Identifies one gateway connection.
 pub type ConnId = u64;
@@ -70,6 +74,24 @@ impl KillSwitch {
 struct Conn {
     tx: mpsc::Sender<EncodedFrame>,
     kill: KillSwitch,
+    /// Negotiated `presence.v1`.
+    presence: bool,
+}
+
+/// A gateway connection joining the hub.
+pub struct Registration {
+    pub conn: ConnId,
+    pub user: UserId,
+    pub session: SessionId,
+    /// The user's readable channels, as read at `channels_as_of`.
+    pub channels: Vec<ChannelId>,
+    pub channels_as_of: Instant,
+    pub tx: mpsc::Sender<EncodedFrame>,
+    pub kill: KillSwitch,
+    /// The status the user chose, as stored.
+    pub presence: Presence,
+    /// The client negotiated `presence.v1`.
+    pub wants_presence: bool,
 }
 
 struct ConnEntry {
@@ -93,6 +115,19 @@ struct Inner {
     /// When each user's access last changed, for the same window: a connection whose
     /// channel list was read before the change, but registers after it, resyncs.
     access_changed: HashMap<UserId, Instant>,
+    /// The status each connected user chose.
+    chosen: HashMap<UserId, Presence>,
+    /// What others were last told of each user; missing means offline.
+    shown: HashMap<UserId, Status>,
+}
+
+impl Inner {
+    /// What others should see of `user` now.
+    fn status_of(&self, user: UserId) -> Status {
+        let connected = self.by_user.contains_key(&user);
+        let chosen = self.chosen.get(&user).copied().unwrap_or_default();
+        chosen.shown(connected)
+    }
 }
 
 /// How long a revocation is remembered for the authenticate→register window.
@@ -129,22 +164,23 @@ impl Hub {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Subscribe `conn` to `channels`, the user's readable channels as read at
-    /// `channels_as_of`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn register(
-        &self,
-        conn: ConnId,
-        user: UserId,
-        session: SessionId,
-        channels: &[ChannelId],
-        channels_as_of: Instant,
-        tx: mpsc::Sender<EncodedFrame>,
-        kill: KillSwitch,
-    ) {
+    /// Subscribe a connection to its user's readable channels and frames.
+    pub fn register(&self, r: Registration) {
+        let Registration {
+            conn,
+            user,
+            session,
+            channels,
+            channels_as_of,
+            tx,
+            kill,
+            presence,
+            wants_presence,
+        } = r;
         let handle = Conn {
             tx: tx.clone(),
             kill: kill.clone(),
+            presence: wants_presence,
         };
         let mut inner = self.write();
         if inner.recently_revoked.contains_key(&session) {
@@ -157,7 +193,7 @@ impl Hub {
         {
             kill.kill(KillReason::AccessChanged);
         }
-        for ch in channels {
+        for ch in &channels {
             inner
                 .by_channel
                 .entry(*ch)
@@ -169,12 +205,13 @@ impl Hub {
             .entry(user)
             .or_default()
             .insert(conn, handle.clone());
+        inner.chosen.insert(user, presence);
         inner.conns.insert(
             conn,
             ConnEntry {
                 user,
                 session,
-                channels: channels.to_vec(),
+                channels,
                 kill,
                 _tx: tx,
             },
@@ -188,6 +225,7 @@ impl Hub {
                 conns.remove(&conn);
                 if conns.is_empty() {
                     inner.by_user.remove(&entry.user);
+                    inner.chosen.remove(&entry.user);
                 }
             }
             for ch in entry.channels {
@@ -211,6 +249,75 @@ impl Hub {
         self.offer(frame, |inner| inner.by_user.get(&user))
     }
 
+    /// The status `user` chose, while they are connected (another device may have
+    /// connected with the old one).
+    pub fn set_presence(&self, user: UserId, presence: Presence) {
+        let mut inner = self.write();
+        if inner.by_user.contains_key(&user) {
+            inner.chosen.insert(user, presence);
+        }
+    }
+
+    /// Tell `user`'s connections that negotiated presence that they chose `presence`.
+    pub fn send_presence_set(&self, user: UserId, presence: Presence) -> PublishStats {
+        let Some(text) = encode(&ServerFrame::PresenceSet { presence }) else {
+            return PublishStats::default();
+        };
+        let (stats, dead) = {
+            let inner = self.read();
+            let conns = inner.by_user.get(&user).into_iter().flatten();
+            deliver(conns.filter(|(_, c)| c.presence), &text)
+        };
+        self.finish(stats, dead)
+    }
+
+    /// If what others see of `user` changed since they were last told, tell `watchers`
+    /// (the people who share something with `user`). Deciding and queueing happen under
+    /// one lock, so two changes racing are delivered in the order they were decided.
+    pub fn announce_presence(&self, user: UserId, watchers: &[UserId]) -> PublishStats {
+        let (stats, dead) = {
+            let mut inner = self.write();
+            let now = inner.status_of(user);
+            let before = inner.shown.get(&user).copied().unwrap_or_default();
+            if now == before {
+                return PublishStats::default();
+            }
+            match now {
+                Status::Offline => inner.shown.remove(&user),
+                shown => inner.shown.insert(user, shown),
+            };
+            let frame = ServerFrame::PresenceUpdated(PresenceEntry {
+                user_id: user,
+                status: now,
+            });
+            let Some(text) = encode(&frame) else {
+                return PublishStats::default();
+            };
+            let conns = watchers
+                .iter()
+                .filter(|w| **w != user)
+                .filter_map(|w| inner.by_user.get(w))
+                .flatten()
+                .filter(|(_, c)| c.presence);
+            deliver(conns, &text)
+        };
+        self.finish(stats, dead)
+    }
+
+    /// Who among `users` others currently see as connected, and how.
+    pub fn statuses(&self, users: &[UserId]) -> Vec<PresenceEntry> {
+        let inner = self.read();
+        users
+            .iter()
+            .filter_map(|u| {
+                inner.shown.get(u).map(|status| PresenceEntry {
+                    user_id: *u,
+                    status: *status,
+                })
+            })
+            .collect()
+    }
+
     /// Offer `frame` to the connections `targets` picks; a full queue evicts its
     /// connection (slow consumer).
     fn offer(
@@ -218,32 +325,21 @@ impl Hub {
         frame: &ServerFrame,
         targets: impl FnOnce(&Inner) -> Option<&HashMap<ConnId, Conn>>,
     ) -> PublishStats {
-        let text = match serde_json::to_string(frame) {
-            Ok(t) => EncodedFrame::from(t),
-            Err(e) => {
-                tracing::error!(error = %e, "failed to encode frame");
-                return PublishStats::default();
-            }
+        let Some(text) = encode(frame) else {
+            return PublishStats::default();
         };
-        let mut stats = PublishStats::default();
-        let mut dead = Vec::new();
-        {
+        let (stats, dead) = {
             let inner = self.read();
             let Some(conns) = targets(&inner) else {
-                return stats;
+                return PublishStats::default();
             };
-            for (id, conn) in conns {
-                match conn.tx.try_send(text.clone()) {
-                    Ok(()) => stats.delivered += 1,
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        conn.kill.kill(KillReason::SlowConsumer);
-                        stats.killed_slow += 1;
-                        dead.push(*id);
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => dead.push(*id),
-                }
-            }
-        }
+            deliver(conns.iter(), &text)
+        };
+        self.finish(stats, dead)
+    }
+
+    /// Drop the connections a delivery found dead or slow.
+    fn finish(&self, stats: PublishStats, dead: Vec<ConnId>) -> PublishStats {
         for id in dead {
             self.unregister(id);
         }
@@ -299,4 +395,36 @@ impl Hub {
     fn write(&self) -> std::sync::RwLockWriteGuard<'_, Inner> {
         self.inner.write().unwrap_or_else(|p| p.into_inner())
     }
+}
+
+fn encode(frame: &ServerFrame) -> Option<EncodedFrame> {
+    match serde_json::to_string(frame) {
+        Ok(t) => Some(EncodedFrame::from(t)),
+        Err(e) => {
+            tracing::error!(error = %e, "failed to encode frame");
+            None
+        }
+    }
+}
+
+/// Queue `text` on each of `conns`; a full queue kills its connection (slow consumer).
+/// Returns the counts and the connections to unregister.
+fn deliver<'a>(
+    conns: impl Iterator<Item = (&'a ConnId, &'a Conn)>,
+    text: &EncodedFrame,
+) -> (PublishStats, Vec<ConnId>) {
+    let mut stats = PublishStats::default();
+    let mut dead = Vec::new();
+    for (id, conn) in conns {
+        match conn.tx.try_send(text.clone()) {
+            Ok(()) => stats.delivered += 1,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                conn.kill.kill(KillReason::SlowConsumer);
+                stats.killed_slow += 1;
+                dead.push(*id);
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => dead.push(*id),
+        }
+    }
+    (stats, dead)
 }

@@ -36,6 +36,7 @@ use crate::search::{ChannelEntry, SearchEvent, SearchOverlay};
 use crate::selectable_text::{SelectEvent, SelectableText};
 use crate::selection::{TextPoint, TextSelection};
 use crate::settings::{SettingsEvent, SettingsPanel};
+use crate::status;
 use crate::text_input::{Cancel, EmptyUp, InputColors, PastedFiles, Submit, TextInput};
 use crate::theme::Theme;
 use crate::unread;
@@ -107,8 +108,12 @@ pub struct Shell {
     /// The chat can't be shown (reading the cache failed).
     load_error: Option<String>,
     pub(crate) client: ClientHandle,
-    fixture: bool,
+    pub(crate) fixture: bool,
     signing_out: bool,
+    /// The status menu above the user card is open.
+    pub(crate) status_menu: bool,
+    /// Why the last status change failed, shown in the menu.
+    pub(crate) presence_error: Option<String>,
     pub(crate) workspaces: Vec<WorkspaceView>,
     /// Direct-message conversations, newest first; shown with every workspace.
     pub(crate) directs: Vec<DirectView>,
@@ -140,7 +145,7 @@ pub struct Shell {
     /// The message whose Delete was clicked once (a second click deletes it).
     pub(crate) confirm_delete: Option<i64>,
     modal: Option<Modal>,
-    connection: ConnectionState,
+    pub(crate) connection: ConnectionState,
     inspector: bool,
     focus: FocusHandle,
     list_focus: FocusHandle,
@@ -206,6 +211,8 @@ impl Shell {
             client,
             fixture,
             signing_out: false,
+            status_menu: false,
+            presence_error: None,
             workspaces: Vec::new(),
             directs: Vec::new(),
             ws_ix: 0,
@@ -316,6 +323,8 @@ impl Shell {
             Some(ClientEvent::ReadChanged { channel_id }) => self.refresh_unread(channel_id),
             // Names and pictures on messages come from the cache: re-read what's shown.
             Some(ClientEvent::UserChanged { .. }) => self.refresh_list(),
+            // Statuses are read while rendering (the open panel redraws with us).
+            Some(ClientEvent::PresenceChanged) => {}
             Some(ClientEvent::Connection(ConnectionState::AuthExpired)) => {
                 self.connection = ConnectionState::AuthExpired;
                 let notice = "You were signed out: your session ended or was signed out from another device.";
@@ -548,7 +557,7 @@ impl Shell {
         self.modal.as_ref().is_some_and(|m| m.kind == kind)
     }
 
-    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is(ModalKind::Settings) || self.fixture {
             return self.close_modal(window, cx);
         }
@@ -1091,20 +1100,9 @@ impl Shell {
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let me_user = self.client.user();
-        let my_avatar = self.render_avatar(&me_user, 28.0, cx);
-        let me = me_user.display_name;
+        let card = self.render_user_card(cx);
+        let direct_leads = self.direct_leads(cx);
         let ws = self.workspaces.get(self.ws_ix);
-        let (status, status_color) = match (&self.connection, self.fixture) {
-            (_, true) => ("Offline fixture".to_string(), c.ink_muted),
-            (ConnectionState::Online, _) => ("Online".to_string(), c.ink_muted),
-            (ConnectionState::Connecting, _) => ("Connecting…".to_string(), c.ink_muted),
-            (ConnectionState::Offline { retry_in_ms }, _) => (
-                format!("Offline · retrying in {} s", retry_in_ms.div_ceil(1000)),
-                c.warning,
-            ),
-            (ConnectionState::AuthExpired, _) => ("Session expired".to_string(), c.danger),
-        };
         div()
             .flex_none()
             .w(px(t.layout.sidebar_width))
@@ -1170,7 +1168,7 @@ impl Shell {
                                     SidebarItem {
                                         id: ("channel", i),
                                         channel: ch.id,
-                                        glyph: Some(match ch.kind {
+                                        lead: Lead::Icon(match ch.kind {
                                             ChannelKind::Public => Icon::Channel,
                                             ChannelKind::Private => Icon::PrivateChannel,
                                         }),
@@ -1204,81 +1202,57 @@ impl Shell {
                                 )
                             }),
                     )
-                    .children(self.directs.iter().enumerate().map(|(i, d)| {
-                        let name = conversation_name(&d.others);
-                        self.sidebar_item(
-                            SidebarItem {
-                                id: ("direct", i),
-                                channel: d.id,
-                                glyph: None,
-                                aria: format!("Conversation with {name}"),
-                                label: name,
-                                unread: d.unread,
-                            },
-                            cx,
-                        )
-                    })),
-            )
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(c.line)
-                    .px(Theme::space(4))
-                    .py(Theme::space(3))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .id("account-button")
-                                    .role(Role::Button)
-                                    .aria_label("Settings")
-                                    .tab_stop(true)
-                                    .text_size(px(t.size.small))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .flex()
-                                    .items_center()
-                                    .gap(Theme::space(2))
-                                    .min_w_0()
-                                    .when(!self.fixture, |d| {
-                                        d.cursor_pointer()
-                                            .hover(|s| s.text_color(c.accent))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.toggle_settings(window, cx)
-                                            }))
-                                    })
-                                    .child(my_avatar)
-                                    .child(div().truncate().child(me)),
+                    .children(self.directs.iter().zip(direct_leads).enumerate().map(
+                        |(i, (d, lead))| {
+                            let name = conversation_name(&d.others);
+                            let aria = match d.others.as_slice() {
+                                [one] => format!(
+                                    "Conversation with {name}, {}",
+                                    status::label(self.client.status_of(one.id))
+                                ),
+                                _ => format!("Conversation with {name}"),
+                            };
+                            self.sidebar_item(
+                                SidebarItem {
+                                    id: ("direct", i),
+                                    channel: d.id,
+                                    lead,
+                                    aria,
+                                    label: name,
+                                    unread: d.unread,
+                                },
+                                cx,
                             )
-                            .when(!self.fixture, |d| {
-                                d.child(
-                                    icon_button("open-settings", Icon::Settings, "Settings", &t)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.toggle_settings(window, cx)
-                                        })),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(t.size.caption))
-                            .text_color(status_color)
-                            .child(status),
-                    ),
+                        },
+                    )),
             )
+            .child(card)
     }
 
     /// One channel or conversation in the sidebar list.
+    /// The start of each conversation's row: the other person and their status, or a
+    /// group icon.
+    fn direct_leads(&mut self, cx: &mut Context<Self>) -> Vec<Lead> {
+        let ring = self.theme.colors.surface_side;
+        let directs = self.directs.clone();
+        directs
+            .iter()
+            .map(|d| match d.others.as_slice() {
+                [one] => {
+                    let picture = self.render_avatar(one, 20.0, cx);
+                    let shown = self.client.status_of(one.id);
+                    Lead::Avatar(status::with_status(picture, 20.0, shown, ring, &self.theme))
+                }
+                _ => Lead::Icon(Icon::Members),
+            })
+            .collect()
+    }
+
     fn sidebar_item(&self, item: SidebarItem, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let SidebarItem {
             id,
             channel,
-            glyph,
+            lead,
             aria,
             label,
             unread,
@@ -1324,8 +1298,12 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))
-                    .when_some(glyph, |d, glyph| {
-                        d.child(icon(glyph, 15.0, if active { c.ink } else { c.ink_muted }))
+                    .child(match lead {
+                        Lead::Icon(glyph) => {
+                            icon(glyph, 15.0, if active { c.ink } else { c.ink_muted })
+                                .into_any_element()
+                        }
+                        Lead::Avatar(avatar) => avatar,
                     })
                     .child(div().min_w_0().truncate().child(label)),
             )
@@ -1703,10 +1681,17 @@ pub fn when_painted(
 struct SidebarItem {
     id: (&'static str, usize),
     channel: ChannelId,
-    /// A channel's kind; conversations have none.
-    glyph: Option<Icon>,
+    lead: Lead,
     /// What a screen reader announces (before the unread count).
     aria: String,
     label: String,
     unread: u32,
+}
+
+/// What starts a sidebar row.
+enum Lead {
+    /// A channel's kind, or a group conversation.
+    Icon(Icon),
+    /// The other person in a one-to-one conversation, with their status.
+    Avatar(AnyElement),
 }

@@ -11,7 +11,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
 use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{ChannelId, InviteId, Role, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, InviteId, Role, Status, UserId, WorkspaceId};
 use yapp_protocol::http::{InviteDto, MemberDto, UserDto};
 
 use crate::avatar::{self, ProfileImages};
@@ -20,6 +20,7 @@ use crate::form;
 use crate::icons::{Icon, icon_button};
 use crate::message_list::now_ms;
 use crate::remote::Remote;
+use crate::status;
 use crate::theme::Theme;
 
 /// How many people one join link admits, and for how long.
@@ -377,38 +378,44 @@ impl MembersPanel {
                         let acts = actions_for(self.me, self.target.my_role, m);
                         let id = m.user.id;
                         let removing = self.confirming == Some(Confirm::Remove(id));
-                        person_row(&m.user, role_badge(m.role), &self.images, &t)
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(Theme::space(3))
-                                    .when_some(acts.set_role, |d, role| {
-                                        let label = match role {
-                                            Role::Admin => "Make admin",
-                                            _ => "Make member",
-                                        };
-                                        d.child(
-                                            form::link(("member-role", i), label, c.accent, &t)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.set_role(id, role, cx)
-                                                })),
-                                        )
-                                    })
-                                    .when(acts.remove, |d| {
-                                        let label = if removing {
-                                            "Click again to remove"
-                                        } else {
-                                            "Remove"
-                                        };
-                                        d.child(
-                                            form::link(("member-remove", i), label, c.danger, &t)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.remove(id, cx)
-                                                })),
-                                        )
-                                    }),
-                            )
-                            .into_any_element()
+                        person_row(
+                            &m.user,
+                            role_badge(m.role),
+                            self.client.status_of(m.user.id),
+                            &self.images,
+                            &t,
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(Theme::space(3))
+                                .when_some(acts.set_role, |d, role| {
+                                    let label = match role {
+                                        Role::Admin => "Make admin",
+                                        _ => "Make member",
+                                    };
+                                    d.child(
+                                        form::link(("member-role", i), label, c.accent, &t)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_role(id, role, cx)
+                                            })),
+                                    )
+                                })
+                                .when(acts.remove, |d| {
+                                    let label = if removing {
+                                        "Click again to remove"
+                                    } else {
+                                        "Remove"
+                                    };
+                                    d.child(
+                                        form::link(("member-remove", i), label, c.danger, &t)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.remove(id, cx)
+                                            })),
+                                    )
+                                }),
+                        )
+                        .into_any_element()
                     })
                     .collect();
                 div().flex().flex_col().gap(Theme::space(2)).children(rows)
@@ -462,7 +469,7 @@ impl MembersPanel {
                             (false, false) => "Remove",
                             (false, true) => "Click again to remove",
                         };
-                        person_row(u, None, &self.images, &t)
+                        person_row(u, None, self.client.status_of(u.id), &self.images, &t)
                             .when(me || manages, |d| {
                                 d.child(
                                     form::link(("channel-remove", i), label, c.danger, &t)
@@ -491,7 +498,7 @@ impl MembersPanel {
             .enumerate()
             .map(|(i, u)| {
                 let id = u.id;
-                person_row(u, None, &self.images, &t)
+                person_row(u, None, self.client.status_of(u.id), &self.images, &t)
                     .child(
                         form::link(("channel-add", i), "Add", c.accent, &t).on_click(
                             cx.listener(move |this, _, _, cx| this.add_to_channel(channel, id, cx)),
@@ -590,18 +597,19 @@ fn section(title: String, t: &Theme) -> gpui::Div {
 fn person_row(
     user: &UserDto,
     badge: Option<&'static str>,
+    shown: Status,
     images: &ProfileImages,
     t: &Theme,
 ) -> gpui::Div {
     let c = t.colors;
-    let picture = user.avatar.and_then(|id| images.ready(id));
+    let picture = avatar::avatar(user, user.avatar.and_then(|id| images.ready(id)), 24.0);
     div().flex().items_center().gap(Theme::space(3)).child(
         div()
             .flex_1()
             .flex()
             .items_center()
             .gap(Theme::space(2))
-            .child(avatar::avatar(user, picture, 24.0))
+            .child(status::with_status(picture, 24.0, shown, c.surface_base, t))
             .child(
                 div()
                     .font_weight(FontWeight::MEDIUM)

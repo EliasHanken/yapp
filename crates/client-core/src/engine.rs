@@ -20,6 +20,7 @@ use crate::api::{Api, ApiError, Page, code_name};
 use crate::cache::{Cache, OutboxItem};
 use crate::client::{ClientEvent, ConnectionState};
 use crate::error::ClientError;
+use crate::presence::Presences;
 use crate::reads::PendingReads;
 use crate::session::SessionStorage;
 
@@ -49,14 +50,24 @@ pub(crate) struct Shared {
     pub(crate) storage: Option<SessionStorage>,
     /// Opened with `open_offline`: no server session, no background tasks.
     pub(crate) offline: bool,
+    /// Statuses the server shows us, and our own choice.
+    pub(crate) presence: Presences,
 }
 
 impl Shared {
     fn set_state(&self, s: ConnectionState) {
         let old = self.state.send_replace(s.clone());
         if old != s {
+            // Off the gateway, others' statuses are unknown; a reconnect sends a snapshot.
+            if s != ConnectionState::Online && self.presence.forget() {
+                let _ = self.events.send(ClientEvent::PresenceChanged);
+            }
             let _ = self.events.send(ClientEvent::Connection(s));
         }
+    }
+
+    fn presence_changed(&self) {
+        let _ = self.events.send(ClientEvent::PresenceChanged);
     }
 
     fn auth_expired(&self) -> bool {
@@ -241,6 +252,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 return Some(Outcome::AuthExpired);
             }
             *attempt = 0;
+            sh.presence.set_mine(ready.presence);
+            sh.presence_changed();
             // The server registered this connection before Ready, so changes from now on
             // arrive as a resync; this fetch catches any made since the one before connecting.
             match sh.api.workspaces().await {
@@ -311,6 +324,18 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 tracing::warn!(error = %e, "removing channel failed");
             }
             let _ = sh.events.send(ClientEvent::ChannelsChanged);
+        }
+        ServerFrame::PresenceSnapshot { statuses } => {
+            sh.presence.replace(statuses);
+            sh.presence_changed();
+        }
+        ServerFrame::PresenceUpdated(entry) => {
+            sh.presence.update(entry);
+            sh.presence_changed();
+        }
+        ServerFrame::PresenceSet { presence } => {
+            sh.presence.set_mine(presence);
+            sh.presence_changed();
         }
         // The server closes with RESYNC_REQUIRED next; reconnecting resumes from cursors.
         ServerFrame::ResyncRequired {} => {}

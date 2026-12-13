@@ -16,8 +16,9 @@ use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
 use crate::authz;
 use crate::error::AppError;
-use crate::hub::{KillReason, KillSwitch};
+use crate::hub::{KillReason, KillSwitch, Registration};
 use crate::messaging::{self, MAX_PAGE, Page};
+use crate::presence;
 
 pub async fn upgrade(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
     ws.max_message_size(MAX_FRAME_BYTES)
@@ -113,43 +114,78 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         .into_iter()
         .collect();
     let channels: Vec<ChannelId> = readable.keys().copied().collect();
+    let features = version::intersect_features(&hello.features);
+    let wants_presence = features.iter().any(|f| f == version::PRESENCE);
+    let (chosen, watchers) = presence_of(state, &session).await?;
 
     // Register before replay so nothing published meanwhile is missed; clients dedupe.
     let hub = &state.hub;
     let conn = hub.next_conn_id();
     let (tx, rx) = mpsc::channel(hub.queue_capacity());
     let kill = KillSwitch::new();
-    hub.register(
+    hub.register(Registration {
         conn,
-        session.user.id,
-        session.session_id,
-        &channels,
+        user: session.user.id,
+        session: session.session_id,
+        channels,
         channels_as_of,
         tx,
-        kill.clone(),
-    );
+        kill: kill.clone(),
+        presence: chosen,
+        wants_presence,
+    });
+    hub.announce_presence(session.user.id, &watchers);
     // Ready only after registering: from here on any access change resyncs this
     // connection, and anything changed before is in what the client fetches on Ready.
     let ready = ServerFrame::Ready(Ready {
         protocol,
-        features: version::intersect_features(&hello.features),
+        features,
         user: session.user.clone(),
         session_expires_at: session.expires_at,
+        presence: chosen,
     });
-    if send_frame(socket, &ready, state.config.send_timeout)
-        .await
-        .is_err()
-    {
-        hub.unregister(conn);
-        return Err(close::BAD_FRAME);
-    }
     let result = async {
+        send_frame(socket, &ready, state.config.send_timeout)
+            .await
+            .map_err(|_| close::BAD_FRAME)?;
         resume(socket, state, &session, &hello, &readable).await?;
+        if wants_presence {
+            // After resume, so it's fresh; changes since registering are queued behind it.
+            let statuses = hub.statuses(&watchers);
+            send_frame(
+                socket,
+                &ServerFrame::PresenceSnapshot { statuses },
+                state.config.send_timeout,
+            )
+            .await
+            .map_err(|_| close::BAD_FRAME)?;
+        }
         pump(socket, state, rx, &kill, session.expires_at).await
     }
     .await;
     hub.unregister(conn);
+    // Whoever watched at connect time hears it if this was the last device.
+    hub.announce_presence(session.user.id, &watchers);
     result
+}
+
+/// The status `session`'s user chose, and who sees it.
+async fn presence_of(
+    state: &AppState,
+    session: &AuthedSession,
+) -> Result<(yapp_domain::Presence, Vec<yapp_domain::UserId>), u16> {
+    let failed = |e: AppError| {
+        tracing::error!(error = %e, "reading presence failed");
+        close::SERVER_RESTART
+    };
+    let chosen = presence::chosen(&state.pool, session.user.id)
+        .await
+        .map_err(failed)?;
+    let mut conn = state.pool.acquire().await.map_err(|e| failed(e.into()))?;
+    let watchers = presence::watchers(&mut conn, session.user.id)
+        .await
+        .map_err(failed)?;
+    Ok((chosen, watchers))
 }
 
 async fn resume(
