@@ -7,7 +7,8 @@ use std::time::Duration;
 use sqlx::PgPool;
 use yapp_domain::Username;
 use yapp_server::auth::{
-    LoginLimiter, authenticate, hash_password, login, revoke, verify_password,
+    LoginLimiter, MAX_LABEL_CHARS, authenticate, hash_password, login, revoke, session_label,
+    verify_password,
 };
 use yapp_server::config::check_bind;
 use yapp_server::error::AppError;
@@ -34,7 +35,9 @@ fn password_hash_roundtrip_uses_argon2id() {
 #[sqlx::test(migrations = "./migrations")]
 async fn login_succeeds_and_token_authenticates(pool: PgPool) {
     let s = seeded(&pool).await;
-    let (token, session, user) = login(&pool, &name("Alice"), "correct horse").await.unwrap();
+    let (token, session, user) = login(&pool, &name("Alice"), "correct horse", None)
+        .await
+        .unwrap();
     assert!(token.starts_with("yapp_s_"));
     assert_eq!(token.len(), "yapp_s_".len() + 43); // 32 bytes base64url, no padding
     assert_eq!(user.id, s.alice);
@@ -46,8 +49,10 @@ async fn login_succeeds_and_token_authenticates(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn wrong_password_and_unknown_user_same_error(pool: PgPool) {
     seeded(&pool).await;
-    let a = login(&pool, &name("alice"), "wrong").await.unwrap_err();
-    let b = login(&pool, &name("nobody"), "correct horse")
+    let a = login(&pool, &name("alice"), "wrong", None)
+        .await
+        .unwrap_err();
+    let b = login(&pool, &name("nobody"), "correct horse", None)
         .await
         .unwrap_err();
     assert!(matches!(a, AppError::Unauthorized));
@@ -58,7 +63,9 @@ async fn wrong_password_and_unknown_user_same_error(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn expired_and_revoked_tokens_rejected(pool: PgPool) {
     seeded(&pool).await;
-    let (t1, s1, _) = login(&pool, &name("alice"), "correct horse").await.unwrap();
+    let (t1, s1, _) = login(&pool, &name("alice"), "correct horse", None)
+        .await
+        .unwrap();
     sqlx::query("UPDATE sessions SET expires_at = now() - interval '1 second' WHERE id = $1")
         .bind(s1.id.as_uuid())
         .execute(&pool)
@@ -69,7 +76,9 @@ async fn expired_and_revoked_tokens_rejected(pool: PgPool) {
         Err(AppError::Unauthorized)
     ));
 
-    let (t2, s2, _) = login(&pool, &name("alice"), "correct horse").await.unwrap();
+    let (t2, s2, _) = login(&pool, &name("alice"), "correct horse", None)
+        .await
+        .unwrap();
     revoke(&pool, s2.id).await.unwrap();
     assert!(matches!(
         authenticate(&pool, &t2).await,
@@ -88,7 +97,9 @@ async fn expired_and_revoked_tokens_rejected(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn token_is_not_stored_in_plaintext(pool: PgPool) {
     seeded(&pool).await;
-    let (token, session, _) = login(&pool, &name("alice"), "correct horse").await.unwrap();
+    let (token, session, _) = login(&pool, &name("alice"), "correct horse", None)
+        .await
+        .unwrap();
     let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM sessions WHERE id = $1")
         .bind(session.id.as_uuid())
         .fetch_one(&pool)
@@ -145,7 +156,9 @@ async fn logs_never_contain_token(pool: PgPool) {
         .with_writer(move || writer.clone())
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
-    let (token, _, _) = login(&pool, &name("alice"), "correct horse").await.unwrap();
+    let (token, _, _) = login(&pool, &name("alice"), "correct horse", None)
+        .await
+        .unwrap();
     authenticate(&pool, &token).await.unwrap();
     let _ = authenticate(&pool, "yapp_s_bad").await;
     let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
@@ -159,7 +172,11 @@ async fn seed_demo_is_idempotent_and_passwords_work(pool: PgPool) {
     use yapp_server::seed::{SeedOutcome, seed_demo};
     assert_eq!(seed_demo(&pool).await.unwrap(), SeedOutcome::Seeded);
     assert_eq!(seed_demo(&pool).await.unwrap(), SeedOutcome::AlreadySeeded);
-    assert!(login(&pool, &name("bob"), "password-bob-dev").await.is_ok());
+    assert!(
+        login(&pool, &name("bob"), "password-bob-dev", None)
+            .await
+            .is_ok()
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -190,4 +207,19 @@ async fn seed_load_emits_working_private_tokens(pool: PgPool) {
     names.sort();
     assert_eq!(names, vec!["c003", "hot"]);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn session_labels_come_from_the_user_agent_cleaned_and_bounded() {
+    assert_eq!(session_label(None), None);
+    assert_eq!(session_label(Some("  \t ")), None);
+    assert_eq!(
+        session_label(Some(" YAPP desktop\n(macos) ")).as_deref(),
+        Some("YAPP desktop(macos)")
+    );
+    let long = "x".repeat(MAX_LABEL_CHARS + 20);
+    assert_eq!(
+        session_label(Some(&long)).unwrap().chars().count(),
+        MAX_LABEL_CHARS
+    );
 }

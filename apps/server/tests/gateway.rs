@@ -58,7 +58,7 @@ impl Ctx {
         format!("ws://{}/v1/gateway", self.srv().addr)
     }
     async fn token(&self, user: yapp_domain::UserId) -> String {
-        create_session(&self.pool, user).await.unwrap().0
+        create_session(&self.pool, user, None).await.unwrap().0
     }
     async fn connect_raw(&self) -> Ws {
         tokio_tungstenite::connect_async(self.ws_url())
@@ -481,7 +481,7 @@ async fn logout_closes_gateway_even_without_channels(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn session_expiry_closes_open_gateway(pool: PgPool) {
     let c = Ctx::new(pool).await;
-    let (token, session) = create_session(&c.pool, c.s.bob).await.unwrap();
+    let (token, session) = create_session(&c.pool, c.s.bob, None).await.unwrap();
     sqlx::query(
         "UPDATE sessions SET expires_at = now() + interval '1500 milliseconds' WHERE id = $1",
     )
@@ -683,5 +683,31 @@ async fn fresh_cursor_on_long_channel_gets_reset_not_full_replay(pool: PgPool) {
         seqs(&frames),
         vec![1, 2, 3],
         "short channel is still replayed"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn password_change_closes_the_other_sessions_gateways_with_4004(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let hash = yapp_server::auth::hash_password("old password 1").unwrap();
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
+        .bind(hash)
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let mut elsewhere = c.connect(c.s.bob, BTreeMap::new()).await;
+    let here = c.token(c.s.bob).await;
+    let r = reqwest::Client::new()
+        .post(format!("http://{}/v1/account/password", c.srv().addr))
+        .bearer_auth(&here)
+        .json(&json!({"current_password": "old password 1", "new_password": "new password 22"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), reqwest::StatusCode::NO_CONTENT);
+    assert_eq!(
+        close_code(&mut elsewhere, Duration::from_secs(3)).await,
+        Some(close::SESSION_REVOKED)
     );
 }

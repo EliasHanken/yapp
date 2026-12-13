@@ -103,3 +103,48 @@ impl<'de> Deserialize<'de> for Username {
         Username::parse(&s).map_err(serde::de::Error::custom)
     }
 }
+
+/// Password length bounds, in Unicode scalar values.
+pub const MIN_PASSWORD_CHARS: usize = 8;
+pub const MAX_PASSWORD_CHARS: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PasswordError {
+    #[error("password must be at least {MIN_PASSWORD_CHARS} characters")]
+    TooShort,
+    #[error("password must be at most {MAX_PASSWORD_CHARS} characters")]
+    TooLong,
+    #[error("password contains a NUL character")]
+    ContainsNul,
+}
+
+/// A password being set (registration or change): length-checked, never logged.
+/// Existing passwords are verified as given, without these rules.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NewPassword(String);
+
+impl NewPassword {
+    pub fn parse(input: &str) -> Result<Self, PasswordError> {
+        if input.contains('\0') {
+            return Err(PasswordError::ContainsNul);
+        }
+        let chars = input.chars().count();
+        if chars < MIN_PASSWORD_CHARS {
+            return Err(PasswordError::TooShort);
+        }
+        if chars > MAX_PASSWORD_CHARS {
+            return Err(PasswordError::TooLong);
+        }
+        Ok(Self(input.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for NewPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NewPassword(<redacted>)")
+    }
+}

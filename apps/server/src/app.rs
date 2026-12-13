@@ -115,8 +115,10 @@ impl AppState {
 /// The HTTP router.
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
-        .route("/v1/sessions", post(http::login))
+        .route("/v1/sessions", post(http::login).get(http::list_sessions))
         .route("/v1/sessions/current", delete(http::logout))
+        .route("/v1/sessions/{id}", delete(http::revoke_session))
+        .route("/v1/account/password", post(http::change_password))
         .route("/v1/workspaces", get(http::list_workspaces))
         .route(
             "/v1/channels/{id}/messages",

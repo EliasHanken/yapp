@@ -16,6 +16,8 @@ pub enum AppError {
     PayloadTooLarge,
     #[error("rate limited")]
     RateLimited { retry_after_s: u64 },
+    #[error("current password is wrong")]
+    WrongPassword,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -34,6 +36,7 @@ impl AppError {
             AppError::InvalidRequest(_) => ErrorCode::InvalidRequest,
             AppError::PayloadTooLarge => ErrorCode::PayloadTooLarge,
             AppError::RateLimited { .. } => ErrorCode::RateLimited,
+            AppError::WrongPassword => ErrorCode::WrongPassword,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -45,6 +48,7 @@ impl AppError {
             AppError::InvalidRequest(_) => StatusCode::BAD_REQUEST,
             AppError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             AppError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
+            AppError::WrongPassword => StatusCode::FORBIDDEN,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

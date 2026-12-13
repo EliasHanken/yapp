@@ -147,7 +147,7 @@ pub async fn seed_load(
         let id = insert_user(pool, &name, &name, "!").await?;
         add_member(pool, ws, id, "member").await?;
         add_channel_member(pool, channels[i % 100], id).await?;
-        let (token, _) = auth::create_session(pool, id)
+        let (token, _) = auth::create_session(pool, id, Some("seed"))
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         tokens.push_str(&token);

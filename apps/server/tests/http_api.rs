@@ -1,76 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use reqwest::StatusCode;
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::PgPool;
 use yapp_domain::ClientMessageId;
-use yapp_protocol::http::{HistoryResponse, ListWorkspacesResponse, LoginResponse, MessageDto};
-use yapp_server::app::{AppState, RunningServer, spawn};
-use yapp_server::auth::hash_password;
-use yapp_server::testing::{Seeded, seed_basic_with_hash};
+use yapp_protocol::http::{HistoryResponse, ListWorkspacesResponse, MessageDto};
 
-const PW: &str = "pw-test-123";
-
-struct Ctx {
-    srv: RunningServer,
-    http: reqwest::Client,
-    s: Seeded,
-}
-
-impl Ctx {
-    async fn new(pool: PgPool) -> Ctx {
-        let s = seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
-        let srv = spawn(AppState::new(pool), "127.0.0.1:0".parse().unwrap())
-            .await
-            .unwrap();
-        Ctx {
-            srv,
-            http: reqwest::Client::new(),
-            s,
-        }
-    }
-    fn url(&self, path: &str) -> String {
-        format!("http://{}{}", self.srv.addr, path)
-    }
-    async fn login(&self, user: &str) -> String {
-        let r = self
-            .http
-            .post(self.url("/v1/sessions"))
-            .json(&json!({"username": user, "password": PW}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::OK);
-        r.json::<LoginResponse>().await.unwrap().token
-    }
-    async fn post(
-        &self,
-        token: &str,
-        channel: impl std::fmt::Display,
-        body: Value,
-    ) -> reqwest::Response {
-        self.http
-            .post(self.url(&format!("/v1/channels/{channel}/messages")))
-            .bearer_auth(token)
-            .json(&body)
-            .send()
-            .await
-            .unwrap()
-    }
-    async fn get(&self, token: &str, path: &str) -> reqwest::Response {
-        self.http
-            .get(self.url(path))
-            .bearer_auth(token)
-            .send()
-            .await
-            .unwrap()
-    }
-}
-
-async fn error_code(r: reqwest::Response) -> String {
-    let v: Value = r.json().await.unwrap();
-    v["error"]["code"].as_str().unwrap().to_owned()
-}
+mod support;
+use support::{Ctx, PW, error_code};
 
 #[sqlx::test(migrations = "./migrations")]
 async fn login_then_list_workspaces(pool: PgPool) {

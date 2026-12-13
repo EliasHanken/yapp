@@ -52,3 +52,27 @@ fn seq_rejects_negative() {
         "7"
     );
 }
+
+#[test]
+fn new_passwords_need_8_to_256_characters_and_no_nul() {
+    use yapp_domain::{NewPassword, PasswordError};
+    assert_eq!(NewPassword::parse("short7c"), Err(PasswordError::TooShort));
+    assert!(NewPassword::parse("eight ch").is_ok());
+    assert!(
+        NewPassword::parse("åäöåäöåä").is_ok(),
+        "counts characters, not bytes"
+    );
+    assert!(NewPassword::parse(&"x".repeat(256)).is_ok());
+    assert_eq!(
+        NewPassword::parse(&"x".repeat(257)),
+        Err(PasswordError::TooLong)
+    );
+    assert_eq!(
+        NewPassword::parse("abcd\0efgh"),
+        Err(PasswordError::ContainsNul)
+    );
+    assert_eq!(
+        NewPassword::parse("correct horse").unwrap().as_str(),
+        "correct horse"
+    );
+}

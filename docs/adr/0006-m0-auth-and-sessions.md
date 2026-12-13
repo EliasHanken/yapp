@@ -27,6 +27,16 @@ account lifecycle (signup, reset, MFA, device management) is M1+.
   the first `hello` frame, never in the URL. The gateway must receive `hello` within 5 s.
 - **Logout:** `DELETE /v1/sessions/current` sets `revoked_at`. Open gateways for that
   session are closed.
+- **Own sessions (M1, 2026-12-13):** `GET /v1/sessions` lists the caller's live sessions
+  with a `label` (the login's User-Agent, control characters dropped, at most 80 characters)
+  and marks the current one. `DELETE /v1/sessions/{id}` revokes one of the caller's own
+  sessions and closes its gateways; any other id, including another user's, is 404.
+- **Password change (M1):** `POST /v1/account/password {current_password, new_password}`.
+  The new password must be 8 to 256 characters (`yapp_domain::NewPassword`). A wrong
+  current password is 403 `wrong_password`, so clients don't mistake it for an expired
+  session. Attempts are limited per user (10 per minute, the login limiter's per-key rate),
+  so a stolen session is not an unlimited password oracle. On success every other session
+  of the user is revoked and its gateways are closed with 4004; the calling session stays.
 - **Network exposure:** the server binds `127.0.0.1:7171` by default. A non-loopback bind
   without TLS fails at startup unless `--insecure-dev-allow-nonlocal` is passed, which
   logs a prominent warning. This is how the founder's own LAN machines can test against

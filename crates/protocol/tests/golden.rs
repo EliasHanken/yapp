@@ -11,7 +11,7 @@ use serde::Serialize;
 use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, ChannelKind, ClientMessageId, MessageId, Role, Seq, UserId, WorkspaceId,
+    ChannelId, ChannelKind, ClientMessageId, MessageId, Role, Seq, SessionId, UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::{ClientFrame, Hello, Ready, ServerFrame};
 use yapp_protocol::http::*;
@@ -221,4 +221,66 @@ fn post_request_rejects_unknown_fields() {
         r#"{"client_message_id":"0190a000-0000-7000-8000-000000000005","body":"x","author_id":"x"}"#,
     );
     assert!(r.is_err());
+}
+
+#[test]
+fn golden_sessions_and_password_change() {
+    check(
+        "list_sessions_response",
+        &ListSessionsResponse {
+            sessions: vec![SessionDto {
+                id: SessionId::from_uuid(uid(9)),
+                label: Some("YAPP desktop (macos)".into()),
+                created_at: datetime!(2026-12-13 10:00:00 UTC),
+                expires_at: datetime!(2026-12-20 10:00:00 UTC),
+                current: true,
+            }],
+        },
+    );
+    check(
+        "change_password_request",
+        &ChangePasswordRequest {
+            current_password: "old password".into(),
+            new_password: "new password".into(),
+        },
+    );
+    check(
+        "error_wrong_password",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::WrongPassword,
+                message: "current password is wrong".into(),
+            },
+        },
+    );
+}
+
+#[test]
+fn secrets_never_appear_in_debug_output() {
+    let login = LoginRequest {
+        username: "alice".into(),
+        password: "hunter2-secret".into(),
+    };
+    let change = ChangePasswordRequest {
+        current_password: "old-secret".into(),
+        new_password: "new-secret".into(),
+    };
+    let response = LoginResponse {
+        token: "yapp_s_secret".into(),
+        expires_at: datetime!(2026-12-20 10:00:00 UTC),
+        user: user(),
+    };
+    let all = format!("{login:?} {change:?} {response:?}");
+    for secret in [
+        "hunter2-secret",
+        "old-secret",
+        "new-secret",
+        "yapp_s_secret",
+    ] {
+        assert!(!all.contains(secret), "{secret} leaked: {all}");
+    }
+    assert!(
+        all.contains("alice"),
+        "non-secret fields stay visible: {all}"
+    );
 }

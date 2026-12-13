@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{SessionId, UserId, Username};
-use yapp_protocol::http::UserDto;
+use yapp_domain::{NewPassword, SessionId, UserId, Username};
+use yapp_protocol::http::{SessionDto, UserDto};
 
 use crate::error::AppError;
 
@@ -91,6 +91,7 @@ pub async fn login(
     pool: &PgPool,
     username: &Username,
     password: &str,
+    label: Option<&str>,
 ) -> Result<(String, SessionRow, UserDto), AppError> {
     let row: Option<(Uuid, String, String, String)> = sqlx::query_as(
         "SELECT id, username, display_name, password_hash FROM users WHERE lower(username) = $1",
@@ -116,22 +117,28 @@ pub async fn login(
         username: uname,
         display_name,
     };
-    let session = create_session(pool, user.id).await?;
+    let session = create_session(pool, user.id, label).await?;
     Ok((session.0, session.1, user))
 }
 
 /// Create a session for `user` and return its token. Also used by dev seeding.
-pub async fn create_session(pool: &PgPool, user: UserId) -> Result<(String, SessionRow), AppError> {
+pub async fn create_session(
+    pool: &PgPool,
+    user: UserId,
+    label: Option<&str>,
+) -> Result<(String, SessionRow), AppError> {
     let token = new_token()?;
     let id = SessionId::new();
     let expires_at = OffsetDateTime::now_utc() + SESSION_TTL;
     sqlx::query(
-        "INSERT INTO sessions (id, user_id, token_hash, expires_at) VALUES ($1, $2, $3, $4)",
+        "INSERT INTO sessions (id, user_id, token_hash, expires_at, label) \
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(id.as_uuid())
     .bind(user.as_uuid())
     .bind(token_hash(&token))
     .bind(expires_at)
+    .bind(label)
     .execute(pool)
     .await?;
     Ok((
@@ -176,6 +183,109 @@ pub async fn revoke(pool: &PgPool, session: SessionId) -> Result<(), AppError> {
         .execute(pool)
         .await?;
     Ok(())
+}
+
+/// Longest session label kept, in characters.
+pub const MAX_LABEL_CHARS: usize = 80;
+
+/// A session label from a client's User-Agent: control characters dropped, trimmed,
+/// at most [`MAX_LABEL_CHARS`]; `None` if nothing printable is left.
+pub fn session_label(user_agent: Option<&str>) -> Option<String> {
+    let label: String = user_agent?
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_LABEL_CHARS)
+        .collect();
+    let label = label.trim();
+    (!label.is_empty()).then(|| label.to_owned())
+}
+
+/// The user's live (not revoked, not expired) sessions, newest first; `current` marks
+/// the caller's own.
+pub async fn list_sessions(
+    pool: &PgPool,
+    user: UserId,
+    current: SessionId,
+) -> Result<Vec<SessionDto>, AppError> {
+    let rows: Vec<(Uuid, Option<String>, OffsetDateTime, OffsetDateTime)> = sqlx::query_as(
+        "SELECT id, label, created_at, expires_at FROM sessions \
+         WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now() \
+         ORDER BY created_at DESC",
+    )
+    .bind(user.as_uuid())
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, label, created_at, expires_at)| SessionDto {
+            id: SessionId::from_uuid(id),
+            label,
+            created_at,
+            expires_at,
+            current: id == current.as_uuid(),
+        })
+        .collect())
+}
+
+/// Revoke one of `user`'s own live sessions. Someone else's session, or one already
+/// gone, is `NotFound`, so ids cannot be probed.
+pub async fn revoke_own(pool: &PgPool, user: UserId, session: SessionId) -> Result<(), AppError> {
+    let done = sqlx::query(
+        "UPDATE sessions SET revoked_at = now() \
+         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at > now()",
+    )
+    .bind(session.as_uuid())
+    .bind(user.as_uuid())
+    .execute(pool)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
+}
+
+/// Change `user`'s password after verifying the current one, and revoke every other
+/// session of theirs. Returns the revoked session ids, so their connections can be
+/// closed.
+pub async fn change_password(
+    pool: &PgPool,
+    user: UserId,
+    keep: SessionId,
+    current: &str,
+    new: &NewPassword,
+) -> Result<Vec<SessionId>, AppError> {
+    let mut tx = pool.begin().await?;
+    let (phc,): (String,) =
+        sqlx::query_as("SELECT password_hash FROM users WHERE id = $1 FOR UPDATE")
+            .bind(user.as_uuid())
+            .fetch_one(&mut *tx)
+            .await?;
+    let current = current.to_owned();
+    let new = new.as_str().to_owned();
+    let new_hash = tokio::task::spawn_blocking(move || {
+        verify_password(&current, &phc).then(|| hash_password(&new))
+    })
+    .await
+    .context("password task")?
+    .ok_or(AppError::WrongPassword)??;
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
+        .bind(new_hash)
+        .bind(user.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    let revoked: Vec<(Uuid,)> = sqlx::query_as(
+        "UPDATE sessions SET revoked_at = now() \
+         WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL RETURNING id",
+    )
+    .bind(user.as_uuid())
+    .bind(keep.as_uuid())
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(revoked
+        .into_iter()
+        .map(|(id,)| SessionId::from_uuid(id))
+        .collect())
 }
 
 /// Seconds until the caller may retry.

@@ -6,14 +6,15 @@ use std::net::SocketAddr;
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, State};
-use axum::http::StatusCode;
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use yapp_domain::{ChannelId, MessageBody, Seq, Username};
+use yapp_domain::{ChannelId, MessageBody, NewPassword, Seq, SessionId, Username};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
-    HistoryResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, PostMessageRequest,
+    ChangePasswordRequest, HistoryResponse, ListSessionsResponse, ListWorkspacesResponse,
+    LoginRequest, LoginResponse, PostMessageRequest,
 };
 
 use crate::app::AppState;
@@ -83,6 +84,7 @@ fn parse_channel(id: &str) -> Result<ChannelId, AppError> {
 pub async fn login(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     body: Result<Json<LoginRequest>, JsonRejection>,
 ) -> Result<Json<LoginResponse>, AppError> {
     let Json(req) = body.map_err(json_error)?;
@@ -91,7 +93,12 @@ pub async fn login(
     let limited = |r: auth::RetryAfter| AppError::RateLimited { retry_after_s: r.0 };
     state.login_ip_limiter.check(&keys[0]).map_err(limited)?;
     state.login_limiter.check(&keys[1]).map_err(limited)?;
-    let (token, session, user) = auth::login(&state.pool, &username, &req.password).await?;
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok());
+    let label = auth::session_label(user_agent);
+    let (token, session, user) =
+        auth::login(&state.pool, &username, &req.password, label.as_deref()).await?;
     Ok(Json(LoginResponse {
         token,
         expires_at: session.expires_at,
@@ -105,6 +112,57 @@ pub async fn logout(
 ) -> Result<StatusCode, AppError> {
     auth::revoke(&state.pool, session.session_id).await?;
     state.hub.revoke_session(session.session_id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_sessions(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<ListSessionsResponse>, AppError> {
+    let sessions = auth::list_sessions(&state.pool, session.user.id, session.session_id).await?;
+    Ok(Json(ListSessionsResponse { sessions }))
+}
+
+pub async fn revoke_session(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let id: SessionId = id.parse().map_err(|_| AppError::NotFound)?;
+    auth::revoke_own(&state.pool, session.user.id, id).await?;
+    state.hub.revoke_session(id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Rate-limit key for password-change attempts: per user, since the caller is already
+/// authenticated and a stolen session must not become an unlimited password oracle.
+fn password_change_key(session: &AuthedSession) -> String {
+    format!("password:{}", session.user.id)
+}
+
+pub async fn change_password(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<ChangePasswordRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    let new = NewPassword::parse(&req.new_password)
+        .map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    state
+        .login_limiter
+        .check(&password_change_key(&session))
+        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+    let revoked = auth::change_password(
+        &state.pool,
+        session.user.id,
+        session.session_id,
+        &req.current_password,
+        &new,
+    )
+    .await?;
+    for id in revoked {
+        state.hub.revoke_session(id);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
