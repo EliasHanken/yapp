@@ -105,6 +105,7 @@ pub async fn login(
         None => (dummy_hash().to_owned(), false),
     };
     let password = password.to_owned();
+    let verified_hash = phc.clone();
     let ok = tokio::task::spawn_blocking(move || verify_password(&password, &phc))
         .await
         .context("password verification task")?;
@@ -117,13 +118,46 @@ pub async fn login(
         username: uname,
         display_name,
     };
-    let session = create_session(pool, user.id, label).await?;
+    let session =
+        create_session_if_password_unchanged(pool, user.id, label, &verified_hash).await?;
     Ok((session.0, session.1, user))
 }
 
 /// Create a session for `user` and return its token. Also used by dev seeding.
 pub async fn create_session(
     pool: &PgPool,
+    user: UserId,
+    label: Option<&str>,
+) -> Result<(String, SessionRow), AppError> {
+    insert_session(pool, user, label).await
+}
+
+/// Create a login's session only if the user's password hash is still the one the login
+/// verified. The share lock orders this against [`change_password`]'s update lock: a
+/// change that commits first makes the hash differ (no session); a login that locks first
+/// makes the change wait, and then the change revokes this session with the others.
+pub async fn create_session_if_password_unchanged(
+    pool: &PgPool,
+    user: UserId,
+    label: Option<&str>,
+    verified_hash: &str,
+) -> Result<(String, SessionRow), AppError> {
+    let mut tx = pool.begin().await?;
+    let current: Option<(String,)> =
+        sqlx::query_as("SELECT password_hash FROM users WHERE id = $1 FOR SHARE")
+            .bind(user.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await?;
+    if current.is_none_or(|(hash,)| hash != verified_hash) {
+        return Err(AppError::Unauthorized);
+    }
+    let session = insert_session(&mut *tx, user, label).await?;
+    tx.commit().await?;
+    Ok(session)
+}
+
+async fn insert_session<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     user: UserId,
     label: Option<&str>,
 ) -> Result<(String, SessionRow), AppError> {
@@ -139,7 +173,7 @@ pub async fn create_session(
     .bind(token_hash(&token))
     .bind(expires_at)
     .bind(label)
-    .execute(pool)
+    .execute(db)
     .await?;
     Ok((
         token,

@@ -223,3 +223,26 @@ fn session_labels_come_from_the_user_agent_cleaned_and_bounded() {
         MAX_LABEL_CHARS
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_login_verified_against_a_since_changed_password_gets_no_session(pool: PgPool) {
+    use yapp_domain::NewPassword;
+    use yapp_server::auth::{change_password, create_session_if_password_unchanged};
+    let s = seeded(&pool).await;
+    // A login has verified the old password and holds its hash...
+    let (verified,): (String,) = sqlx::query_as("SELECT password_hash FROM users WHERE id = $1")
+        .bind(s.alice.as_uuid())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    // ...when a password change commits (from some other session).
+    let (_, keep) = yapp_server::auth::create_session(&pool, s.alice, None)
+        .await
+        .unwrap();
+    let new = NewPassword::parse("a brand new password").unwrap();
+    change_password(&pool, s.alice, keep.id, "correct horse", &new)
+        .await
+        .unwrap();
+    let late = create_session_if_password_unchanged(&pool, s.alice, None, &verified).await;
+    assert!(matches!(late, Err(AppError::Unauthorized)), "{late:?}");
+}
