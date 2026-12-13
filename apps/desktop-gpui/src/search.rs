@@ -21,11 +21,14 @@ const MAX_MESSAGES: usize = 20;
 /// Message search needs this many characters (the trigram index cannot match fewer).
 pub const MIN_QUERY_CHARS: usize = 3;
 
+/// A channel or direct-message conversation that search can jump to.
 #[derive(Clone)]
 pub struct ChannelEntry {
     pub id: ChannelId,
-    pub name: String,
-    pub workspace: String,
+    /// As shown and matched: `# general`, or a conversation's people.
+    pub label: String,
+    /// Where it lives: the workspace's name, or "Direct message".
+    pub context: String,
 }
 
 #[derive(Clone)]
@@ -114,7 +117,7 @@ impl SearchOverlay {
         let mut hits: Vec<Hit> = self
             .channels
             .iter()
-            .filter(|c| c.name.to_lowercase().contains(&needle))
+            .filter(|c| c.label.to_lowercase().contains(&needle))
             .take(MAX_CHANNELS)
             .cloned()
             .map(Hit::Channel)
@@ -204,8 +207,8 @@ impl Render for SearchOverlay {
             let selected = i == self.selected;
             let (title, detail): (SharedString, Option<StyledText>) = match hit {
                 Hit::Channel(ch) => (
-                    format!("# {}", ch.name).into(),
-                    Some(StyledText::new(ch.workspace.clone())),
+                    ch.label.clone().into(),
+                    Some(StyledText::new(ch.context.clone())),
                 ),
                 Hit::Message {
                     channel, snippet, ..
@@ -222,7 +225,7 @@ impl Render for SearchOverlay {
                                 },
                             )
                         }));
-                    (format!("# {}", channel.name).into(), Some(styled))
+                    (channel.label.clone().into(), Some(styled))
                 }
             };
             div()

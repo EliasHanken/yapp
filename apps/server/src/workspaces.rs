@@ -114,10 +114,6 @@ pub async fn create_channel(
         )));
     }
     let id = ChannelId::new();
-    let kind_str = match kind {
-        ChannelKind::Public => "public",
-        ChannelKind::Private => "private",
-    };
     let inserted = sqlx::query(
         "INSERT INTO channels (id, workspace_id, name, kind) VALUES ($1, $2, $3, $4) \
          ON CONFLICT (workspace_id, name) DO NOTHING",
@@ -125,7 +121,7 @@ pub async fn create_channel(
     .bind(id.as_uuid())
     .bind(workspace.as_uuid())
     .bind(name.as_str())
-    .bind(kind_str)
+    .bind(kind.as_str())
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {

@@ -45,6 +45,27 @@ pub enum ChannelKind {
     Private,
 }
 
+impl ChannelKind {
+    /// The stored and wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChannelKind::Public => "public",
+            ChannelKind::Private => "private",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<ChannelKind> {
+        match s {
+            "public" => Some(ChannelKind::Public),
+            "private" => Some(ChannelKind::Private),
+            _ => None,
+        }
+    }
+}
+
+/// Most people in one direct-message conversation, including its creator.
+pub const MAX_DIRECT_MEMBERS: usize = 10;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {

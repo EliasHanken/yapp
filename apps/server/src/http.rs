@@ -19,9 +19,9 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
     AccountDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
     CreateInviteRequest, CreateInviteResponse, CreateWorkspaceRequest, CreateWorkspaceResponse,
-    HistoryResponse, ListInvitesResponse, ListMembersResponse, ListSessionsResponse,
-    ListWorkspacesResponse, LoginRequest, LoginResponse, PostMessageRequest, RegisterRequest,
-    SetRoleRequest,
+    HistoryResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
+    ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, OpenDirectRequest,
+    OpenDirectResponse, PostMessageRequest, RegisterRequest, SetRoleRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -30,7 +30,7 @@ use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
 use crate::error::AppError;
 use crate::messaging::{self, Page, PostOutcome};
-use crate::workspaces;
+use crate::{direct, workspaces};
 
 impl FromRequestParts<AppState> for AuthedSession {
     type Rejection = AppError;
@@ -296,7 +296,30 @@ pub async fn list_workspaces(
     session: AuthedSession,
 ) -> Result<Json<ListWorkspacesResponse>, AppError> {
     let workspaces = messaging::list_workspaces(&state.pool, session.user.id).await?;
-    Ok(Json(ListWorkspacesResponse { workspaces }))
+    let direct = direct::list(&state.pool, session.user.id).await?;
+    Ok(Json(ListWorkspacesResponse { workspaces, direct }))
+}
+
+pub async fn open_direct(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<OpenDirectRequest>, JsonRejection>,
+) -> Result<Json<OpenDirectResponse>, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    let (direct, created) = direct::open(&state.pool, session.user.id, &req.user_ids).await?;
+    if created {
+        let members: Vec<UserId> = direct.members.iter().map(|m| m.id).collect();
+        state.hub.access_changed(&members);
+    }
+    Ok(Json(OpenDirectResponse { direct }))
+}
+
+pub async fn list_people(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<ListPeopleResponse>, AppError> {
+    let people = direct::people(&state.pool, session.user.id).await?;
+    Ok(Json(ListPeopleResponse { people }))
 }
 
 pub async fn create_workspace(

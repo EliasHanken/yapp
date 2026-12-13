@@ -57,12 +57,15 @@ async fn fixture() -> Fx {
         latest_seq: Seq::ZERO,
     };
     cache
-        .upsert_workspaces(vec![WorkspaceDto {
-            id: ws,
-            name: "W".into(),
-            role: Role::Member,
-            channels: vec![chan(x, "x"), chan(y, "y")],
-        }])
+        .upsert_directory(
+            vec![WorkspaceDto {
+                id: ws,
+                name: "W".into(),
+                role: Role::Member,
+                channels: vec![chan(x, "x"), chan(y, "y")],
+            }],
+            vec![],
+        )
         .await
         .unwrap();
     Fx {
@@ -391,12 +394,15 @@ async fn upsert_removing_channel_purges_its_messages() {
         latest_seq: Seq::ZERO,
     };
     f.cache
-        .upsert_workspaces(vec![WorkspaceDto {
-            id: f.ws,
-            name: "W".into(),
-            role: Role::Member,
-            channels: vec![chan],
-        }])
+        .upsert_directory(
+            vec![WorkspaceDto {
+                id: f.ws,
+                name: "W".into(),
+                role: Role::Member,
+                channels: vec![chan],
+            }],
+            vec![],
+        )
         .await
         .unwrap();
     assert!(f.cache.open_channel(f.y).unwrap().is_empty());
@@ -560,7 +566,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     assert!(cache.workspaces().unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -643,4 +649,50 @@ async fn position_of_finds_sent_and_pending_rows_of_this_channel_only() {
         "row of another channel"
     );
     assert_eq!(view.position_of(i64::MAX).unwrap(), None, "unknown row");
+}
+
+#[tokio::test]
+async fn a_v2_cache_upgrades_keeping_unsent_messages() {
+    let f = fixture().await;
+    let path = f._dir.path().join("c.sqlite3");
+    f.cache
+        .enqueue_send(
+            f.x,
+            ClientMessageId::new(),
+            MessageBody::parse("unsent").unwrap(),
+            f.me.clone(),
+            1,
+        )
+        .await
+        .unwrap();
+    let Fx { _dir, cache, x, .. } = f;
+    drop(cache);
+    {
+        // Back to the v2 shape: every channel in a workspace, no direct_members.
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TABLE channels_v2 (
+                 id BLOB PRIMARY KEY,
+                 workspace_id BLOB NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+                 name TEXT NOT NULL, kind TEXT NOT NULL, position INTEGER NOT NULL,
+                 latest_seq INTEGER NOT NULL DEFAULT 0, base_seq INTEGER NOT NULL DEFAULT 0,
+                 contiguous_seq INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO channels_v2 SELECT * FROM channels;
+             DROP TABLE channels;
+             ALTER TABLE channels_v2 RENAME TO channels;
+             DROP TABLE direct_members;
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+    }
+    let cache = Cache::open(&path).unwrap();
+    assert_eq!(
+        cache.next_outbox(i64::MAX).unwrap().len(),
+        1,
+        "still queued"
+    );
+    let view = cache.open_channel(x).unwrap();
+    assert_eq!(view.rows(0..view.len()).unwrap()[0].body, "unsent");
+    assert!(cache.directs(UserId::new()).unwrap().is_empty());
 }

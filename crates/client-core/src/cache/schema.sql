@@ -1,4 +1,4 @@
--- Client cache schema v1 (ADR-0005). The cache is rebuildable from the server except
+-- Client cache schema v3 (ADR-0005). The cache is rebuildable from the server except
 -- for unsent outbox rows.
 
 CREATE TABLE users (
@@ -16,7 +16,8 @@ CREATE TABLE workspaces (
 
 CREATE TABLE channels (
     id             BLOB PRIMARY KEY,
-    workspace_id   BLOB NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+    -- NULL for a direct-message conversation (kind 'direct').
+    workspace_id   BLOB REFERENCES workspaces (id) ON DELETE CASCADE,
     name           TEXT NOT NULL,
     kind           TEXT NOT NULL,
     position       INTEGER NOT NULL,
@@ -25,6 +26,14 @@ CREATE TABLE channels (
     base_seq       INTEGER NOT NULL DEFAULT 0,
     -- Highest n >= base_seq with every seq in (base_seq, n] present: the resume cursor.
     contiguous_seq INTEGER NOT NULL DEFAULT 0
+);
+
+-- Who is in each direct-message conversation (names come from users).
+CREATE TABLE direct_members (
+    channel_id BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+    user_id    BLOB NOT NULL,
+    position   INTEGER NOT NULL,
+    PRIMARY KEY (channel_id, user_id)
 );
 
 CREATE TABLE messages (

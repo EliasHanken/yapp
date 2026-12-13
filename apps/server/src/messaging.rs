@@ -258,7 +258,8 @@ pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<Worksp
     .fetch_all(pool)
     .await?;
     let channels: Vec<ChannelRow> = sqlx::query_as(concat!(
-        "SELECT c.id, c.workspace_id, c.name, c.kind, c.last_seq FROM channels c WHERE ",
+        "SELECT c.id, c.workspace_id, c.name, c.kind, c.last_seq FROM channels c \
+         WHERE c.kind <> 'direct' AND ",
         authz::readable_predicate!("$1"),
         " ORDER BY c.created_at, c.name"
     ))
@@ -280,11 +281,9 @@ pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<Worksp
                         id: ChannelId::from_uuid(c.id),
                         workspace_id: WorkspaceId::from_uuid(c.workspace_id),
                         name: c.name.clone(),
-                        kind: if c.kind == "private" {
-                            ChannelKind::Private
-                        } else {
-                            ChannelKind::Public
-                        },
+                        kind: ChannelKind::parse(&c.kind).ok_or_else(|| {
+                            AppError::Internal(anyhow::anyhow!("unknown channel kind {:?}", c.kind))
+                        })?,
                         latest_seq: Seq::try_from(c.last_seq)
                             .map_err(|e| AppError::Internal(e.into()))?,
                     })

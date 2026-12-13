@@ -1,0 +1,304 @@
+//! "New message": pick one or more people you share a workspace with, and open your
+//! conversation with them (created if needed).
+
+use std::collections::BTreeSet;
+
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
+    prelude::FluentBuilder, px,
+};
+use yapp_client_core::ClientHandle;
+use yapp_domain::{ChannelId, MAX_DIRECT_MEMBERS, UserId};
+use yapp_protocol::http::UserDto;
+
+use crate::errors;
+use crate::form;
+use crate::people::matches_query;
+use crate::remote::Remote;
+use crate::shell::input_colors;
+use crate::text_input::{Cancel, Changed, Submit, TextInput};
+use crate::theme::Theme;
+
+pub enum NewDirectEvent {
+    Dismiss,
+    Opened(ChannelId),
+}
+
+impl EventEmitter<NewDirectEvent> for NewDirectDialog {}
+
+pub struct NewDirectDialog {
+    theme: Theme,
+    rt: tokio::runtime::Handle,
+    client: ClientHandle,
+    filter: Entity<TextInput>,
+    people: Remote<Vec<UserDto>>,
+    chosen: BTreeSet<UserId>,
+    error: Option<String>,
+    busy: bool,
+    focus: FocusHandle,
+    _subs: Vec<Subscription>,
+    _tasks: Vec<Task<()>>,
+}
+
+impl NewDirectDialog {
+    pub fn new(
+        rt: tokio::runtime::Handle,
+        client: ClientHandle,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let filter = cx.new(|cx| TextInput::new("Find people", input_colors(&theme), cx));
+        let subs = vec![
+            cx.subscribe_in(&filter, window, |this, _, _: &Submit, window, cx| {
+                this.submit(window, cx)
+            }),
+            cx.subscribe(&filter, |_, _, _: &Cancel, cx| {
+                cx.emit(NewDirectEvent::Dismiss)
+            }),
+            cx.subscribe(&filter, |_, _, _: &Changed, cx| cx.notify()),
+        ];
+        window.focus(&filter.focus_handle(cx), cx);
+        let job = {
+            let client = client.clone();
+            rt.spawn(async move { client.people().await })
+        };
+        let load = cx.spawn(async move |this, cx| {
+            let people = Remote::from_result(job.await);
+            let _ = this.update(cx, |this, cx| {
+                this.people = people;
+                cx.notify();
+            });
+        });
+        NewDirectDialog {
+            theme,
+            rt,
+            client,
+            filter,
+            people: Remote::Loading,
+            chosen: BTreeSet::new(),
+            error: None,
+            busy: false,
+            focus: cx.focus_handle(),
+            _subs: subs,
+            _tasks: vec![load],
+        }
+    }
+
+    /// People shown for the current filter.
+    fn visible(&self, cx: &App) -> Vec<UserDto> {
+        let Remote::Loaded(people) = &self.people else {
+            return Vec::new();
+        };
+        let query = self.filter.read(cx).text();
+        people
+            .iter()
+            .filter(|p| matches_query(p, query))
+            .cloned()
+            .collect()
+    }
+
+    fn toggle(&mut self, user: UserId, cx: &mut Context<Self>) {
+        if !self.chosen.remove(&user) {
+            if self.chosen.len() + 1 >= MAX_DIRECT_MEMBERS {
+                self.error = Some(format!(
+                    "A conversation has at most {MAX_DIRECT_MEMBERS} people, you included."
+                ));
+                cx.notify();
+                return;
+            }
+            self.chosen.insert(user);
+        }
+        self.error = None;
+        cx.notify();
+    }
+
+    /// Enter in the filter: with nobody chosen yet, pick the only match.
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chosen.is_empty() {
+            if let [only] = self.visible(cx).as_slice() {
+                self.chosen.insert(only.id);
+            } else {
+                return;
+            }
+        }
+        self.start(window, cx);
+    }
+
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.chosen.is_empty() {
+            return;
+        }
+        let users: Vec<UserId> = self.chosen.iter().copied().collect();
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.open_direct(&users).await });
+        self.busy = true;
+        self.error = None;
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let result = match job.await {
+                Ok(r) => r.map_err(|e| errors::user_message(&e, "the server")),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(channel) => cx.emit(NewDirectEvent::Opened(channel)),
+                    Err(e) => this.error = Some(e),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn render_person(
+        &self,
+        ix: usize,
+        person: &UserDto,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = self.theme;
+        let c = t.colors;
+        let chosen = self.chosen.contains(&person.id);
+        let id = person.id;
+        div()
+            .id(("person", ix))
+            .role(Role::CheckBox)
+            .aria_label(SharedString::from(person.display_name.clone()))
+            .tab_stop(true)
+            .flex()
+            .items_center()
+            .gap(Theme::space(3))
+            .px(Theme::space(3))
+            .py(px(6.0))
+            .rounded(px(t.radius.sm))
+            .border_1()
+            .border_color(c.surface_base)
+            .hover(|s| s.bg(c.surface_hover))
+            .focus_visible(|s| s.border_color(c.focus_ring))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(id, cx)))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(14.0))
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(if chosen { c.accent } else { c.line })
+                    .when(chosen, |d| d.bg(c.accent)),
+            )
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(person.display_name.clone()),
+            )
+            .child(
+                div()
+                    .text_color(c.ink_muted)
+                    .child(format!("@{}", person.username)),
+            )
+    }
+}
+
+impl Focusable for NewDirectDialog {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.filter.focus_handle(cx)
+    }
+}
+
+impl Render for NewDirectDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let c = t.colors;
+        let body = match &self.people {
+            Remote::Loading => div().text_color(c.ink_muted).child("Loading people…"),
+            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Loaded(all) if all.is_empty() => div()
+                .text_color(c.ink_muted)
+                .child("No one to message yet: invite people to one of your workspaces."),
+            Remote::Loaded(_) => {
+                let visible = self.visible(cx);
+                if visible.is_empty() {
+                    div().text_color(c.ink_muted).child("No one matches.")
+                } else {
+                    let rows: Vec<_> = visible
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| self.render_person(i, p, cx).into_any_element())
+                        .collect();
+                    div().flex().flex_col().gap(px(2.0)).children(rows)
+                }
+            }
+        };
+        let label: SharedString = match (self.busy, self.chosen.len()) {
+            (true, _) => "Opening…".into(),
+            (false, 0 | 1) => "Message".into(),
+            (false, n) => format!("Message {n} people").into(),
+        };
+        div()
+            .id("new-direct")
+            .track_focus(&self.focus)
+            .role(Role::Dialog)
+            .aria_label("New message")
+            .w(px(400.0))
+            .p(Theme::space(5))
+            .flex()
+            .flex_col()
+            .gap(Theme::space(4))
+            .rounded(px(t.radius.md))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.surface_base)
+            .text_color(c.ink)
+            .text_size(px(t.size.small))
+            .child(
+                div()
+                    .text_size(px(t.size.title))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("New message"),
+            )
+            .child(form::field("To", &self.filter, &t, window, cx))
+            .child(
+                div()
+                    .id("people")
+                    .role(Role::List)
+                    .aria_label("People")
+                    .max_h(px(280.0))
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .when_some(self.error.clone(), |d, e| {
+                d.child(
+                    div()
+                        .id("new-direct-error")
+                        .role(Role::Alert)
+                        .text_color(c.danger)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(e),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(Theme::space(2))
+                    .child(
+                        form::secondary_button("new-direct-cancel", "Cancel", &t)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(NewDirectEvent::Dismiss))),
+                    )
+                    .child(
+                        form::primary_button(
+                            "new-direct-start",
+                            label,
+                            !self.busy && !self.chosen.is_empty(),
+                            &t,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
+                    ),
+            )
+    }
+}

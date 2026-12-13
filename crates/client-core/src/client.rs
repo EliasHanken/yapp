@@ -20,7 +20,7 @@ use yapp_protocol::http::{
 };
 
 use crate::api::{self, Api, ApiError, Page, Token};
-use crate::cache::{Cache, ChannelView, MessageView, SearchHit, WorkspaceView};
+use crate::cache::{Cache, ChannelView, DirectView, MessageView, SearchHit, WorkspaceView};
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result};
 use crate::paths::{cache_path, instance_dir};
@@ -504,6 +504,24 @@ impl ClientHandle {
         Ok(id)
     }
 
+    /// Your direct-message conversations, newest first.
+    pub fn directs(&self) -> Result<Vec<DirectView>> {
+        self.shared.cache.directs(self.shared.user.id)
+    }
+
+    /// The conversation with exactly these people, created if needed; it is in
+    /// [`directs`](Self::directs) when this returns.
+    pub async fn open_direct(&self, users: &[UserId]) -> Result<ChannelId> {
+        let id = self.shared.api.open_direct(users).await?;
+        self.refresh_workspaces().await?;
+        Ok(id)
+    }
+
+    /// Everyone you can message: the people you share a workspace with.
+    pub async fn people(&self) -> Result<Vec<UserDto>> {
+        Ok(self.shared.api.people().await?)
+    }
+
     /// The members of a workspace you belong to, owner first.
     pub async fn members(&self, workspace: WorkspaceId) -> Result<Vec<MemberDto>> {
         Ok(self.shared.api.members(workspace).await?)
@@ -516,8 +534,11 @@ impl ClientHandle {
 
     /// Refetch the workspace and channel list now, rather than at the next resync.
     async fn refresh_workspaces(&self) -> Result<()> {
-        let workspaces = self.shared.api.workspaces().await?;
-        self.shared.cache.upsert_workspaces(workspaces).await?;
+        let dir = self.shared.api.workspaces().await?;
+        self.shared
+            .cache
+            .upsert_directory(dir.workspaces, dir.direct)
+            .await?;
         let _ = self.shared.events.send(ClientEvent::ChannelsChanged);
         Ok(())
     }

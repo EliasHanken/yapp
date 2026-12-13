@@ -112,7 +112,7 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
     // Refresh the channel list first, so the resume map covers every visible channel.
     match sh.api.workspaces().await {
         Ok(ws) => {
-            if let Err(e) = sh.cache.upsert_workspaces(ws).await {
+            if let Err(e) = sh.cache.upsert_directory(ws.workspaces, ws.direct).await {
                 tracing::warn!(error = %e, "storing workspaces failed");
                 return Outcome::Retry;
             }
@@ -214,7 +214,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             // arrive as a resync; this fetch catches any made since the one before connecting.
             match sh.api.workspaces().await {
                 Ok(ws) => {
-                    if let Err(e) = sh.cache.upsert_workspaces(ws).await {
+                    if let Err(e) = sh.cache.upsert_directory(ws.workspaces, ws.direct).await {
                         tracing::warn!(error = %e, "storing workspaces failed");
                         return Some(Outcome::Retry);
                     }

@@ -7,12 +7,13 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div, px,
 };
 use jiff::tz::TimeZone;
-use yapp_client_core::{ClientError, ClientHandle};
+use yapp_client_core::ClientHandle;
 use yapp_domain::{InviteId, SessionId, WorkspaceId};
 use yapp_protocol::http::{InviteDto, SessionDto};
 
 use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
+use crate::remote::Remote;
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
@@ -22,23 +23,6 @@ pub enum AccountEvent {
 }
 
 impl EventEmitter<AccountEvent> for AccountPanel {}
-
-/// Something fetched from the server for the panel.
-enum Remote<T> {
-    Loading,
-    Loaded(T),
-    Failed(String),
-}
-
-impl<T> Remote<T> {
-    fn from_result(r: Result<Result<T, ClientError>, tokio::task::JoinError>) -> Self {
-        match r {
-            Ok(Ok(v)) => Remote::Loaded(v),
-            Ok(Err(e)) => Remote::Failed(errors::user_message(&e, "the server")),
-            Err(e) => Remote::Failed(e.to_string()),
-        }
-    }
-}
 
 /// How long a new invite link works, and for how many people.
 const INVITE_HOURS: u32 = 7 * 24;

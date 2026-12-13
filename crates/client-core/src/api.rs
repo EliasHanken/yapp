@@ -14,8 +14,9 @@ use yapp_protocol::http::{
     AccountDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
     CreateInviteRequest, CreateInviteResponse, CreateWorkspaceRequest, CreateWorkspaceResponse,
     ErrorBody, ErrorCode, HistoryResponse, InviteDto, ListInvitesResponse, ListMembersResponse,
-    ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MemberDto,
-    MessageDto, PostMessageRequest, RegisterRequest, SessionDto, SetRoleRequest, WorkspaceDto,
+    ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
+    MemberDto, MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest,
+    RegisterRequest, SessionDto, SetRoleRequest, UserDto, WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -203,16 +204,25 @@ impl Api {
         u
     }
 
-    pub(crate) async fn workspaces(&self) -> Result<Vec<WorkspaceDto>, ApiError> {
+    /// Your workspaces (with the channels you can read) and direct-message conversations.
+    pub(crate) async fn workspaces(&self) -> Result<ListWorkspacesResponse, ApiError> {
+        self.get_json("/v1/workspaces").await
+    }
+
+    pub(crate) async fn open_direct(&self, users: &[UserId]) -> Result<ChannelId, ApiError> {
+        let req = OpenDirectRequest {
+            user_ids: users.to_vec(),
+        };
         let resp = self
-            .http
-            .get(join(&self.base, "/v1/workspaces"))
-            .bearer_auth(self.token.expose())
-            .send()
-            .await
-            .map_err(transport)?;
-        let body: ListWorkspacesResponse = check(resp).await?.json().await.map_err(transport)?;
-        Ok(body.workspaces)
+            .send_json(reqwest::Method::POST, "/v1/dms", &req)
+            .await?;
+        let body: OpenDirectResponse = resp.json().await.map_err(transport)?;
+        Ok(body.direct.id)
+    }
+
+    pub(crate) async fn people(&self) -> Result<Vec<UserDto>, ApiError> {
+        let body: ListPeopleResponse = self.get_json("/v1/people").await?;
+        Ok(body.people)
     }
 
     pub(crate) async fn history(

@@ -175,6 +175,9 @@ pub struct UserDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListWorkspacesResponse {
     pub workspaces: Vec<WorkspaceDto>,
+    /// Your direct-message conversations (outside any workspace).
+    #[serde(default)]
+    pub direct: Vec<DirectDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +195,33 @@ pub struct ChannelDto {
     pub name: String,
     pub kind: ChannelKind,
     pub latest_seq: Seq,
+}
+
+/// A direct-message conversation: its members (you included) name it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectDto {
+    pub id: ChannelId,
+    pub members: Vec<UserDto>,
+    pub latest_seq: Seq,
+}
+
+/// `POST /v1/dms`: the conversation with exactly these people (and you), created if
+/// needed. Everyone must share a workspace with you.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenDirectRequest {
+    pub user_ids: Vec<UserId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenDirectResponse {
+    pub direct: DirectDto,
+}
+
+/// `GET /v1/people`: everyone you share a workspace with (whom you can message).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListPeopleResponse {
+    pub people: Vec<UserDto>,
 }
 
 /// `POST /v1/workspaces`: the caller becomes its owner; it starts with `#general`.

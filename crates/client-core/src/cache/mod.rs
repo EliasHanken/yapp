@@ -17,7 +17,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use yapp_domain::{
     ChannelId, ChannelKind, ClientMessageId, MessageBody, Role, Seq, UserId, WorkspaceId,
 };
-use yapp_protocol::http::{MessageDto, UserDto, WorkspaceDto};
+use yapp_protocol::http::{DirectDto, MessageDto, UserDto, WorkspaceDto};
 
 use crate::error::{ClientError, Result};
 use codec::{blob, unix_ms, uuid_at};
@@ -25,7 +25,7 @@ pub use view::{ChannelView, DeliveryState, MessageView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -56,6 +56,14 @@ pub struct ChannelSummary {
     pub kind: ChannelKind,
     pub latest_seq: Seq,
     pub contiguous_seq: Seq,
+}
+
+/// A direct-message conversation, named by its other members.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectView {
+    pub id: ChannelId,
+    pub others: Vec<UserDto>,
+    pub latest_seq: Seq,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +129,38 @@ fn migrate(conn: &Connection) -> Result<()> {
             Ok(())
         }
         SCHEMA_VERSION => Ok(()),
+        2 => {
+            // v3: channels may have no workspace (direct messages). SQLite can't drop a
+            // NOT NULL, so rebuild the table, keeping every row (and so unsent messages).
+            conn.pragma_update(None, "foreign_keys", "OFF")?;
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE channels_v3 (
+                     id             BLOB PRIMARY KEY,
+                     workspace_id   BLOB REFERENCES workspaces (id) ON DELETE CASCADE,
+                     name           TEXT NOT NULL,
+                     kind           TEXT NOT NULL,
+                     position       INTEGER NOT NULL,
+                     latest_seq     INTEGER NOT NULL DEFAULT 0,
+                     base_seq       INTEGER NOT NULL DEFAULT 0,
+                     contiguous_seq INTEGER NOT NULL DEFAULT 0
+                 );
+                 INSERT INTO channels_v3 SELECT id, workspace_id, name, kind, position,
+                     latest_seq, base_seq, contiguous_seq FROM channels;
+                 DROP TABLE channels;
+                 ALTER TABLE channels_v3 RENAME TO channels;
+                 CREATE TABLE direct_members (
+                     channel_id BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+                     user_id    BLOB NOT NULL,
+                     position   INTEGER NOT NULL,
+                     PRIMARY KEY (channel_id, user_id)
+                 );
+                 PRAGMA user_version = 3;
+                 COMMIT;",
+            )?;
+            conn.pragma_update(None, "foreign_keys", "ON")?;
+            Ok(())
+        }
         1 => {
             // No released build wrote v1, and no v1 build had a sync engine, so there
             // are no unsent messages worth keeping: start over.
@@ -178,12 +218,18 @@ impl Cache {
 
     /// Replace the set of visible workspaces and channels. Channels no longer visible
     /// are deleted together with their cached messages (permission revocation).
-    pub async fn upsert_workspaces(&self, workspaces: Vec<WorkspaceDto>) -> Result<()> {
+    /// Store the server's list of workspaces and direct-message conversations, removing
+    /// anything it no longer lists.
+    pub async fn upsert_directory(
+        &self,
+        workspaces: Vec<WorkspaceDto>,
+        directs: Vec<DirectDto>,
+    ) -> Result<()> {
         self.inner
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
-                upsert_workspaces_in_tx(&tx, &workspaces)?;
+                upsert_workspaces_in_tx(&tx, &workspaces, &directs)?;
                 tx.commit()?;
                 Ok(())
             })
@@ -241,7 +287,7 @@ impl Cache {
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
-                upsert_workspaces_in_tx(&tx, &workspaces)?;
+                upsert_workspaces_in_tx(&tx, &workspaces, &[])?;
                 for u in &users {
                     upsert_user(&tx, u)?;
                 }
@@ -484,7 +530,8 @@ impl Cache {
 
     pub fn workspaces(&self) -> Result<Vec<WorkspaceView>> {
         self.inner.reads.with(|conn| {
-            let mut ws_stmt = conn.prepare_cached("SELECT id, name, role FROM workspaces ORDER BY position")?;
+            let mut ws_stmt =
+                conn.prepare_cached("SELECT id, name, role FROM workspaces ORDER BY position")?;
             let mut out: Vec<WorkspaceView> = ws_stmt
                 .query_map([], |r| {
                     Ok(WorkspaceView {
@@ -496,7 +543,8 @@ impl Cache {
                 })?
                 .collect::<rusqlite::Result<_>>()?;
             let mut ch_stmt = conn.prepare_cached(
-                "SELECT id, workspace_id, name, kind, latest_seq, contiguous_seq FROM channels ORDER BY position",
+                "SELECT id, workspace_id, name, kind, latest_seq, contiguous_seq FROM channels
+                 WHERE workspace_id IS NOT NULL ORDER BY position",
             )?;
             let rows = ch_stmt.query_map([], |r| {
                 Ok((
@@ -514,12 +562,56 @@ impl Cache {
                     id: ChannelId::from_uuid(id),
                     workspace_id: WorkspaceId::from_uuid(ws),
                     name,
-                    kind: if kind == "private" { ChannelKind::Private } else { ChannelKind::Public },
+                    kind: ChannelKind::parse(&kind).unwrap_or(ChannelKind::Private),
                     latest_seq: seq(latest)?,
                     contiguous_seq: seq(contiguous)?,
                 };
                 if let Some(w) = out.iter_mut().find(|w| w.id == summary.workspace_id) {
                     w.channels.push(summary);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// Direct-message conversations, newest first, each with its other members.
+    pub fn directs(&self, me: UserId) -> Result<Vec<DirectView>> {
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, latest_seq FROM channels WHERE kind = 'direct' ORDER BY position",
+            )?;
+            let mut out: Vec<DirectView> = stmt
+                .query_map([], |r| Ok((uuid_at(r, 0)?, r.get::<_, i64>(1)?)))?
+                .map(|row| {
+                    let (id, latest) = row?;
+                    Ok(DirectView {
+                        id: ChannelId::from_uuid(id),
+                        others: Vec::new(),
+                        latest_seq: seq(latest)?,
+                    })
+                })
+                .collect::<Result<_>>()?;
+            let mut members = conn.prepare_cached(
+                "SELECT d.channel_id, u.id, u.username, u.display_name FROM direct_members d
+                 JOIN users u ON u.id = d.user_id ORDER BY d.position",
+            )?;
+            let rows = members.query_map([], |r| {
+                Ok((
+                    uuid_at(r, 0)?,
+                    UserDto {
+                        id: UserId::from_uuid(uuid_at(r, 1)?),
+                        username: r.get(2)?,
+                        display_name: r.get(3)?,
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (channel, user) = row?;
+                if user.id == me {
+                    continue;
+                }
+                if let Some(d) = out.iter_mut().find(|d| d.id.as_uuid() == channel) {
+                    d.others.push(user);
                 }
             }
             Ok(out)
@@ -704,13 +796,6 @@ impl Inner {
     }
 }
 
-fn kind_str(k: ChannelKind) -> &'static str {
-    match k {
-        ChannelKind::Public => "public",
-        ChannelKind::Private => "private",
-    }
-}
-
 fn delete_missing(tx: &Transaction<'_>, table: &str, keep: &BTreeSet<Vec<u8>>) -> Result<()> {
     let ids: Vec<Vec<u8>> = {
         let mut stmt = tx.prepare(&format!("SELECT id FROM {table}"))?;
@@ -723,7 +808,11 @@ fn delete_missing(tx: &Transaction<'_>, table: &str, keep: &BTreeSet<Vec<u8>>) -
     Ok(())
 }
 
-fn upsert_workspaces_in_tx(tx: &Transaction<'_>, workspaces: &[WorkspaceDto]) -> Result<()> {
+fn upsert_workspaces_in_tx(
+    tx: &Transaction<'_>,
+    workspaces: &[WorkspaceDto],
+    directs: &[DirectDto],
+) -> Result<()> {
     let mut keep_ws = BTreeSet::new();
     let mut keep_ch = BTreeSet::new();
     for (wpos, ws) in workspaces.iter().enumerate() {
@@ -751,10 +840,31 @@ fn upsert_workspaces_in_tx(tx: &Transaction<'_>, workspaces: &[WorkspaceDto]) ->
                     blob(ch.id.as_uuid()),
                     blob(ws.id.as_uuid()),
                     ch.name,
-                    kind_str(ch.kind),
+                    ch.kind.as_str(),
                     cpos as i64,
                     ch.latest_seq.get()
                 ],
+            )?;
+        }
+    }
+    for (dpos, d) in directs.iter().enumerate() {
+        keep_ch.insert(blob(d.id.as_uuid()));
+        tx.execute(
+            "INSERT INTO channels (id, workspace_id, name, kind, position, latest_seq)
+             VALUES (?1, NULL, '', 'direct', ?2, ?3)
+             ON CONFLICT (id) DO UPDATE SET position = excluded.position,
+             latest_seq = max(latest_seq, excluded.latest_seq)",
+            params![blob(d.id.as_uuid()), dpos as i64, d.latest_seq.get()],
+        )?;
+        tx.execute(
+            "DELETE FROM direct_members WHERE channel_id = ?1",
+            [blob(d.id.as_uuid())],
+        )?;
+        for (mpos, m) in d.members.iter().enumerate() {
+            upsert_user(tx, m)?;
+            tx.execute(
+                "INSERT INTO direct_members (channel_id, user_id, position) VALUES (?1, ?2, ?3)",
+                params![blob(d.id.as_uuid()), blob(m.id.as_uuid()), mpos as i64],
             )?;
         }
     }

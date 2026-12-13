@@ -94,6 +94,11 @@ fn golden_workspaces() {
                     latest_seq: Seq::try_from(42).unwrap(),
                 }],
             }],
+            direct: vec![DirectDto {
+                id: ChannelId::from_uuid(uid(6)),
+                members: vec![user()],
+                latest_seq: Seq::try_from(3).unwrap(),
+            }],
         },
     );
 }
@@ -434,6 +439,28 @@ fn workspace_management_types() {
                 code: ErrorCode::NameTaken,
                 message: "a channel with that name exists".into(),
             },
+        },
+    );
+}
+
+#[test]
+fn direct_message_types() {
+    let direct = DirectDto {
+        id: ChannelId::from_uuid(uid(6)),
+        members: vec![user()],
+        latest_seq: Seq::try_from(3).unwrap(),
+    };
+    check(
+        "open_direct_request",
+        &OpenDirectRequest {
+            user_ids: vec![UserId::from_uuid(uid(1))],
+        },
+    );
+    check("open_direct_response", &OpenDirectResponse { direct });
+    check(
+        "list_people_response",
+        &ListPeopleResponse {
+            people: vec![user()],
         },
     );
 }

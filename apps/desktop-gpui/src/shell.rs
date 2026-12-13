@@ -14,14 +14,18 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
-use yapp_client_core::cache::{ChannelSummary, ChannelView, DeliveryState, WorkspaceView};
+use yapp_client_core::cache::{
+    ChannelSummary, ChannelView, DeliveryState, DirectView, WorkspaceView,
+};
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::ChannelId;
 
 use crate::account::{AccountEvent, AccountPanel};
 use crate::bench;
 use crate::message_list::{MessageList, Refreshed, layout_for, now_ms, shows_pending, time_label};
+use crate::new_direct::{NewDirectDialog, NewDirectEvent};
 use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
+use crate::people::conversation_name;
 use crate::search::{ChannelEntry, SearchEvent, SearchOverlay};
 use crate::selectable_text::{SelectEvent, SelectableText};
 use crate::selection::{TextPoint, TextSelection};
@@ -46,6 +50,7 @@ enum ModalKind {
     Search,
     Account,
     NewItem,
+    NewDirect,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -96,6 +101,8 @@ pub struct Shell {
     fixture: bool,
     signing_out: bool,
     workspaces: Vec<WorkspaceView>,
+    /// Direct-message conversations, newest first; shown with every workspace.
+    directs: Vec<DirectView>,
     ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
@@ -156,6 +163,7 @@ impl Shell {
             fixture,
             signing_out: false,
             workspaces: Vec::new(),
+            directs: Vec::new(),
             ws_ix: 0,
             channel: None,
             list: None,
@@ -287,9 +295,14 @@ impl Shell {
     }
 
     fn reload_workspaces(&mut self) {
-        match self.client.workspaces() {
-            Ok(ws) => {
+        match self
+            .client
+            .workspaces()
+            .and_then(|ws| Ok((ws, self.client.directs()?)))
+        {
+            Ok((ws, directs)) => {
                 self.workspaces = ws;
+                self.directs = directs;
                 self.ws_ix = self.ws_ix.min(self.workspaces.len().saturating_sub(1));
             }
             Err(e) => self.load_error = Some(format!("Reading workspaces failed: {e}")),
@@ -509,21 +522,44 @@ impl Shell {
         }
     }
 
+    fn new_direct(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+        let dialog = cx.new(|cx| NewDirectDialog::new(rt, client, theme, window, cx));
+        let sub = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, event: &NewDirectEvent, window, cx| {
+                this.close_modal(window, cx);
+                if let NewDirectEvent::Opened(channel) = *event {
+                    this.reload_workspaces();
+                    this.select_channel(channel, cx);
+                }
+            },
+        );
+        self.open_modal(ModalKind::NewDirect, dialog, sub, window, cx);
+    }
+
     fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is(ModalKind::Search) {
             return self.close_modal(window, cx);
         }
         let client = self.client.clone();
+        let directs = self.directs.iter().map(|d| ChannelEntry {
+            id: d.id,
+            label: conversation_name(&d.others),
+            context: "Direct message".into(),
+        });
         let channels: Vec<ChannelEntry> = self
             .workspaces
             .iter()
             .flat_map(|w| {
                 w.channels.iter().map(|c| ChannelEntry {
                     id: c.id,
-                    name: c.name.clone(),
-                    workspace: w.name.clone(),
+                    label: format!("# {}", c.name),
+                    context: w.name.clone(),
                 })
             })
+            .chain(directs)
             .collect();
         let theme = self.theme;
         let overlay = cx.new(|cx| SearchOverlay::new(client, channels, theme, window, cx));
@@ -900,32 +936,43 @@ impl Shell {
                             .flat_map(|w| w.channels.iter())
                             .enumerate()
                             .map(|(i, ch)| {
-                                let active = self.channel == Some(ch.id);
-                                let id = ch.id;
-                                div()
-                                    .id(("channel", i))
-                                    .role(Role::ListItem)
-                                    .aria_label(SharedString::from(format!("Channel {}", ch.name)))
-                                    .tab_stop(true)
-                                    .px(Theme::space(3))
-                                    .py(px(6.0))
-                                    .rounded(px(t.radius.sm))
-                                    .text_size(px(t.size.body))
-                                    .border_1()
-                                    .border_color(c.surface_side)
-                                    .text_color(if active { c.ink } else { c.ink_muted })
-                                    .when(active, |d| {
-                                        d.bg(c.surface_hover).font_weight(FontWeight::SEMIBOLD)
-                                    })
-                                    .hover(|s| s.bg(c.surface_hover))
-                                    .focus_visible(|s| s.border_color(c.focus_ring))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.select_channel(id, cx)
-                                    }))
-                                    .child(format!("# {}", ch.name))
+                                self.sidebar_item(
+                                    ("channel", i),
+                                    ch.id,
+                                    format!("Channel {}", ch.name),
+                                    format!("# {}", ch.name),
+                                    cx,
+                                )
                             }),
-                    ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px(Theme::space(2))
+                            .pt(Theme::space(4))
+                            .pb(Theme::space(1))
+                            .text_size(px(t.size.caption))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c.ink_muted)
+                            .child("DIRECT MESSAGES")
+                            .when(!self.fixture, |d| {
+                                d.child(add_button("new-direct", "New message", 20.0, &t).on_click(
+                                    cx.listener(|this, _, window, cx| this.new_direct(window, cx)),
+                                ))
+                            }),
+                    )
+                    .children(self.directs.iter().enumerate().map(|(i, d)| {
+                        let name = conversation_name(&d.others);
+                        self.sidebar_item(
+                            ("direct", i),
+                            d.id,
+                            format!("Conversation with {name}"),
+                            name,
+                            cx,
+                        )
+                    })),
             )
             .child(
                 div()
@@ -986,6 +1033,51 @@ impl Shell {
             )
     }
 
+    /// One channel or conversation in the sidebar list.
+    fn sidebar_item(
+        &self,
+        id: (&'static str, usize),
+        channel: ChannelId,
+        aria: String,
+        label: String,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let active = self.channel == Some(channel);
+        div()
+            .id(id)
+            .role(Role::ListItem)
+            .aria_label(SharedString::from(aria))
+            .tab_stop(true)
+            .px(Theme::space(3))
+            .py(px(6.0))
+            .rounded(px(t.radius.sm))
+            .text_size(px(t.size.body))
+            .border_1()
+            .border_color(c.surface_side)
+            .text_color(if active { c.ink } else { c.ink_muted })
+            .when(active, |d| {
+                d.bg(c.surface_hover).font_weight(FontWeight::SEMIBOLD)
+            })
+            .hover(|s| s.bg(c.surface_hover))
+            .focus_visible(|s| s.border_color(c.focus_ring))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.select_channel(channel, cx)))
+            .child(label)
+    }
+
+    /// The open channel's title: `# name`, or a conversation's people.
+    fn current_title(&self) -> String {
+        if let Some(ch) = self.current_channel() {
+            return format!("# {}", ch.name);
+        }
+        self.channel
+            .and_then(|id| self.directs.iter().find(|d| d.id == id))
+            .map(|d| conversation_name(&d.others))
+            .unwrap_or_default()
+    }
+
     fn current_channel(&self) -> Option<&ChannelSummary> {
         let id = self.channel?;
         self.workspaces
@@ -997,10 +1089,7 @@ impl Shell {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let name = self
-            .current_channel()
-            .map(|c| c.name.clone())
-            .unwrap_or_default();
+        let title = self.current_title();
         let count = self.list.as_ref().map_or(0, MessageList::len);
         div()
             .flex_none()
@@ -1017,7 +1106,7 @@ impl Shell {
                     .role(Role::Heading)
                     .text_size(px(t.size.title))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("# {name}")),
+                    .child(title),
             )
             .child(
                 div()
@@ -1071,12 +1160,13 @@ impl Shell {
         }
         match &self.list {
             None => notice("No channel selected".into()),
-            Some(l) if l.len() == 0 => notice(format!(
-                "No messages in #{} yet",
-                self.current_channel()
-                    .map(|c| c.name.clone())
-                    .unwrap_or_default()
-            )),
+            Some(l) if l.len() == 0 => notice(match self.current_channel() {
+                Some(ch) => format!("No messages in #{} yet", ch.name),
+                None => format!(
+                    "This is the start of your conversation with {}",
+                    self.current_title()
+                ),
+            }),
             Some(l) => {
                 let state = l.state.clone();
                 div()

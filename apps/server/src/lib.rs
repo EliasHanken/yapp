@@ -8,6 +8,7 @@ pub mod auth;
 pub mod authz;
 pub mod config;
 pub mod db;
+pub mod direct;
 pub mod error;
 pub mod gateway;
 pub mod http;

@@ -1,7 +1,8 @@
 //! Server-side authorization. The single source of the "who may see a channel" rule.
 //!
-//! Rule (M0): the user is a member of the channel's workspace, and the channel is
-//! public or the user is an explicit member of the (private) channel.
+//! Rule: for a workspace channel, the user is a member of its workspace, and the channel
+//! is public or the user is an explicit member of the (private) channel. A direct-message
+//! conversation has no workspace: the user must be one of its members.
 
 use sqlx::{PgConnection, PgPool};
 use yapp_domain::{ChannelId, Seq, UserId};
@@ -11,8 +12,10 @@ use yapp_domain::{ChannelId, Seq, UserId};
 macro_rules! readable_predicate {
     ($u:literal) => {
         concat!(
-            "EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = c.workspace_id AND m.user_id = ", $u, ") ",
-            "AND (c.kind = 'public' OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ", $u, "))"
+            "((c.kind = 'direct' AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ", $u, ")) ",
+            "OR (c.kind <> 'direct' ",
+            "AND EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = c.workspace_id AND m.user_id = ", $u, ") ",
+            "AND (c.kind = 'public' OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ", $u, "))))"
         )
     };
 }

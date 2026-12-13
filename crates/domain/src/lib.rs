@@ -9,7 +9,7 @@ mod text;
 pub use ids::{
     ChannelId, ClientMessageId, IdParseError, InviteId, MessageId, SessionId, UserId, WorkspaceId,
 };
-pub use model::{ChannelKind, Message, Role, Seq, SeqError};
+pub use model::{ChannelKind, MAX_DIRECT_MEMBERS, Message, Role, Seq, SeqError};
 pub use text::{
     BodyError, ChannelName, ChannelNameError, DisplayName, DisplayNameError, MAX_BODY_BYTES,
     MAX_BODY_CHARS, MAX_CHANNEL_NAME_CHARS, MAX_DISPLAY_NAME_CHARS, MAX_PASSWORD_CHARS,

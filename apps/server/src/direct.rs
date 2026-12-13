@@ -1,0 +1,160 @@
+//! Direct messages (M1 slice 4b): conversations between 2 to
+//! [`MAX_DIRECT_MEMBERS`] people, outside any workspace. You can message people you share
+//! a workspace with; to you, anyone else does not exist (`NotFound`). One set of people has
+//! one conversation: opening it again returns the same one.
+
+use std::collections::BTreeSet;
+
+use sqlx::PgPool;
+use uuid::Uuid;
+use yapp_domain::{ChannelId, MAX_DIRECT_MEMBERS, Seq, UserId};
+use yapp_protocol::http::{DirectDto, UserDto};
+
+use crate::error::AppError;
+
+/// The conversation between `me` and `others`, created if needed. Also returns whether it
+/// was created (its members' devices then need to resync).
+pub async fn open(
+    pool: &PgPool,
+    me: UserId,
+    others: &[UserId],
+) -> Result<(DirectDto, bool), AppError> {
+    let others: BTreeSet<Uuid> = others
+        .iter()
+        .map(|u| u.as_uuid())
+        .filter(|u| *u != me.as_uuid())
+        .collect();
+    if others.is_empty() {
+        return Err(AppError::InvalidRequest(
+            "name at least one other person".into(),
+        ));
+    }
+    if others.len() + 1 > MAX_DIRECT_MEMBERS {
+        return Err(AppError::InvalidRequest(format!(
+            "a conversation has at most {MAX_DIRECT_MEMBERS} people"
+        )));
+    }
+    let others: Vec<Uuid> = others.into_iter().collect();
+    let reachable: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT m2.user_id) FROM memberships m1 \
+         JOIN memberships m2 ON m2.workspace_id = m1.workspace_id \
+         WHERE m1.user_id = $1 AND m2.user_id = ANY($2)",
+    )
+    .bind(me.as_uuid())
+    .bind(&others)
+    .fetch_one(pool)
+    .await?;
+    if reachable != others.len() as i64 {
+        return Err(AppError::NotFound);
+    }
+
+    let mut members = others;
+    members.push(me.as_uuid());
+    members.sort();
+    let key = members
+        .iter()
+        .map(Uuid::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut tx = pool.begin().await?;
+    let new_id = ChannelId::new();
+    let created = sqlx::query(
+        "INSERT INTO channels (id, workspace_id, name, kind, direct_key) \
+         VALUES ($1, NULL, '', 'direct', $2) ON CONFLICT (direct_key) DO NOTHING",
+    )
+    .bind(new_id.as_uuid())
+    .bind(&key)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if created {
+        sqlx::query(
+            "INSERT INTO channel_members (channel_id, user_id) SELECT $1, unnest($2::uuid[])",
+        )
+        .bind(new_id.as_uuid())
+        .bind(&members)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM channels WHERE direct_key = $1")
+        .bind(&key)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let direct = list_where(pool, me, Some(ChannelId::from_uuid(id)))
+        .await?
+        .pop()
+        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("opened conversation not listed")))?;
+    Ok((direct, created))
+}
+
+/// `me`'s conversations, newest first.
+pub async fn list(pool: &PgPool, me: UserId) -> Result<Vec<DirectDto>, AppError> {
+    list_where(pool, me, None).await
+}
+
+async fn list_where(
+    pool: &PgPool,
+    me: UserId,
+    only: Option<ChannelId>,
+) -> Result<Vec<DirectDto>, AppError> {
+    let chans: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT c.id, c.last_seq FROM channels c \
+         JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $1 \
+         WHERE c.kind = 'direct' AND ($2::uuid IS NULL OR c.id = $2) \
+         ORDER BY c.created_at DESC, c.id",
+    )
+    .bind(me.as_uuid())
+    .bind(only.map(|c| c.as_uuid()))
+    .fetch_all(pool)
+    .await?;
+    let ids: Vec<Uuid> = chans.iter().map(|(id, _)| *id).collect();
+    let members: Vec<(Uuid, Uuid, String, String)> = sqlx::query_as(
+        "SELECT cm.channel_id, u.id, u.username, u.display_name FROM channel_members cm \
+         JOIN users u ON u.id = cm.user_id WHERE cm.channel_id = ANY($1) \
+         ORDER BY lower(u.username)",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    chans
+        .into_iter()
+        .map(|(id, last_seq)| {
+            Ok(DirectDto {
+                id: ChannelId::from_uuid(id),
+                members: members
+                    .iter()
+                    .filter(|(c, ..)| *c == id)
+                    .map(|(_, uid, username, display_name)| UserDto {
+                        id: UserId::from_uuid(*uid),
+                        username: username.clone(),
+                        display_name: display_name.clone(),
+                    })
+                    .collect(),
+                latest_seq: Seq::try_from(last_seq).map_err(|e| AppError::Internal(e.into()))?,
+            })
+        })
+        .collect()
+}
+
+/// Everyone `me` shares a workspace with, by username.
+pub async fn people(pool: &PgPool, me: UserId) -> Result<Vec<UserDto>, AppError> {
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT u.id, u.username, u.display_name FROM users u WHERE u.id <> $1 AND EXISTS ( \
+             SELECT 1 FROM memberships m1 JOIN memberships m2 ON m2.workspace_id = m1.workspace_id \
+             WHERE m1.user_id = $1 AND m2.user_id = u.id) \
+         ORDER BY lower(u.username)",
+    )
+    .bind(me.as_uuid())
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, username, display_name)| UserDto {
+            id: UserId::from_uuid(id),
+            username,
+            display_name,
+        })
+        .collect())
+}
