@@ -70,3 +70,45 @@ docs/benchmarks/
   m0-server.md       server load results (tables)
   raw/<machine>/<date>-<bench>.json   raw outputs, committed
 ```
+
+## Harness (`yapp-bench`)
+
+`benchmarks/harness` builds `yapp-bench`. It launches a desktop prototype repeatedly and
+writes one JSON report per configuration.
+
+```sh
+cargo build --release -p yapp-bench
+./target/release/yapp-bench desktop --app <exe> --fixture benchmarks/out/fixture-v1.sqlite3 \
+  --machine mac-m5pro --runs 11 --out docs/benchmarks/raw/mac-m5pro/<date>-<app>-launch.json
+# --mode scroll | switch: the app runs its own --bench-scroll / --bench-switch
+#   benchmark and writes numeric metrics as JSON to $YAPP_BENCH_OUT.
+# --webkit: also count com.apple.WebKit.* helpers that appear after launch
+#   (WKWebView content processes are not children of the app on macOS).
+./target/release/yapp-bench machine   # the machine description stored in every report
+```
+
+Launch mode, per run:
+
+1. Spawn the app with `YAPP_FIXTURE`.
+2. Record every `YAPP_MARK <name> <ns>` line on stdout until `interactive` appears.
+3. Wait 30 s, then sample the process tree: summed RSS, and on macOS summed
+   `phys_footprint` from `footprint -f bytes`.
+4. Settle 10 s, then measure CPU time over 60 s as a percentage of one core.
+5. Kill the app and its descendants.
+
+The report:
+
+- Shape: `{schema: 1, machine_id, machine, app, runs, summary}`.
+- `summary` holds median, nearest-rank p95, min, max and n for every metric. With 11
+  runs, p95 is the maximum.
+- A run whose RSS still reads as 0 after one second of retries omits `memory_rss_mb`
+  rather than recording 0.
+
+Checked by `benchmarks/harness/tests/proc_tree.rs`:
+
+- process-tree discovery;
+- mark parsing;
+- summary statistics;
+- an end-to-end run of launch and scroll modes against a scripted fake app.
+
+The CPU unit was checked by hand: a busy loop reads about 100% of one core.
