@@ -1,10 +1,150 @@
-//! HTTP application wiring. Routes arrive in Task 5.
+//! Application state, router and server lifecycle.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
 
+use anyhow::Context as _;
+use axum::Router;
+use axum::extract::DefaultBodyLimit;
+use axum::routing::{delete, get, post};
 use sqlx::PgPool;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
-/// Serve until Ctrl-C.
-pub async fn serve(_pool: PgPool, _bind: SocketAddr) -> anyhow::Result<()> {
-    anyhow::bail!("serve is implemented with the HTTP API (M0 plan, Task 5)")
+use crate::auth::LoginLimiter;
+use crate::error::AppError;
+use crate::http;
+use crate::hub::Hub;
+
+/// Maximum request body size.
+pub const MAX_REQUEST_BYTES: usize = 32 * 1024;
+/// Per-request timeout for API routes.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bounded queue per gateway connection (ADR-0004).
+pub const GATEWAY_QUEUE: usize = 256;
+
+/// Tunable limits. Defaults follow the threat model (T4, T6).
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub login_attempts: (usize, Duration),
+    pub sends_per_session: (usize, Duration),
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            login_attempts: (10, Duration::from_secs(60)),
+            sends_per_session: (20, Duration::from_secs(10)),
+        }
+    }
+}
+
+/// Shared state for handlers.
+#[derive(Clone)]
+pub struct AppState {
+    pub pool: PgPool,
+    pub hub: Arc<Hub>,
+    pub login_limiter: Arc<LoginLimiter>,
+    pub send_limiter: Arc<LoginLimiter>,
+    pub config: Arc<Config>,
+    /// Cancelled when the server begins shutting down.
+    pub shutdown: CancellationToken,
+}
+
+impl AppState {
+    pub fn new(pool: PgPool) -> Self {
+        Self::with_config(pool, Config::default())
+    }
+
+    pub fn with_config(pool: PgPool, config: Config) -> Self {
+        Self {
+            pool,
+            hub: Arc::new(Hub::new(GATEWAY_QUEUE)),
+            login_limiter: Arc::new(LoginLimiter::new(
+                config.login_attempts.0,
+                config.login_attempts.1,
+            )),
+            send_limiter: Arc::new(LoginLimiter::new(
+                config.sends_per_session.0,
+                config.sends_per_session.1,
+            )),
+            config: Arc::new(config),
+            shutdown: CancellationToken::new(),
+        }
+    }
+}
+
+/// The HTTP router.
+pub fn router(state: AppState) -> Router {
+    let api = Router::new()
+        .route("/v1/sessions", post(http::login))
+        .route("/v1/sessions/current", delete(http::logout))
+        .route("/v1/workspaces", get(http::list_workspaces))
+        .route(
+            "/v1/channels/{id}/messages",
+            get(http::history).post(http::post_message),
+        )
+        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+            axum::http::StatusCode::REQUEST_TIMEOUT,
+            REQUEST_TIMEOUT,
+        ));
+    Router::new()
+        .merge(api)
+        .route("/healthz", get(|| async { "ok" }))
+        .fallback(|| async { AppError::NotFound })
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        .with_state(state)
+}
+
+/// A server running on a background task.
+pub struct RunningServer {
+    pub addr: SocketAddr,
+    state: AppState,
+    join: JoinHandle<std::io::Result<()>>,
+}
+
+impl RunningServer {
+    /// Stop accepting, signal open connections, and wait up to 10 s for in-flight work.
+    pub async fn shutdown(self) -> anyhow::Result<()> {
+        self.state.shutdown.cancel();
+        match tokio::time::timeout(Duration::from_secs(10), self.join).await {
+            Ok(joined) => joined
+                .context("server task panicked")?
+                .context("server error"),
+            Err(_) => {
+                tracing::warn!("shutdown drain timed out after 10 s");
+                Ok(())
+            }
+        }
+    }
+
+    pub fn state(&self) -> &AppState {
+        &self.state
+    }
+}
+
+/// Bind and serve on a background task.
+pub async fn spawn(state: AppState, addr: SocketAddr) -> anyhow::Result<RunningServer> {
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("bind {addr}"))?;
+    let addr = listener.local_addr()?;
+    let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    let token = state.shutdown.clone();
+    let join = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move { token.cancelled().await })
+            .await
+    });
+    tracing::info!(%addr, "listening");
+    Ok(RunningServer { addr, state, join })
+}
+
+/// Serve until Ctrl-C, then shut down gracefully.
+pub async fn serve(pool: PgPool, bind: SocketAddr) -> anyhow::Result<()> {
+    let server = spawn(AppState::new(pool), bind).await?;
+    tokio::signal::ctrl_c().await?;
+    tracing::info!("shutting down");
+    server.shutdown().await
 }

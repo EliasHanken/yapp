@@ -27,12 +27,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres", "uuid", "time", "migrate", "macros", "derive"] }
 thiserror = "2"
+tokio-util = "0.7"
+tower-http = { version = "0.7", features = ["timeout"] }
 time = "0.3"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 uuid = { version = "1", features = ["v7"] }
 
 [dev-dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
 yapp-server = { path = ".", features = ["testing"] }
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 uuid = { version = "1", features = ["v7"] }

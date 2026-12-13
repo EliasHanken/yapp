@@ -1,0 +1,5 @@
+[env]
+# sqlx::test gives every test a child pool (max 5) of one shared master pool capped at
+# 20 connections. With one test thread per core (15 on the reference Mac), tests starve that pool and
+# stall on its 30 s acquire timeout. 8 threads keeps HTTP tests at ~2.5 s.
+RUST_TEST_THREADS = { value = "8", force = false }

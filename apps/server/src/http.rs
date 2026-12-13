@@ -1,0 +1,166 @@
+//! HTTP handlers for the v1 API (ADR-0007). Authorization happens in the repository
+//! functions; handlers only authenticate, validate and translate.
+
+use std::net::SocketAddr;
+
+use axum::Json;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, State};
+use axum::http::StatusCode;
+use axum::http::request::Parts;
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use std::sync::Arc;
+use yapp_domain::{ChannelId, MessageBody, Seq, Username};
+use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::http::{
+    HistoryResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, PostMessageRequest,
+};
+
+use crate::app::AppState;
+use crate::auth::{self, AuthedSession};
+use crate::error::AppError;
+use crate::messaging::{self, Page, PostOutcome};
+
+impl FromRequestParts<AppState> for AuthedSession {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let token = parts
+            .headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .ok_or(AppError::Unauthorized)?;
+        auth::authenticate(&state.pool, token).await
+    }
+}
+
+/// Map a JSON extraction failure to our error format.
+fn json_error(r: JsonRejection) -> AppError {
+    if r.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        AppError::PayloadTooLarge
+    } else {
+        AppError::InvalidRequest(r.body_text())
+    }
+}
+
+fn parse_channel(id: &str) -> Result<ChannelId, AppError> {
+    id.parse().map_err(|_| AppError::NotFound)
+}
+
+pub async fn login(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Result<Json<LoginRequest>, JsonRejection>,
+) -> Result<Json<LoginResponse>, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    let limit = |key: String| {
+        state
+            .login_limiter
+            .check(&key)
+            .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })
+    };
+    limit(format!("ip:{}", peer.ip()))?;
+    let username = Username::parse(&req.username).map_err(|_| AppError::Unauthorized)?;
+    limit(format!("user:{}", username.as_str()))?;
+    let (token, session, user) = auth::login(&state.pool, &username, &req.password).await?;
+    Ok(Json(LoginResponse {
+        token,
+        expires_at: session.expires_at,
+        user,
+    }))
+}
+
+pub async fn logout(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<StatusCode, AppError> {
+    auth::revoke(&state.pool, session.session_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_workspaces(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<ListWorkspacesResponse>, AppError> {
+    let workspaces = messaging::list_workspaces(&state.pool, session.user.id).await?;
+    Ok(Json(ListWorkspacesResponse { workspaces }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HistoryQuery {
+    before_seq: Option<i64>,
+    after_seq: Option<i64>,
+    limit: Option<u16>,
+}
+
+pub async fn history(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+    query: Result<Query<HistoryQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<HistoryResponse>, AppError> {
+    let channel = parse_channel(&id)?;
+    let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
+    let seq = |v: i64| Seq::try_from(v).map_err(|e| AppError::InvalidRequest(e.to_string()));
+    let page = match (q.before_seq, q.after_seq) {
+        (None, None) => Page::Latest,
+        (Some(b), None) => Page::Before(seq(b)?),
+        (None, Some(a)) => Page::After(seq(a)?),
+        (Some(_), Some(_)) => {
+            return Err(AppError::InvalidRequest(
+                "use before_seq or after_seq, not both".into(),
+            ));
+        }
+    };
+    let (messages, has_more) = messaging::history(
+        &state.pool,
+        session.user.id,
+        channel,
+        page,
+        q.limit.unwrap_or(50),
+    )
+    .await?;
+    Ok(Json(HistoryResponse { messages, has_more }))
+}
+
+pub async fn post_message(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+    body: Result<Json<PostMessageRequest>, JsonRejection>,
+) -> Result<Response, AppError> {
+    let channel = parse_channel(&id)?;
+    let Json(req) = body.map_err(json_error)?;
+    let text =
+        MessageBody::parse(&req.body).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    state
+        .send_limiter
+        .check(&format!("session:{}", session.session_id))
+        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+    let outcome = messaging::post_message(
+        &state.pool,
+        session.user.id,
+        channel,
+        req.client_message_id,
+        text,
+    )
+    .await?;
+    Ok(match outcome {
+        PostOutcome::Created(message) => {
+            // Post-commit only: the transaction is already durable.
+            state.hub.publish(
+                channel,
+                Arc::new(ServerFrame::MessageCreated {
+                    message: message.clone(),
+                }),
+            );
+            (StatusCode::CREATED, Json(message)).into_response()
+        }
+        PostOutcome::Replayed(message) => (StatusCode::OK, Json(message)).into_response(),
+    })
+}
