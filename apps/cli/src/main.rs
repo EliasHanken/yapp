@@ -3,6 +3,7 @@
 //! Each command is one short-lived process over the same local cache that a desktop
 //! client would use, so it exercises the real sync engine (ADR-0005).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -182,6 +183,13 @@ fn terminal_safe(s: &str) -> String {
     out
 }
 
+/// Rows (in seq order) whose seq has not been printed yet; marks them printed.
+fn unprinted<'a>(rows: &'a [MessageView], printed: &mut HashSet<i64>) -> Vec<&'a MessageView> {
+    rows.iter()
+        .filter(|r| r.seq.is_some_and(|s| printed.insert(s.get())))
+        .collect()
+}
+
 fn print_row(r: &MessageView) {
     let seq = r
         .seq
@@ -267,12 +275,13 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             let c = restore(&cli).await?;
             let mut events = c.events();
             let id = resolve(&c, channel)?;
-            let mut last = all_rows(&c, id)?
+            // Seqs can arrive out of order (concurrent posters, backfill): track every seq
+            // already shown rather than a high-water mark.
+            let mut printed: HashSet<i64> = all_rows(&c, id)?
                 .iter()
                 .filter_map(|r| r.seq)
                 .map(|s| s.get())
-                .max()
-                .unwrap_or(0);
+                .collect();
             eprintln!("[{:?}] tailing {channel}", c.connection());
             let stop = shutdown_signal();
             tokio::pin!(stop);
@@ -292,11 +301,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                     Err(RecvError::Closed) => break,
                 };
                 if rescan {
-                    for r in all_rows(&c, id)? {
-                        if let Some(s) = r.seq.filter(|s| s.get() > last) {
-                            print_row(&r);
-                            last = s.get();
-                        }
+                    for r in unprinted(&all_rows(&c, id)?, &mut printed) {
+                        print_row(r);
                     }
                 }
             }
@@ -425,7 +431,48 @@ async fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::terminal_safe;
+    use std::collections::HashSet;
+
+    use yapp_client_core::cache::{DeliveryState, MessageView};
+    use yapp_domain::{Seq, UserId};
+    use yapp_protocol::http::UserDto;
+
+    use super::{terminal_safe, unprinted};
+
+    fn row(seq: i64) -> MessageView {
+        MessageView {
+            local_id: seq,
+            id: None,
+            seq: Some(Seq::try_from(seq).unwrap()),
+            author: UserDto {
+                id: UserId::new(),
+                username: "a".into(),
+                display_name: "A".into(),
+            },
+            body: format!("m{seq}"),
+            created_at_ms: 0,
+            state: DeliveryState::Sent,
+        }
+    }
+
+    #[test]
+    fn tail_prints_out_of_order_and_backfilled_messages_exactly_once() {
+        let mut printed = HashSet::new();
+        let seqs =
+            |v: Vec<&MessageView>| v.iter().map(|r| r.seq.unwrap().get()).collect::<Vec<_>>();
+        assert_eq!(
+            seqs(unprinted(&[row(6)], &mut printed)),
+            vec![6],
+            "6 published before 5"
+        );
+        assert_eq!(seqs(unprinted(&[row(5), row(6)], &mut printed)), vec![5]);
+        assert_eq!(
+            seqs(unprinted(&[row(2), row(5), row(6), row(7)], &mut printed)),
+            vec![2, 7],
+            "backfill + new"
+        );
+        assert!(unprinted(&[row(2), row(5), row(6), row(7)], &mut printed).is_empty());
+    }
 
     #[test]
     fn terminal_safe_neutralises_controls_and_forged_rows() {
