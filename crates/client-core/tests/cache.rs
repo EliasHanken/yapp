@@ -58,6 +58,7 @@ async fn fixture() -> Fx {
         name: name.into(),
         kind: ChannelKind::Public,
         latest_seq: Seq::ZERO,
+        last_read_seq: Seq::ZERO,
     };
     cache
         .upsert_directory(
@@ -395,6 +396,7 @@ async fn upsert_removing_channel_purges_its_messages() {
         name: "x".into(),
         kind: ChannelKind::Public,
         latest_seq: Seq::ZERO,
+        last_read_seq: Seq::ZERO,
     };
     f.cache
         .upsert_directory(
@@ -410,7 +412,7 @@ async fn upsert_removing_channel_purges_its_messages() {
         .unwrap();
     assert!(f.cache.open_channel(f.y).unwrap().is_empty());
     assert!(f.cache.search("secret", 10).unwrap().is_empty());
-    assert_eq!(f.cache.workspaces().unwrap()[0].channels.len(), 1);
+    assert_eq!(f.cache.workspaces(f.me.id).unwrap()[0].channels.len(), 1);
 }
 
 #[test]
@@ -569,8 +571,8 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 4);
-    assert!(cache.workspaces().unwrap().is_empty());
+    assert_eq!(version, 5);
+    assert!(cache.workspaces(UserId::new()).unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
 
@@ -686,6 +688,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              DROP TABLE channels;
              ALTER TABLE channels_v2 RENAME TO channels;
              DROP TABLE direct_members;
+             DROP INDEX messages_author;
              ALTER TABLE messages DROP COLUMN edited_at_ms;
              ALTER TABLE messages DROP COLUMN deleted;
              ALTER TABLE messages DROP COLUMN rev;

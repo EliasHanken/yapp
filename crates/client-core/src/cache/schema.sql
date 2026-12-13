@@ -1,4 +1,4 @@
--- Client cache schema v4 (ADR-0005). The cache is rebuildable from the server except
+-- Client cache schema v5 (ADR-0005). The cache is rebuildable from the server except
 -- for unsent outbox rows.
 
 CREATE TABLE users (
@@ -27,7 +27,9 @@ CREATE TABLE channels (
     -- Highest n >= base_seq with every seq in (base_seq, n] present: the resume cursor.
     contiguous_seq INTEGER NOT NULL DEFAULT 0,
     -- Edits and deletes are caught up to this revision (set only by channel.revised).
-    rev_cursor     INTEGER NOT NULL DEFAULT 0
+    rev_cursor     INTEGER NOT NULL DEFAULT 0,
+    -- You have read up to here (on any device); only moves forward.
+    last_read_seq  INTEGER NOT NULL DEFAULT 0
 );
 
 -- Who is in each direct-message conversation (names come from users).
@@ -60,6 +62,8 @@ CREATE TABLE messages (
     UNIQUE (author_id, client_message_id)
 );
 CREATE INDEX messages_local ON messages (channel_id, local_id) WHERE seq IS NULL;
+-- Your own newest message per channel (read position).
+CREATE INDEX messages_author ON messages (channel_id, author_id, seq);
 
 CREATE TABLE outbox (
     local_id        INTEGER PRIMARY KEY REFERENCES messages (local_id) ON DELETE CASCADE,

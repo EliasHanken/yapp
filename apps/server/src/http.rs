@@ -22,8 +22,8 @@ use yapp_protocol::http::{
     CreateWorkspaceRequest, CreateWorkspaceResponse, EditMessageRequest, HistoryResponse,
     JoinWorkspaceRequest, JoinWorkspaceResponse, ListChannelMembersResponse, ListInvitesResponse,
     ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
-    LoginRequest, LoginResponse, MessageDto, OpenDirectRequest, OpenDirectResponse,
-    PostMessageRequest, RegisterRequest, SetRoleRequest,
+    LoginRequest, LoginResponse, MarkReadRequest, MessageDto, OpenDirectRequest,
+    OpenDirectResponse, PostMessageRequest, RegisterRequest, SetRoleRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -32,7 +32,7 @@ use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
 use crate::error::AppError;
 use crate::messaging::{self, Page, PostOutcome};
-use crate::{channel_members, direct, workspaces};
+use crate::{channel_members, direct, reading, workspaces};
 
 impl FromRequestParts<AppState> for AuthedSession {
     type Rejection = AppError;
@@ -490,6 +490,29 @@ pub async fn remove_channel_member(
     let target = parse_id::<UserId>(&user)?;
     let changed = channel_members::remove(&state.pool, session.user.id, channel, target).await?;
     state.hub.access_changed(&[changed]);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /v1/channels/{id}/read`. No rate limit: a write happens only when the position
+/// moves forward, and it can't pass the newest message, so writes stay below posts.
+pub async fn mark_read(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+    body: Result<Json<MarkReadRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    let user = session.user.id;
+    if let Some(seq) = reading::mark(&state.pool, user, channel, req.seq).await? {
+        state.hub.send_to_user(
+            user,
+            &ServerFrame::ReadUpdated {
+                channel_id: channel,
+                seq,
+            },
+        );
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

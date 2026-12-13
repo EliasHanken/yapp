@@ -1,0 +1,147 @@
+//! Read state from the client (M1 slice 6): unread counts, kept in step across one
+//! person's devices.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::time::Duration;
+
+use sqlx::PgPool;
+use support::proxy::FaultProxy;
+use support::{Env, PW, eventually};
+use url::Url;
+use yapp_client_core::{ClientHandle, ConnectionState};
+use yapp_domain::ChannelId;
+
+const T: Duration = Duration::from_secs(5);
+
+/// Unread count of `ch` in `c`'s sidebar; `None` until the channel is known.
+fn unread(c: &ClientHandle, ch: ChannelId) -> Option<u32> {
+    let channel = c
+        .workspaces()
+        .ok()?
+        .into_iter()
+        .flat_map(|w| w.channels)
+        .find(|x| x.id == ch);
+    match channel {
+        Some(x) => Some(x.unread),
+        None => c
+            .directs()
+            .ok()?
+            .into_iter()
+            .find(|d| d.id == ch)
+            .map(|d| d.unread),
+    }
+}
+
+async fn online(c: &ClientHandle) {
+    assert!(eventually(T, || async { c.connection() == ConnectionState::Online }).await);
+}
+
+/// A second device of `user`: its own cache, the same account.
+async fn device(env: &Env, origin: Url, user: &str, device: &str) -> ClientHandle {
+    let c = ClientHandle::login(env.config(origin, &format!("{user}-{device}")), user, PW)
+        .await
+        .unwrap();
+    online(&c).await;
+    c
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn reading_on_one_device_clears_unread_on_the_others(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let laptop = device(&env, env.origin(), "bob", "laptop").await;
+    let phone = device(&env, env.origin(), "bob", "phone").await;
+    let ch = env.s.a_general;
+    for text in ["one", "two", "three"] {
+        alice.send_message(ch, text).await.unwrap();
+    }
+    assert!(
+        eventually(T, || async {
+            unread(&laptop, ch) == Some(3) && unread(&phone, ch) == Some(3)
+        })
+        .await
+    );
+    assert_eq!(
+        unread(&alice, ch),
+        Some(0),
+        "your own messages aren't unread"
+    );
+
+    laptop.mark_read(ch).await.unwrap();
+    assert_eq!(unread(&laptop, ch), Some(0), "at once where you read");
+    assert!(
+        eventually(T, || async { unread(&phone, ch) == Some(0) }).await,
+        "live on your other devices"
+    );
+    let tablet = device(&env, env.origin(), "bob", "tablet").await;
+    assert!(
+        eventually(T, || async { unread(&tablet, ch) == Some(0) }).await,
+        "and on a device that signs in later"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn replying_reads_what_came_before_and_deleted_messages_dont_count(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    let bob = env.client("bob").await;
+    online(&alice).await;
+    online(&bob).await;
+    let ch = env.s.a_general;
+    alice.send_message(ch, "question?").await.unwrap();
+    alice.send_message(ch, "anyone?").await.unwrap();
+    assert!(eventually(T, || async { unread(&bob, ch) == Some(2) }).await);
+    bob.send_message(ch, "here").await.unwrap();
+    assert!(eventually(T, || async { unread(&bob, ch) == Some(0) }).await);
+
+    alice.send_message(ch, "great").await.unwrap();
+    alice.send_message(ch, "typo").await.unwrap();
+    assert!(eventually(T, || async { unread(&bob, ch) == Some(2) }).await);
+    let typo = {
+        let v = alice.open_channel(ch).unwrap();
+        v.rows(v.len() - 1..v.len()).unwrap()[0].id.unwrap()
+    };
+    alice.delete_message(ch, typo).await.unwrap();
+    assert!(eventually(T, || async { unread(&bob, ch) == Some(1) }).await);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn reading_while_offline_reaches_other_devices_after_reconnecting(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let via_proxy = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let laptop = device(&env, via_proxy, "bob", "laptop").await;
+    let phone = device(&env, env.origin(), "bob", "phone").await;
+    let ch = env.s.a_general;
+    alice.send_message(ch, "hi bob").await.unwrap();
+    assert!(
+        eventually(T, || async {
+            unread(&laptop, ch) == Some(1) && unread(&phone, ch) == Some(1)
+        })
+        .await
+    );
+
+    proxy.set_accepting(false);
+    proxy.cut_all().await;
+    assert!(
+        eventually(T, || async {
+            matches!(laptop.connection(), ConnectionState::Offline { .. })
+        })
+        .await
+    );
+    laptop.mark_read(ch).await.unwrap();
+    assert_eq!(unread(&laptop, ch), Some(0));
+    proxy.set_accepting(true);
+    assert!(
+        eventually(Duration::from_secs(15), || async {
+            unread(&phone, ch) == Some(0)
+        })
+        .await,
+        "the read was kept and sent once back online"
+    );
+}

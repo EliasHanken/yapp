@@ -18,7 +18,7 @@ use yapp_client_core::cache::{
     ChannelSummary, ChannelView, DeliveryState, DirectView, MessageView, WorkspaceView,
 };
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
-use yapp_domain::{ChannelId, ChannelKind};
+use yapp_domain::{ChannelId, ChannelKind, Seq};
 
 use crate::account::{AccountEvent, AccountPanel};
 use crate::bench;
@@ -35,6 +35,7 @@ use crate::selectable_text::{SelectEvent, SelectableText};
 use crate::selection::{TextPoint, TextSelection};
 use crate::text_input::{Cancel, EmptyUp, InputColors, Submit, TextInput};
 use crate::theme::Theme;
+use crate::unread;
 
 actions!(
     yapp,
@@ -105,9 +106,9 @@ pub struct Shell {
     pub(crate) client: ClientHandle,
     fixture: bool,
     signing_out: bool,
-    workspaces: Vec<WorkspaceView>,
+    pub(crate) workspaces: Vec<WorkspaceView>,
     /// Direct-message conversations, newest first; shown with every workspace.
-    directs: Vec<DirectView>,
+    pub(crate) directs: Vec<DirectView>,
     ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
@@ -120,6 +121,11 @@ pub struct Shell {
     pub(crate) composer_error: Option<String>,
     /// The message the composer is editing instead of composing.
     pub(crate) editing: Option<Editing>,
+    /// Where you had read the open channel up to when you opened it (the "New
+    /// messages" line goes after it); `None` if nothing was unread.
+    pub(crate) new_after: Option<Seq>,
+    /// Whether the window has focus: reading only counts while it does.
+    pub(crate) window_active: bool,
     /// The message whose Delete was clicked once (a second click deletes it).
     pub(crate) confirm_delete: Option<i64>,
     modal: Option<Modal>,
@@ -162,6 +168,10 @@ impl Shell {
             cx.subscribe_in(&composer, window, |this, _, _: &Submit, window, cx| {
                 this.submit(window, cx)
             }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                this.window_active = window.is_window_active();
+                this.mark_seen_if_watching(cx);
+            }),
             cx.subscribe_in(&composer, window, |this, _, _: &Cancel, window, cx| {
                 this.cancel_edit(window, cx)
             }),
@@ -189,6 +199,8 @@ impl Shell {
             composer_error: None,
             editing: None,
             confirm_delete: None,
+            new_after: None,
+            window_active: window.is_window_active(),
             modal: None,
             inspector: true,
             focus: cx.focus_handle(),
@@ -272,10 +284,13 @@ impl Shell {
     fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
         match ev {
             Some(ClientEvent::MessagesChanged { channel_id }) => {
+                self.refresh_unread(channel_id);
                 if self.channel == Some(channel_id) {
                     self.refresh_list();
+                    self.mark_seen_if_watching(cx);
                 }
             }
+            Some(ClientEvent::ReadChanged { channel_id }) => self.refresh_unread(channel_id),
             Some(ClientEvent::Connection(ConnectionState::AuthExpired)) => {
                 self.connection = ConnectionState::AuthExpired;
                 let notice = "You were signed out: your session ended or was signed out from another device.";
@@ -378,9 +393,13 @@ impl Shell {
                     if ev.visible_range.start <= LOAD_OLDER_WITHIN {
                         let _ = this.update(cx, |s, cx| s.load_older(cx));
                     }
+                    // Scrolling back down to the newest messages reads them.
+                    let _ = this.update(cx, |s, cx| s.mark_seen_if_watching(cx));
                 });
                 self.list = Some(list);
                 self.list_error = None;
+                self.note_new_after(channel);
+                self.mark_seen_if_watching(cx);
             }
             Err(e) => {
                 self.list = None;
@@ -689,6 +708,10 @@ impl Shell {
         };
         let prev = ix.checked_sub(1).and_then(|p| list.row(p));
         let layout = layout_for(prev.as_ref(), &row, &self.tz);
+        let me = self.client.user().id;
+        let new_line = self
+            .new_after
+            .is_some_and(|after| unread::starts_new(prev.as_ref(), &row, after, me));
         let highlighted = self.highlighted == Some(row.local_id);
         let time = time_label(row.created_at_ms, &self.tz);
         let name: SharedString = if row.author.display_name.is_empty() {
@@ -718,7 +741,6 @@ impl Shell {
         let drag_active = selection.is_some_and(|sel| sel.dragging);
         let avatar = t.layout.avatar_size;
         let initials: String = name.chars().take(2).collect::<String>().to_uppercase();
-        let me = self.client.user().id;
         let editable = can_edit(&row, me);
         let deletable = can_delete(&row, me, self.moderator_role());
         let confirming = self.confirm_delete == Some(local_id);
@@ -729,6 +751,24 @@ impl Shell {
             .w_full()
             .flex()
             .flex_col()
+            .when(new_line, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Theme::space(3))
+                        .px(Theme::space(4))
+                        .pt(Theme::space(2))
+                        .child(div().flex_1().h(px(1.0)).bg(c.danger))
+                        .child(
+                            div()
+                                .text_size(px(t.size.caption))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c.danger)
+                                .child("New messages"),
+                        ),
+                )
+            })
             .when_some(layout.day_separator, |d, day| {
                 d.child(
                     div()
@@ -1074,6 +1114,7 @@ impl Shell {
                                     ch.id,
                                     format!("Channel {}", ch.name),
                                     format!("# {}", ch.name),
+                                    ch.unread,
                                     cx,
                                 )
                             }),
@@ -1103,6 +1144,7 @@ impl Shell {
                             d.id,
                             format!("Conversation with {name}"),
                             name,
+                            d.unread,
                             cx,
                         )
                     })),
@@ -1173,11 +1215,17 @@ impl Shell {
         channel: ChannelId,
         aria: String,
         label: String,
+        unread: u32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
         let active = self.channel == Some(channel);
+        let badge = unread::badge(unread);
+        let aria = match &badge {
+            Some(n) => format!("{aria}, {n} unread"),
+            None => aria,
+        };
         div()
             .id(id)
             .role(Role::ListItem)
@@ -1197,7 +1245,27 @@ impl Shell {
             .focus_visible(|s| s.border_color(c.focus_ring))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.select_channel(channel, cx)))
-            .child(label)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(Theme::space(2))
+            .when(badge.is_some(), |d| {
+                d.text_color(c.ink).font_weight(FontWeight::SEMIBOLD)
+            })
+            .child(div().min_w_0().truncate().child(label))
+            .when_some(badge, |d, n| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(Theme::space(2))
+                        .rounded(px(t.radius.md))
+                        .bg(c.accent)
+                        .text_color(c.surface_base)
+                        .text_size(px(t.size.caption))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(n),
+                )
+            })
     }
 
     /// The open channel's title: `# name`, or a conversation's people.

@@ -5,6 +5,7 @@
 
 mod codec;
 mod read;
+mod read_state;
 mod view;
 mod writer;
 
@@ -25,7 +26,7 @@ pub use view::{ChannelView, DeliveryState, MessageView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -56,6 +57,8 @@ pub struct ChannelSummary {
     pub kind: ChannelKind,
     pub latest_seq: Seq,
     pub contiguous_seq: Seq,
+    /// Others' messages you haven't read (see [`read_state::UNREAD_COUNT_CAP`]).
+    pub unread: u32,
 }
 
 /// A direct-message conversation, named by its other members.
@@ -64,6 +67,7 @@ pub struct DirectView {
     pub id: ChannelId,
     pub others: Vec<UserDto>,
     pub latest_seq: Seq,
+    pub unread: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +140,17 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        4 => {
+            // v5: read state (M1 slice 6).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE channels ADD COLUMN last_read_seq INTEGER NOT NULL DEFAULT 0;
+                 CREATE INDEX messages_author ON messages (channel_id, author_id, seq);
+                 PRAGMA user_version = 5;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         3 => {
@@ -242,18 +257,21 @@ impl Cache {
     /// are deleted together with their cached messages (permission revocation).
     /// Store the server's list of workspaces and direct-message conversations, removing
     /// anything it no longer lists.
+    /// Store the server's workspaces, channels and conversations, dropping any no
+    /// longer listed. Returns the channels read further here than the server knows
+    /// (read while offline), to send it.
     pub async fn upsert_directory(
         &self,
         workspaces: Vec<WorkspaceDto>,
         directs: Vec<DirectDto>,
-    ) -> Result<()> {
+    ) -> Result<Vec<(ChannelId, Seq)>> {
         self.inner
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
-                upsert_workspaces_in_tx(&tx, &workspaces, &directs)?;
+                let ahead = upsert_workspaces_in_tx(&tx, &workspaces, &directs)?;
                 tx.commit()?;
-                Ok(())
+                Ok(ahead)
             })
             .await
     }
@@ -550,7 +568,8 @@ impl Cache {
 
     // ---- reads --------------------------------------------------------------------
 
-    pub fn workspaces(&self) -> Result<Vec<WorkspaceView>> {
+    pub fn workspaces(&self, me: UserId) -> Result<Vec<WorkspaceView>> {
+        let me = blob(me.as_uuid());
         self.inner.reads.with(|conn| {
             let mut ws_stmt =
                 conn.prepare_cached("SELECT id, name, role FROM workspaces ORDER BY position")?;
@@ -565,8 +584,8 @@ impl Cache {
                 })?
                 .collect::<rusqlite::Result<_>>()?;
             let mut ch_stmt = conn.prepare_cached(
-                "SELECT id, workspace_id, name, kind, latest_seq, contiguous_seq FROM channels
-                 WHERE workspace_id IS NOT NULL ORDER BY position",
+                "SELECT id, workspace_id, name, kind, latest_seq, contiguous_seq, last_read_seq,
+                 base_seq FROM channels WHERE workspace_id IS NOT NULL ORDER BY position",
             )?;
             let rows = ch_stmt.query_map([], |r| {
                 Ok((
@@ -576,10 +595,13 @@ impl Cache {
                     r.get::<_, String>(3)?,
                     r.get::<_, i64>(4)?,
                     r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, i64>(7)?,
                 ))
             })?;
             for row in rows {
-                let (id, ws, name, kind, latest, contiguous) = row?;
+                let (id, ws, name, kind, latest, contiguous, mark, base) = row?;
+                let unread = read_state::unread_count(conn, &blob(id), &me, mark, base)?;
                 let summary = ChannelSummary {
                     id: ChannelId::from_uuid(id),
                     workspace_id: WorkspaceId::from_uuid(ws),
@@ -587,6 +609,7 @@ impl Cache {
                     kind: ChannelKind::parse(&kind).unwrap_or(ChannelKind::Private),
                     latest_seq: seq(latest)?,
                     contiguous_seq: seq(contiguous)?,
+                    unread,
                 };
                 if let Some(w) = out.iter_mut().find(|w| w.id == summary.workspace_id) {
                     w.channels.push(summary);
@@ -600,16 +623,26 @@ impl Cache {
     pub fn directs(&self, me: UserId) -> Result<Vec<DirectView>> {
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT id, latest_seq FROM channels WHERE kind = 'direct' ORDER BY position",
+                "SELECT id, latest_seq, last_read_seq, base_seq FROM channels
+                 WHERE kind = 'direct' ORDER BY position",
             )?;
+            let me_blob = blob(me.as_uuid());
             let mut out: Vec<DirectView> = stmt
-                .query_map([], |r| Ok((uuid_at(r, 0)?, r.get::<_, i64>(1)?)))?
+                .query_map([], |r| {
+                    Ok((
+                        uuid_at(r, 0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                })?
                 .map(|row| {
-                    let (id, latest) = row?;
+                    let (id, latest, mark, base) = row?;
                     Ok(DirectView {
                         id: ChannelId::from_uuid(id),
                         others: Vec::new(),
                         latest_seq: seq(latest)?,
+                        unread: read_state::unread_count(conn, &blob(id), &me_blob, mark, base)?,
                     })
                 })
                 .collect::<Result<_>>()?;
@@ -864,7 +897,8 @@ fn upsert_workspaces_in_tx(
     tx: &Transaction<'_>,
     workspaces: &[WorkspaceDto],
     directs: &[DirectDto],
-) -> Result<()> {
+) -> Result<Vec<(ChannelId, Seq)>> {
+    let mut ahead = Vec::new();
     let mut keep_ws = BTreeSet::new();
     let mut keep_ch = BTreeSet::new();
     for (wpos, ws) in workspaces.iter().enumerate() {
@@ -883,31 +917,43 @@ fn upsert_workspaces_in_tx(
         for (cpos, ch) in ws.channels.iter().enumerate() {
             keep_ch.insert(blob(ch.id.as_uuid()));
             tx.execute(
-                "INSERT INTO channels (id, workspace_id, name, kind, position, latest_seq)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO channels (id, workspace_id, name, kind, position, latest_seq,
+                 last_read_seq)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT (id) DO UPDATE SET workspace_id = excluded.workspace_id,
                  name = excluded.name, kind = excluded.kind, position = excluded.position,
-                 latest_seq = max(latest_seq, excluded.latest_seq)",
+                 latest_seq = max(latest_seq, excluded.latest_seq),
+                 last_read_seq = max(last_read_seq, excluded.last_read_seq)",
                 params![
                     blob(ch.id.as_uuid()),
                     blob(ws.id.as_uuid()),
                     ch.name,
                     ch.kind.as_str(),
                     cpos as i64,
-                    ch.latest_seq.get()
+                    ch.latest_seq.get(),
+                    ch.last_read_seq.get()
                 ],
             )?;
+            note_read_ahead(tx, ch.id, ch.last_read_seq, &mut ahead)?;
         }
     }
     for (dpos, d) in directs.iter().enumerate() {
         keep_ch.insert(blob(d.id.as_uuid()));
         tx.execute(
-            "INSERT INTO channels (id, workspace_id, name, kind, position, latest_seq)
-             VALUES (?1, NULL, '', 'direct', ?2, ?3)
+            "INSERT INTO channels (id, workspace_id, name, kind, position, latest_seq,
+             last_read_seq)
+             VALUES (?1, NULL, '', 'direct', ?2, ?3, ?4)
              ON CONFLICT (id) DO UPDATE SET position = excluded.position,
-             latest_seq = max(latest_seq, excluded.latest_seq)",
-            params![blob(d.id.as_uuid()), dpos as i64, d.latest_seq.get()],
+             latest_seq = max(latest_seq, excluded.latest_seq),
+             last_read_seq = max(last_read_seq, excluded.last_read_seq)",
+            params![
+                blob(d.id.as_uuid()),
+                dpos as i64,
+                d.latest_seq.get(),
+                d.last_read_seq.get()
+            ],
         )?;
+        note_read_ahead(tx, d.id, d.last_read_seq, &mut ahead)?;
         tx.execute(
             "DELETE FROM direct_members WHERE channel_id = ?1",
             [blob(d.id.as_uuid())],
@@ -922,6 +968,24 @@ fn upsert_workspaces_in_tx(
     }
     delete_missing(tx, "channels", &keep_ch)?;
     delete_missing(tx, "workspaces", &keep_ws)?;
+    Ok(ahead)
+}
+
+/// Add `channel` to `ahead` if it is read further here than the server's `server_mark`.
+fn note_read_ahead(
+    tx: &Transaction<'_>,
+    channel: ChannelId,
+    server_mark: Seq,
+    ahead: &mut Vec<(ChannelId, Seq)>,
+) -> Result<()> {
+    let here: i64 = tx.query_row(
+        "SELECT last_read_seq FROM channels WHERE id = ?1",
+        [blob(channel.as_uuid())],
+        |r| r.get(0),
+    )?;
+    if here > server_mark.get() {
+        ahead.push((channel, seq(here)?));
+    }
     Ok(())
 }
 

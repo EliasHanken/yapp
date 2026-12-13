@@ -95,12 +95,14 @@ fn golden_workspaces() {
                     name: "general".into(),
                     kind: ChannelKind::Public,
                     latest_seq: Seq::try_from(42).unwrap(),
+                    last_read_seq: Seq::try_from(40).unwrap(),
                 }],
             }],
             direct: vec![DirectDto {
                 id: ChannelId::from_uuid(uid(6)),
                 members: vec![user()],
                 latest_seq: Seq::try_from(3).unwrap(),
+                last_read_seq: Seq::ZERO,
             }],
         },
     );
@@ -403,6 +405,7 @@ fn workspace_management_types() {
         name: "game-night".into(),
         kind: ChannelKind::Private,
         latest_seq: Seq::ZERO,
+        last_read_seq: Seq::ZERO,
     };
     check(
         "create_workspace_request",
@@ -459,6 +462,7 @@ fn direct_message_types() {
         id: ChannelId::from_uuid(uid(6)),
         members: vec![user()],
         latest_seq: Seq::try_from(3).unwrap(),
+        last_read_seq: Seq::ZERO,
     };
     check(
         "open_direct_request",
@@ -519,6 +523,23 @@ fn editing_types() {
         &ServerFrame::ChannelRevised {
             channel_id: ChannelId::from_uuid(uid(3)),
             rev: 7,
+        },
+    );
+}
+
+#[test]
+fn read_state_types() {
+    check(
+        "mark_read_request",
+        &MarkReadRequest {
+            seq: Seq::try_from(41).unwrap(),
+        },
+    );
+    check(
+        "frame_read_updated",
+        &ServerFrame::ReadUpdated {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            seq: Seq::try_from(41).unwrap(),
         },
     );
 }

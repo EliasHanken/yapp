@@ -1,0 +1,158 @@
+//! Unread state in the desktop app (M1 slice 6): sidebar badges, the "New messages"
+//! line, and marking a channel read while you're looking at its newest messages.
+
+use gpui::Context;
+use yapp_client_core::cache::MessageView;
+use yapp_domain::{ChannelId, Seq, UserId};
+
+use crate::shell::Shell;
+
+/// The sidebar badge for `n` unread messages; none when everything is read.
+pub fn badge(n: u32) -> Option<String> {
+    match n {
+        0 => None,
+        1..=99 => Some(n.to_string()),
+        _ => Some("99+".into()),
+    }
+}
+
+/// Does the "New messages" line go above `row`? Above the first message from someone
+/// else after `new_after`, where you had read up to when you opened the channel.
+pub fn starts_new(
+    prev: Option<&MessageView>,
+    row: &MessageView,
+    new_after: Seq,
+    me: UserId,
+) -> bool {
+    let is_new = |r: &MessageView| r.seq.is_some_and(|s| s > new_after);
+    row.author.id != me && is_new(row) && !prev.is_some_and(is_new)
+}
+
+impl Shell {
+    pub(crate) fn unread_of(&self, channel: ChannelId) -> u32 {
+        let in_workspaces = self.workspaces.iter().flat_map(|w| &w.channels);
+        in_workspaces
+            .filter(|c| c.id == channel)
+            .map(|c| c.unread)
+            .chain(
+                self.directs
+                    .iter()
+                    .filter(|d| d.id == channel)
+                    .map(|d| d.unread),
+            )
+            .next()
+            .unwrap_or(0)
+    }
+
+    /// Re-read one channel's unread count into the sidebar lists.
+    pub(crate) fn refresh_unread(&mut self, channel: ChannelId) {
+        let n = match self.client.unread(channel) {
+            Ok(n) => n,
+            Err(e) => {
+                log::warn!("reading unread count: {e}");
+                return;
+            }
+        };
+        let in_workspaces = self
+            .workspaces
+            .iter_mut()
+            .flat_map(|w| w.channels.iter_mut());
+        for c in in_workspaces.filter(|c| c.id == channel) {
+            c.unread = n;
+        }
+        for d in self.directs.iter_mut().filter(|d| d.id == channel) {
+            d.unread = n;
+        }
+    }
+
+    /// On opening a channel: remember where you had read up to, for the "New messages"
+    /// line. No line when nothing was unread, so messages arriving while you watch
+    /// don't get one.
+    pub(crate) fn note_new_after(&mut self, channel: ChannelId) {
+        self.new_after = None;
+        if self.unread_of(channel) > 0 {
+            self.new_after = self.client.read_up_to(channel).ok();
+        }
+    }
+
+    /// Mark the open channel read if you are looking at its newest messages in the
+    /// active window.
+    pub(crate) fn mark_seen_if_watching(&mut self, cx: &mut Context<Self>) {
+        let Some(channel) = self.channel else { return };
+        let at_newest = self
+            .list
+            .as_ref()
+            .is_some_and(|l| l.state.is_following_tail());
+        if !self.window_active || !at_newest || self.unread_of(channel) == 0 {
+            return;
+        }
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.mark_read(channel).await });
+        cx.background_executor()
+            .spawn(async move {
+                match job.await {
+                    Ok(Err(e)) => log::warn!("marking read: {e}"),
+                    Err(e) => log::warn!("marking read: {e}"),
+                    Ok(Ok(())) => {}
+                }
+            })
+            .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yapp_client_core::cache::DeliveryState;
+    use yapp_protocol::http::UserDto;
+
+    fn row(author: UserId, seq: Option<i64>) -> MessageView {
+        MessageView {
+            local_id: seq.unwrap_or(-1),
+            id: None,
+            seq: seq.map(|s| Seq::try_from(s).unwrap()),
+            author: UserDto {
+                id: author,
+                username: "u".into(),
+                display_name: "U".into(),
+            },
+            body: "b".into(),
+            created_at_ms: 0,
+            state: DeliveryState::Sent,
+            edited: false,
+        }
+    }
+
+    #[test]
+    fn badges_show_counts_up_to_99() {
+        assert_eq!(badge(0), None);
+        assert_eq!(badge(7).as_deref(), Some("7"));
+        assert_eq!(badge(99).as_deref(), Some("99"));
+        assert_eq!(badge(100).as_deref(), Some("99+"));
+    }
+
+    #[test]
+    fn the_line_goes_above_the_first_new_message_from_others() {
+        let (me, other) = (UserId::new(), UserId::new());
+        let read = Seq::try_from(10).unwrap();
+        let (r10, r11, r12) = (
+            row(other, Some(10)),
+            row(other, Some(11)),
+            row(other, Some(12)),
+        );
+        assert!(!starts_new(None, &r10, read, me), "already read");
+        assert!(starts_new(Some(&r10), &r11, read, me));
+        assert!(!starts_new(Some(&r11), &r12, read, me), "only once");
+        assert!(starts_new(None, &r11, read, me), "first row of the list");
+        assert!(
+            !starts_new(Some(&r10), &row(me, Some(11)), read, me),
+            "not your own"
+        );
+        assert!(
+            !starts_new(Some(&r10), &row(me, None), read, me),
+            "not unsent ones"
+        );
+    }
+}

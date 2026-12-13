@@ -13,13 +13,14 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_util::sync::CancellationToken;
 use yapp_domain::{ChannelId, Seq};
 use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, close};
-use yapp_protocol::http::UserDto;
+use yapp_protocol::http::{ListWorkspacesResponse, UserDto};
 use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION};
 
 use crate::api::{Api, ApiError, Page, code_name};
 use crate::cache::{Cache, OutboxItem};
 use crate::client::{ClientEvent, ConnectionState};
 use crate::error::ClientError;
+use crate::reads::PendingReads;
 use crate::session::SessionStorage;
 
 /// The server pings every 20 s; silence for this long means the link is dead.
@@ -38,6 +39,9 @@ pub(crate) struct Shared {
     pub(crate) events: broadcast::Sender<ClientEvent>,
     pub(crate) state: watch::Sender<ConnectionState>,
     pub(crate) outbox_wake: Notify,
+    /// Read marks to send, and the signal that there are some.
+    pub(crate) pending_reads: PendingReads,
+    pub(crate) reads_wake: Notify,
     pub(crate) cancel: CancellationToken,
     pub(crate) request_timeout: Duration,
     pub(crate) cache_path: PathBuf,
@@ -63,6 +67,29 @@ impl Shared {
         let _ = self
             .events
             .send(ClientEvent::MessagesChanged { channel_id });
+    }
+
+    /// Send a read mark to the server soon (batched).
+    pub(crate) fn queue_read(&self, channel: ChannelId, seq: Seq) {
+        self.pending_reads.add(channel, seq);
+        self.reads_wake.notify_one();
+    }
+
+    /// Store a fresh workspace and conversation list; resend any reads the server
+    /// missed (made offline).
+    pub(crate) async fn store_directory(
+        &self,
+        dir: ListWorkspacesResponse,
+    ) -> Result<(), ClientError> {
+        let ahead = self
+            .cache
+            .upsert_directory(dir.workspaces, dir.direct)
+            .await?;
+        for (channel, seq) in ahead {
+            self.queue_read(channel, seq);
+        }
+        let _ = self.events.send(ClientEvent::ChannelsChanged);
+        Ok(())
     }
 }
 
@@ -112,11 +139,10 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
     // Refresh the channel list first, so the resume map covers every visible channel.
     match sh.api.workspaces().await {
         Ok(ws) => {
-            if let Err(e) = sh.cache.upsert_directory(ws.workspaces, ws.direct).await {
+            if let Err(e) = sh.store_directory(ws).await {
                 tracing::warn!(error = %e, "storing workspaces failed");
                 return Outcome::Retry;
             }
-            let _ = sh.events.send(ClientEvent::ChannelsChanged);
         }
         Err(ApiError::Status { status: 401, .. }) => return Outcome::AuthExpired,
         Err(e) => {
@@ -219,11 +245,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             // arrive as a resync; this fetch catches any made since the one before connecting.
             match sh.api.workspaces().await {
                 Ok(ws) => {
-                    if let Err(e) = sh.cache.upsert_directory(ws.workspaces, ws.direct).await {
+                    if let Err(e) = sh.store_directory(ws).await {
                         tracing::warn!(error = %e, "storing workspaces failed");
                         return Some(Outcome::Retry);
                     }
-                    let _ = sh.events.send(ClientEvent::ChannelsChanged);
                 }
                 Err(e) => {
                     tracing::debug!(error = %e, "workspace refresh after ready failed");
@@ -256,6 +281,15 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             if let Err(e) = reset_channel(sh, channel_id, latest_seq).await {
                 tracing::warn!(error = %e, "channel reset failed");
                 return Some(Outcome::Retry);
+            }
+        }
+        ServerFrame::ReadUpdated { channel_id, seq } => {
+            match sh.cache.set_read(channel_id, seq).await {
+                Ok(true) => {
+                    let _ = sh.events.send(ClientEvent::ReadChanged { channel_id });
+                }
+                Ok(false) => {}
+                Err(e) => tracing::warn!(error = %e, "storing a read mark failed"),
             }
         }
         ServerFrame::ChannelRevised { channel_id, rev } => {

@@ -418,6 +418,7 @@ struct ChannelRow {
     name: String,
     kind: String,
     last_seq: i64,
+    last_read: i64,
 }
 
 /// Workspaces `viewer` belongs to, each with only the channels `viewer` may read.
@@ -430,7 +431,9 @@ pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<Worksp
     .fetch_all(pool)
     .await?;
     let channels: Vec<ChannelRow> = sqlx::query_as(concat!(
-        "SELECT c.id, c.workspace_id, c.name, c.kind, c.last_seq FROM channels c \
+        "SELECT c.id, c.workspace_id, c.name, c.kind, c.last_seq, coalesce(rs.seq, 0) AS last_read \
+         FROM channels c \
+         LEFT JOIN read_states rs ON rs.channel_id = c.id AND rs.user_id = $1 \
          WHERE c.kind <> 'direct' AND ",
         authz::readable_predicate!("$1"),
         " ORDER BY c.created_at, c.name"
@@ -457,6 +460,8 @@ pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<Worksp
                             AppError::Internal(anyhow::anyhow!("unknown channel kind {:?}", c.kind))
                         })?,
                         latest_seq: Seq::try_from(c.last_seq)
+                            .map_err(|e| AppError::Internal(e.into()))?,
+                        last_read_seq: Seq::try_from(c.last_read)
                             .map_err(|e| AppError::Internal(e.into()))?,
                     })
                 })

@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 use yapp_domain::{
     ChannelId, ChannelKind, ChannelName, ClientMessageId, DisplayName, InviteId, MessageBody,
-    MessageId, NewPassword, Role, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
+    MessageId, NewPassword, Role, Seq, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::http::{
     AccountDto, CreateInviteRequest, CreateWorkspaceInviteRequest, ErrorCode, InviteDto,
@@ -24,6 +24,7 @@ use crate::cache::{Cache, ChannelView, DirectView, MessageView, SearchHit, Works
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result};
 use crate::paths::{cache_path, instance_dir};
+use crate::reads::{self, PendingReads};
 use crate::session::{SavedSession, SessionStorage, TokenStore};
 
 /// How to reach a server and where to keep local data.
@@ -91,8 +92,14 @@ pub enum ConnectionState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientEvent {
     Connection(ConnectionState),
-    MessagesChanged { channel_id: ChannelId },
+    MessagesChanged {
+        channel_id: ChannelId,
+    },
     ChannelsChanged,
+    /// Where you have read the channel up to moved (here or on another device).
+    ReadChanged {
+        channel_id: ChannelId,
+    },
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
@@ -294,6 +301,7 @@ impl ClientHandle {
             tokio::spawn(engine::gateway_loop(shared.clone())),
             tokio::spawn(engine::outbox_loop(shared.clone())),
             tokio::spawn(engine::hole_filler(shared.clone())),
+            tokio::spawn(reads::read_sync_loop(shared.clone())),
         ];
         Ok(ClientHandle {
             shared,
@@ -321,6 +329,8 @@ impl ClientHandle {
             events,
             state,
             outbox_wake: Notify::new(),
+            pending_reads: PendingReads::default(),
+            reads_wake: Notify::new(),
             cancel: CancellationToken::new(),
             request_timeout,
             cache_path,
@@ -366,7 +376,7 @@ impl ClientHandle {
     }
 
     pub fn workspaces(&self) -> Result<Vec<WorkspaceView>> {
-        self.shared.cache.workspaces()
+        self.shared.cache.workspaces(self.shared.user.id)
     }
 
     pub fn open_channel(&self, channel: ChannelId) -> Result<ChannelView> {
@@ -401,6 +411,28 @@ impl ClientHandle {
 
     /// Delete a message: your own, or any in a workspace channel you own or administer.
     /// It disappears here as soon as the server accepts it, and live for others.
+    /// You have read `channel` up to its newest message: unread clears here at once and
+    /// on your other devices soon after (also after being offline).
+    pub async fn mark_read(&self, channel: ChannelId) -> Result<()> {
+        if let Some(seq) = self.shared.cache.mark_read_to_newest(channel).await? {
+            self.shared.queue_read(channel, seq);
+            let _ = self.shared.events.send(ClientEvent::ReadChanged {
+                channel_id: channel,
+            });
+        }
+        Ok(())
+    }
+
+    /// Others' messages in `channel` you haven't read (as in the sidebar lists).
+    pub fn unread(&self, channel: ChannelId) -> Result<u32> {
+        self.shared.cache.unread(channel, self.shared.user.id)
+    }
+
+    /// Where you have read `channel` up to: later messages from others are new.
+    pub fn read_up_to(&self, channel: ChannelId) -> Result<Seq> {
+        self.shared.cache.read_up_to(channel, self.shared.user.id)
+    }
+
     pub async fn delete_message(&self, channel: ChannelId, message: MessageId) -> Result<()> {
         let tombstone = self.shared.api.delete_message(channel, message).await?;
         self.apply_change(tombstone).await
@@ -602,12 +634,7 @@ impl ClientHandle {
     /// Refetch the workspace and channel list now, rather than at the next resync.
     async fn refresh_workspaces(&self) -> Result<()> {
         let dir = self.shared.api.workspaces().await?;
-        self.shared
-            .cache
-            .upsert_directory(dir.workspaces, dir.direct)
-            .await?;
-        let _ = self.shared.events.send(ClientEvent::ChannelsChanged);
-        Ok(())
+        self.shared.store_directory(dir).await
     }
 
     /// Invites that can still create accounts (instance admins).

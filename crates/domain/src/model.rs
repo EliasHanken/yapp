@@ -4,7 +4,7 @@ use time::OffsetDateTime;
 use crate::{ChannelId, ClientMessageId, MessageBody, MessageId, UserId};
 
 /// Per-channel, gap-free sequence number (ADR-0004). Never negative.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct Seq(i64);
 
@@ -22,6 +22,10 @@ impl Seq {
 
     pub fn get(self) -> i64 {
         self.0
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.0 == 0
     }
 }
 

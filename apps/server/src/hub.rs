@@ -84,6 +84,8 @@ struct ConnEntry {
 #[derive(Default)]
 struct Inner {
     by_channel: HashMap<ChannelId, HashMap<ConnId, Conn>>,
+    /// Each user's connections (their devices), for frames only they should get.
+    by_user: HashMap<UserId, HashMap<ConnId, Conn>>,
     conns: HashMap<ConnId, ConnEntry>,
     /// Sessions revoked recently. A connection that authenticated just before its
     /// session was revoked, but registers just after, is killed on register.
@@ -162,6 +164,11 @@ impl Hub {
                 .or_default()
                 .insert(conn, handle.clone());
         }
+        inner
+            .by_user
+            .entry(user)
+            .or_default()
+            .insert(conn, handle.clone());
         inner.conns.insert(
             conn,
             ConnEntry {
@@ -177,6 +184,12 @@ impl Hub {
     pub fn unregister(&self, conn: ConnId) {
         let mut inner = self.write();
         if let Some(entry) = inner.conns.remove(&conn) {
+            if let Some(conns) = inner.by_user.get_mut(&entry.user) {
+                conns.remove(&conn);
+                if conns.is_empty() {
+                    inner.by_user.remove(&entry.user);
+                }
+            }
             for ch in entry.channels {
                 if let Some(conns) = inner.by_channel.get_mut(&ch) {
                     conns.remove(&conn);
@@ -190,6 +203,21 @@ impl Hub {
 
     /// Encode `frame` once and offer it to every connection subscribed to `channel`.
     pub fn publish(&self, channel: ChannelId, frame: &ServerFrame) -> PublishStats {
+        self.offer(frame, |inner| inner.by_channel.get(&channel))
+    }
+
+    /// Encode `frame` once and offer it to every connection of `user` (their devices).
+    pub fn send_to_user(&self, user: UserId, frame: &ServerFrame) -> PublishStats {
+        self.offer(frame, |inner| inner.by_user.get(&user))
+    }
+
+    /// Offer `frame` to the connections `targets` picks; a full queue evicts its
+    /// connection (slow consumer).
+    fn offer(
+        &self,
+        frame: &ServerFrame,
+        targets: impl FnOnce(&Inner) -> Option<&HashMap<ConnId, Conn>>,
+    ) -> PublishStats {
         let text = match serde_json::to_string(frame) {
             Ok(t) => EncodedFrame::from(t),
             Err(e) => {
@@ -201,7 +229,7 @@ impl Hub {
         let mut dead = Vec::new();
         {
             let inner = self.read();
-            let Some(conns) = inner.by_channel.get(&channel) else {
+            let Some(conns) = targets(&inner) else {
                 return stats;
             };
             for (id, conn) in conns {

@@ -235,6 +235,9 @@ pub struct ChannelDto {
     pub name: String,
     pub kind: ChannelKind,
     pub latest_seq: Seq,
+    /// Where you have read up to (slice 6); left out while nothing is read.
+    #[serde(default, skip_serializing_if = "Seq::is_zero")]
+    pub last_read_seq: Seq,
 }
 
 /// A direct-message conversation: its members (you included) name it.
@@ -243,6 +246,9 @@ pub struct DirectDto {
     pub id: ChannelId,
     pub members: Vec<UserDto>,
     pub latest_seq: Seq,
+    /// Where you have read up to; left out while nothing is read.
+    #[serde(default, skip_serializing_if = "Seq::is_zero")]
+    pub last_read_seq: Seq,
 }
 
 /// `POST /v1/dms`: the conversation with exactly these people (and you), created if
@@ -351,6 +357,14 @@ pub struct MessageDto {
     /// The channel revision of the last edit or delete; 0 if never changed (ADR-0004).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rev: u64,
+}
+
+/// `PUT /v1/channels/{id}/read`: you have read up to `seq`. Read state only moves
+/// forward and never past the newest message; your other devices hear of it live.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarkReadRequest {
+    pub seq: Seq,
 }
 
 /// `PATCH /v1/channels/{id}/messages/{message_id}`: new text for your own message.

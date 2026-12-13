@@ -10,6 +10,7 @@ mod client;
 mod engine;
 pub mod error;
 pub mod paths;
+mod reads;
 mod session;
 
 pub use client::{

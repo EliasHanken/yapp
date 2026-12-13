@@ -1,0 +1,127 @@
+//! Read state (M1 slice 6): where you have read each channel up to, and unread counts.
+//!
+//! Your read position in a channel is the further of the stored mark and your own newest
+//! message there (replying reads what came before). Every device derives this from its
+//! own cache, so sending costs no extra request.
+
+use rusqlite::{Connection, OptionalExtension, params};
+use yapp_domain::{ChannelId, Seq, UserId};
+
+use super::codec::blob;
+use super::{Cache, seq};
+use crate::error::Result;
+
+/// Unread counts stop at this many cached messages (the sidebar shows "99+").
+pub const UNREAD_COUNT_CAP: u32 = 100;
+
+impl Cache {
+    /// You have read `channel` up to its newest message here. Returns the new mark if it
+    /// moved, to tell the server.
+    pub async fn mark_read_to_newest(&self, channel: ChannelId) -> Result<Option<Seq>> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let id = blob(channel.as_uuid());
+                let newest: Option<i64> = conn.query_row(
+                    "SELECT max(seq) FROM messages WHERE channel_id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )?;
+                let Some(newest) = newest else {
+                    return Ok(None);
+                };
+                let moved = conn.execute(
+                    "UPDATE channels SET last_read_seq = ?2 WHERE id = ?1 AND last_read_seq < ?2",
+                    params![id, newest],
+                )?;
+                if moved == 1 {
+                    seq(newest).map(Some)
+                } else {
+                    Ok(None)
+                }
+            })
+            .await
+    }
+
+    /// Another device read `channel` up to `seq` (the mark never moves back). Returns
+    /// whether it moved.
+    pub async fn set_read(&self, channel: ChannelId, seq: Seq) -> Result<bool> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let moved = conn.execute(
+                    "UPDATE channels SET last_read_seq = ?2 WHERE id = ?1 AND last_read_seq < ?2",
+                    params![blob(channel.as_uuid()), seq.get()],
+                )?;
+                Ok(moved == 1)
+            })
+            .await
+    }
+
+    /// Others' unread messages in `channel` for `me`; 0 for an unknown channel.
+    pub fn unread(&self, channel: ChannelId, me: UserId) -> Result<u32> {
+        self.inner.reads.with(|conn| {
+            let id = blob(channel.as_uuid());
+            let row: Option<(i64, i64)> = conn
+                .query_row(
+                    "SELECT last_read_seq, base_seq FROM channels WHERE id = ?1",
+                    [&id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match row {
+                Some((mark, base)) => unread_count(conn, &id, &blob(me.as_uuid()), mark, base),
+                None => Ok(0),
+            }
+        })
+    }
+
+    /// Where `me` has read `channel` up to: messages after it are new.
+    pub fn read_up_to(&self, channel: ChannelId, me: UserId) -> Result<Seq> {
+        self.inner.reads.with(|conn| {
+            let id = blob(channel.as_uuid());
+            let mark: Option<i64> = conn
+                .query_row(
+                    "SELECT last_read_seq FROM channels WHERE id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            seq(read_position(
+                conn,
+                &id,
+                &blob(me.as_uuid()),
+                mark.unwrap_or(0),
+            )?)
+        })
+    }
+}
+
+/// The further of the stored mark and `me`'s own newest message in the channel.
+fn read_position(conn: &Connection, channel: &[u8], me: &[u8], mark: i64) -> Result<i64> {
+    let own: Option<i64> = conn
+        .prepare_cached("SELECT max(seq) FROM messages WHERE channel_id = ?1 AND author_id = ?2")?
+        .query_row(params![channel, me], |r| r.get(0))?;
+    Ok(mark.max(own.unwrap_or(0)))
+}
+
+/// Unread messages in a channel for `me`: others' messages after the read position that
+/// aren't deleted, counted up to [`UNREAD_COUNT_CAP`] in the cache, plus any history
+/// after the read position that this cache never held.
+pub(super) fn unread_count(
+    conn: &Connection,
+    channel: &[u8],
+    me: &[u8],
+    mark: i64,
+    base_seq: i64,
+) -> Result<u32> {
+    let read = read_position(conn, channel, me, mark)?;
+    let cached: i64 = conn
+        .prepare_cached(
+            "SELECT count(*) FROM (SELECT 1 FROM messages WHERE channel_id = ?1 AND seq > ?2
+             AND NOT deleted AND author_id <> ?3 LIMIT ?4)",
+        )?
+        .query_row(params![channel, read, me, UNREAD_COUNT_CAP], |r| r.get(0))?;
+    let never_held = (base_seq - read).max(0);
+    Ok(u32::try_from(cached + never_held).unwrap_or(u32::MAX))
+}

@@ -149,6 +149,7 @@ pub async fn create_channel(
         name: name.as_str().to_owned(),
         kind,
         latest_seq: Seq::ZERO,
+        last_read_seq: Seq::ZERO,
     };
     Ok((channel, can_see))
 }

@@ -316,7 +316,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         false
                     }
                     Ok(ClientEvent::MessagesChanged { channel_id }) => channel_id == id,
-                    Ok(ClientEvent::ChannelsChanged) => false,
+                    Ok(ClientEvent::ChannelsChanged | ClientEvent::ReadChanged { .. }) => false,
                     Err(RecvError::Lagged(_)) => true,
                     Err(RecvError::Closed) => break,
                 };

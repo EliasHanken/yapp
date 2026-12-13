@@ -72,6 +72,10 @@ pub enum ServerFrame {
     /// store `rev` as its revision cursor for the channel.
     #[serde(rename = "channel.revised")]
     ChannelRevised { channel_id: ChannelId, rev: u64 },
+    /// You (on any device) have read the channel up to `seq`. Sent only to your own
+    /// connections.
+    #[serde(rename = "read.updated")]
+    ReadUpdated { channel_id: ChannelId, seq: Seq },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -97,6 +101,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "message.created",
     "message.updated",
     "channel.revised",
+    "read.updated",
     "channel.reset",
     "channel.unavailable",
     "resync_required",

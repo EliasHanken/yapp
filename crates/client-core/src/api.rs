@@ -17,9 +17,9 @@ use yapp_protocol::http::{
     CreateWorkspaceRequest, CreateWorkspaceResponse, EditMessageRequest, ErrorBody, ErrorCode,
     HistoryResponse, InviteDto, JoinWorkspaceRequest, JoinWorkspaceResponse,
     ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
-    ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MemberDto,
-    MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest, RegisterRequest,
-    SessionDto, SetRoleRequest, UserDto, WorkspaceDto,
+    ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
+    MemberDto, MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest,
+    RegisterRequest, SessionDto, SetRoleRequest, UserDto, WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -479,6 +479,13 @@ impl Api {
             .await?;
         let body: JoinWorkspaceResponse = resp.json().await.map_err(transport)?;
         Ok(body.workspace_id)
+    }
+
+    pub(crate) async fn mark_read(&self, channel: ChannelId, seq: Seq) -> Result<(), ApiError> {
+        let path = format!("/v1/channels/{channel}/read");
+        self.send_json(reqwest::Method::PUT, &path, &MarkReadRequest { seq })
+            .await
+            .map(drop)
     }
 
     pub(crate) async fn edit_message(

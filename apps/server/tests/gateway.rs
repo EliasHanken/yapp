@@ -872,3 +872,38 @@ async fn reconnecting_catches_up_on_edits_and_deletes_since_last_time(pool: PgPo
         .await;
     assert!(drain(&mut bob, Duration::from_millis(300)).await.is_empty());
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_read_reaches_your_other_devices_and_no_one_else(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.s.alice, c.s.bob);
+    let ch = c.s.a_general;
+    c.post(alice, ch, "m1").await;
+    let mut laptop = c.connect(bob, BTreeMap::new()).await;
+    let mut phone = c.connect(bob, BTreeMap::new()).await;
+    let mut other = c.connect(alice, BTreeMap::new()).await;
+
+    let status = reqwest::Client::new()
+        .put(format!("http://{}/v1/channels/{ch}/read", c.srv().addr))
+        .bearer_auth(c.token(bob).await)
+        .json(&json!({ "seq": 1 }))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, reqwest::StatusCode::NO_CONTENT);
+    for ws in [&mut laptop, &mut phone] {
+        match next_frame(ws, Duration::from_secs(2)).await {
+            Some(ServerFrame::ReadUpdated { channel_id, seq }) => {
+                assert_eq!((channel_id, seq), (ch, Seq::try_from(1).unwrap()))
+            }
+            other => panic!("expected read.updated, got {other:?}"),
+        }
+    }
+    assert!(
+        next_frame(&mut other, Duration::from_millis(300))
+            .await
+            .is_none(),
+        "someone else's reading is private"
+    );
+}

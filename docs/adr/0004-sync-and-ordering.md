@@ -141,3 +141,11 @@ already copied or exported cannot be recalled.
   for communities of M0/M1 size. Revisit past about 1,000 channels per user.
 - Every write to a channel serializes on its row lock. Hot-channel throughput is bounded
   by single-row lock turnover. The M0 server benchmark measures this explicitly.
+
+## Amendment: read state (M1 slice 6, 2026-12-13)
+
+- The server keeps one read mark per person per channel (`read_states`). `PUT /v1/channels/{id}/read {seq}` only moves it forward and never past the channel's newest message, so writes stay bounded by posts and need no rate limit. A move is sent as `read.updated {channel_id, seq}` to that person's own connections only.
+- Marks reach clients in the channel lists (`last_read_seq` on channels and conversations), fetched on every connect, plus `read.updated` live. The cache keeps the larger of its own mark and the server's.
+- A client applies a mark to its cache at once and sends it in batches (about 750 ms). If sending fails, nothing is retried in place: the next connect's channel-list refresh finds the cache ahead of the server and sends the mark again.
+- Your read position is the further of the mark and your own newest message in the channel, so replying reads what came before. Every device derives this from its cache, so sending a message costs no extra request.
+- Unread counts are other people's messages after the read position that aren't deleted. The cache counts at most 100 of them; history the cache never held is added by seq arithmetic. The sidebar shows "99+".

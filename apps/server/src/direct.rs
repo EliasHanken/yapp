@@ -99,9 +99,10 @@ async fn list_where(
     me: UserId,
     only: Option<ChannelId>,
 ) -> Result<Vec<DirectDto>, AppError> {
-    let chans: Vec<(Uuid, i64)> = sqlx::query_as(
-        "SELECT c.id, c.last_seq FROM channels c \
+    let chans: Vec<(Uuid, i64, i64)> = sqlx::query_as(
+        "SELECT c.id, c.last_seq, coalesce(rs.seq, 0) FROM channels c \
          JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $1 \
+         LEFT JOIN read_states rs ON rs.channel_id = c.id AND rs.user_id = $1 \
          WHERE c.kind = 'direct' AND ($2::uuid IS NULL OR c.id = $2) \
          ORDER BY c.created_at DESC, c.id",
     )
@@ -109,7 +110,7 @@ async fn list_where(
     .bind(only.map(|c| c.as_uuid()))
     .fetch_all(pool)
     .await?;
-    let ids: Vec<Uuid> = chans.iter().map(|(id, _)| *id).collect();
+    let ids: Vec<Uuid> = chans.iter().map(|(id, ..)| *id).collect();
     let members: Vec<(Uuid, Uuid, String, String)> = sqlx::query_as(
         "SELECT cm.channel_id, u.id, u.username, u.display_name FROM channel_members cm \
          JOIN users u ON u.id = cm.user_id WHERE cm.channel_id = ANY($1) \
@@ -120,7 +121,7 @@ async fn list_where(
     .await?;
     chans
         .into_iter()
-        .map(|(id, last_seq)| {
+        .map(|(id, last_seq, last_read)| {
             Ok(DirectDto {
                 id: ChannelId::from_uuid(id),
                 members: members
@@ -133,6 +134,8 @@ async fn list_where(
                     })
                     .collect(),
                 latest_seq: Seq::try_from(last_seq).map_err(|e| AppError::Internal(e.into()))?,
+                last_read_seq: Seq::try_from(last_read)
+                    .map_err(|e| AppError::Internal(e.into()))?,
             })
         })
         .collect()

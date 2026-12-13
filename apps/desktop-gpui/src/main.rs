@@ -30,6 +30,7 @@ mod text_input;
 mod text_layout;
 mod text_model;
 mod theme;
+mod unread;
 mod views;
 
 use gpui::{App, AppContext as _, Bounds, KeyBinding, WindowBounds, WindowOptions, px, size};
