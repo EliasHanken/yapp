@@ -30,8 +30,8 @@
   - **BlueOak-1.0.0 2** (`minimatch`, `@isaacs/nonrecursive-glob-match`) and
     **Python-2.0 1** (`argparse`). These two licences are not on the ADR-0001 allowlist.
     Both are OSI-approved permissive licences, used only by ESLint at development time,
-    and not distributed in the app. **Founder decision needed:** amend ADR-0001 to allow
-    them for dev-only tooling.
+    and not distributed in the app. The founder amended ADR-0001 on 2026-12-13 to allow
+    them for development-only tooling.
 
 ## Security posture
 

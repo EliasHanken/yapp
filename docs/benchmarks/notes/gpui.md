@@ -35,6 +35,11 @@ startup. This adds to startup time, so GPUI startup numbers taken this way overs
 shipped build. Every GPUI startup result records the shader mode. Build with
 `--no-default-features` for precompiled shaders once the toolchain is present.
 
+*Update 2026-12-13:* the founder approved installing the toolchain on mac-m5pro
+(Metal Toolchain 27B47). `yapp-gpui` now builds there with `--no-default-features`, and
+`scripts/bench-desktop-mac.sh` picks precompiled shaders whenever the toolchain is
+installed, writing the mode into the environment file.
+
 ## Prototype (`apps/desktop-gpui`, binary `yapp-gpui`)
 
 | File | What it does |

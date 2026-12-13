@@ -31,6 +31,10 @@ product with permissive SDKs as the candidate.
    in product code only), OpenSSL-compatible terms only if unavoidable. Anything else —
    including GPL-2.0-only (incompatible with AGPL-3.0), SSPL, BUSL, Commons Clause, or no
    license — requires a new ADR.
+   *Amendment (2026-12-13, founder):* BlueOak-1.0.0 and Python-2.0 are also allowed, for
+   **development-only** JavaScript tooling (today ESLint's `minimatch`,
+   `@isaacs/nonrecursive-glob-match` and `argparse`). Both are OSI-approved permissive
+   licences. They stay disallowed in anything that ships in a bundle or binary.
 6. **Contributions use the Developer Certificate of Origin** (`Signed-off-by`). No CLA.
    We accept that relicensing would then require contributor consent.
 7. Codec, media and font licensing (H.264, AV1, bundled fonts) is audited per milestone

@@ -32,8 +32,17 @@ if pmset -g batt | grep -q "Battery Power"; then
 fi
 [ -f "$FIXTURE" ] || { echo "Missing $FIXTURE: run yapp-cli fixture build --out $FIXTURE" >&2; exit 1; }
 
-echo "==> build (release)"
-cargo build --release -p yapp-bench -p yapp-gpui
+# Precompiled Metal shaders when Xcode's Metal Toolchain is installed (what a shipped
+# build uses); otherwise GPUI compiles them at startup and launch numbers are inflated.
+if xcodebuild -showComponent MetalToolchain 2>/dev/null | grep -q "Status: installed"; then
+  SHADERS="precompiled (--no-default-features)"; GPUI_FEATURES=(--no-default-features)
+else
+  SHADERS="runtime (default feature)"; GPUI_FEATURES=()
+fi
+
+echo "==> build (release), gpui shaders: $SHADERS"
+cargo build --release -p yapp-bench
+cargo build --release -p yapp-gpui ${GPUI_FEATURES[@]+"${GPUI_FEATURES[@]}"}
 (cd apps/desktop-tauri && pnpm install --frozen-lockfile && pnpm tauri build)
 
 mkdir -p "$OUT"
@@ -42,7 +51,7 @@ ENV="$OUT/$DATE-environment.txt"
   echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "commit: $(git rev-parse HEAD)$(git diff --quiet || echo ' (dirty)')"
   echo "fixture sha256: $(shasum -a 256 "$FIXTURE" | cut -d' ' -f1)"
-  echo "gpui shaders: runtime (default feature) — see docs/benchmarks/notes/gpui.md"
+  echo "gpui shaders: $SHADERS — see docs/benchmarks/notes/gpui.md"
   rustc -Vv
   sw_vers
   system_profiler SPDisplaysDataType | grep -E "Resolution|Refresh|UI Looks like|Main Display" || true
