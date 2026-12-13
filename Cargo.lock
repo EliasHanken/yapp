@@ -2679,6 +2679,7 @@ dependencies = [
  "yapp-client-core",
  "yapp-domain",
  "yapp-fixtures",
+ "yapp-protocol",
 ]
 
 [[package]]
