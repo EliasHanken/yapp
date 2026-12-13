@@ -1,0 +1,70 @@
+//! Server-side authorization. The single source of the "who may see a channel" rule.
+//!
+//! Rule (M0): the user is a member of the channel's workspace, and the channel is
+//! public or the user is an explicit member of the (private) channel.
+
+use sqlx::{PgConnection, PgPool};
+use yapp_domain::{ChannelId, Seq, UserId};
+
+/// SQL predicate over a `channels c` row for the user bound at parameter `$u`.
+/// A macro so every query stays a `&'static str` literal (sqlx `SqlSafeStr`).
+macro_rules! readable_predicate {
+    ($u:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = c.workspace_id AND m.user_id = ", $u, ") ",
+            "AND (c.kind = 'public' OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ", $u, "))"
+        )
+    };
+}
+pub(crate) use readable_predicate;
+
+/// May `user` read `channel`? False for nonexistent channels too.
+pub async fn can_read(
+    conn: &mut PgConnection,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<bool, sqlx::Error> {
+    const SQL: &str = concat!(
+        "SELECT EXISTS (SELECT 1 FROM channels c WHERE c.id = $1 AND ",
+        readable_predicate!("$2"),
+        ")"
+    );
+    sqlx::query_scalar(SQL)
+        .bind(channel.as_uuid())
+        .bind(user.as_uuid())
+        .fetch_one(conn)
+        .await
+}
+
+/// May `user` post in `channel`? Identical to read access in M0.
+pub async fn can_post(
+    conn: &mut PgConnection,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<bool, sqlx::Error> {
+    can_read(conn, user, channel).await
+}
+
+/// Every channel `user` may read, with its latest sequence number.
+pub async fn readable_channels(
+    pool: &PgPool,
+    user: UserId,
+) -> Result<Vec<(ChannelId, Seq)>, sqlx::Error> {
+    const SQL: &str = concat!(
+        "SELECT c.id, c.last_seq FROM channels c WHERE ",
+        readable_predicate!("$1")
+    );
+    let rows: Vec<(uuid::Uuid, i64)> = sqlx::query_as(SQL)
+        .bind(user.as_uuid())
+        .fetch_all(pool)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, seq)| {
+            (
+                ChannelId::from_uuid(id),
+                Seq::try_from(seq).unwrap_or(Seq::ZERO),
+            )
+        })
+        .collect())
+}

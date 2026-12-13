@@ -1,0 +1,33 @@
+[package]
+name = "yapp-server"
+version = "0.0.1"
+description = "YAPP application server: HTTP API, realtime gateway, auth and persistence."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# Test-support helpers (seeding). Used by this crate's tests and client-core's e2e tests.
+testing = []
+
+[dependencies]
+yapp-domain = { path = "../../crates/domain" }
+yapp-protocol = { path = "../../crates/protocol" }
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres", "uuid", "time", "migrate", "macros", "derive"] }
+thiserror = "2"
+time = "0.3"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v7"] }
+
+[dev-dependencies]
+yapp-server = { path = ".", features = ["testing"] }
+
+[lints]
+workspace = true

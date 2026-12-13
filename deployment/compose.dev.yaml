@@ -1,0 +1,26 @@
+# Local development only. Never expose these services or credentials beyond loopback.
+# Usage: docker compose -f deployment/compose.dev.yaml up -d
+name: yapp-dev
+
+services:
+  postgres:
+    # postgres:18 (PG 18.7) pinned by digest on 2026-12-13. Bump deliberately.
+    image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    environment:
+      POSTGRES_USER: yapp
+      POSTGRES_PASSWORD: yapp-dev-only
+      POSTGRES_DB: yapp
+    ports:
+      - "127.0.0.1:55532:5432"
+    volumes:
+      - yapp-pg:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U yapp -d yapp"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    # Tests create a database per test (sqlx::test); allow plenty of connections.
+    command: ["postgres", "-c", "max_connections=400"]
+
+volumes:
+  yapp-pg:
