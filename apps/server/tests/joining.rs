@@ -197,3 +197,30 @@ async fn an_admins_links_stop_working_when_they_lose_the_role(pool: PgPool) {
     );
     assert!(!c.in_workspace(&carol, c.s.ws_a).await);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_link_works_only_while_its_maker_may_invite(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (bob, carol) = (c.login("bob").await, c.login("carol").await);
+    sqlx::query("UPDATE memberships SET role = 'admin' WHERE user_id = $1")
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let invite: CreateInviteResponse = c
+        .workspace_invite(&bob, c.s.ws_a)
+        .await
+        .json()
+        .await
+        .unwrap();
+    // Demoted without the revocation step (as a race with link creation could leave it):
+    // the link must still refuse.
+    sqlx::query("UPDATE memberships SET role = 'member' WHERE user_id = $1")
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let r = c.join(&carol, &invite.code).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(error_code(r).await, "invalid_invite");
+}

@@ -270,6 +270,12 @@ pub async fn join(pool: &PgPool, user: UserId, code: &str) -> Result<WorkspaceId
         "SELECT i.id, i.workspace_id FROM invites i WHERE i.token_hash = $1 \
          AND i.workspace_id IS NOT NULL AND ",
         usable!(),
+        // A join link works only while its maker may still invite, checked here rather
+        // than trusting revocation on demotion (which a concurrent link creation could
+        // slip past). Instance admins' invites carry the instance's authority.
+        " AND (i.creates_accounts OR EXISTS (SELECT 1 FROM memberships m \
+           WHERE m.workspace_id = i.workspace_id AND m.user_id = i.created_by \
+           AND m.role IN ('owner', 'admin')))",
         " FOR UPDATE"
     );
     let Some((invite, workspace)): Option<(Uuid, Uuid)> = sqlx::query_as(FIND)
