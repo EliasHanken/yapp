@@ -1,0 +1,72 @@
+# Benchmarks
+
+Rules: no number is reported without (a) the exact command, (b) the machine, OS, compiler
+and build profile, (c) the frozen input, and (d) the raw output file. Targets are
+proposals, not results. Never compare RSS across operating systems as if it were the same
+metric. CI regression thresholds are only set after stable multi-run baselines exist.
+
+## Reference machines
+
+| ID | Hardware | OS | Notes |
+|---|---|---|---|
+| `mac-m5pro` | Apple M5 Pro, 24 GB | macOS 27.0.1 (26A434) | Primary dev machine |
+| `win-local` | _founder to fill in_ | Windows | Founder-run via `scripts/xplat/` |
+| `linux-local` | _founder to fill in_ | Linux (record distro, X11/Wayland, GPU) | Founder-run via `scripts/xplat/` |
+
+Every results file also records `rustc -Vv`, the git commit, the build profile and the
+display refresh rate.
+
+## M0 desktop targets (proposed, from AGENT.md §12)
+
+| Metric | Stretch | Initial ceiling |
+|---|---|---|
+| Idle process-tree memory | ≤ 80 MB | ≤ 150 MB |
+| Cold launch → interactive cached chat | ≤ 500 ms | ≤ 1 s |
+| Cached channel switch p95 | ≤ 50 ms | — |
+| Scroll frame time p95 (60 Hz display) | ≤ 16.7 ms | — |
+| Idle CPU over 60 s | < 1 % of one core | — |
+| Package size | ≤ 25 MB | — |
+
+## Metric definitions
+
+- **Interactive:** the first frame that shows the fixture channel's newest messages and a
+  focused composer that accepts input. Each app writes a monotonic timestamp marker
+  (`YAPP_MARK interactive <ns>`) to stdout at that frame, measured from process start as
+  reported by the OS.
+- **Cold launch:** the first launch after a reboot is impractical to repeat, so "cold"
+  means the first launch after `sudo purge` (macOS), or after dropping caches (Linux:
+  `echo 3 > /proc/sys/vm/drop_caches`). Windows has no reliable equivalent, so we report
+  only **warm** there. **Warm** means the median of runs 2–11.
+- **Process-tree memory:** the sum over the app process, its children and its attributed
+  helper processes. On macOS, WKWebView WebContent/Networking/GPU processes are XPC
+  services, not children. They are attributed by diffing the WebKit process set before and
+  after launch, with Safari and other WebKit apps closed. We report both RSS and
+  `phys_footprint` (`footprint` tool) on macOS, working set and private bytes on Windows,
+  and RSS and PSS on Linux. Measured 30 s after "interactive" with no input.
+- **Idle CPU:** CPU time delta (user + system) of the process tree over 60 s with no
+  input, after a 10 s settle period, divided by wall time.
+- **Scroll frame time:** each app's `--bench-scroll` mode scrolls the 100k-message fixture
+  channel programmatically at a fixed rate (3000 px/s for 20 s) and records presented-frame
+  intervals from the toolkit's frame callback (GPUI) or `requestAnimationFrame` (Tauri).
+  Reports p50, p95, p99 and the count of frames over 16.7 ms and 33.4 ms.
+- **Channel switch:** `--bench-switch` switches between 10 cached channels 200 times and
+  measures command dispatch → first presented frame showing the target channel.
+- **Typing latency:** keydown → next presented frame with the glyph, via in-app
+  instrumentation. Reported, not gated, in M0.
+
+## Frozen inputs
+
+Fixtures come from `crates/fixtures` with a fixed seed. The fixture spec, seed and SHA-256
+of the generated database are recorded in `docs/benchmarks/fixtures.md` when generated.
+Changing the generator requires a new fixture version.
+
+## Layout
+
+```
+docs/benchmarks/
+  README.md          this file
+  fixtures.md        fixture spec, seed, checksums
+  m0-desktop.md      UI comparison results (tables)
+  m0-server.md       server load results (tables)
+  raw/<machine>/<date>-<bench>.json   raw outputs, committed
+```
