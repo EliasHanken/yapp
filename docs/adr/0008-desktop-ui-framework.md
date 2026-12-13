@@ -1,6 +1,6 @@
 # ADR-0008: Desktop UI framework
 
-- Status: **open** — evidence pending (M0 ended with performance and gate checks blocked by a locked screen); decision rule fixed below
+- Status: **open** — macOS performance measured 2026-12-13; manual gate checks and Windows/Linux runs pending; decision rule fixed below
 - Date: 2026-12-13
 
 ## Context
@@ -80,15 +80,19 @@ No candidate is disqualified. GPUI's gate 3 is a known shortfall with a credible
 
 ### Scored criteria (evidence so far)
 
-Only criteria backed by an artefact are scored. "—" means no evidence yet.
+Only criteria backed by an artefact are scored. "—" means no evidence yet. Performance
+rows use one rubric against the proposed targets in `docs/benchmarks/README.md`: 5 meets
+the stretch target (or, with no stretch, meets the target by at least 2×), 4 meets the
+target or ceiling, 3 misses it by up to 1.5×, 2 by 1.5–3×, 1 by more. Performance scores
+are macOS-only until the Windows and Linux runs exist, and may be revised then.
 
 | Criterion | Weight | GPUI | Tauri | Evidence |
 |---|---|---|---|---|
-| Idle process-tree memory | 15 | — | — | Pending `scripts/bench-desktop-mac.sh` and `scripts/xplat/` |
-| Cold/warm launch to interactive | 10 | — | — | Pending, as above. GPUI numbers will include runtime shader compilation until the Metal Toolchain is installed |
-| Scroll frame time p95/p99 | 10 | — | — | Pending |
-| Channel switch p95 | 5 | — | — | Pending |
-| Idle CPU | 5 | — | — | Pending |
+| Idle process-tree memory | 15 | 4 | 2 | macOS: 122 MiB (1 process) vs 233 MiB (4 processes) `phys_footprint` median; ceiling 150 MB. [m0-desktop.md](../benchmarks/m0-desktop.md) |
+| Cold/warm launch to interactive | 10 | 5 | 5 | macOS warm median: 196 ms vs 361 ms; both under the 500 ms stretch. Cold not measured: provisional |
+| Scroll frame time p95/p99 | 10 | 5 | 3 | macOS: 8.35 / 8.36 ms at 120 Hz vs 25 / 27 ms at WebKit's 60 Hz cap; target p95 ≤ 16.7 ms |
+| Channel switch p95 | 5 | 5 | 5 | macOS painted p95: 7.7 ms vs 23 ms; both more than 2× under the 50 ms target |
+| Idle CPU | 5 | 5 | 2 | macOS median: 0.003 % vs 2.8 %; target < 1 %. Tauri cause unconfirmed (see m0-desktop.md note 2) |
 | Accessibility depth | 10 | — | — | Pending the manual checklist |
 | IME/Unicode/RTL/emoji fidelity | 10 | — | — | Pending the fixture visual check |
 | Rich editing outlook | 8 | 2 | 5 | GPUI: single-line composer; no published editor component with verifiable provenance (`gpui-component` was rejected on provenance); multi-line, mentions and formatting would be built in-house. Tauri: the browser's editing, spellcheck and paste, and mature editor libraries |
@@ -96,7 +100,7 @@ Only criteria backed by an artefact are scored. "—" means no evidence yet.
 | Clipboard, notifications, global shortcut | 7 | — | — | Spike not run (Task 16 template lists it) |
 | Screen-capture outlook (M2b) | 5 | — | — | API review not done |
 | Developer velocity and API stability | 8 | 3 | 4 | Both completed the workload inside the timebox. GPUI: 3,286 lines of Rust, including a hand-built text input and chunked list, leaving two usability gaps (above); pre-1.0 API. Tauri: 602 lines of Rust plus 1,088 of TypeScript and CSS; one gap (prepend re-anchors by index) |
-| **Scored so far** | **23 of 100** | **12.2 of 23** | **20.0 of 23** | Weighted: score ÷ 5 × weight. 77 points are still unscored, so either candidate can still win |
+| **Scored so far** | **68 of 100** | **54.2 of 68** | **49.0 of 68** | Weighted: score ÷ 5 × weight. 32 points are still unscored, so either candidate can still win |
 
 ### Decision rule, fixed before the numbers exist
 
@@ -114,10 +118,14 @@ decide as follows:
    Otherwise **Tauri is chosen**, which the brief allows when the native option fails
    key usability gates.
 
-**Provisional lean: Tauri + React.** The partial evidence favours it on editing,
-packaging and velocity, and the open gate risk sits with GPUI. GPUI's expected memory
-and launch advantage is the one thing that could reverse this, and it is unmeasured.
-This lean is not a decision.
+**Where it stands after the macOS measurements (2026-12-13): GPUI leads 54.2 to 49.0 on
+the 68 points scored.** GPUI's performance advantage is real and large on macOS: half the
+memory, roughly zero idle CPU, 120 Hz scrolling and 3× faster switches. Under rule 4,
+GPUI therefore wins **if** it passes gates 2 (IME) and 4 (screen reader) on macOS and
+Windows. Those manual checks, plus the 32 unscored points (accessibility depth and
+IME/Unicode fidelity, where Tauri is expected to be stronger; clipboard, notifications
+and shortcuts; screen-capture outlook), now decide it. The earlier lean towards Tauri is
+withdrawn; there is no lean until the gate checks are done.
 
 ## Consequences
 

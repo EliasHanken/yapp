@@ -1,0 +1,272 @@
+{
+  "schema": 1,
+  "machine_id": "mac-m5pro",
+  "machine": {
+    "os": "Darwin",
+    "os_version": "27.0.1",
+    "cpu": "Apple M5 Pro",
+    "ram_bytes": 25769803776,
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "git_commit": "6f7d006efa9c2975c0e5761e2758c589a5b60bc6",
+    "profile": "release",
+    "display_hz": 120.0
+  },
+  "app": {
+    "exe": "target/release/bundle/macos/YAPP Tauri prototype.app/Contents/MacOS/yapp-tauri",
+    "args": [],
+    "mode": "switch",
+    "fixture": "benchmarks/out/fixture-v1.sqlite3"
+  },
+  "runs": [
+    {
+      "run": 1,
+      "marks_ns": {
+        "first_frame": 307179000,
+        "interactive": 307231000,
+        "process_start": 4124000
+      },
+      "metrics": {
+        "channels": 10.0,
+        "next_frame_max_ms": 66.0,
+        "next_frame_n": 200.0,
+        "next_frame_over_16_7": 200.0,
+        "next_frame_over_33_4": 82.0,
+        "next_frame_p50_ms": 33.0,
+        "next_frame_p95_ms": 37.0,
+        "next_frame_p99_ms": 44.0,
+        "painted_max_ms": 42.0,
+        "painted_n": 200.0,
+        "painted_over_16_7": 173.0,
+        "painted_over_33_4": 2.0,
+        "painted_p50_ms": 19.0,
+        "painted_p95_ms": 24.0,
+        "painted_p99_ms": 30.0,
+        "schema": 1.0
+      },
+      "pids": []
+    },
+    {
+      "run": 2,
+      "marks_ns": {
+        "first_frame": 314124000,
+        "interactive": 314175000,
+        "process_start": 6219000
+      },
+      "metrics": {
+        "channels": 10.0,
+        "next_frame_max_ms": 51.0,
+        "next_frame_n": 200.0,
+        "next_frame_over_16_7": 200.0,
+        "next_frame_over_33_4": 83.0,
+        "next_frame_p50_ms": 33.0,
+        "next_frame_p95_ms": 36.0,
+        "next_frame_p99_ms": 38.0,
+        "painted_max_ms": 39.0,
+        "painted_n": 200.0,
+        "painted_over_16_7": 161.0,
+        "painted_over_33_4": 1.0,
+        "painted_p50_ms": 19.0,
+        "painted_p95_ms": 23.0,
+        "painted_p99_ms": 24.0,
+        "schema": 1.0
+      },
+      "pids": []
+    },
+    {
+      "run": 3,
+      "marks_ns": {
+        "first_frame": 323168000,
+        "interactive": 323222000,
+        "process_start": 4243000
+      },
+      "metrics": {
+        "channels": 10.0,
+        "next_frame_max_ms": 43.0,
+        "next_frame_n": 200.0,
+        "next_frame_over_16_7": 200.0,
+        "next_frame_over_33_4": 84.0,
+        "next_frame_p50_ms": 33.0,
+        "next_frame_p95_ms": 36.0,
+        "next_frame_p99_ms": 38.0,
+        "painted_max_ms": 29.0,
+        "painted_n": 200.0,
+        "painted_over_16_7": 166.0,
+        "painted_over_33_4": 0.0,
+        "painted_p50_ms": 19.0,
+        "painted_p95_ms": 23.0,
+        "painted_p99_ms": 24.0,
+        "schema": 1.0
+      },
+      "pids": []
+    },
+    {
+      "run": 4,
+      "marks_ns": {
+        "first_frame": 309859000,
+        "interactive": 308913000,
+        "process_start": 6575000
+      },
+      "metrics": {
+        "channels": 10.0,
+        "next_frame_max_ms": 45.0,
+        "next_frame_n": 200.0,
+        "next_frame_over_16_7": 200.0,
+        "next_frame_over_33_4": 85.0,
+        "next_frame_p50_ms": 33.0,
+        "next_frame_p95_ms": 36.0,
+        "next_frame_p99_ms": 40.0,
+        "painted_max_ms": 29.0,
+        "painted_n": 200.0,
+        "painted_over_16_7": 169.0,
+        "painted_over_33_4": 0.0,
+        "painted_p50_ms": 19.0,
+        "painted_p95_ms": 23.0,
+        "painted_p99_ms": 26.0,
+        "schema": 1.0
+      },
+      "pids": []
+    },
+    {
+      "run": 5,
+      "marks_ns": {
+        "first_frame": 315443000,
+        "interactive": 315498000,
+        "process_start": 5107000
+      },
+      "metrics": {
+        "channels": 10.0,
+        "next_frame_max_ms": 44.0,
+        "next_frame_n": 200.0,
+        "next_frame_over_16_7": 200.0,
+        "next_frame_over_33_4": 83.0,
+        "next_frame_p50_ms": 33.0,
+        "next_frame_p95_ms": 36.0,
+        "next_frame_p99_ms": 38.0,
+        "painted_max_ms": 29.0,
+        "painted_n": 200.0,
+        "painted_over_16_7": 167.0,
+        "painted_over_33_4": 0.0,
+        "painted_p50_ms": 19.0,
+        "painted_p95_ms": 24.0,
+        "painted_p99_ms": 26.0,
+        "schema": 1.0
+      },
+      "pids": []
+    }
+  ],
+  "summary_warmup_runs": 0,
+  "summary": {
+    "channels": {
+      "median": 10.0,
+      "p95": 10.0,
+      "min": 10.0,
+      "max": 10.0,
+      "n": 5
+    },
+    "next_frame_max_ms": {
+      "median": 45.0,
+      "p95": 66.0,
+      "min": 43.0,
+      "max": 66.0,
+      "n": 5
+    },
+    "next_frame_n": {
+      "median": 200.0,
+      "p95": 200.0,
+      "min": 200.0,
+      "max": 200.0,
+      "n": 5
+    },
+    "next_frame_over_16_7": {
+      "median": 200.0,
+      "p95": 200.0,
+      "min": 200.0,
+      "max": 200.0,
+      "n": 5
+    },
+    "next_frame_over_33_4": {
+      "median": 83.0,
+      "p95": 85.0,
+      "min": 82.0,
+      "max": 85.0,
+      "n": 5
+    },
+    "next_frame_p50_ms": {
+      "median": 33.0,
+      "p95": 33.0,
+      "min": 33.0,
+      "max": 33.0,
+      "n": 5
+    },
+    "next_frame_p95_ms": {
+      "median": 36.0,
+      "p95": 37.0,
+      "min": 36.0,
+      "max": 37.0,
+      "n": 5
+    },
+    "next_frame_p99_ms": {
+      "median": 38.0,
+      "p95": 44.0,
+      "min": 38.0,
+      "max": 44.0,
+      "n": 5
+    },
+    "painted_max_ms": {
+      "median": 29.0,
+      "p95": 42.0,
+      "min": 29.0,
+      "max": 42.0,
+      "n": 5
+    },
+    "painted_n": {
+      "median": 200.0,
+      "p95": 200.0,
+      "min": 200.0,
+      "max": 200.0,
+      "n": 5
+    },
+    "painted_over_16_7": {
+      "median": 167.0,
+      "p95": 173.0,
+      "min": 161.0,
+      "max": 173.0,
+      "n": 5
+    },
+    "painted_over_33_4": {
+      "median": 0.0,
+      "p95": 2.0,
+      "min": 0.0,
+      "max": 2.0,
+      "n": 5
+    },
+    "painted_p50_ms": {
+      "median": 19.0,
+      "p95": 19.0,
+      "min": 19.0,
+      "max": 19.0,
+      "n": 5
+    },
+    "painted_p95_ms": {
+      "median": 23.0,
+      "p95": 24.0,
+      "min": 23.0,
+      "max": 24.0,
+      "n": 5
+    },
+    "painted_p99_ms": {
+      "median": 26.0,
+      "p95": 30.0,
+      "min": 24.0,
+      "max": 30.0,
+      "n": 5
+    },
+    "schema": {
+      "median": 1.0,
+      "p95": 1.0,
+      "min": 1.0,
+      "max": 1.0,
+      "n": 5
+    }
+  }
+}

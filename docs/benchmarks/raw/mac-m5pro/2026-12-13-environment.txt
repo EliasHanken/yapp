@@ -1,0 +1,31 @@
+date: 2026-12-13T09:51:06Z
+commit: 6f7d006efa9c2975c0e5761e2758c589a5b60bc6
+fixture sha256: c0ab7053f4802f461bc0c0718f06fc8e7c49340bbb148b576baa2e05acb711a4
+gpui shaders: precompiled (--no-default-features) — see docs/benchmarks/notes/gpui.md
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+ProductName:		macOS
+ProductVersion:		27.0.1
+BuildVersion:		26A434
+          Resolution: 3024 x 1964 Retina
+          Main Display: Yes
+{
+  "os": "Darwin",
+  "os_version": "27.0.1",
+  "cpu": "Apple M5 Pro",
+  "ram_bytes": 25769803776,
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "git_commit": "6f7d006efa9c2975c0e5761e2758c589a5b60bc6",
+  "profile": "release",
+  "display_hz": 120.0
+}
+sizes (bytes):
+  13662016 target/release/yapp-gpui
+  10863984 target/release/bundle/macos/YAPP Tauri prototype.app/Contents/MacOS/yapp-tauri
+  10716 KiB tauri .app
+  4281674 tauri .dmg
