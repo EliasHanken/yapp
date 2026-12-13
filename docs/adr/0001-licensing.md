@@ -57,3 +57,22 @@ product with permissive SDKs as the candidate.
 - Every new dependency gets a license check. A provenance check is needed for republished
   forks (for example the `gpui-pre` crate used by `gpui-component`; see the M0 plan).
 - Revisit if a key dependency's license changes, or before the first public release.
+
+## Amendment 2026-12-13: open core (founder)
+
+The founder chose **open core** so the project can earn money without locking what people
+need:
+
+1. **The core stays `AGPL-3.0-only`**: desktop app, server, chat, voice, screen share and
+   everything a self-hosted community needs. Self-hosting stays complete and free.
+2. **Hosted-service parts may be closed**: billing and plans, the shop and cosmetics
+   catalog, anti-abuse and spam detection (secrecy makes it harder to evade), and
+   scaling infrastructure. They live outside this repository and plug into the core
+   through ordinary interfaces; the core never depends on them.
+3. **Rule 6 changes: a contributor licence agreement (CLA) replaces the DCO**, adopted
+   before the first outside contribution. It keeps the founder able to relicense and to
+   sell commercial licences. Until then all code is the founder's.
+4. The context line "official hosting must run the same code" now means the same
+   **core**: hosted extras add to it, they never fork or degrade it.
+5. Nothing closed may be needed to talk, work or play, and no client-side lock is ever
+   used to sell something (the client is open, so it would mean nothing anyway).

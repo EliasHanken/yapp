@@ -35,23 +35,31 @@ truth for scope is [`AGENT.md`](../AGENT.md) §13 and §15.
   for benchmarks and the manual checks CI cannot do (IME, screen reader, real GPUs).
 - Checkpoint: plan and ADR candidates are reviewed before implementation begins.
 
-## Later: supporter plan and shop (founder 2026-12-13)
+## Later: business model (founder 2026-12-13)
 
-An optional supporter subscription (around $10 a month) and a shop for **cosmetics**:
-- avatar borders and decorations
-- animated profile effects (custom shaders)
-- profile backgrounds and banners with motion
-- app themes
-- extra profile flair
+**Open core** ([ADR-0001](adr/0001-licensing.md) amendment): the core is AGPL and complete
+for self-hosters; hosted-service parts (billing, shop, anti-abuse, scaling) may be closed.
+The principle: **pay for what costs us something, never for an artificial lock.** Starts
+when official hosting launches; nothing here is built in M1.
 
-This funds the project alongside hosting and support.
+1. **Community plans** (main revenue): a workspace on our hosting picks a plan sized to
+   what it uses: storage and upload size, how long history and files are kept, voice and
+   video capacity, **HD/60 fps screen share for groups** (real server bandwidth).
+   Self-hosted servers are unlimited. One-to-one calls and shares go peer-to-peer, cost us
+   nothing, and stay HD for everyone.
+2. **Supporter plan** (personal, cosmetic, around $3–5 a month): avatar borders, animated
+   profile effects, profile backgrounds, themes, a supporter badge. **Your look travels
+   with you**: a signed entitlement that any YAPP server can choose to honour, self-hosted
+   ones included. Cosmetics come from a vetted catalog the app renders, never arbitrary
+   uploaded shader code.
+3. **Creator marketplace** (after extensions, M3+): themes, sticker packs, cosmetics,
+   bots and games made by the community; creators keep most of the revenue (around
+   80–85%). AGENT.md keeps payments out of early milestones.
+4. **Services for self-hosters**: encrypted off-site backups, voice/video relay (TURN),
+   uptime monitoring, one-click updates.
+5. **Organisations**: SSO, audit logs, retention controls, support agreements, dedicated
+   deployments.
 
-Rules, to keep it within the vision ("never … locked features"):
-- Purely cosmetic.
-- Never voice or video quality, message history, limits that matter for communicating, privacy, security, or self-hosting.
-- Entitlements are checked by the server on the official hosted service. The app is open source, so client-side gating means nothing.
-- Self-hosted admins can enable any cosmetic for their own users.
-- Cosmetics are rendered by the app from a vetted catalog, never arbitrary uploaded shader code.
-
-**Open question for the founder:** Discord's plan also sells features (bigger uploads, HD streaming). Selling those would conflict with the vision as written; decide before building.
+**Never:** ads, selling data, degraded voice quality, paywalled privacy or security, or
+anything closed that's needed to talk, work or play.
 

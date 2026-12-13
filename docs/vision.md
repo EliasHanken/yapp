@@ -15,10 +15,14 @@ navigation, roles and defaults; they do not fork the product.
 - **Speed is a feature.** Instant cached navigation, low idle resource use and excellent
   voice come before feature breadth. The product should feel remarkably fast before it
   feels feature-complete.
-- **Open by default.** Core capabilities are free and open source. Official managed
-  hosting and self-hosted instances run the same software; self-hosting never requires a
-  central account. Revenue, if any, comes from hosting, support, backups and dedicated
-  deployments — never from artificially degraded voice quality or locked features.
+- **Open core.** Everything a community needs to talk, work and play is free and open
+  source (AGPL), and a self-hosted server runs it all without a central account. Official
+  hosting runs the same core, plus closed parts that only a hosted service needs (billing,
+  the shop, anti-abuse, scaling). **People pay for what costs us something, never for an
+  artificial lock** (founder 2026-12-13): capacity and storage on our hosting, cosmetics,
+  services, support. Never ads, selling data, degraded voice, or paywalled privacy and
+  security. See [ADR-0001](adr/0001-licensing.md) and the business section of the
+  [roadmap](roadmap.md).
 - **The user owns their data.** Privacy, export, deletion and predictable behaviour are
   product features, not marketing claims. We never claim a security or performance
   property we have not measured or verified.
