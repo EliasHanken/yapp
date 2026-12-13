@@ -37,8 +37,10 @@ cargo run -p yapp-server -- admin create-user --username dana   # password on st
   - Workspace "Studio North" belongs to carol.
 - `seed --profile load --users N --emit-tokens FILE` creates load-test users and writes
   their session tokens to `FILE` (mode 0600). See `docs/benchmarks/`.
-- Logs go to stderr. `RUST_LOG=debug` adds detail. Tokens, passwords and message bodies
-  are never logged.
+- Logs go to stderr. `RUST_LOG=debug` adds detail. The code does not log tokens,
+  passwords or message bodies. The test `logs_never_contain_token` checks that trace-level
+  logs of login and authentication contain neither the token nor the password; message
+  bodies are not yet covered by a test.
 
 ## CLI client
 
@@ -106,5 +108,5 @@ original message (HTTP 200 instead of 201) and does not create a duplicate.
 scripts/check.sh   # fmt, clippy -D warnings, cargo deny, all tests (needs the database)
 ```
 
-Windows and Linux runs use `scripts/xplat/` (added in M0 Task 16). There is no hosted CI
+Windows and Linux runs will use `scripts/xplat/` (planned in M0 Task 16; not written yet). There is no hosted CI
 (see `docs/roadmap.md`).
