@@ -36,6 +36,9 @@ enum Command {
         /// Allow plain HTTP on a non-loopback address (trusted LAN testing only).
         #[arg(long)]
         insecure_dev_allow_nonlocal: bool,
+        /// Where the server keeps files people upload.
+        #[arg(long, env = "YAPP_DATA_DIR", default_value = "yapp-data")]
+        data_dir: PathBuf,
     },
     /// Insert development data (applies migrations first).
     Seed {
@@ -114,6 +117,7 @@ async fn main() -> anyhow::Result<()> {
             bind,
             migrate,
             insecure_dev_allow_nonlocal,
+            data_dir,
         } => {
             config::check_bind(bind, insecure_dev_allow_nonlocal)?;
             if insecure_dev_allow_nonlocal && !bind.ip().is_loopback() {
@@ -130,7 +134,11 @@ async fn main() -> anyhow::Result<()> {
                      run `serve --migrate` to apply them"
                 );
             }
-            yapp_server::app::serve(pool, bind).await
+            let config = yapp_server::app::Config {
+                objects_dir: data_dir.join("objects"),
+                ..Default::default()
+            };
+            yapp_server::app::serve(pool, bind, config).await
         }
         Command::Seed {
             profile,

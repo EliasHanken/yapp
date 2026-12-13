@@ -48,6 +48,15 @@ impl MessageBody {
         Ok(Self(normalized))
     }
 
+    /// As [`parse`](Self::parse), but blank text is `None` rather than an error: a
+    /// message with files needs no text.
+    pub fn parse_optional(input: &str) -> Result<Option<Self>, BodyError> {
+        match Self::parse(input) {
+            Err(BodyError::Empty) => Ok(None),
+            other => other.map(Some),
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -55,6 +64,37 @@ impl MessageBody {
     pub fn into_string(self) -> String {
         self.0
     }
+}
+
+/// Longest stored file name, in bytes.
+pub const MAX_FILE_NAME_BYTES: usize = 255;
+
+/// A file name safe to store and show: no directories, control or bidi-override
+/// characters, or surrounding spaces; at most [`MAX_FILE_NAME_BYTES`]; "file" if nothing
+/// is left.
+pub fn clean_file_name(input: &str) -> String {
+    let last = input.rsplit(['/', '\\']).next().unwrap_or_default();
+    let kept: String = last
+        .chars()
+        .filter(|c| !c.is_control() && !is_bidi_control(*c))
+        .collect();
+    let mut name = kept.trim();
+    if name.len() > MAX_FILE_NAME_BYTES {
+        let mut cut = MAX_FILE_NAME_BYTES;
+        while !name.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        name = name[..cut].trim_end();
+    }
+    match name {
+        "" | "." | ".." => "file".to_owned(),
+        n => n.to_owned(),
+    }
+}
+
+/// Characters that reorder text on screen (they can disguise `exe.txt` as `txt.exe`).
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 impl<'de> Deserialize<'de> for MessageBody {

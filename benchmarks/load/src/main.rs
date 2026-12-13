@@ -665,6 +665,7 @@ async fn post(
     let req = PostMessageRequest {
         client_message_id: ClientMessageId::from_uuid(Uuid::new_v4()),
         body: format!("load n={nonce} t={}", now_ns()),
+        attachment_ids: Vec::new(),
     };
     let url = format!("{}/v1/channels/{}/messages", shared.base, channel.as_uuid());
     let started = Instant::now();

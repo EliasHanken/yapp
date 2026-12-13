@@ -16,6 +16,7 @@ use crate::auth::{LoginBackoff, LoginLimiter};
 use crate::error::AppError;
 use crate::http;
 use crate::hub::Hub;
+use crate::storage::ObjectStore;
 
 /// Maximum request body size.
 pub const MAX_REQUEST_BYTES: usize = 32 * 1024;
@@ -47,6 +48,11 @@ pub struct Config {
     pub send_timeout: Duration,
     /// Resume gap beyond which the server sends `channel.reset` instead of replaying.
     pub replay_reset_threshold: i64,
+    /// Where uploaded files are stored (ADR-0011, local disk). `serve` puts it under
+    /// `--data-dir`; the default, for tests, is in the system temp directory.
+    pub objects_dir: std::path::PathBuf,
+    /// Largest file one upload may be.
+    pub max_attachment_bytes: u64,
 }
 
 impl Default for Config {
@@ -63,6 +69,8 @@ impl Default for Config {
             idle_timeout: Duration::from_secs(60),
             send_timeout: Duration::from_secs(10),
             replay_reset_threshold: 500,
+            objects_dir: std::env::temp_dir().join("yapp-objects"),
+            max_attachment_bytes: 25 * 1024 * 1024,
         }
     }
 }
@@ -79,6 +87,8 @@ pub struct AppState {
     /// Per-account delay after repeated failed logins.
     pub login_backoff: Arc<LoginBackoff>,
     pub send_limiter: Arc<LoginLimiter>,
+    /// Stored files (attachments).
+    pub objects: Arc<ObjectStore>,
     pub config: Arc<Config>,
     /// Cancelled when the server begins shutting down.
     pub shutdown: CancellationToken,
@@ -111,6 +121,7 @@ impl AppState {
                 config.sends_per_user.0,
                 config.sends_per_user.1,
             )),
+            objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
             config: Arc::new(config),
             shutdown: CancellationToken::new(),
             gateway_tasks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -166,6 +177,12 @@ pub fn router(state: AppState) -> Router {
             "/v1/channels/{id}/read",
             axum::routing::put(http::mark_read),
         )
+        .route(
+            "/v1/channels/{id}/attachments",
+            // Streamed to storage under its own limit (Config::max_attachment_bytes).
+            post(http::upload_attachment).layer(DefaultBodyLimit::disable()),
+        )
+        .route("/v1/attachments/{id}", get(http::download_attachment))
         .route("/v1/channels/{id}/members", get(http::list_channel_members))
         .route("/v1/invites/join", post(http::join_workspace))
         .route(
@@ -235,6 +252,7 @@ pub async fn spawn(state: AppState, addr: SocketAddr) -> anyhow::Result<RunningS
     let addr = listener.local_addr()?;
     let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     let token = state.shutdown.clone();
+    crate::attachments::spawn_sweeper(state.clone());
     let join = tokio::spawn(async move {
         axum::serve(listener, app)
             .with_graceful_shutdown(async move { token.cancelled().await })
@@ -245,8 +263,8 @@ pub async fn spawn(state: AppState, addr: SocketAddr) -> anyhow::Result<RunningS
 }
 
 /// Serve until Ctrl-C, then shut down gracefully.
-pub async fn serve(pool: PgPool, bind: SocketAddr) -> anyhow::Result<()> {
-    let server = spawn(AppState::new(pool), bind).await?;
+pub async fn serve(pool: PgPool, bind: SocketAddr, config: Config) -> anyhow::Result<()> {
+    let server = spawn(AppState::with_config(pool, config), bind).await?;
     tokio::signal::ctrl_c().await?;
     tracing::info!("shutting down");
     server.shutdown().await

@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::time::Instant;
 
 use axum::Json;
+use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
@@ -12,12 +13,12 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use yapp_domain::{
-    ChannelId, ChannelName, DisplayName, InviteId, MessageBody, MessageId, NewPassword, Seq,
-    SessionId, UserId, Username, WorkspaceId, WorkspaceName,
+    AttachmentId, ChannelId, ChannelName, DisplayName, InviteId, MessageBody, MessageId,
+    NewPassword, Seq, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
-    AccountDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
+    AccountDto, AttachmentDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
     CreateInviteRequest, CreateInviteResponse, CreateWorkspaceInviteRequest,
     CreateWorkspaceRequest, CreateWorkspaceResponse, EditMessageRequest, HistoryResponse,
     JoinWorkspaceRequest, JoinWorkspaceResponse, ListChannelMembersResponse, ListInvitesResponse,
@@ -32,7 +33,7 @@ use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
 use crate::error::AppError;
 use crate::messaging::{self, Page, PostOutcome};
-use crate::{channel_members, direct, reading, workspaces};
+use crate::{attachments, channel_members, direct, reading, workspaces};
 
 impl FromRequestParts<AppState> for AuthedSession {
     type Rejection = AppError;
@@ -549,17 +550,57 @@ pub async fn delete_message(
 ) -> Result<Json<MessageDto>, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let message = parse_id::<MessageId>(&message)?;
-    let (tombstone, changed) =
-        messaging::delete_message(&state.pool, session.user.id, channel, message).await?;
-    if changed {
+    let deleted = messaging::delete_message(&state.pool, session.user.id, channel, message).await?;
+    attachments::delete_objects(&state, &deleted.files).await;
+    if deleted.changed {
         state.hub.publish(
             channel,
             &ServerFrame::MessageUpdated {
-                message: tombstone.clone(),
+                message: deleted.tombstone.clone(),
             },
         );
     }
-    Ok(Json(tombstone))
+    Ok(Json(deleted.tombstone))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UploadParams {
+    name: String,
+}
+
+/// `POST /v1/channels/{id}/attachments?name=...`: the raw file as the body.
+pub async fn upload_attachment(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+    Query(params): Query<UploadParams>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<(StatusCode, Json<AttachmentDto>), AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > state.config.max_attachment_bytes) {
+        return Err(AppError::PayloadTooLarge);
+    }
+    state
+        .send_limiter
+        .check(&format!("upload:{}", session.user.id))
+        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+    let file = attachments::upload(&state, session.user.id, channel, &params.name, body).await?;
+    Ok((StatusCode::CREATED, Json(file)))
+}
+
+/// `GET /v1/attachments/{id}`.
+pub async fn download_attachment(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+) -> Result<(HeaderMap, Body), AppError> {
+    let id = parse_id::<AttachmentId>(&id)?;
+    attachments::download(&state, session.user.id, id).await
 }
 
 /// An id from the path; a malformed one names nothing, so it is `NotFound`.
@@ -612,8 +653,7 @@ pub async fn post_message(
 ) -> Result<Response, AppError> {
     let channel = parse_channel(&id)?;
     let Json(req) = body.map_err(json_error)?;
-    let text =
-        MessageBody::parse(&req.body).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    let content = messaging::Content::new(&req.body, req.attachment_ids)?;
     state
         .send_limiter
         .check(&format!("user:{}", session.user.id))
@@ -623,7 +663,7 @@ pub async fn post_message(
         session.user.id,
         channel,
         req.client_message_id,
-        text,
+        content,
     )
     .await?;
     Ok(match outcome {

@@ -1,4 +1,4 @@
--- Client cache schema v5 (ADR-0005). The cache is rebuildable from the server except
+-- Client cache schema v6 (ADR-0005). The cache is rebuildable from the server except
 -- for unsent outbox rows.
 
 CREATE TABLE users (
@@ -56,6 +56,8 @@ CREATE TABLE messages (
     deleted           INTEGER NOT NULL DEFAULT 0,
     -- Revision of the state held; a change applies only if its rev is newer.
     rev               INTEGER NOT NULL DEFAULT 0,
+    -- The message's files: a JSON array of the protocol's AttachmentDto.
+    attachments       TEXT NOT NULL DEFAULT '[]',
     UNIQUE (channel_id, seq),
     -- Idempotency keys are unique per author on the server, so only per author here:
     -- another member may reuse a key they saw on one of our messages.

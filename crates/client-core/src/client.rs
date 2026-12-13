@@ -11,19 +11,20 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 use yapp_domain::{
-    ChannelId, ChannelKind, ChannelName, ClientMessageId, DisplayName, InviteId, MessageBody,
-    MessageId, NewPassword, Role, Seq, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
+    BodyError, ChannelId, ChannelKind, ChannelName, ClientMessageId, DisplayName, InviteId,
+    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, Role, Seq, SessionId, UserId,
+    Username, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::http::{
-    AccountDto, CreateInviteRequest, CreateWorkspaceInviteRequest, ErrorCode, InviteDto,
-    LoginResponse, MemberDto, MessageDto, RegisterRequest, SessionDto, UserDto,
+    AccountDto, AttachmentDto, CreateInviteRequest, CreateWorkspaceInviteRequest, ErrorCode,
+    InviteDto, LoginResponse, MemberDto, MessageDto, RegisterRequest, SessionDto, UserDto,
 };
 
 use crate::api::{self, Api, ApiError, Page, Token};
 use crate::cache::{Cache, ChannelView, DirectView, MessageView, SearchHit, WorkspaceView};
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result};
-use crate::paths::{cache_path, instance_dir};
+use crate::paths::{attachments_dir, cache_path, instance_dir};
 use crate::reads::{self, PendingReads};
 use crate::session::{SavedSession, SessionStorage, TokenStore};
 
@@ -144,7 +145,10 @@ fn remove_cache_files(cache_path: &Path) -> Result<()> {
         p.push(suffix);
         remove_if_exists(Path::new(&p))?;
     }
-    Ok(())
+    match std::fs::remove_dir_all(attachments_dir(cache_path)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 fn http_client(config: &ClientConfig) -> reqwest::Client {
@@ -386,9 +390,86 @@ impl ClientHandle {
     /// Queue a message. Returns once it is durably in the outbox (shown as pending),
     /// not when the server acknowledges it.
     pub async fn send_message(&self, channel: ChannelId, text: &str) -> Result<ClientMessageId> {
-        let body =
-            MessageBody::parse(text).map_err(|e| ClientError::InvalidMessage(e.to_string()))?;
-        self.enqueue(channel, body.as_str().to_owned()).await
+        self.send_message_with(channel, text, Vec::new()).await
+    }
+
+    /// Send text, files uploaded with [`upload_attachment`](Self::upload_attachment), or
+    /// both. Queued and delivered like any message; the text may be blank if there are
+    /// files.
+    pub async fn send_message_with(
+        &self,
+        channel: ChannelId,
+        text: &str,
+        attachments: Vec<AttachmentDto>,
+    ) -> Result<ClientMessageId> {
+        let invalid = |why: String| ClientError::InvalidMessage(why);
+        let body = MessageBody::parse_optional(text).map_err(|e| invalid(e.to_string()))?;
+        if body.is_none() && attachments.is_empty() {
+            return Err(invalid(BodyError::Empty.to_string()));
+        }
+        if attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
+            return Err(invalid(format!(
+                "a message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
+            )));
+        }
+        let body = body.map(MessageBody::into_string).unwrap_or_default();
+        self.enqueue(channel, body, attachments).await
+    }
+
+    /// Upload the file at `path` to send in `channel`. Needs a connection (uploads are
+    /// not queued). The file is kept here too, so showing it needs no download.
+    pub async fn upload_attachment(
+        &self,
+        channel: ChannelId,
+        path: &Path,
+    ) -> Result<AttachmentDto> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let bytes = tokio::fs::read(path).await?;
+        let uploaded = self
+            .shared
+            .api
+            .upload_attachment(channel, &name, bytes.clone())
+            .await?;
+        self.keep_attachment(&uploaded, &bytes).await?;
+        Ok(uploaded)
+    }
+
+    /// A local copy of `file`, downloaded the first time and kept after that.
+    pub async fn attachment_file(&self, file: &AttachmentDto) -> Result<PathBuf> {
+        let path = self.attachment_path(file);
+        if tokio::fs::try_exists(&path).await? {
+            return Ok(path);
+        }
+        let bytes = self.shared.api.download_attachment(file.id).await?;
+        self.keep_attachment(file, &bytes).await
+    }
+
+    /// Where `file` is kept: by id, with an extension for images so viewers recognize
+    /// them.
+    fn attachment_path(&self, file: &AttachmentDto) -> PathBuf {
+        let ext = match file.content_type.as_str() {
+            "image/png" => ".png",
+            "image/jpeg" => ".jpg",
+            "image/gif" => ".gif",
+            "image/webp" => ".webp",
+            _ => "",
+        };
+        attachments_dir(&self.shared.cache_path).join(format!("{}{ext}", file.id))
+    }
+
+    /// Write `bytes` as `file`'s local copy, whole or not at all.
+    async fn keep_attachment(&self, file: &AttachmentDto, bytes: &[u8]) -> Result<PathBuf> {
+        let path = self.attachment_path(file);
+        if let Some(dir) = path.parent() {
+            tokio::fs::create_dir_all(dir).await?;
+        }
+        let partial = path.with_extension(format!("part-{}", fastrand::u64(..)));
+        tokio::fs::write(&partial, bytes).await?;
+        tokio::fs::rename(&partial, &path).await?;
+        Ok(path)
     }
 
     /// Replace the text of one of your sent messages. Shown here as soon as the server
@@ -452,14 +533,26 @@ impl ClientHandle {
         channel: ChannelId,
         text: &str,
     ) -> Result<ClientMessageId> {
-        self.enqueue(channel, text.to_owned()).await
+        self.enqueue(channel, text.to_owned(), Vec::new()).await
     }
 
-    async fn enqueue(&self, channel: ChannelId, body: String) -> Result<ClientMessageId> {
+    async fn enqueue(
+        &self,
+        channel: ChannelId,
+        body: String,
+        attachments: Vec<AttachmentDto>,
+    ) -> Result<ClientMessageId> {
         let key = ClientMessageId::new();
         self.shared
             .cache
-            .enqueue_text(channel, key, body, self.shared.user.clone(), now_ms())
+            .enqueue_text(
+                channel,
+                key,
+                body,
+                attachments,
+                self.shared.user.clone(),
+                now_ms(),
+            )
             .await?;
         self.shared.messages_changed(channel);
         self.shared.outbox_wake.notify_one();

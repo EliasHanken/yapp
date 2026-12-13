@@ -382,7 +382,12 @@ fn send_backoff_ms(attempts: i64) -> i64 {
 async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
     let result = sh
         .api
-        .post_message(it.channel_id, it.client_message_id, &it.body)
+        .post_message(
+            it.channel_id,
+            it.client_message_id,
+            &it.body,
+            it.attachments,
+        )
         .await;
     let stored = match result {
         Ok(message) => sh.cache.apply_messages(vec![message]).await.map(|_| ()),

@@ -30,6 +30,9 @@ cargo run -p yapp-server -- admin set-admin --username alice    # may create inv
 cargo run -p yapp-server -- admin invite --workspace "Dev Collective"   # prints a link
 ```
 
+Uploaded files are stored under `--data-dir` (default `./yapp-data`, or `YAPP_DATA_DIR`), in
+`objects/`. Back that folder up with the database.
+
 - `serve --bind ADDR` changes the address. A non-loopback address is refused unless you
   pass `--insecure-dev-allow-nonlocal`, which prints a warning (threat model T7).
 - The demo seed creates `alice`, `bob` and `carol`, with passwords

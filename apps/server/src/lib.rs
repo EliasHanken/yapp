@@ -4,6 +4,7 @@
 //! (see `authz`). A resource the caller may not see is reported as not found.
 
 pub mod app;
+pub mod attachments;
 pub mod auth;
 pub mod authz;
 pub mod channel_members;
@@ -18,6 +19,7 @@ pub mod invites;
 pub mod messaging;
 pub mod reading;
 pub mod seed;
+pub mod storage;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod workspaces;

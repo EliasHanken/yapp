@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod account;
+mod attachments;
 mod bench;
 mod bridge;
 mod composer;

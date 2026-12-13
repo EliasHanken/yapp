@@ -44,6 +44,7 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
         edited_at: None,
         deleted: false,
         rev: 0,
+        attachments: Vec::new(),
     }
 }
 
@@ -571,7 +572,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
     assert!(cache.workspaces(UserId::new()).unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -689,6 +690,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              ALTER TABLE channels_v2 RENAME TO channels;
              DROP TABLE direct_members;
              DROP INDEX messages_author;
+             ALTER TABLE messages DROP COLUMN attachments;
              ALTER TABLE messages DROP COLUMN edited_at_ms;
              ALTER TABLE messages DROP COLUMN deleted;
              ALTER TABLE messages DROP COLUMN rev;

@@ -7,12 +7,15 @@ mod model;
 mod text;
 
 pub use ids::{
-    ChannelId, ClientMessageId, IdParseError, InviteId, MessageId, SessionId, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ClientMessageId, IdParseError, InviteId, MessageId, SessionId, UserId,
+    WorkspaceId,
 };
-pub use model::{ChannelKind, MAX_DIRECT_MEMBERS, Message, Role, Seq, SeqError};
+pub use model::{
+    ChannelKind, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DIRECT_MEMBERS, Message, Role, Seq, SeqError,
+};
 pub use text::{
     BodyError, ChannelName, ChannelNameError, DisplayName, DisplayNameError, MAX_BODY_BYTES,
-    MAX_BODY_CHARS, MAX_CHANNEL_NAME_CHARS, MAX_DISPLAY_NAME_CHARS, MAX_PASSWORD_CHARS,
-    MAX_WORKSPACE_NAME_CHARS, MIN_PASSWORD_CHARS, MessageBody, NewPassword, PasswordError,
-    Username, UsernameError, WorkspaceName, WorkspaceNameError,
+    MAX_BODY_CHARS, MAX_CHANNEL_NAME_CHARS, MAX_DISPLAY_NAME_CHARS, MAX_FILE_NAME_BYTES,
+    MAX_PASSWORD_CHARS, MAX_WORKSPACE_NAME_CHARS, MIN_PASSWORD_CHARS, MessageBody, NewPassword,
+    PasswordError, Username, UsernameError, WorkspaceName, WorkspaceNameError, clean_file_name,
 };

@@ -1,0 +1,132 @@
+//! Attachments from the client (M1 slice 7): upload, send, receive, download.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use sqlx::PgPool;
+use support::{Env, eventually};
+use yapp_client_core::cache::MessageView;
+use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
+use yapp_domain::ChannelId;
+use yapp_protocol::http::ImageInfo;
+
+const T: Duration = Duration::from_secs(5);
+
+/// A valid 1×1 PNG.
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+async fn online(c: &ClientHandle) {
+    assert!(eventually(T, || async { c.connection() == ConnectionState::Online }).await);
+}
+
+fn rows(c: &ClientHandle, ch: ChannelId) -> Vec<MessageView> {
+    let Ok(v) = c.open_channel(ch) else {
+        return Vec::new();
+    };
+    v.rows(0..v.len()).unwrap()
+}
+
+fn file(env: &Env, name: &str, bytes: &[u8]) -> PathBuf {
+    let path = env.dir.path().join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_photo_sent_here_arrives_elsewhere_and_downloads_intact(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let ch = env.s.a_general;
+
+    let photo = alice
+        .upload_attachment(ch, &file(&env, "cat.png", PNG))
+        .await
+        .unwrap();
+    assert_eq!(photo.name, "cat.png");
+    assert_eq!(
+        photo.image,
+        Some(ImageInfo {
+            width: 1,
+            height: 1
+        })
+    );
+    alice
+        .send_message_with(ch, "look", vec![photo.clone()])
+        .await
+        .unwrap();
+    assert_eq!(
+        rows(&alice, ch)[0].attachments,
+        vec![photo.clone()],
+        "shown here at once, while it sends"
+    );
+
+    assert!(
+        eventually(T, || async {
+            rows(&bob, ch)
+                .first()
+                .is_some_and(|r| r.attachments == vec![photo.clone()])
+        })
+        .await
+    );
+    let path = bob.attachment_file(&photo).await.unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), PNG);
+    assert_eq!(
+        bob.attachment_file(&photo).await.unwrap(),
+        path,
+        "kept for next time"
+    );
+    let mine = alice.attachment_file(&photo).await.unwrap();
+    assert_eq!(
+        std::fs::read(mine).unwrap(),
+        PNG,
+        "the sender has it without a download"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_file_alone_is_a_message_but_nothing_at_all_is_not(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let ch = env.s.a_general;
+    let notes = alice
+        .upload_attachment(ch, &file(&env, "notes.txt", b"hello"))
+        .await
+        .unwrap();
+    assert_eq!(notes.image, None);
+    alice.send_message_with(ch, "", vec![notes]).await.unwrap();
+    assert!(
+        eventually(T, || async {
+            rows(&alice, ch).first().is_some_and(|r| r.id.is_some())
+        })
+        .await,
+        "the server took it"
+    );
+    assert!(matches!(
+        alice.send_message_with(ch, "  ", vec![]).await,
+        Err(ClientError::InvalidMessage(_))
+    ));
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_file_over_the_limit_is_refused_with_a_reason(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let big = file(&env, "big.bin", &vec![0u8; 26 * 1024 * 1024]);
+    assert!(matches!(
+        alice.upload_attachment(env.s.a_general, &big).await,
+        Err(ClientError::FileTooLarge)
+    ));
+}

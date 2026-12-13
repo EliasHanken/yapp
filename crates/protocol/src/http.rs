@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{
-    ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, Role, Seq, SessionId, UserId,
-    WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, Role, Seq,
+    SessionId, UserId, WorkspaceId,
 };
 
 /// Writes `<redacted>` in place of a secret field in `Debug` output.
@@ -328,7 +328,35 @@ pub struct SetRoleRequest {
 #[serde(deny_unknown_fields)]
 pub struct PostMessageRequest {
     pub client_message_id: ClientMessageId,
+    /// May be blank when the message carries files.
     pub body: String,
+    /// Files uploaded to this channel by you and not sent yet (at most
+    /// [`yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_ids: Vec<AttachmentId>,
+}
+
+/// A file sent with a message. Uploaded with
+/// `POST /v1/channels/{id}/attachments?name=...` (the raw bytes as the body); fetched
+/// with `GET /v1/attachments/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentDto {
+    pub id: AttachmentId,
+    pub name: String,
+    pub size: u64,
+    /// Decided by the server from the bytes, never from the name:
+    /// `application/octet-stream` for anything it won't preview.
+    pub content_type: String,
+    /// Present only for an image clients may show inline (a known format within the
+    /// size limits); its pixel size lets them reserve space before it loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImageInfo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageInfo {
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -357,6 +385,8 @@ pub struct MessageDto {
     /// The channel revision of the last edit or delete; 0 if never changed (ADR-0004).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rev: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentDto>,
 }
 
 /// `PUT /v1/channels/{id}/read`: you have read up to `seq`. Read state only moves

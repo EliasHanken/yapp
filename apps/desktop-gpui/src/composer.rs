@@ -10,7 +10,7 @@ use yapp_domain::MessageBody;
 use std::time::Duration;
 
 use crate::message_list::PENDING_GRACE_MS;
-use crate::shell::Shell;
+use crate::shell::{Shell, add_button};
 use crate::theme::Theme;
 
 impl Shell {
@@ -23,6 +23,15 @@ impl Shell {
             return self.save_edit(editing, window, cx);
         }
         let text = self.composer.read(cx).text().to_string();
+        if !self.pending_files.is_empty() {
+            // Check the text before uploading, so a bad draft costs no upload.
+            if let Err(e) = MessageBody::parse_optional(&text) {
+                self.composer_error = Some(format!("Can't send: {e}"));
+                cx.notify();
+                return;
+            }
+            return self.send_with_files(channel, text, window, cx);
+        }
         if text.trim().is_empty() {
             return;
         }
@@ -74,12 +83,15 @@ impl Shell {
                 .child("Editing a message · Enter to save · Esc to cancel"),
             (None, false) => div()
                 .text_color(c.ink_muted)
-                .child("Enter to send · ↑ to edit your last message"),
+                .child("Enter to send · ↑ to edit your last message · drop files to attach"),
         };
         div()
             .flex_none()
             .px(Theme::space(4))
             .pb(Theme::space(3))
+            .when(!self.pending_files.is_empty(), |d| {
+                d.child(self.render_pending_files(cx))
+            })
             .child(
                 div()
                     .id("composer")
@@ -98,7 +110,16 @@ impl Shell {
                     })
                     .bg(c.surface_base)
                     .text_size(px(t.size.body))
-                    .child(self.composer.clone()),
+                    .flex()
+                    .items_start()
+                    .gap(Theme::space(2))
+                    .when(self.editing.is_none(), |d| {
+                        d.child(
+                            add_button("attach", "Attach files", 22.0, &t)
+                                .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                        )
+                    })
+                    .child(div().flex_1().min_w_0().child(self.composer.clone())),
             )
             .child(
                 div()

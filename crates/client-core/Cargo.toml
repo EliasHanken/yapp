@@ -23,7 +23,7 @@ tokio = { version = "1", features = ["sync", "rt", "macros", "time", "fs"] }
 tokio-util = "0.7"
 # M0 speaks plain HTTP/WS to loopback servers only; TLS (rustls + ring, licence-vetted)
 # arrives with the first non-loopback deployment (see docs/plans ledger ruling).
-reqwest = { version = "0.13", default-features = false, features = ["json"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "query"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 fastrand = "2"

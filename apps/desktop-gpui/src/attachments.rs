@@ -1,0 +1,391 @@
+//! Files in the desktop app (M1 slice 7): pick or drop files to send with a message,
+//! see images inline (animated GIF and WebP play), save other files.
+
+use std::path::PathBuf;
+
+use gpui::{
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    img, prelude::FluentBuilder as _, px,
+};
+use yapp_client_core::error::ClientError;
+use yapp_domain::{ChannelId, MAX_ATTACHMENTS_PER_MESSAGE};
+use yapp_protocol::http::AttachmentDto;
+
+use crate::errors;
+use crate::form;
+use crate::shell::Shell;
+use crate::theme::Theme;
+
+/// The largest an inline image is drawn; smaller images keep their size.
+pub const IMAGE_MAX_W: f32 = 360.0;
+pub const IMAGE_MAX_H: f32 = 280.0;
+
+/// The size to draw a `w`×`h` image at: scaled down to fit `max_w`×`max_h` keeping its
+/// shape, never scaled up, at least 1×1.
+pub fn fit_within(w: u32, h: u32, max_w: f32, max_h: f32) -> (f32, f32) {
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let scale = (max_w / w).min(max_h / h).min(1.0);
+    ((w * scale).round().max(1.0), (h * scale).round().max(1.0))
+}
+
+/// "512 B", "1.5 KB", "2.3 MB", "1.0 GB" (powers of 1024).
+pub fn format_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    for unit in ["KB", "MB", "GB"] {
+        if value < 1024.0 {
+            return format!("{value:.1} {unit}");
+        }
+        value /= 1024.0;
+    }
+    format!("{value:.1} TB")
+}
+
+/// A file's local copy, as far as the UI knows.
+pub enum LocalFile {
+    Loading,
+    Ready(PathBuf),
+    Failed,
+}
+
+impl Shell {
+    /// "Attach": pick files to send with the next message.
+    pub(crate) fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await {
+                let _ = this.update(cx, |s, cx| s.add_files(paths, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Files picked or dropped: they go with the next message.
+    pub(crate) fn add_files(
+        &mut self,
+        paths: impl IntoIterator<Item = PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        for path in paths {
+            if self.pending_files.len() >= MAX_ATTACHMENTS_PER_MESSAGE {
+                self.composer_error = Some(format!(
+                    "A message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
+                ));
+                break;
+            }
+            if path.is_file() && !self.pending_files.contains(&path) {
+                self.pending_files.push(path);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Upload the picked files, then send them with `text`. The draft and the files stay
+    /// until it is sent, so nothing is lost if an upload fails.
+    pub(crate) fn send_with_files(
+        &mut self,
+        channel: ChannelId,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.uploading {
+            return;
+        }
+        self.uploading = true;
+        self.composer_error = None;
+        let files = self.pending_files.clone();
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move {
+            let mut uploaded = Vec::with_capacity(files.len());
+            for file in &files {
+                uploaded.push(client.upload_attachment(channel, file).await?);
+            }
+            client.send_message_with(channel, &text, uploaded).await
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |s, window, cx| {
+                s.uploading = false;
+                match result {
+                    Ok(Ok(_)) => {
+                        s.pending_files.clear();
+                        s.composer.update(cx, |c, cx| c.clear(window, cx));
+                    }
+                    Ok(Err(e)) => {
+                        s.composer_error = Some(format!(
+                            "Not sent: {}",
+                            errors::user_message(&e, "the server")
+                        ))
+                    }
+                    Err(e) => s.composer_error = Some(format!("Not sent: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The local copy of `file` if it's here; otherwise start fetching it (the list
+    /// redraws when it arrives).
+    fn local_file(&mut self, file: &AttachmentDto, cx: &mut Context<Self>) -> Option<PathBuf> {
+        match self.local_files.get(&file.id) {
+            Some(LocalFile::Ready(path)) => return Some(path.clone()),
+            Some(_) => return None,
+            None => {}
+        }
+        self.local_files.insert(file.id, LocalFile::Loading);
+        let client = self.client.clone();
+        let wanted = file.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.attachment_file(&wanted).await });
+        let id = file.id;
+        cx.spawn(async move |this, cx| {
+            let state = match job.await {
+                Ok(Ok(path)) => LocalFile::Ready(path),
+                Ok(Err(e)) => {
+                    log::warn!("fetching a file: {e}");
+                    LocalFile::Failed
+                }
+                Err(e) => {
+                    log::warn!("fetching a file: {e}");
+                    LocalFile::Failed
+                }
+            };
+            let _ = this.update(cx, |s, cx| {
+                s.local_files.insert(id, state);
+                cx.notify();
+            });
+        })
+        .detach();
+        None
+    }
+
+    /// "Save…": ask where, then copy the file there (downloading it first if needed).
+    pub(crate) fn save_file(&mut self, file: AttachmentDto, cx: &mut Context<Self>) {
+        let dir = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let target = cx.prompt_for_new_path(&dir, Some(&file.name));
+        let client = self.client.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(dest))) = target.await else {
+                return;
+            };
+            let job = rt.spawn(async move {
+                let src = client.attachment_file(&file).await?;
+                tokio::fs::copy(&src, &dest).await?;
+                Ok::<_, ClientError>(())
+            });
+            let err = match job.await {
+                Ok(Ok(())) => return,
+                Ok(Err(e)) => errors::user_message(&e, "the server"),
+                Err(e) => e.to_string(),
+            };
+            let _ = this.update(cx, |s, cx| {
+                s.composer_error = Some(format!("Not saved: {err}"));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A message's files: images inline at their fitted size (click opens them in the
+    /// system viewer), other files as a name, size and "Save…".
+    pub(crate) fn render_attachments(
+        &mut self,
+        files: &[AttachmentDto],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let items: Vec<AnyElement> = files
+            .iter()
+            .map(|f| match f.image {
+                Some(info) => {
+                    let (w, h) = fit_within(info.width, info.height, IMAGE_MAX_W, IMAGE_MAX_H);
+                    self.render_image(f, w, h, cx)
+                }
+                None => self.render_file(f, &t, cx),
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(2))
+            .pt(Theme::space(1))
+            .children(items)
+    }
+
+    fn render_image(
+        &mut self,
+        file: &AttachmentDto,
+        w: f32,
+        h: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let id = file.id;
+        let frame = div()
+            .id(SharedString::from(format!("att-{id}")))
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(t.radius.md))
+            .overflow_hidden()
+            .bg(c.surface_hover)
+            .cursor_pointer();
+        match (self.local_file(file, cx), self.local_files.get(&id)) {
+            (Some(path), _) => frame
+                .on_click(cx.listener({
+                    let path = path.clone();
+                    move |_, _, _, cx| cx.open_with_system(&path)
+                }))
+                .child(img(path).size_full())
+                .into_any_element(),
+            (None, Some(LocalFile::Failed)) => frame
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(t.size.caption))
+                .text_color(c.ink_muted)
+                .child("Couldn't load · click to retry")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.local_files.remove(&id);
+                    cx.notify();
+                }))
+                .into_any_element(),
+            (None, _) => frame.into_any_element(),
+        }
+    }
+
+    fn render_file(&self, file: &AttachmentDto, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let c = t.colors;
+        let save = file.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap(Theme::space(3))
+            .max_w(px(IMAGE_MAX_W))
+            .px(Theme::space(3))
+            .py(Theme::space(2))
+            .rounded(px(t.radius.md))
+            .border_1()
+            .border_color(c.line)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(file.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(t.size.caption))
+                            .text_color(c.ink_muted)
+                            .child(format_size(file.size)),
+                    ),
+            )
+            .child(
+                form::link(
+                    SharedString::from(format!("save-{}", file.id)),
+                    "Save…",
+                    c.accent,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.save_file(save.clone(), cx))),
+            )
+            .into_any_element()
+    }
+
+    /// The files waiting to go with the next message, each removable.
+    pub(crate) fn render_pending_files(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let uploading = self.uploading;
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(Theme::space(2))
+            .pb(Theme::space(2))
+            .children(self.pending_files.iter().enumerate().map(|(i, path)| {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .px(Theme::space(2))
+                    .py(px(2.0))
+                    .rounded(px(t.radius.sm))
+                    .bg(c.surface_hover)
+                    .text_size(px(t.size.small))
+                    .child(div().max_w(px(220.0)).truncate().child(name))
+                    .when(!uploading, |d| {
+                        d.child(
+                            form::link(("pending-remove", i), "×", c.ink_muted, &t)
+                                .aria_label("Remove file")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if i < this.pending_files.len() {
+                                        this.pending_files.remove(i);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
+            }))
+            .when(uploading, |d| {
+                d.child(
+                    div()
+                        .text_size(px(t.size.small))
+                        .text_color(c.ink_muted)
+                        .child("Uploading…"),
+                )
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_shrink_to_fit_keeping_their_shape() {
+        assert_eq!(
+            fit_within(100, 50, 360.0, 280.0),
+            (100.0, 50.0),
+            "small stays"
+        );
+        assert_eq!(fit_within(720, 280, 360.0, 280.0), (360.0, 140.0), "wide");
+        assert_eq!(fit_within(280, 1120, 360.0, 280.0), (70.0, 280.0), "tall");
+        assert_eq!(
+            fit_within(10_000, 1, 360.0, 280.0),
+            (360.0, 1.0),
+            "never below 1"
+        );
+    }
+
+    #[test]
+    fn sizes_read_naturally() {
+        assert_eq!(format_size(512), "512 B");
+        assert_eq!(format_size(1536), "1.5 KB");
+        assert_eq!(format_size(2_411_724), "2.3 MB");
+        assert_eq!(format_size(1 << 30), "1.0 GB");
+    }
+}

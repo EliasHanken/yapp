@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use yapp_domain::{BodyError, ChannelId, MessageBody, Seq, Username};
+use yapp_domain::{
+    BodyError, ChannelId, MAX_FILE_NAME_BYTES, MessageBody, Seq, Username, clean_file_name,
+};
 
 #[test]
 fn body_limits_at_boundaries() {
@@ -158,4 +160,35 @@ fn roles_round_trip_and_say_who_manages_channels() {
     assert_eq!(Role::parse("superuser"), None);
     assert!(Role::Owner.manages_channels() && Role::Admin.manages_channels());
     assert!(!Role::Member.manages_channels());
+}
+
+#[test]
+fn a_message_may_have_no_text_when_it_carries_files() {
+    assert_eq!(MessageBody::parse_optional("  \n "), Ok(None));
+    assert_eq!(
+        MessageBody::parse_optional(" hi ")
+            .unwrap()
+            .unwrap()
+            .as_str(),
+        " hi "
+    );
+    assert_eq!(
+        MessageBody::parse_optional("a\0b"),
+        Err(BodyError::ContainsNul)
+    );
+}
+
+#[test]
+fn file_names_lose_paths_and_control_characters() {
+    assert_eq!(clean_file_name("cat.png"), "cat.png");
+    assert_eq!(clean_file_name("../../etc/passwd"), "passwd");
+    assert_eq!(clean_file_name("C:\\Users\\me\\report.pdf"), "report.pdf");
+    assert_eq!(clean_file_name("bad\u{0}\nname\u{202e}.txt"), "badname.txt");
+    assert_eq!(clean_file_name("  .hidden  "), ".hidden");
+    assert_eq!(clean_file_name(""), "file");
+    assert_eq!(clean_file_name("/"), "file");
+    let long = format!("{}.txt", "é".repeat(200));
+    let cleaned = clean_file_name(&long);
+    assert!(cleaned.len() <= MAX_FILE_NAME_BYTES);
+    assert!(cleaned.starts_with('é'), "cut on a character boundary");
 }

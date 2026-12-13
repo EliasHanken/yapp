@@ -5,9 +5,10 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
+    AttachmentId, BodyError, ChannelId, ChannelKind, ClientMessageId, MAX_ATTACHMENTS_PER_MESSAGE,
+    MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
 };
-use yapp_protocol::http::{ChannelDto, MessageDto, UserDto, WorkspaceDto};
+use yapp_protocol::http::{AttachmentDto, ChannelDto, MessageDto, UserDto, WorkspaceDto};
 
 use crate::authz;
 use crate::db::is_unique_violation;
@@ -51,6 +52,7 @@ struct MessageRow {
     author_id: Uuid,
     username: String,
     display_name: String,
+    attachments: sqlx::types::Json<Vec<AttachmentDto>>,
 }
 
 impl MessageRow {
@@ -70,6 +72,7 @@ impl MessageRow {
             edited_at: self.edited_at,
             deleted: self.deleted_at.is_some(),
             rev: self.rev.max(0) as u64,
+            attachments: self.attachments.0,
         })
     }
 }
@@ -78,24 +81,65 @@ impl MessageRow {
 macro_rules! select_messages {
     () => {
         "SELECT m.id, m.channel_id, m.seq, m.client_message_id, m.body, m.created_at, \
-         m.edited_at, m.deleted_at, m.rev, m.author_id, u.username, u.display_name \
+         m.edited_at, m.deleted_at, m.rev, m.author_id, u.username, u.display_name, \
+         coalesce((SELECT json_agg(json_build_object('id', a.id, 'name', a.name, \
+             'size', a.size, 'content_type', a.content_type, 'image', CASE WHEN a.width IS NULL \
+             THEN NULL ELSE json_build_object('width', a.width, 'height', a.height) END) \
+             ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments \
          FROM messages m JOIN users u ON u.id = m.author_id "
     };
 }
 
+/// What a new message carries: text, files, or both.
+pub struct Content {
+    body: String,
+    attachments: Vec<AttachmentId>,
+}
+
+impl Content {
+    /// Validate a send: the text may be blank only if there are files.
+    pub fn new(text: &str, attachments: Vec<AttachmentId>) -> Result<Self, AppError> {
+        let body = MessageBody::parse_optional(text)
+            .map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+        if body.is_none() && attachments.is_empty() {
+            return Err(AppError::InvalidRequest(BodyError::Empty.to_string()));
+        }
+        if attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
+            return Err(AppError::InvalidRequest(format!(
+                "a message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
+            )));
+        }
+        Ok(Content {
+            body: body.map(MessageBody::into_string).unwrap_or_default(),
+            attachments,
+        })
+    }
+}
+
+impl From<MessageBody> for Content {
+    fn from(body: MessageBody) -> Self {
+        Content {
+            body: body.into_string(),
+            attachments: Vec::new(),
+        }
+    }
+}
+
 /// Post a message: authorize, lock the channel row, deduplicate by
-/// `(author, client_message_id)`, assign the next seq, commit, then return.
+/// `(author, client_message_id)`, assign the next seq, attach its files, commit, then
+/// return.
 pub async fn post_message(
     pool: &PgPool,
     author: UserId,
     channel: ChannelId,
     client_message_id: ClientMessageId,
-    body: MessageBody,
+    content: impl Into<Content>,
 ) -> Result<PostOutcome, AppError> {
-    match try_post(pool, author, channel, client_message_id, &body).await {
+    let content = content.into();
+    match try_post(pool, author, channel, client_message_id, &content).await {
         // A concurrent insert of the same key in a different channel: look again.
         Err(PostError::Db(e)) if is_unique_violation(&e) => {
-            try_post(pool, author, channel, client_message_id, &body)
+            try_post(pool, author, channel, client_message_id, &content)
                 .await
                 .map_err(Into::into)
         }
@@ -128,7 +172,7 @@ async fn try_post(
     author: UserId,
     channel: ChannelId,
     client_message_id: ClientMessageId,
-    body: &MessageBody,
+    content: &Content,
 ) -> Result<PostOutcome, PostError> {
     let mut tx = pool.begin().await?;
     if !authz::can_post(&mut tx, author, channel).await? {
@@ -172,9 +216,10 @@ async fn try_post(
     .bind(seq)
     .bind(author.as_uuid())
     .bind(client_message_id.as_uuid())
-    .bind(body.as_str())
+    .bind(&content.body)
     .execute(&mut *tx)
     .await?;
+    attach(&mut tx, id, author, channel, &content.attachments).await?;
     sqlx::query("UPDATE channels SET last_seq = $1 WHERE id = $2")
         .bind(seq)
         .bind(channel.as_uuid())
@@ -188,6 +233,39 @@ async fn try_post(
     Ok(PostOutcome::Created(
         row.into_dto().map_err(PostError::App)?,
     ))
+}
+
+/// Give `files` to `message`, in order. Each must be `author`'s unsent upload to
+/// `channel`; otherwise the whole post fails.
+async fn attach(
+    tx: &mut PgConnection,
+    message: MessageId,
+    author: UserId,
+    channel: ChannelId,
+    files: &[AttachmentId],
+) -> Result<(), PostError> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = files.iter().map(|f| f.as_uuid()).collect();
+    let attached = sqlx::query(
+        "UPDATE attachments a SET message_id = $1, position = u.ord \
+         FROM unnest($2::uuid[]) WITH ORDINALITY AS u(id, ord) \
+         WHERE a.id = u.id AND a.uploader_id = $3 AND a.channel_id = $4 AND a.message_id IS NULL",
+    )
+    .bind(message.as_uuid())
+    .bind(&ids)
+    .bind(author.as_uuid())
+    .bind(channel.as_uuid())
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if attached != files.len() as u64 {
+        return Err(PostError::App(AppError::InvalidRequest(
+            "a file is missing, already sent, or belongs to another channel".to_owned(),
+        )));
+    }
+    Ok(())
 }
 
 /// Maximum page size for history reads.
@@ -343,7 +421,7 @@ pub async fn delete_message(
     actor: UserId,
     channel: ChannelId,
     message: MessageId,
-) -> Result<(MessageDto, bool), AppError> {
+) -> Result<Deleted, AppError> {
     let mut tx = pool.begin().await?;
     let found = lock_for_change(&mut tx, actor, channel, message).await?;
     if found.author != actor {
@@ -362,16 +440,37 @@ pub async fn delete_message(
             .bind(message.as_uuid())
             .fetch_one(&mut *tx)
             .await?;
-        return Ok((row.into_dto()?, false));
+        return Ok(Deleted {
+            tombstone: row.into_dto()?,
+            changed: false,
+            files: Vec::new(),
+        });
     }
     sqlx::query("UPDATE messages SET body = '', deleted_at = now(), rev = $2 WHERE id = $1")
         .bind(message.as_uuid())
         .bind(found.rev)
         .execute(&mut *tx)
         .await?;
-    finish_change(tx, channel, message, found.rev)
-        .await
-        .map(|m| (m, true))
+    let files: Vec<Uuid> =
+        sqlx::query_scalar("DELETE FROM attachments WHERE message_id = $1 RETURNING id")
+            .bind(message.as_uuid())
+            .fetch_all(&mut *tx)
+            .await?;
+    let tombstone = finish_change(tx, channel, message, found.rev).await?;
+    Ok(Deleted {
+        tombstone,
+        changed: true,
+        files: files.into_iter().map(AttachmentId::from_uuid).collect(),
+    })
+}
+
+/// What [`delete_message`] did.
+pub struct Deleted {
+    pub tombstone: MessageDto,
+    /// False if the message was already deleted.
+    pub changed: bool,
+    /// Its files, whose rows are gone: delete their stored bytes.
+    pub files: Vec<AttachmentId>,
 }
 
 /// The channel's latest revision: every edit and delete up to it is committed.

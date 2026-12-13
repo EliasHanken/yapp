@@ -1,0 +1,31 @@
+{
+  "attachments": [
+    {
+      "content_type": "image/png",
+      "id": "01900000-0000-7000-8000-000000000008",
+      "image": {
+        "height": 600,
+        "width": 800
+      },
+      "name": "cat.png",
+      "size": 48213
+    },
+    {
+      "content_type": "application/octet-stream",
+      "id": "01900000-0000-7000-8000-000000000009",
+      "name": "notes.txt",
+      "size": 12
+    }
+  ],
+  "author": {
+    "display_name": "Alice",
+    "id": "01900000-0000-7000-8000-000000000001",
+    "username": "alice"
+  },
+  "body": "hello 👋",
+  "channel_id": "01900000-0000-7000-8000-000000000003",
+  "client_message_id": "01900000-0000-7000-8000-000000000005",
+  "created_at": "2026-12-13T10:24:00Z",
+  "id": "01900000-0000-7000-8000-000000000004",
+  "seq": 42
+}

@@ -70,6 +70,9 @@ impl ChannelKind {
 /// Most people in one direct-message conversation, including its creator.
 pub const MAX_DIRECT_MEMBERS: usize = 10;
 
+/// Files one message may carry.
+pub const MAX_ATTACHMENTS_PER_MESSAGE: usize = 10;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {

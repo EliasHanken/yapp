@@ -8,11 +8,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::{
-    ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, Role, Seq, SessionId, UserId,
-    WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, Role, Seq,
+    SessionId, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
-    AccountDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
+    AccountDto, AttachmentDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
     CreateInviteRequest, CreateInviteResponse, CreateWorkspaceInviteRequest,
     CreateWorkspaceRequest, CreateWorkspaceResponse, EditMessageRequest, ErrorBody, ErrorCode,
     HistoryResponse, InviteDto, JoinWorkspaceRequest, JoinWorkspaceResponse,
@@ -119,6 +119,10 @@ pub(crate) fn http_client(timeout: Duration, user_agent: &str) -> reqwest::Clien
         // client: it would drop the no-proxy and no-redirect guarantees above.
         .expect("the HTTP client could not be created")
 }
+
+/// Uploads and downloads move up to the server's file limit, so they may take longer
+/// than an ordinary request.
+const TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 async fn check(resp: Response) -> Result<Response, ApiError> {
     let status = resp.status();
@@ -262,6 +266,7 @@ impl Api {
         channel: ChannelId,
         client_message_id: ClientMessageId,
         body: &str,
+        attachment_ids: Vec<AttachmentId>,
     ) -> Result<MessageDto, ApiError> {
         let resp = self
             .http
@@ -273,6 +278,7 @@ impl Api {
             .json(&PostMessageRequest {
                 client_message_id,
                 body: body.to_owned(),
+                attachment_ids,
             })
             .send()
             .await
@@ -479,6 +485,41 @@ impl Api {
             .await?;
         let body: JoinWorkspaceResponse = resp.json().await.map_err(transport)?;
         Ok(body.workspace_id)
+    }
+
+    pub(crate) async fn upload_attachment(
+        &self,
+        channel: ChannelId,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<AttachmentDto, ApiError> {
+        let resp = self
+            .http
+            .post(join(
+                &self.base,
+                &format!("/v1/channels/{channel}/attachments"),
+            ))
+            .query(&[("name", name)])
+            .bearer_auth(self.token.expose())
+            .timeout(TRANSFER_TIMEOUT)
+            .body(bytes)
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn download_attachment(&self, id: AttachmentId) -> Result<Vec<u8>, ApiError> {
+        let resp = self
+            .http
+            .get(join(&self.base, &format!("/v1/attachments/{id}")))
+            .bearer_auth(self.token.expose())
+            .timeout(TRANSFER_TIMEOUT)
+            .send()
+            .await
+            .map_err(transport)?;
+        let bytes = check(resp).await?.bytes().await.map_err(transport)?;
+        Ok(bytes.to_vec())
     }
 
     pub(crate) async fn mark_read(&self, channel: ChannelId, seq: Seq) -> Result<(), ApiError> {

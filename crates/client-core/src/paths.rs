@@ -19,3 +19,12 @@ pub fn instance_dir(data_dir: &Path, origin: &Url) -> PathBuf {
 pub fn cache_path(data_dir: &Path, origin: &Url, user: UserId) -> PathBuf {
     instance_dir(data_dir, origin).join(format!("{user}.sqlite3"))
 }
+
+/// Where an account's downloaded and sent files are kept, beside its cache.
+pub fn attachments_dir(cache_path: &Path) -> PathBuf {
+    let stem = cache_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    cache_path.with_file_name(format!("{stem}-attachments"))
+}

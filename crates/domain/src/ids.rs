@@ -78,6 +78,10 @@ id_type!(
     InviteId
 );
 id_type!(
+    /// A file uploaded to be sent with a message.
+    AttachmentId
+);
+id_type!(
     /// Client-generated idempotency key for a message send (ADR-0004).
     ClientMessageId
 );

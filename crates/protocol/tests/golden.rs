@@ -11,8 +11,8 @@ use serde::Serialize;
 use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, Role, Seq, SessionId, UserId,
-    WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, Role, Seq,
+    SessionId, UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::{ClientFrame, Hello, Ready, ServerFrame};
 use yapp_protocol::http::*;
@@ -42,6 +42,7 @@ fn message() -> MessageDto {
         edited_at: None,
         deleted: false,
         rev: 0,
+        attachments: Vec::new(),
     }
 }
 
@@ -115,6 +116,7 @@ fn golden_messages() {
         &PostMessageRequest {
             client_message_id: ClientMessageId::from_uuid(uid(5)),
             body: "hello 👋".into(),
+            attachment_ids: Vec::new(),
         },
     );
     check("message", &message());
@@ -523,6 +525,38 @@ fn editing_types() {
         &ServerFrame::ChannelRevised {
             channel_id: ChannelId::from_uuid(uid(3)),
             rev: 7,
+        },
+    );
+}
+
+#[test]
+fn attachment_types() {
+    let photo = AttachmentDto {
+        id: AttachmentId::from_uuid(uid(8)),
+        name: "cat.png".into(),
+        size: 48_213,
+        content_type: "image/png".into(),
+        image: Some(ImageInfo {
+            width: 800,
+            height: 600,
+        }),
+    };
+    let file = AttachmentDto {
+        id: AttachmentId::from_uuid(uid(9)),
+        name: "notes.txt".into(),
+        size: 12,
+        content_type: "application/octet-stream".into(),
+        image: None,
+    };
+    let mut with_files = message();
+    with_files.attachments = vec![photo.clone(), file];
+    check("message_with_attachments", &with_files);
+    check(
+        "post_message_request_with_attachments",
+        &PostMessageRequest {
+            client_message_id: ClientMessageId::from_uuid(uid(5)),
+            body: String::new(),
+            attachment_ids: vec![photo.id],
         },
     );
 }

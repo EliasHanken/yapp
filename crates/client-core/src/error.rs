@@ -41,6 +41,8 @@ pub enum ClientError {
     RateLimited { retry_after_s: u64 },
     #[error("invalid message: {0}")]
     InvalidMessage(String),
+    #[error("that file is larger than the server accepts")]
+    FileTooLarge,
     #[error("keychain error: {0}")]
     Keychain(String),
     #[error("{0}")]
@@ -79,6 +81,10 @@ impl From<crate::api::ApiError> for ClientError {
                 code: ErrorCode::InvalidInvite,
                 ..
             } => ClientError::InvalidInvite,
+            ApiError::Status {
+                code: ErrorCode::PayloadTooLarge,
+                ..
+            } => ClientError::FileTooLarge,
             // An endpoint the server lacks, or a method it doesn't take there (405 has no
             // JSON body): the server predates this client.
             ApiError::Status {

@@ -520,6 +520,7 @@ mod tests {
             created_at_ms: 0,
             state: DeliveryState::Sent,
             edited: false,
+            attachments: Vec::new(),
         }
     }
 

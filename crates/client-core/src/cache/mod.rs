@@ -16,9 +16,10 @@ use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use yapp_domain::{
-    ChannelId, ChannelKind, ClientMessageId, MessageBody, Role, Seq, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ClientMessageId, MessageBody, Role, Seq, UserId,
+    WorkspaceId,
 };
-use yapp_protocol::http::{DirectDto, MessageDto, UserDto, WorkspaceDto};
+use yapp_protocol::http::{AttachmentDto, DirectDto, MessageDto, UserDto, WorkspaceDto};
 
 use crate::error::{ClientError, Result};
 use codec::{blob, unix_ms, uuid_at};
@@ -26,7 +27,7 @@ pub use view::{ChannelView, DeliveryState, MessageView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -85,6 +86,7 @@ pub struct OutboxItem {
     pub channel_id: ChannelId,
     pub client_message_id: ClientMessageId,
     pub body: String,
+    pub attachments: Vec<AttachmentId>,
     pub attempts: i64,
 }
 
@@ -94,6 +96,17 @@ pub struct SearchHit {
     pub local_id: i64,
     /// Matching excerpt with the match wrapped in `[` and `]`.
     pub snippet: String,
+}
+
+/// A message's files as stored in its `attachments` column.
+fn attachments_json(files: &[AttachmentDto]) -> String {
+    serde_json::to_string(files).unwrap_or_else(|_| "[]".to_owned())
+}
+
+/// The stored files of a message. Unreadable JSON (a corrupted row) reads as none,
+/// rather than hiding the message.
+pub(crate) fn attachments_from(json: &str) -> Vec<AttachmentDto> {
+    serde_json::from_str(json).unwrap_or_default()
 }
 
 fn seq(v: i64) -> Result<Seq> {
@@ -140,6 +153,16 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        5 => {
+            // v6: attachments (M1 slice 7).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]';
+                 PRAGMA user_version = 6;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         4 => {
@@ -412,6 +435,7 @@ impl Cache {
             channel,
             client_message_id,
             body.as_str().to_owned(),
+            Vec::new(),
             author,
             now_ms,
         )
@@ -424,6 +448,7 @@ impl Cache {
         channel: ChannelId,
         client_message_id: ClientMessageId,
         body: String,
+        attachments: Vec<AttachmentDto>,
         author: UserDto,
         now_ms: i64,
     ) -> Result<i64> {
@@ -436,14 +461,16 @@ impl Cache {
                 }
                 upsert_user(&tx, &author)?;
                 tx.execute(
-                    "INSERT INTO messages (channel_id, author_id, client_message_id, body, created_at_ms, state)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending')",
+                    "INSERT INTO messages (channel_id, author_id, client_message_id, body, created_at_ms,
+                     state, attachments)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
                     params![
                         blob(channel.as_uuid()),
                         blob(author.id.as_uuid()),
                         blob(client_message_id.as_uuid()),
                         body,
-                        now_ms
+                        now_ms,
+                        attachments_json(&attachments)
                     ],
                 )?;
                 let local_id = tx.last_insert_rowid();
@@ -780,8 +807,8 @@ impl Cache {
     pub fn next_outbox(&self, now_ms: i64) -> Result<Vec<OutboxItem>> {
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT o.local_id, o.channel_id, m.client_message_id, m.body, o.attempts
-                 FROM outbox o JOIN messages m ON m.local_id = o.local_id
+                "SELECT o.local_id, o.channel_id, m.client_message_id, m.body, o.attempts,
+                 m.attachments FROM outbox o JOIN messages m ON m.local_id = o.local_id
                  WHERE o.local_id IN (SELECT MIN(local_id) FROM outbox GROUP BY channel_id)
                    AND o.next_attempt_ms <= ?1
                  ORDER BY o.local_id",
@@ -792,6 +819,10 @@ impl Cache {
                     channel_id: ChannelId::from_uuid(uuid_at(r, 1)?),
                     client_message_id: ClientMessageId::from_uuid(uuid_at(r, 2)?),
                     body: r.get(3)?,
+                    attachments: attachments_from(&r.get::<_, String>(5)?)
+                        .into_iter()
+                        .map(|a| a.id)
+                        .collect(),
                     attempts: r.get(4)?,
                 })
             })?;
@@ -1026,14 +1057,15 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
         if already {
             // Held already: take its state only if newer (updates may arrive out of order).
             let changed = tx.execute(
-                "UPDATE messages SET body = ?2, edited_at_ms = ?3, deleted = ?4, rev = ?5
-                 WHERE id = ?1 AND rev < ?5",
+                "UPDATE messages SET body = ?2, edited_at_ms = ?3, deleted = ?4, rev = ?5,
+                 attachments = ?6 WHERE id = ?1 AND rev < ?5",
                 params![
                     id,
                     m.body,
                     m.edited_at.map(unix_ms),
                     m.deleted,
-                    m.rev as i64
+                    m.rev as i64,
+                    attachments_json(&m.attachments)
                 ],
             )?;
             if changed == 1 {
@@ -1056,7 +1088,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
         if let Some(local_id) = pending {
             tx.execute(
                 "UPDATE messages SET id = ?2, seq = ?3, created_at_ms = ?4, state = 'sent', fail_reason = NULL,
-                 body = ?5, edited_at_ms = ?6, deleted = ?7, rev = ?8 WHERE local_id = ?1",
+                 body = ?5, edited_at_ms = ?6, deleted = ?7, rev = ?8, attachments = ?9
+                 WHERE local_id = ?1",
                 params![
                     local_id,
                     id,
@@ -1065,7 +1098,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     m.body,
                     m.edited_at.map(unix_ms),
                     m.deleted,
-                    m.rev as i64
+                    m.rev as i64,
+                    attachments_json(&m.attachments)
                 ],
             )?;
             tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
@@ -1073,8 +1107,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             let n = tx.execute(
                 "INSERT OR IGNORE INTO messages
                  (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state,
-                  edited_at_ms, deleted, rev)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9, ?10)",
+                  edited_at_ms, deleted, rev, attachments)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9, ?10, ?11)",
                 params![
                     id,
                     blob(m.channel_id.as_uuid()),
@@ -1085,7 +1119,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     unix_ms(m.created_at),
                     m.edited_at.map(unix_ms),
                     m.deleted,
-                    m.rev as i64
+                    m.rev as i64,
+                    attachments_json(&m.attachments)
                 ],
             )?;
             if n == 0 {

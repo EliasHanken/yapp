@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use rusqlite::{Connection, params};
 use yapp_domain::{ChannelId, MessageId, Seq, UserId};
-use yapp_protocol::http::UserDto;
+use yapp_protocol::http::{AttachmentDto, UserDto};
 
 use super::Inner;
 use super::codec::{blob, opt_uuid_at, uuid_at};
@@ -35,6 +35,7 @@ pub struct MessageView {
     pub state: DeliveryState,
     /// The text was changed after sending.
     pub edited: bool,
+    pub attachments: Vec<AttachmentDto>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +57,7 @@ pub struct ChannelView {
 
 pub(super) const SELECT_ROWS: &str = "SELECT m.local_id, m.id, m.seq, m.author_id, coalesce(u.username, ''), \
      coalesce(u.display_name, ''), m.body, m.created_at_ms, m.state, m.fail_reason, \
-     m.edited_at_ms FROM messages m LEFT JOIN users u ON u.id = m.author_id ";
+     m.edited_at_ms, m.attachments FROM messages m LEFT JOIN users u ON u.id = m.author_id ";
 
 pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
     let state: String = r.get(8)?;
@@ -80,6 +81,7 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
             _ => DeliveryState::Sent,
         },
         edited: r.get::<_, Option<i64>>(10)?.is_some(),
+        attachments: super::attachments_from(&r.get::<_, String>(11)?),
     })
 }
 

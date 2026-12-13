@@ -8,9 +8,9 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, Window, actions, div, list, prelude::FluentBuilder, px, relative,
+    ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, actions, div, list, prelude::FluentBuilder, px, relative,
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
@@ -18,9 +18,10 @@ use yapp_client_core::cache::{
     ChannelSummary, ChannelView, DeliveryState, DirectView, MessageView, WorkspaceView,
 };
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
-use yapp_domain::{ChannelId, ChannelKind, Seq};
+use yapp_domain::{AttachmentId, ChannelId, ChannelKind, Seq};
 
 use crate::account::{AccountEvent, AccountPanel};
+use crate::attachments::LocalFile;
 use crate::bench;
 use crate::editing::Editing;
 use crate::form;
@@ -126,6 +127,12 @@ pub struct Shell {
     pub(crate) new_after: Option<Seq>,
     /// Whether the window has focus: reading only counts while it does.
     pub(crate) window_active: bool,
+    /// Files picked or dropped to go with the next message.
+    pub(crate) pending_files: Vec<std::path::PathBuf>,
+    /// Those files are uploading (sending is blocked meanwhile).
+    pub(crate) uploading: bool,
+    /// Local copies of messages' files, as fetched.
+    pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
     /// The message whose Delete was clicked once (a second click deletes it).
     pub(crate) confirm_delete: Option<i64>,
     modal: Option<Modal>,
@@ -201,6 +208,9 @@ impl Shell {
             confirm_delete: None,
             new_after: None,
             window_active: window.is_window_active(),
+            pending_files: Vec::new(),
+            uploading: false,
+            local_files: HashMap::new(),
             modal: None,
             inspector: true,
             focus: cx.focus_handle(),
@@ -375,6 +385,9 @@ impl Shell {
         self.highlighted = None;
         self.loading_older = false;
         self.confirm_delete = None;
+        if !self.uploading {
+            self.pending_files.clear();
+        }
         // An edit belongs to the channel being left: drop it, not the draft of a new message.
         if self.editing.take().is_some() {
             self.composer_error = None;
@@ -719,10 +732,19 @@ impl Shell {
         } else {
             row.author.display_name.clone().into()
         };
+        let files = match row.attachments.len() {
+            0 => String::new(),
+            1 => " (1 file)".to_owned(),
+            n => format!(" ({n} files)"),
+        };
         let label: String = format!(
-            "{name}, {time}: {}",
+            "{name}, {time}: {}{files}",
             row.body.chars().take(280).collect::<String>()
         );
+        let attachments = (!row.attachments.is_empty()).then(|| {
+            self.render_attachments(&row.attachments, cx)
+                .into_any_element()
+        });
         // A send still in flight looks sent until it has taken noticeably long.
         let state = match &row.state {
             DeliveryState::Pending if !shows_pending(row.created_at_ms, now_ms()) => {
@@ -858,6 +880,7 @@ impl Shell {
                                 div()
                                     .text_size(px(t.size.body))
                                     .line_height(relative(1.45))
+                                    .when(row.body.is_empty(), |d| d.hidden())
                                     .child(
                                         SelectableText::new(row.body.clone(), body_color, {
                                             let shell = cx.entity().downgrade();
@@ -878,6 +901,7 @@ impl Shell {
                                         )
                                     }),
                             )
+                            .children(attachments)
                             .map(|d| match &state {
                                 DeliveryState::Sent => d,
                                 DeliveryState::Pending => d.child(
@@ -1544,6 +1568,9 @@ impl Render for Shell {
                         div()
                             .id("main")
                             .role(Role::Main)
+                            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                                this.add_files(paths.paths().iter().cloned(), cx)
+                            }))
                             .flex_1()
                             .min_w_0()
                             .h_full()
@@ -1620,7 +1647,7 @@ pub fn when_painted(
 }
 
 /// A square "+" button (new workspace, new channel).
-fn add_button(
+pub(crate) fn add_button(
     id: &'static str,
     label: &'static str,
     size: f32,

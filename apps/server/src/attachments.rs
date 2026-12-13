@@ -1,0 +1,284 @@
+//! Attachments (M1 slice 7): files uploaded to a channel, sent with a message, and
+//! fetched by people who can read that channel.
+//!
+//! Safety rules (threat model, attachments):
+//! - The server decides the type from the bytes, never from the name. Only PNG, JPEG,
+//!   GIF and WebP within the preview limits are served as images (inline); everything
+//!   else is `application/octet-stream` with `Content-Disposition: attachment`.
+//! - Every download carries `nosniff` and a sandboxing CSP, so a browser opening one
+//!   never runs it as a page.
+//! - An unsent upload is visible only to its uploader, and is swept after a day.
+
+use std::path::Path;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{HeaderMap, HeaderValue, header};
+use sqlx::PgPool;
+use tokio_util::io::ReaderStream;
+use uuid::Uuid;
+use yapp_domain::{AttachmentId, ChannelId, UserId, clean_file_name};
+use yapp_protocol::http::{AttachmentDto, ImageInfo};
+
+use crate::app::AppState;
+use crate::authz::{self, readable_predicate};
+use crate::error::AppError;
+use crate::storage::PutError;
+
+/// How long an upload may wait to be sent before it is swept.
+pub const UNSENT_TTL_HOURS: i32 = 24;
+/// How often the sweep runs.
+const SWEEP_EVERY: Duration = Duration::from_secs(3600);
+
+/// Images larger than this are offered as plain files: clients decode every frame
+/// into memory, so a huge or long animation could exhaust it.
+const MAX_PREVIEW_SIDE: u64 = 8192;
+const MAX_PREVIEW_PIXELS: u64 = 40_000_000;
+const MAX_ANIMATED_PREVIEW_BYTES: u64 = 10 * 1024 * 1024;
+
+const OCTET_STREAM: &str = "application/octet-stream";
+
+/// What the screen decided about an upload.
+struct Screened {
+    size: u64,
+    content_type: &'static str,
+    image: Option<ImageInfo>,
+}
+
+/// Look at the bytes: a previewable image, or a plain file.
+fn screen(path: &Path, size: u64) -> Screened {
+    let image = std::fs::File::open(path).ok().and_then(|f| {
+        let mut reader = std::io::BufReader::new(f);
+        let kind = imagesize::reader_type(&mut reader).ok()?;
+        let content_type = match kind {
+            imagesize::ImageType::Png => "image/png",
+            imagesize::ImageType::Jpeg => "image/jpeg",
+            imagesize::ImageType::Gif => "image/gif",
+            imagesize::ImageType::Webp => "image/webp",
+            _ => return None,
+        };
+        let dims = kind.reader_size(&mut reader).ok()?;
+        let (w, h) = (dims.width as u64, dims.height as u64);
+        let animated = matches!(content_type, "image/gif" | "image/webp");
+        let previewable = w > 0
+            && h > 0
+            && w <= MAX_PREVIEW_SIDE
+            && h <= MAX_PREVIEW_SIDE
+            && w * h <= MAX_PREVIEW_PIXELS
+            && (!animated || size <= MAX_ANIMATED_PREVIEW_BYTES);
+        previewable.then_some((
+            content_type,
+            ImageInfo {
+                width: u32::try_from(w).ok()?,
+                height: u32::try_from(h).ok()?,
+            },
+        ))
+    });
+    match image {
+        Some((content_type, info)) => Screened {
+            size,
+            content_type,
+            image: Some(info),
+        },
+        None => Screened {
+            size,
+            content_type: OCTET_STREAM,
+            image: None,
+        },
+    }
+}
+
+/// Store an upload to `channel` by `user`; it can be sent with a message there.
+pub async fn upload(
+    state: &AppState,
+    user: UserId,
+    channel: ChannelId,
+    name: &str,
+    body: Body,
+) -> Result<AttachmentDto, AppError> {
+    let mut conn = state.pool.acquire().await?;
+    if !authz::can_post(&mut conn, user, channel).await? {
+        return Err(AppError::NotFound);
+    }
+    drop(conn);
+    let id = AttachmentId::new();
+    let key = id.to_string();
+    let name = clean_file_name(name);
+    let screened = state
+        .objects
+        .put(
+            &key,
+            body.into_data_stream(),
+            state.config.max_attachment_bytes,
+            screen,
+        )
+        .await
+        .map_err(|e| match e {
+            PutError::TooLarge { .. } => AppError::PayloadTooLarge,
+            PutError::Body(why) => AppError::InvalidRequest(why),
+            PutError::Io(e) => AppError::Internal(e.into()),
+        })?;
+    let stored = sqlx::query(
+        "INSERT INTO attachments (id, channel_id, uploader_id, name, size, content_type, width, height) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(id.as_uuid())
+    .bind(channel.as_uuid())
+    .bind(user.as_uuid())
+    .bind(&name)
+    .bind(i64::try_from(screened.size).map_err(|e| AppError::Internal(e.into()))?)
+    .bind(screened.content_type)
+    .bind(screened.image.map(|i| i.width as i32))
+    .bind(screened.image.map(|i| i.height as i32))
+    .execute(&state.pool)
+    .await;
+    if let Err(e) = stored {
+        let _ = state.objects.delete(&key).await;
+        return Err(e.into());
+    }
+    Ok(AttachmentDto {
+        id,
+        name,
+        size: screened.size,
+        content_type: screened.content_type.to_owned(),
+        image: screened.image,
+    })
+}
+
+/// The file for `user`: sent in a channel they can read, or their own unsent upload.
+/// Anything else is `NotFound`.
+pub async fn download(
+    state: &AppState,
+    user: UserId,
+    id: AttachmentId,
+) -> Result<(HeaderMap, Body), AppError> {
+    let row: Option<(String, i64, String)> = sqlx::query_as(concat!(
+        "SELECT a.name, a.size, a.content_type FROM attachments a \
+         JOIN channels c ON c.id = a.channel_id \
+         WHERE a.id = $1 AND (a.message_id IS NOT NULL OR a.uploader_id = $2) AND ",
+        readable_predicate!("$2")
+    ))
+    .bind(id.as_uuid())
+    .bind(user.as_uuid())
+    .fetch_optional(&state.pool)
+    .await?;
+    let (name, size, content_type) = row.ok_or(AppError::NotFound)?;
+    let file = state
+        .objects
+        .open(&id.to_string())
+        .await
+        .map_err(|e| AppError::Internal(e.into()))?
+        .ok_or(AppError::NotFound)?;
+    let inline = content_type != OCTET_STREAM;
+    let mut headers = HeaderMap::new();
+    let value = |s: &str| HeaderValue::from_str(s).map_err(|e| AppError::Internal(e.into()));
+    headers.insert(header::CONTENT_TYPE, value(&content_type)?);
+    headers.insert(header::CONTENT_LENGTH, value(&size.to_string())?);
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        value(&content_disposition(inline, &name))?,
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox; default-src 'none'"),
+    );
+    // A file never changes under its id; only people allowed to see it get it.
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=31536000, immutable"),
+    );
+    Ok((headers, Body::from_stream(ReaderStream::new(file))))
+}
+
+/// Remove stored files (after their rows are gone). Failures are logged: a leftover
+/// object is unreachable without its row.
+pub async fn delete_objects(state: &AppState, ids: &[AttachmentId]) {
+    for id in ids {
+        if let Err(e) = state.objects.delete(&id.to_string()).await {
+            tracing::warn!(error = %e, attachment = %id, "deleting a stored file failed");
+        }
+    }
+}
+
+/// Delete uploads older than [`UNSENT_TTL_HOURS`] that were never sent. Returns how
+/// many.
+pub async fn sweep_unsent(state: &AppState) -> Result<u64, AppError> {
+    let ids = sweep_rows(&state.pool).await?;
+    delete_objects(state, &ids).await;
+    Ok(ids.len() as u64)
+}
+
+async fn sweep_rows(pool: &PgPool) -> Result<Vec<AttachmentId>, AppError> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "DELETE FROM attachments WHERE message_id IS NULL \
+         AND created_at < now() - make_interval(hours => $1) RETURNING id",
+    )
+    .bind(UNSENT_TTL_HOURS)
+    .fetch_all(pool)
+    .await?;
+    Ok(ids.into_iter().map(AttachmentId::from_uuid).collect())
+}
+
+/// Sweep unsent uploads every hour until shutdown.
+pub fn spawn_sweeper(state: AppState) {
+    tokio::spawn(async move {
+        let start = tokio::time::Instant::now() + SWEEP_EVERY;
+        let mut every = tokio::time::interval_at(start, SWEEP_EVERY);
+        loop {
+            tokio::select! {
+                _ = every.tick() => {}
+                () = state.shutdown.cancelled() => return,
+            }
+            match sweep_unsent(&state).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(swept = n, "removed unsent uploads"),
+                Err(e) => tracing::warn!(error = %e, "sweeping unsent uploads failed"),
+            }
+        }
+    });
+}
+
+/// `Content-Disposition` for `name`: an ASCII fallback plus the exact UTF-8 name
+/// (RFC 6266 / RFC 5987).
+fn content_disposition(inline: bool, name: &str) -> String {
+    let kind = if inline { "inline" } else { "attachment" };
+    let fallback: String = name
+        .chars()
+        .map(|c| match c {
+            ' '..='~' if c != '"' && c != '\\' => c,
+            _ => '_',
+        })
+        .collect();
+    let mut encoded = String::new();
+    for b in name.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' => encoded.push(b as char),
+            b'!' | b'#' | b'$' | b'&' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~' => {
+                encoded.push(b as char)
+            }
+            _ => encoded.push_str(&format!("%{b:02X}")),
+        }
+    }
+    format!("{kind}; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disposition_quotes_safely_and_keeps_the_real_name() {
+        assert_eq!(
+            content_disposition(false, "a \"b\".txt"),
+            "attachment; filename=\"a _b_.txt\"; filename*=UTF-8''a%20%22b%22.txt"
+        );
+        assert_eq!(
+            content_disposition(true, "café.png"),
+            "inline; filename=\"caf_.png\"; filename*=UTF-8''caf%C3%A9.png"
+        );
+    }
+}
