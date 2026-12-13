@@ -27,8 +27,12 @@ pub const GATEWAY_QUEUE: usize = 256;
 /// Tunable limits. Defaults follow the threat model (T4, T6).
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// Login attempts per (IP, username) pair.
     pub login_attempts: (usize, Duration),
-    pub sends_per_session: (usize, Duration),
+    /// Login attempts per IP, across usernames.
+    pub login_attempts_per_ip: (usize, Duration),
+    /// Message posts per user, across all of the user's sessions.
+    pub sends_per_user: (usize, Duration),
     /// Frames buffered per gateway connection before it is evicted as slow.
     pub gateway_queue: usize,
     pub hello_timeout: Duration,
@@ -42,7 +46,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             login_attempts: (10, Duration::from_secs(60)),
-            sends_per_session: (20, Duration::from_secs(10)),
+            login_attempts_per_ip: (30, Duration::from_secs(60)),
+            sends_per_user: (20, Duration::from_secs(10)),
             gateway_queue: GATEWAY_QUEUE,
             hello_timeout: Duration::from_secs(5),
             ping_interval: Duration::from_secs(20),
@@ -57,7 +62,10 @@ impl Default for Config {
 pub struct AppState {
     pub pool: PgPool,
     pub hub: Arc<Hub>,
+    /// Per-(IP, username) login limiter.
     pub login_limiter: Arc<LoginLimiter>,
+    /// Per-IP login limiter.
+    pub login_ip_limiter: Arc<LoginLimiter>,
     pub send_limiter: Arc<LoginLimiter>,
     pub config: Arc<Config>,
     /// Cancelled when the server begins shutting down.
@@ -77,9 +85,13 @@ impl AppState {
                 config.login_attempts.0,
                 config.login_attempts.1,
             )),
+            login_ip_limiter: Arc::new(LoginLimiter::new(
+                config.login_attempts_per_ip.0,
+                config.login_attempts_per_ip.1,
+            )),
             send_limiter: Arc::new(LoginLimiter::new(
-                config.sends_per_session.0,
-                config.sends_per_session.1,
+                config.sends_per_user.0,
+                config.sends_per_user.1,
             )),
             config: Arc::new(config),
             shutdown: CancellationToken::new(),

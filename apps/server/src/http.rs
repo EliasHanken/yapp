@@ -47,6 +47,15 @@ fn json_error(r: JsonRejection) -> AppError {
     }
 }
 
+/// Rate-limit keys for a login attempt: `[per-IP key, per-(IP, username) key]`.
+///
+/// No key depends on the username alone, so an attacker cannot lock a user out from
+/// elsewhere (threat model T4). Distributed guessing against one account is bounded by
+/// the per-IP limits and Argon2id cost; see the threat model for the residual risk.
+pub fn login_limit_keys(ip: std::net::IpAddr, username: &str) -> Vec<String> {
+    vec![format!("ip:{ip}"), format!("ip-user:{ip}|{username}")]
+}
+
 fn parse_channel(id: &str) -> Result<ChannelId, AppError> {
     id.parse().map_err(|_| AppError::NotFound)
 }
@@ -57,15 +66,11 @@ pub async fn login(
     body: Result<Json<LoginRequest>, JsonRejection>,
 ) -> Result<Json<LoginResponse>, AppError> {
     let Json(req) = body.map_err(json_error)?;
-    let limit = |key: String| {
-        state
-            .login_limiter
-            .check(&key)
-            .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })
-    };
-    limit(format!("ip:{}", peer.ip()))?;
     let username = Username::parse(&req.username).map_err(|_| AppError::Unauthorized)?;
-    limit(format!("user:{}", username.as_str()))?;
+    let keys = login_limit_keys(peer.ip(), username.as_str());
+    let limited = |r: auth::RetryAfter| AppError::RateLimited { retry_after_s: r.0 };
+    state.login_ip_limiter.check(&keys[0]).map_err(limited)?;
+    state.login_limiter.check(&keys[1]).map_err(limited)?;
     let (token, session, user) = auth::login(&state.pool, &username, &req.password).await?;
     Ok(Json(LoginResponse {
         token,
@@ -140,7 +145,7 @@ pub async fn post_message(
         MessageBody::parse(&req.body).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     state
         .send_limiter
-        .check(&format!("session:{}", session.session_id))
+        .check(&format!("user:{}", session.user.id))
         .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
     let outcome = messaging::post_message(
         &state.pool,

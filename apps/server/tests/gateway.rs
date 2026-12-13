@@ -28,7 +28,7 @@ struct Ctx {
 fn test_config() -> Config {
     Config {
         hello_timeout: Duration::from_millis(300),
-        sends_per_session: (100_000, Duration::from_secs(1)),
+        sends_per_user: (100_000, Duration::from_secs(1)),
         ..Config::default()
     }
 }

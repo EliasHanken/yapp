@@ -19,7 +19,7 @@ account lifecycle (signup, reset, MFA, device management) is M1+.
   login.
 - **Login:** `POST /v1/sessions {username, password}` returns `{token, expires_at, user}`.
   It runs constant-time verification and returns the same error for an unknown user or a
-  wrong password. Rate limit: 10 attempts per minute per username and per source IP.
+  wrong password. Rate limits: 30 attempts per minute per source IP, and 10 per minute per (IP, username) pair. Never per username alone, which would let anyone lock an account out.
 - **Tokens:** 32 random bytes from the OS CSPRNG, base64url, prefixed `yapp_s_`. The server
   stores only `sha256(token)` plus `(user_id, created_at, expires_at, revoked_at)`.
   Lifetime is 7 days in M0. Rotation and refresh tokens arrive in M1.

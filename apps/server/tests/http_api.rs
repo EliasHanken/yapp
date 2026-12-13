@@ -250,7 +250,7 @@ async fn send_rate_limit_returns_429_with_retry_after(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn login_rate_limit_per_username(pool: PgPool) {
+async fn login_rate_limit_per_ip_and_username(pool: PgPool) {
     let c = Ctx::new(pool).await;
     for _ in 0..10 {
         let r = c
@@ -304,4 +304,51 @@ async fn history_rejects_both_cursors(pool: PgPool) {
         )
         .await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn send_limit_is_per_user_not_per_session(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let t1 = c.login("bob").await;
+    let t2 = c.login("bob").await;
+    for i in 0..20 {
+        let r = c
+            .post(
+                &t1,
+                c.s.a_general,
+                json!({"client_message_id": ClientMessageId::new(), "body": format!("m{i}")}),
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+    }
+    // A second session of the same user must not get a fresh allowance.
+    let r = c
+        .post(
+            &t2,
+            c.s.a_general,
+            json!({"client_message_id": ClientMessageId::new(), "body": "bypass"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    // Another user is unaffected.
+    let alice = c.login("alice").await;
+    let r = c
+        .post(
+            &alice,
+            c.s.a_general,
+            json!({"client_message_id": ClientMessageId::new(), "body": "fine"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+}
+
+#[test]
+fn login_limit_keys_never_lock_a_username_globally() {
+    use yapp_server::http::login_limit_keys;
+    let ip: std::net::IpAddr = "203.0.113.7".parse().unwrap();
+    let keys = login_limit_keys(ip, "alice");
+    assert_eq!(keys.len(), 2);
+    // No key depends on the username alone: an attacker elsewhere cannot lock alice out.
+    assert!(keys.iter().all(|k| k.contains("203.0.113.7")), "{keys:?}");
+    assert!(keys.iter().any(|k| k.contains("alice")));
 }
