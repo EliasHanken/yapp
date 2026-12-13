@@ -10,6 +10,7 @@ mod account;
 mod bench;
 mod bridge;
 mod composer;
+mod errors;
 mod form;
 mod message_list;
 mod root;

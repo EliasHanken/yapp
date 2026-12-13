@@ -469,6 +469,22 @@ impl TextInput {
         self
     }
 
+    /// Replace the text (cursor at the end), as if typed. Not while the IME composes.
+    pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        if self.marked_range.is_some() {
+            return;
+        }
+        let text = text.into();
+        if text == self.content {
+            return;
+        }
+        self.content = text;
+        self.selected_range = self.content.len()..self.content.len();
+        self.selection_reversed = false;
+        cx.emit(Changed);
+        cx.notify();
+    }
+
     /// Password mode: bullets on screen, no copy or cut.
     pub fn masked(mut self) -> Self {
         self.masked = true;

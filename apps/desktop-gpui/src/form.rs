@@ -7,6 +7,9 @@ use gpui::{
     Window, actions, div, prelude::FluentBuilder as _, px,
 };
 
+use yapp_domain::NewPassword;
+
+use crate::errors;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 
@@ -97,4 +100,32 @@ pub fn primary_button(
         .when(!enabled, |d| d.opacity(0.6))
         .when(enabled, |d| d.cursor_pointer())
         .child(label.into())
+}
+
+/// Why `password` can't be chosen as a password (`confirm` is the second entry), checked
+/// before asking the server.
+pub fn check_new_password(password: &str, confirm: &str) -> Result<(), String> {
+    NewPassword::parse(password).map_err(|e| errors::sentence(&e.to_string()))?;
+    if password != confirm {
+        return Err("The passwords don't match.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_password_is_checked_for_length_and_typos_before_sending() {
+        assert_eq!(
+            check_new_password("short", "short"),
+            Err("Password must be at least 8 characters.".into())
+        );
+        assert_eq!(
+            check_new_password("long enough", "long enuogh"),
+            Err("The passwords don't match.".into())
+        );
+        assert_eq!(check_new_password("long enough", "long enough"), Ok(()));
+    }
 }

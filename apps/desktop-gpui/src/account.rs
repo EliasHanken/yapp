@@ -1,16 +1,17 @@
-//! Account panel (⌘, or click your name): change your password, and see and sign out the
-//! devices signed in to your account.
+//! Account panel (⌘, or click your name): change your password, see and sign out the
+//! devices signed in to your account, and, for instance admins, invite people.
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{NewPassword, SessionId};
-use yapp_protocol::http::SessionDto;
+use yapp_domain::{InviteId, SessionId, WorkspaceId};
+use yapp_protocol::http::{InviteDto, SessionDto};
 
+use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Submit, TextInput};
@@ -22,18 +23,40 @@ pub enum AccountEvent {
 
 impl EventEmitter<AccountEvent> for AccountPanel {}
 
-enum Sessions {
+/// Something fetched from the server for the panel.
+enum Remote<T> {
     Loading,
-    Loaded(Vec<SessionDto>),
+    Loaded(T),
     Failed(String),
 }
+
+impl<T> Remote<T> {
+    fn from_result(r: Result<Result<T, ClientError>, tokio::task::JoinError>) -> Self {
+        match r {
+            Ok(Ok(v)) => Remote::Loaded(v),
+            Ok(Err(e)) => Remote::Failed(errors::user_message(&e, "the server")),
+            Err(e) => Remote::Failed(e.to_string()),
+        }
+    }
+}
+
+/// How long a new invite link works, and for how many people.
+const INVITE_HOURS: u32 = 7 * 24;
+const INVITE_USES: u32 = 1;
 
 pub struct AccountPanel {
     theme: Theme,
     rt: tokio::runtime::Handle,
     client: ClientHandle,
     tz: TimeZone,
-    sessions: Sessions,
+    /// The workspace invites made here join (the one open in the chat).
+    workspace: Option<(WorkspaceId, String)>,
+    sessions: Remote<Vec<SessionDto>>,
+    /// Usable invites; `None` unless this user is an instance admin.
+    invites: Option<Remote<Vec<InviteDto>>>,
+    /// Outcome of the last invite action. The link itself is never kept: it goes
+    /// straight to the clipboard.
+    invite_result: Option<Result<String, String>>,
     current: Entity<TextInput>,
     new: Entity<TextInput>,
     confirm: Entity<TextInput>,
@@ -50,6 +73,7 @@ impl AccountPanel {
         rt: tokio::runtime::Handle,
         client: ClientHandle,
         theme: Theme,
+        workspace: Option<(WorkspaceId, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -71,7 +95,10 @@ impl AccountPanel {
             rt,
             client,
             tz: TimeZone::system(),
-            sessions: Sessions::Loading,
+            workspace,
+            sessions: Remote::Loading,
+            invites: None,
+            invite_result: None,
             current,
             new,
             confirm,
@@ -82,7 +109,87 @@ impl AccountPanel {
             _tasks: Vec::new(),
         };
         panel.load_sessions(cx);
+        panel.load_invites_if_admin(cx);
         panel
+    }
+
+    /// `unix_seconds` as a date and time in the system time zone.
+    fn local_time(&self, unix_seconds: i64) -> String {
+        jiff::Timestamp::from_second(unix_seconds)
+            .map(|ts| {
+                ts.to_zoned(self.tz.clone())
+                    .strftime("%-d %b %Y, %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default()
+    }
+
+    fn load_invites_if_admin(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move {
+            if !client.account().await?.instance_admin {
+                return Ok(None);
+            }
+            client.invites().await.map(Some)
+        });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let invites = match job.await {
+                Ok(Ok(None)) => None,
+                Ok(Ok(Some(list))) => Some(Remote::Loaded(list)),
+                Ok(Err(e)) => Some(Remote::Failed(errors::user_message(&e, "the server"))),
+                Err(e) => Some(Remote::Failed(e.to_string())),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.invites = invites;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn create_invite(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let workspace = self.workspace.as_ref().map(|(id, _)| *id);
+        let job = self.rt.spawn(async move {
+            client
+                .create_invite(workspace, INVITE_USES, INVITE_HOURS)
+                .await
+        });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let created = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.invite_result = Some(match created {
+                    Ok(Ok(created)) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(created.link));
+                        Ok(
+                            "Invite link copied. Send it to the person you're inviting: it \
+                            works once, for 7 days, and isn't shown again."
+                                .into(),
+                        )
+                    }
+                    Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
+                    Err(e) => Err(e.to_string()),
+                });
+                this.load_invites_if_admin(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn revoke_invite(&mut self, id: InviteId, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move { client.revoke_invite(id).await });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let done = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.invite_result = Some(match done {
+                    Ok(Ok(())) => Ok("Invite revoked.".into()),
+                    Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
+                    Err(e) => Err(e.to_string()),
+                });
+                this.load_invites_if_admin(cx);
+                cx.notify();
+            });
+        }));
     }
 
     fn fields(&self) -> [Entity<TextInput>; 3] {
@@ -93,11 +200,7 @@ impl AccountPanel {
         let client = self.client.clone();
         let job = self.rt.spawn(async move { client.sessions().await });
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let sessions = match job.await {
-                Ok(Ok(list)) => Sessions::Loaded(list),
-                Ok(Err(e)) => Sessions::Failed(account_error(&e)),
-                Err(e) => Sessions::Failed(e.to_string()),
-            };
+            let sessions = Remote::from_result(job.await);
             let _ = this.update(cx, |this, cx| {
                 this.sessions = sessions;
                 cx.notify();
@@ -113,13 +216,13 @@ impl AccountPanel {
         self._tasks.push(cx.spawn(async move |this, cx| {
             let failed = match job.await {
                 Ok(Ok(())) => None,
-                Ok(Err(e)) => Some(account_error(&e)),
+                Ok(Err(e)) => Some(errors::user_message(&e, "the server")),
                 Err(e) => Some(e.to_string()),
             };
             let _ = this.update(cx, |this, cx| match failed {
                 None => this.load_sessions(cx),
                 Some(e) => {
-                    this.sessions = Sessions::Failed(e);
+                    this.sessions = Remote::Failed(e);
                     cx.notify();
                 }
             });
@@ -138,7 +241,7 @@ impl AccountPanel {
             cx.notify();
             return;
         }
-        if let Err(problem) = check_new_password(&new, &confirm) {
+        if let Err(problem) = form::check_new_password(&new, &confirm) {
             self.password_result = Some(Err(problem));
             cx.notify();
             return;
@@ -151,7 +254,7 @@ impl AccountPanel {
             .spawn(async move { client.change_password(&current, &new).await });
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = match job.await {
-                Ok(r) => r.map_err(|e| account_error(&e)),
+                Ok(r) => r.map_err(|e| errors::user_message(&e, "the server")),
                 Err(e) => Err(e.to_string()),
             };
             let _ = this.update_in(cx, |this, window, cx| {
@@ -179,9 +282,9 @@ impl AccountPanel {
         let c = t.colors;
         let body =
             match &self.sessions {
-                Sessions::Loading => div().text_color(c.ink_muted).child("Loading…"),
-                Sessions::Failed(e) => div().text_color(c.danger).child(e.clone()),
-                Sessions::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
+                Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+                Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+                Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
                     list.iter().enumerate().map(|(i, s)| {
                         let id = s.id;
                         let signed_in = jiff::Timestamp::from_second(s.created_at.unix_timestamp())
@@ -238,6 +341,94 @@ impl AccountPanel {
     }
 }
 
+impl AccountPanel {
+    /// Shown to instance admins only.
+    fn render_invites(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let invites = self.invites.as_ref()?;
+        let t = self.theme;
+        let c = t.colors;
+        let joins = match &self.workspace {
+            Some((_, name)) => format!(" New invites join {name}."),
+            None => String::new(),
+        };
+        let list =
+            match invites {
+                Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+                Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+                Remote::Loaded(list) if list.is_empty() => {
+                    div().text_color(c.ink_muted).child("No open invites.")
+                }
+                Remote::Loaded(list) => {
+                    div().flex().flex_col().gap(Theme::space(2)).children(
+                        list.iter().enumerate().map(|(i, inv)| {
+                            let id = inv.id;
+                            let place = inv.workspace_name.clone().unwrap_or("No workspace".into());
+                            let detail = format!(
+                                "{}/{} used · expires {}",
+                                inv.uses,
+                                inv.max_uses,
+                                self.local_time(inv.expires_at.unix_timestamp())
+                            );
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(Theme::space(3))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .child(div().font_weight(FontWeight::MEDIUM).child(place))
+                                        .child(
+                                            div()
+                                                .text_size(px(t.size.caption))
+                                                .text_color(c.ink_muted)
+                                                .child(detail),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id(("revoke-invite", i))
+                                        .role(Role::Button)
+                                        .tab_stop(true)
+                                        .text_size(px(t.size.small))
+                                        .text_color(c.danger)
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.revoke_invite(id, cx)
+                                        }))
+                                        .child("Revoke"),
+                                )
+                        }),
+                    )
+                }
+            };
+        let result = self.invite_result.clone().map(|r| match r {
+            Ok(msg) => div().text_color(c.ink_muted).child(msg),
+            Err(e) => div()
+                .text_color(c.danger)
+                .font_weight(FontWeight::MEDIUM)
+                .child(e),
+        });
+        Some(
+            section(&t, "Invites")
+                .child(
+                    div()
+                        .text_color(c.ink_muted)
+                        .child(format!("People can only join with an invite link.{joins}")),
+                )
+                .child(
+                    div().flex().child(
+                        form::primary_button("create-invite", "Copy a new invite link", true, &t)
+                            .on_click(cx.listener(|this, _, _, cx| this.create_invite(cx))),
+                    ),
+                )
+                .children(result)
+                .child(list),
+        )
+    }
+}
+
 fn section(t: &Theme, title: &'static str) -> gpui::Div {
     div().flex().flex_col().gap(Theme::space(3)).child(
         div()
@@ -249,35 +440,6 @@ fn section(t: &Theme, title: &'static str) -> gpui::Div {
 
 fn session_title(s: &SessionDto) -> String {
     s.label.clone().unwrap_or_else(|| "Unknown device".into())
-}
-
-/// Why `new` can't become the password, checked before asking the server.
-fn check_new_password(new: &str, confirm: &str) -> Result<(), String> {
-    NewPassword::parse(new).map_err(|e| capitalize(&e.to_string()) + ".")?;
-    if new != confirm {
-        return Err("The new passwords don't match.".into());
-    }
-    Ok(())
-}
-
-fn capitalize(s: &str) -> String {
-    let mut chars = s.chars();
-    chars
-        .next()
-        .map(|f| f.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
-
-fn account_error(e: &ClientError) -> String {
-    match e {
-        ClientError::WrongPassword => "The current password is wrong.".into(),
-        ClientError::InvalidPassword(why) => capitalize(why) + ".",
-        ClientError::RateLimited { retry_after_s } => {
-            format!("Too many attempts. Try again in {retry_after_s} s.")
-        }
-        ClientError::Network(_) => "Can't reach the server.".into(),
-        other => other.to_string(),
-    }
 }
 
 impl Focusable for AccountPanel {
@@ -375,35 +537,6 @@ impl Render for AccountPanel {
                     ),
             )
             .child(self.render_sessions(cx))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_new_password_is_checked_for_length_and_typos_before_sending() {
-        assert_eq!(
-            check_new_password("short", "short"),
-            Err("Password must be at least 8 characters.".into())
-        );
-        assert_eq!(
-            check_new_password("long enough", "long enuogh"),
-            Err("The new passwords don't match.".into())
-        );
-        assert_eq!(check_new_password("long enough", "long enough"), Ok(()));
-    }
-
-    #[test]
-    fn account_failures_read_as_advice() {
-        assert_eq!(
-            account_error(&ClientError::WrongPassword),
-            "The current password is wrong."
-        );
-        assert_eq!(
-            account_error(&ClientError::RateLimited { retry_after_s: 5 }),
-            "Too many attempts. Try again in 5 s."
-        );
+            .children(self.render_invites(cx))
     }
 }

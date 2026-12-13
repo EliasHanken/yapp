@@ -466,7 +466,8 @@ impl Shell {
             return self.close_modal(window, cx);
         }
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let panel = cx.new(|cx| AccountPanel::new(rt, client, theme, window, cx));
+        let workspace = (self.workspaces.get(self.ws_ix)).map(|w| (w.id, w.name.clone()));
+        let panel = cx.new(|cx| AccountPanel::new(rt, client, theme, workspace, window, cx));
         let sub = cx.subscribe_in(&panel, window, |this, _, _: &AccountEvent, window, cx| {
             this.close_modal(window, cx)
         });

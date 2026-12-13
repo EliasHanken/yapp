@@ -1,5 +1,5 @@
-//! Sign-in screen: server address, username and password. On success it hands the
-//! signed-in client to the root view (`SignedIn`), which opens the chat.
+//! Sign-in screen: sign in to an account, or create one with an invite link. On success
+//! it hands the signed-in client to the root view (`SignedIn`), which opens the chat.
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -8,25 +8,37 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use url::Url;
-use yapp_client_core::{ClientConfig, ClientError, ClientHandle};
+use yapp_client_core::{ClientConfig, ClientHandle, NewAccount};
 
+use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::shell::input_colors;
-use crate::text_input::{Submit, TextInput};
+use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
 
-/// Emitted with the new client once signing in succeeds.
+/// Emitted with the new client once signing in (or creating the account) succeeds.
 pub struct SignedIn(pub ClientHandle);
 
 impl EventEmitter<SignedIn> for SignIn {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    SignIn,
+    /// Create an account with an invite.
+    Register,
+}
 
 pub struct SignIn {
     theme: Theme,
     rt: tokio::runtime::Handle,
     config: ClientConfig,
+    mode: Mode,
     server: Entity<TextInput>,
+    invite: Entity<TextInput>,
     username: Entity<TextInput>,
+    display_name: Entity<TextInput>,
     password: Entity<TextInput>,
+    confirm: Entity<TextInput>,
     /// Why the user is here, e.g. their session was signed out elsewhere.
     notice: Option<String>,
     error: Option<String>,
@@ -54,20 +66,39 @@ impl SignIn {
             .to_owned();
         let server =
             cx.new(|cx| TextInput::new("http://127.0.0.1:7171", colors, cx).with_text(server_text));
+        let invite = cx.new(|cx| TextInput::new("Paste the invite link", colors, cx));
         let username_known = username.is_some();
         let username = cx.new(|cx| {
             TextInput::new("Username", colors, cx).with_text(username.unwrap_or_default())
         });
+        let display_name = cx.new(|cx| TextInput::new("How others see you", colors, cx));
         let password = cx.new(|cx| TextInput::new("Password", colors, cx).masked());
-        let mut subs = vec![cx.observe_window_appearance(window, |this, window, cx| {
-            this.theme = Theme::for_appearance(window.appearance());
-            let colors = input_colors(&this.theme);
-            for input in this.fields() {
-                input.update(cx, |i, cx| i.set_colors(colors, cx));
-            }
-            cx.notify();
-        })];
-        for input in [&server, &username, &password] {
+        let confirm = cx.new(|cx| TextInput::new("Repeat the password", colors, cx).masked());
+        let mut subs = vec![
+            cx.observe_window_appearance(window, |this, window, cx| {
+                this.theme = Theme::for_appearance(window.appearance());
+                let colors = input_colors(&this.theme);
+                for input in this.all_inputs() {
+                    input.update(cx, |i, cx| i.set_colors(colors, cx));
+                }
+                cx.notify();
+            }),
+            // A pasted link names its server: fill it in.
+            cx.subscribe(&invite, |this, invite, _: &Changed, cx| {
+                let pasted = invite.read(cx).text().to_owned();
+                if let Some(server) = yapp_protocol::invite::parse(&pasted).and_then(|l| l.server) {
+                    this.server.update(cx, |s, cx| s.set_text(server, cx));
+                }
+            }),
+        ];
+        for input in [
+            &server,
+            &invite,
+            &username,
+            &display_name,
+            &password,
+            &confirm,
+        ] {
             subs.push(
                 cx.subscribe_in(input, window, |this, _, _: &Submit, window, cx| {
                     this.submit(window, cx)
@@ -80,9 +111,13 @@ impl SignIn {
             theme,
             rt,
             config,
+            mode: Mode::SignIn,
             server,
+            invite,
             username,
+            display_name,
             password,
+            confirm,
             notice,
             error: None,
             busy: false,
@@ -92,12 +127,34 @@ impl SignIn {
         }
     }
 
-    fn fields(&self) -> [Entity<TextInput>; 3] {
+    fn all_inputs(&self) -> [Entity<TextInput>; 6] {
         [
             self.server.clone(),
+            self.invite.clone(),
             self.username.clone(),
+            self.display_name.clone(),
             self.password.clone(),
+            self.confirm.clone(),
         ]
+    }
+
+    /// The fields shown in the current mode, in Tab order.
+    fn fields(&self) -> Vec<Entity<TextInput>> {
+        match self.mode {
+            Mode::SignIn => vec![
+                self.server.clone(),
+                self.username.clone(),
+                self.password.clone(),
+            ],
+            Mode::Register => vec![
+                self.invite.clone(),
+                self.server.clone(),
+                self.username.clone(),
+                self.display_name.clone(),
+                self.password.clone(),
+                self.confirm.clone(),
+            ],
+        }
     }
 
     fn step_focus(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -105,37 +162,75 @@ impl SignIn {
         cx.notify();
     }
 
+    fn switch_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = match self.mode {
+            Mode::SignIn => Mode::Register,
+            Mode::Register => Mode::SignIn,
+        };
+        self.error = None;
+        self.notice = None;
+        let first = self.fields()[0].clone();
+        window.focus(&first.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn text(&self, input: &Entity<TextInput>, cx: &App) -> String {
+        input.read(cx).text().to_owned()
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
-        let server = self.server.read(cx).text().trim().to_owned();
-        let username = self.username.read(cx).text().trim().to_owned();
-        let password = self.password.read(cx).text().to_owned();
-        if username.is_empty() || password.is_empty() {
-            self.error = Some("Enter your username and password.".into());
-            cx.notify();
-            return;
-        }
+        let server = self.text(&self.server, cx).trim().to_owned();
+        let username = self.text(&self.username, cx).trim().to_owned();
+        let password = self.text(&self.password, cx);
         let Ok(origin) = Url::parse(&server) else {
-            self.error = Some(format!("“{server}” is not a server address."));
-            cx.notify();
-            return;
+            return self.fail(format!("“{server}” is not a server address."), cx);
         };
         let mut config = self.config.clone();
         config.server_origin = origin;
+        let job = match self.mode {
+            Mode::SignIn => {
+                if username.is_empty() || password.is_empty() {
+                    return self.fail("Enter your username and password.".into(), cx);
+                }
+                self.rt
+                    .spawn(async move { ClientHandle::login(config, &username, &password).await })
+            }
+            Mode::Register => {
+                let invite = self.text(&self.invite, cx);
+                let display_name = self.text(&self.display_name, cx);
+                if let Err(problem) =
+                    form::check_new_password(&password, &self.text(&self.confirm, cx))
+                {
+                    return self.fail(problem, cx);
+                }
+                self.rt.spawn(async move {
+                    let account = NewAccount {
+                        invite: &invite,
+                        username: &username,
+                        display_name: &display_name,
+                        password: &password,
+                    };
+                    ClientHandle::register(config, account).await
+                })
+            }
+        };
         self.busy = true;
         self.error = None;
-        let job = self
-            .rt
-            .spawn(async move { ClientHandle::login(config, &username, &password).await });
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = match job.await {
-                Ok(r) => r.map_err(|e| sign_in_error(&e, &server)),
+                Ok(r) => r.map_err(|e| errors::user_message(&e, &server)),
                 Err(e) => Err(format!("Signing in stopped unexpectedly: {e}")),
             };
             let _ = this.update_in(cx, |this, window, cx| this.finished(result, window, cx));
         }));
+        cx.notify();
+    }
+
+    fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+        self.error = Some(message);
         cx.notify();
     }
 
@@ -150,24 +245,13 @@ impl SignIn {
             Ok(client) => cx.emit(SignedIn(client)),
             Err(e) => {
                 self.error = Some(e);
-                self.password.update(cx, |p, cx| p.clear(window, cx));
-                window.focus(&self.password.focus_handle(cx), cx);
+                if self.mode == Mode::SignIn {
+                    self.password.update(cx, |p, cx| p.clear(window, cx));
+                    window.focus(&self.password.focus_handle(cx), cx);
+                }
             }
         }
         cx.notify();
-    }
-}
-
-/// What to tell the user when signing in fails.
-fn sign_in_error(e: &ClientError, server: &str) -> String {
-    match e {
-        ClientError::InvalidCredentials => "Wrong username or password.".into(),
-        ClientError::RateLimited { retry_after_s } => {
-            format!("Too many attempts. Try again in {retry_after_s} s.")
-        }
-        ClientError::Network(_) => format!("Can't reach {server}. Is the server running?"),
-        ClientError::UnsupportedOrigin(why) => format!("This server can't be used yet: {why}"),
-        other => other.to_string(),
     }
 }
 
@@ -181,11 +265,23 @@ impl Render for SignIn {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
-        let button: SharedString = if self.busy {
-            "Signing in…".into()
+        let register = self.mode == Mode::Register;
+        let (title, action, busy_label, switch) = if register {
+            (
+                "Create your account",
+                "Create account",
+                "Creating…",
+                "Already have an account? Sign in",
+            )
         } else {
-            "Sign in".into()
+            (
+                "Sign in to YAPP",
+                "Sign in",
+                "Signing in…",
+                "Have an invite? Create an account",
+            )
         };
+        let button: SharedString = if self.busy { busy_label } else { action }.into();
         div()
             .key_context(form::KEY_CONTEXT)
             .track_focus(&self.focus)
@@ -206,7 +302,7 @@ impl Render for SignIn {
                 div()
                     .id("sign-in")
                     .role(Role::Form)
-                    .aria_label("Sign in")
+                    .aria_label(title)
                     .w(px(340.0))
                     .flex()
                     .flex_col()
@@ -215,14 +311,35 @@ impl Render for SignIn {
                         div()
                             .text_size(px(t.size.title))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Sign in to YAPP"),
+                            .child(title),
                     )
                     .when_some(self.notice.clone(), |d, notice| {
                         d.child(div().text_color(c.ink_muted).child(notice))
                     })
+                    .when(register, |d| {
+                        d.child(form::field("Invite link", &self.invite, &t, window, cx))
+                    })
                     .child(form::field("Server", &self.server, &t, window, cx))
                     .child(form::field("Username", &self.username, &t, window, cx))
+                    .when(register, |d| {
+                        d.child(form::field(
+                            "Display name",
+                            &self.display_name,
+                            &t,
+                            window,
+                            cx,
+                        ))
+                    })
                     .child(form::field("Password", &self.password, &t, window, cx))
+                    .when(register, |d| {
+                        d.child(form::field(
+                            "Repeat password",
+                            &self.confirm,
+                            &t,
+                            window,
+                            cx,
+                        ))
+                    })
                     .when_some(self.error.clone(), |d, e| {
                         d.child(
                             div()
@@ -236,29 +353,22 @@ impl Render for SignIn {
                     .child(
                         form::primary_button("sign-in-button", button, !self.busy, &t)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    )
+                    .child(
+                        div()
+                            .id("switch-mode")
+                            .role(Role::Button)
+                            .tab_stop(true)
+                            .text_size(px(t.size.small))
+                            .text_color(c.accent)
+                            .cursor_pointer()
+                            .flex()
+                            .justify_center()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.switch_mode(window, cx)),
+                            )
+                            .child(switch),
                     ),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sign_in_failures_read_as_advice_not_internals() {
-        let s = "http://127.0.0.1:7171";
-        assert_eq!(
-            sign_in_error(&ClientError::InvalidCredentials, s),
-            "Wrong username or password."
-        );
-        assert_eq!(
-            sign_in_error(&ClientError::RateLimited { retry_after_s: 30 }, s),
-            "Too many attempts. Try again in 30 s."
-        );
-        assert_eq!(
-            sign_in_error(&ClientError::Network("error sending request".into()), s),
-            "Can't reach http://127.0.0.1:7171. Is the server running?"
-        );
     }
 }
