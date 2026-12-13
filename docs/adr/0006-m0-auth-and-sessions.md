@@ -41,8 +41,12 @@ account lifecycle (signup, reset, MFA, device management) is M1+.
   without TLS fails at startup unless `--insecure-dev-allow-nonlocal` is passed, which
   logs a prominent warning. This is how the founder's own LAN machines can test against
   the Mac. TLS termination arrives in M1.
-- **Client token storage (M0):** a file next to the cache with user-only permissions. M1
-  moves to Keychain, Credential Manager or Secret Service via the `keyring` crate.
+- **Client token storage:** in M0, a file next to the cache with user-only permissions.
+  From M1 the desktop app keeps it in the OS credential store (macOS Keychain, Windows
+  Credential Manager, Linux Secret Service, via `keyring-core` and its native store
+  crates), one entry per server origin. The CLI, tests, and desktop builds run with
+  `YAPP_TOKEN_STORE=file` keep the file. Without a usable keychain the desktop app
+  falls back to the file and says so on stderr.
 
 ## Alternatives considered
 

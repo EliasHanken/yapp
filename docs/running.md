@@ -42,6 +42,24 @@ cargo run -p yapp-server -- admin create-user --username dana   # password on st
   logs of login and authentication contain neither the token nor the password; message
   bodies are not yet covered by a test.
 
+## Desktop app
+
+```sh
+cargo run --release -p yapp-gpui
+```
+
+It shows a sign-in screen (server, username, password) until you sign in, then keeps
+the session in the OS keychain and opens straight into the chat on later launches.
+**Sign out** (bottom of the channel list) revokes the session and deletes this device's
+data. A device whose session is revoked elsewhere (signed out from another device, or
+the password changed) does the same and returns to sign-in.
+
+- `YAPP_SERVER` and `YAPP_DATA_DIR`: as for the CLI below.
+- `YAPP_TOKEN_STORE=file`: keep the session in a user-only file instead of the keychain.
+  Useful while developing: macOS asks for keychain permission again after each rebuild,
+  because the binary's signature changes.
+- `YAPP_FIXTURE=<cache.sqlite3>`: open a fixture with no network (benchmarks).
+
 ## CLI client
 
 `yapp-cli` is a headless client built on the same `yapp-client-core` sync engine and

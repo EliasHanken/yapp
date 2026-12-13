@@ -7,10 +7,10 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, div,
-    list, prelude::FluentBuilder, px, relative,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, actions,
+    div, list, prelude::FluentBuilder, px, relative,
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
@@ -18,8 +18,7 @@ use yapp_client_core::cache::{ChannelSummary, ChannelView, DeliveryState, Worksp
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::ChannelId;
 
-use crate::bench::{self, PaintProbe};
-use crate::bridge::{self, Opened, Source};
+use crate::bench;
 use crate::message_list::{MessageList, Refreshed, layout_for, time_label};
 use crate::search::{ChannelEntry, SearchEvent, SearchOverlay};
 use crate::selectable_text::{SelectEvent, SelectableText};
@@ -50,12 +49,15 @@ const INSPECTOR_MIN_WINDOW: f32 = 900.0;
 /// Start loading older history when the first visible row is this close to the top.
 const LOAD_OLDER_WITHIN: usize = 10;
 
-enum Status {
-    Loading,
-    SignedOut(String),
-    Error(String),
-    Ready,
+/// Emitted when this device's session has ended and its local data is deleted.
+pub struct SignedOut {
+    /// To prefill the sign-in screen.
+    pub username: String,
+    /// Why, when the user didn't ask (e.g. signed out from another device).
+    pub notice: Option<String>,
 }
+
+impl EventEmitter<SignedOut> for Shell {}
 
 pub fn input_colors(t: &Theme) -> InputColors {
     let mut selection = t.colors.accent;
@@ -71,9 +73,11 @@ pub fn input_colors(t: &Theme) -> InputColors {
 pub struct Shell {
     pub(crate) theme: Theme,
     pub(crate) rt: tokio::runtime::Handle,
-    status: Status,
-    pub(crate) client: Option<ClientHandle>,
+    /// The chat can't be shown (reading the cache failed).
+    load_error: Option<String>,
+    pub(crate) client: ClientHandle,
     fixture: bool,
+    signing_out: bool,
     workspaces: Vec<WorkspaceView>,
     ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
@@ -95,17 +99,20 @@ pub struct Shell {
     history_complete: HashSet<ChannelId>,
     /// Views of channels visited before, kept across switches (see `views.rs`).
     views: HashMap<ChannelId, ChannelView>,
-    bench: Option<bench::Mode>,
     pub(crate) probe: Rc<Cell<Option<Instant>>>,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
 
 impl Shell {
+    /// The chat for a signed-in (or fixture) client. Marks `interactive` at the first
+    /// paint and then starts the benchmark, if one was asked for.
     pub fn new(
         rt: tokio::runtime::Handle,
-        source: Source,
+        client: ClientHandle,
+        fixture: bool,
         bench: Option<bench::Mode>,
+        probe: Rc<Cell<Option<Instant>>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -123,22 +130,14 @@ impl Shell {
                 this.submit(window, cx)
             }),
         ];
-        let fixture = matches!(source, Source::Fixture { .. });
-        let opening = rt.spawn(bridge::open(source));
-        let open_task = cx.spawn_in(window, async move |this, cx| {
-            let result = match opening.await {
-                Ok(r) => r,
-                Err(e) => Err(format!("startup task failed: {e}")),
-            };
-            let _ = this.update_in(cx, |this, window, cx| this.opened(result, window, cx));
-        });
-        let probe: Rc<Cell<Option<Instant>>> = Rc::default();
-        let shell = Shell {
+        let mut shell = Shell {
             theme,
             rt,
-            status: Status::Loading,
-            client: None,
+            load_error: None,
+            connection: client.connection(),
+            client,
             fixture,
+            signing_out: false,
             workspaces: Vec::new(),
             ws_ix: 0,
             channel: None,
@@ -149,7 +148,6 @@ impl Shell {
             composer,
             composer_error: None,
             search: None,
-            connection: ConnectionState::Connecting,
             inspector: true,
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle(),
@@ -157,61 +155,62 @@ impl Shell {
             loading_older: false,
             history_complete: HashSet::new(),
             views: HashMap::new(),
-            bench,
-            probe: probe.clone(),
+            probe,
             _subs: subs,
-            _tasks: vec![open_task],
+            _tasks: Vec::new(),
         };
-        window.focus(&shell.focus, cx);
-        when_painted(window, probe, Instant::now(), |at, _, _| {
-            mark_at("first_frame", at)
-        });
+        shell.listen(window, cx);
+        shell.reload_workspaces();
+        if let Some((ws, ch)) = shell.initial_channel() {
+            shell.ws_ix = ws;
+            shell.select_channel(ch, cx);
+        }
+        shell.focus_composer(window, cx);
+        let this = cx.weak_entity();
+        when_painted(
+            window,
+            shell.probe.clone(),
+            Instant::now(),
+            move |at, window, cx| {
+                mark_at("interactive", at);
+                if let Some(mode) = bench {
+                    let _ = this.update(cx, |s, cx| s.start_bench(mode, window, cx));
+                }
+            },
+        );
         shell
     }
 
-    fn opened(
-        &mut self,
-        result: Result<Opened, String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match result {
-            Err(e) => self.status = Status::Error(e),
-            Ok(Opened::SignedOut { server }) => self.status = Status::SignedOut(server),
-            Ok(Opened::Ready(client)) => {
-                self.connection = client.connection();
-                self.listen(&client, window, cx);
-                self.client = Some(client);
-                self.status = Status::Ready;
-                self.reload_workspaces();
-                let initial = self.initial_channel();
-                if let Some((ws, ch)) = initial {
-                    self.ws_ix = ws;
-                    self.select_channel(ch, cx);
-                }
-                self.focus_composer(window, cx);
-                let bench = self.bench;
-                let this = cx.entity().downgrade();
-                when_painted(
-                    window,
-                    self.probe.clone(),
-                    Instant::now(),
-                    move |at, window, cx| {
-                        mark_at("interactive", at);
-                        if let Some(mode) = bench {
-                            let _ = this.update(cx, |s, cx| s.start_bench(mode, window, cx));
-                        }
-                    },
-                );
-            }
+    /// Sign out here: revoke the session, delete local data, back to sign-in.
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.end_session(None, cx);
+    }
+
+    /// Delete this device's session and data, then hand back to the sign-in screen. Also
+    /// used when the server ends the session (signed out elsewhere, password changed):
+    /// a device that was signed out remotely keeps nothing.
+    fn end_session(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
+        if self.signing_out || self.fixture {
+            return;
         }
+        self.signing_out = true;
+        let client = self.client.clone();
+        let username = client.user().username.clone();
+        let job = self.rt.spawn(client.logout());
+        cx.spawn(async move |this, cx| {
+            if let Ok(Err(e)) = job.await {
+                eprintln!("yapp-gpui: deleting local data on sign-out failed: {e}");
+            }
+            let _ = this.update(cx, |_, cx| cx.emit(SignedOut { username, notice }));
+        })
+        .detach();
         cx.notify();
     }
 
     /// Forward client events to the view. tokio's broadcast channel works on any
     /// executor, so this runs on GPUI's foreground executor.
-    fn listen(&mut self, client: &ClientHandle, window: &mut Window, cx: &mut Context<Self>) {
-        let mut rx = client.events();
+    fn listen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut rx = self.client.events();
         let task = cx.spawn_in(window, async move |this, cx| {
             loop {
                 let ev = match rx.recv().await {
@@ -234,6 +233,11 @@ impl Shell {
                 if self.channel == Some(channel_id) {
                     self.refresh_list();
                 }
+            }
+            Some(ClientEvent::Connection(ConnectionState::AuthExpired)) => {
+                self.connection = ConnectionState::AuthExpired;
+                let notice = "You were signed out: your session ended or was signed out from another device.";
+                self.end_session(Some(notice.into()), cx);
             }
             Some(ClientEvent::Connection(state)) => self.connection = state,
             Some(ClientEvent::ChannelsChanged) | None => {
@@ -266,13 +270,12 @@ impl Shell {
     }
 
     fn reload_workspaces(&mut self) {
-        let Some(client) = &self.client else { return };
-        match client.workspaces() {
+        match self.client.workspaces() {
             Ok(ws) => {
                 self.workspaces = ws;
                 self.ws_ix = self.ws_ix.min(self.workspaces.len().saturating_sub(1));
             }
-            Err(e) => self.status = Status::Error(format!("Reading workspaces failed: {e}")),
+            Err(e) => self.load_error = Some(format!("Reading workspaces failed: {e}")),
         }
     }
 
@@ -291,7 +294,7 @@ impl Shell {
     }
 
     pub(crate) fn select_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
-        let Some(client) = &self.client else { return };
+        let client = &self.client;
         if let Some(ws) = self
             .workspaces
             .iter()
@@ -346,7 +349,8 @@ impl Shell {
     }
 
     fn load_older(&mut self, cx: &mut Context<Self>) {
-        let (Some(client), Some(channel)) = (self.client.clone(), self.channel) else {
+        let client = self.client.clone();
+        let Some(channel) = self.channel else {
             return;
         };
         if self.loading_older
@@ -420,9 +424,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let client = self.client.clone();
         let channels: Vec<ChannelEntry> = self
             .workspaces
             .iter()
@@ -485,9 +487,7 @@ impl Shell {
     }
 
     pub(crate) fn retry(&mut self, local_id: i64, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let client = self.client.clone();
         let job = self.rt.spawn(async move { client.retry(local_id).await });
         cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -744,11 +744,7 @@ impl Shell {
             ),
             (ConnectionState::AuthExpired, _) => ("Session expired".to_string(), c.danger),
         };
-        let me = self
-            .client
-            .as_ref()
-            .map(|cl| cl.user().display_name.clone())
-            .unwrap_or_default();
+        let me = self.client.user().display_name.clone();
         div()
             .flex_none()
             .w(px(t.layout.sidebar_width))
@@ -824,9 +820,33 @@ impl Shell {
                     .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(t.size.small))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(me),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(t.size.small))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(me),
+                            )
+                            .when(!self.fixture, |d| {
+                                d.child(
+                                    div()
+                                        .id("sign-out")
+                                        .role(Role::Button)
+                                        .tab_stop(true)
+                                        .text_size(px(t.size.caption))
+                                        .text_color(c.ink_muted)
+                                        .hover(|s| s.text_color(c.ink))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx)))
+                                        .child(if self.signing_out {
+                                            "Signing out…"
+                                        } else {
+                                            "Sign out"
+                                        }),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -1031,9 +1051,7 @@ impl Shell {
                     "You're offline. Showing cached messages; sends will go out when reconnected."
                         .to_string()
                 }
-                ConnectionState::AuthExpired => {
-                    "Your session expired. Run `yapp-cli login` and reopen YAPP.".to_string()
-                }
+                ConnectionState::AuthExpired => "Signing out…".to_string(),
                 _ => return None,
             }
         };
@@ -1080,14 +1098,9 @@ impl Render for Shell {
             .font_family(".SystemUIFont")
             .text_size(px(t.size.body));
 
-        let root = match &self.status {
-            Status::Loading => root.child(centered(&t, "Opening cache…".into())),
-            Status::SignedOut(server) => root.child(centered(
-                &t,
-                format!("Not signed in to {server}. Run `yapp-cli login`, then reopen YAPP."),
-            )),
-            Status::Error(e) => root.child(centered(&t, e.clone())),
-            Status::Ready => {
+        let root = match &self.load_error {
+            Some(e) => root.child(centered(&t, e.clone())),
+            None => {
                 let wide = window.viewport_size().width >= px(INSPECTOR_MIN_WINDOW);
                 let banner = self.render_banner();
                 let header = self.render_header(cx);
@@ -1141,11 +1154,10 @@ impl Render for Shell {
                     ),
             )
         })
-        .child(PaintProbe(self.probe.clone()))
     }
 }
 
-fn centered(t: &Theme, text: String) -> impl IntoElement {
+pub fn centered(t: &Theme, text: String) -> impl IntoElement {
     div()
         .size_full()
         .flex()

@@ -3,15 +3,17 @@
 //! - `YAPP_FIXTURE=<cache.sqlite3>`: open a fixture cache with no network
 //!   (`ClientHandle::open_offline`). Benchmarks always use this mode.
 //!   `YAPP_FIXTURE_USER=<uuid>` picks the viewer (default: a placeholder user).
-//! - Otherwise restore the session that `yapp-cli login` saved, using the same defaults
-//!   as the CLI: `YAPP_SERVER` (default `http://127.0.0.1:7171`) and `YAPP_DATA_DIR`
-//!   (default `<platform data dir>/yapp`).
+//! - Otherwise restore the session saved in the OS keychain at the last sign-in, using
+//!   the CLI's defaults: `YAPP_SERVER` (default `http://127.0.0.1:7171`) and
+//!   `YAPP_DATA_DIR` (default `<platform data dir>/yapp`). `YAPP_TOKEN_STORE=file` keeps
+//!   the session in a user-only file instead, as the CLI does (development builds,
+//!   which macOS asks keychain permission for again after every rebuild).
 
 use std::path::PathBuf;
 
 use url::Url;
 use uuid::Uuid;
-use yapp_client_core::{ClientConfig, ClientHandle};
+use yapp_client_core::{ClientConfig, ClientHandle, TokenStore};
 use yapp_domain::UserId;
 
 pub enum Source {
@@ -22,9 +24,7 @@ pub enum Source {
 pub enum Opened {
     Ready(ClientHandle),
     /// No saved session for this server and data dir.
-    SignedOut {
-        server: String,
-    },
+    SignedOut,
 }
 
 pub fn source_from_env() -> Result<Source, String> {
@@ -46,8 +46,21 @@ pub fn source_from_env() -> Result<Source, String> {
             .ok_or("no platform data directory; set YAPP_DATA_DIR")?
             .join("yapp"),
     };
-    Ok(Source::Live {
-        config: ClientConfig::new(server, data_dir),
+    let mut config = ClientConfig::new(server, data_dir);
+    config.client_name = "YAPP desktop".into();
+    config.token_store = token_store();
+    Ok(Source::Live { config })
+}
+
+/// The OS keychain unless `YAPP_TOKEN_STORE=file`. Without a usable keychain (e.g. no
+/// Secret Service on Linux) the session falls back to a user-only file, like the CLI's.
+fn token_store() -> TokenStore {
+    if std::env::var("YAPP_TOKEN_STORE").as_deref() == Ok("file") {
+        return TokenStore::File;
+    }
+    TokenStore::os_keychain().unwrap_or_else(|e| {
+        eprintln!("yapp-gpui: no keychain ({e}); keeping the session in a user-only file");
+        TokenStore::File
     })
 }
 
@@ -62,13 +75,10 @@ pub async fn open(source: Source) -> Result<Opened, String> {
                 .map(Opened::Ready)
                 .map_err(|e| e.to_string())
         }
-        Source::Live { config } => {
-            let server = config.server_origin.to_string();
-            match ClientHandle::restore(config).await {
-                Ok(Some(c)) => Ok(Opened::Ready(c)),
-                Ok(None) => Ok(Opened::SignedOut { server }),
-                Err(e) => Err(e.to_string()),
-            }
-        }
+        Source::Live { config } => match ClientHandle::restore(config).await {
+            Ok(Some(c)) => Ok(Opened::Ready(c)),
+            Ok(None) => Ok(Opened::SignedOut),
+            Err(e) => Err(e.to_string()),
+        },
     }
 }

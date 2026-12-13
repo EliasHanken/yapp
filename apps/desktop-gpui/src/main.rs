@@ -1,7 +1,7 @@
 //! YAPP desktop prototype on GPUI (M0 UI comparison; ADR-0008).
 //!
 //! `YAPP_FIXTURE=<cache>` opens a fixture with no network (benchmarks); otherwise the
-//! session saved by `yapp-cli login` is restored. `--bench-scroll` / `--bench-switch`
+//! saved session is restored, or the sign-in screen shown. `--bench-scroll` / `--bench-switch`
 //! run the benchmarks in docs/benchmarks/README.md and write `YAPP_BENCH_OUT`.
 // Same as yapp-tauri: no console window for Windows release builds (UX, launch parity).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -10,10 +10,12 @@ mod bench;
 mod bridge;
 mod composer;
 mod message_list;
+mod root;
 mod search;
 mod selectable_text;
 mod selection;
 mod shell;
+mod sign_in;
 mod text_input;
 mod text_layout;
 mod text_model;
@@ -22,10 +24,11 @@ mod views;
 
 use gpui::{App, AppContext as _, Bounds, KeyBinding, WindowBounds, WindowOptions, px, size};
 
+use crate::root::Root;
 use crate::shell::{
-    CopyMessage, NextChannel, PrevChannel, Quit, Shell, SwitchWorkspace, ToggleInspector,
-    ToggleSearch,
+    CopyMessage, NextChannel, PrevChannel, Quit, SwitchWorkspace, ToggleInspector, ToggleSearch,
 };
+use crate::sign_in::{FocusNextField, FocusPrevField};
 
 fn main() {
     yapp_marks::init();
@@ -64,7 +67,7 @@ fn main() {
                 focus: true,
                 ..Default::default()
             },
-            move |window, cx| cx.new(|cx| Shell::new(handle, source, bench, window, cx)),
+            move |window, cx| cx.new(|cx| Root::new(handle, source, bench, window, cx)),
         )
         .detach();
         cx.activate(true);
@@ -85,6 +88,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-c", CopyMessage, Some("MessageList")),
         KeyBinding::new("up", search::SelectPrev, Some("Search")),
         KeyBinding::new("down", search::SelectNext, Some("Search")),
+        KeyBinding::new("tab", FocusNextField, Some(sign_in::KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", FocusPrevField, Some(sign_in::KEY_CONTEXT)),
         KeyBinding::new("cmd-q", Quit, None),
     ];
     const WORKSPACE_KEYS: [(&str, &str); 9] = [

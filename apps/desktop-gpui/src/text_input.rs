@@ -24,7 +24,7 @@ use gpui::{
 use unicode_segmentation::*;
 
 use crate::text_layout::{LaidLine, Layout, MeasureKey, lay_out, runs_for, selection_quads};
-use crate::text_model::{line_for_offset, line_starts, normalize_pasted, reveal};
+use crate::text_model::{BULLET, Mask, line_for_offset, line_starts, normalize_pasted, reveal};
 
 actions!(
     text_input,
@@ -117,11 +117,27 @@ pub struct TextInput {
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     multiline: bool,
+    /// Password input: shown as bullets, never copied to the clipboard.
+    masked: bool,
     max_rows: usize,
     scroll_y: Pixels,
 }
 
 impl TextInput {
+    /// The mask when this is a password input. Layout positions are in displayed
+    /// offsets; [`Self::shown`] and [`Self::real`] convert.
+    fn mask(&self) -> Option<Mask> {
+        self.masked.then(|| Mask::new(&self.content))
+    }
+
+    fn shown(&self, real: usize) -> usize {
+        self.mask().map_or(real, |m| m.shown_offset(real))
+    }
+
+    fn real(&self, shown: usize) -> usize {
+        self.mask().map_or(shown, |m| m.real_offset(shown))
+    }
+
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             self.move_to(self.previous_boundary(self.cursor_offset()), window, cx);
@@ -180,14 +196,14 @@ impl TextInput {
         let Some(layout) = self.last_layout.as_ref() else {
             return self.cursor_offset();
         };
-        let p = layout.position_for(self.cursor_offset());
+        let p = layout.position_for(self.shown(self.cursor_offset()));
         let y = p.y + layout.line_height * (rows + 0.5);
         if y < px(0.) {
             0
         } else if y >= layout.height {
             self.content.len()
         } else {
-            layout.index_for(point(p.x, y))
+            self.real(layout.index_for(point(p.x, y)))
         }
     }
 
@@ -279,14 +295,14 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -326,7 +342,7 @@ impl TextInput {
         {
             return self.content.len();
         }
-        layout.index_for(self.to_content(position, bounds))
+        self.real(layout.index_for(self.to_content(position, bounds)))
     }
 
     /// Window coordinates to content coordinates (scrolling applied).
@@ -433,6 +449,7 @@ impl TextInput {
             last_bounds: None,
             is_selecting: false,
             multiline: false,
+            masked: false,
             max_rows: 1,
             scroll_y: px(0.),
         }
@@ -442,6 +459,19 @@ impl TextInput {
     pub fn multiline(mut self, max_rows: usize) -> Self {
         self.multiline = true;
         self.max_rows = max_rows.max(1);
+        self
+    }
+
+    /// Start with `text`, cursor at the end.
+    pub fn with_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.content = text.into();
+        self.selected_range = self.content.len()..self.content.len();
+        self
+    }
+
+    /// Password mode: bullets on screen, no copy or cut.
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
         self
     }
 
@@ -481,6 +511,11 @@ impl EntityInputHandler for TextInput {
     ) -> Option<String> {
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
+        if self.masked {
+            // The IME gets bullets, never the password; same UTF-16 length.
+            let len = range_utf16.len();
+            return Some(std::iter::repeat_n(BULLET, len).collect());
+        }
         Some(self.content[range].to_string())
     }
 
@@ -608,8 +643,8 @@ impl EntityInputHandler for TextInput {
             return None;
         }
         let origin = point(bounds.left(), bounds.top() - self.scroll_y);
-        let start = layout.position_for(range.start);
-        let end = layout.position_for(range.end);
+        let start = layout.position_for(self.shown(range.start));
+        let end = layout.position_for(self.shown(range.end));
         // A range spanning rows is reported as its first row: enough for the IME's
         // candidate window, which is what asks.
         let end_x = if end.y == start.y {
@@ -644,7 +679,7 @@ impl EntityInputHandler for TextInput {
         let bounds = self.last_bounds?;
         bounds.localize(&point)?;
         let layout = self.last_layout.as_ref()?;
-        let utf8_index = layout.index_for(self.to_content(point, &bounds));
+        let utf8_index = self.real(layout.index_for(self.to_content(point, &bounds)));
         Some(self.offset_to_utf16(utf8_index))
     }
 }
@@ -659,10 +694,13 @@ struct PrepaintState {
     selections: Vec<PaintQuad>,
 }
 
-/// What the input displays: its text, or the placeholder when empty.
+/// What the input displays: its text (bullets for a password), or the placeholder when
+/// empty.
 fn display(input: &TextInput) -> (SharedString, Hsla) {
     if input.content.is_empty() {
         (input.placeholder.clone(), input.colors.placeholder)
+    } else if let Some(mask) = input.mask() {
+        (mask.text().into(), input.colors.text)
     } else {
         (input.content.clone(), input.colors.text)
     }
@@ -729,15 +767,18 @@ impl Element for TextElement {
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
         let colors = input.colors;
-        let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
+        let selected_range =
+            input.shown(input.selected_range.start)..input.shown(input.selected_range.end);
+        let cursor = input.shown(input.cursor_offset());
+        let marked_range =
+            (input.marked_range.as_ref()).map(|r| input.shown(r.start)..input.shown(r.end));
         let multiline = input.multiline;
         let (text, color) = display(input);
         let runs = runs_for(
             text.len(),
             window.text_style().font(),
             color,
-            input.marked_range.as_ref(),
+            marked_range.as_ref(),
         );
         let wrap = multiline.then_some(bounds.size.width);
         let (lines, content_height) = lay_out(text, &runs, wrap, window);

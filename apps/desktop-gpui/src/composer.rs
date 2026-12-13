@@ -12,7 +12,8 @@ use crate::theme::Theme;
 
 impl Shell {
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(client), Some(channel)) = (self.client.clone(), self.channel) else {
+        let client = self.client.clone();
+        let Some(channel) = self.channel else {
             return;
         };
         let text = self.composer.read(cx).text().to_string();

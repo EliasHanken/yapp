@@ -12,7 +12,7 @@ AI, games). Nothing in M0 is suitable for public exposure.
 | Message content | Postgres, client SQLite cache, in transit | Primary confidentiality asset |
 | Workspace/channel membership | Postgres | Determines every authorization decision |
 | Passwords | Postgres (Argon2id hash) | Local test accounts only in M0 |
-| Session tokens | Server (SHA-256 hash only), client OS keychain (M1) / dev file (M0) | Bearer credentials |
+| Session tokens | Server (SHA-256 hash only); desktop: OS keychain; CLI: user-only file | Bearer credentials |
 | Load-test tokens | `yapp-server seed --profile load --emit-tokens FILE` (0600), throwaway database | Valid only against the throwaway load database; `scripts/bench-server.sh` keeps them in a 0700 temp directory and deletes it on exit |
 | Availability of chat | Server process | A misbehaving client must not degrade others |
 
@@ -48,7 +48,12 @@ AI, games). Nothing in M0 is suitable for public exposure.
   client core refuses any origin that is not `http://` on a loopback address, so a bearer
   token never crosses a network in cleartext. It also ignores proxy environment variables
   and does not follow redirects.
-- Local cache is unencrypted at rest; session token is in a dev file, not the OS keychain.
+- Local cache is unencrypted at rest. The desktop app keeps the session token in the OS
+  keychain (macOS verified; Windows and Linux backends built but not yet run); the CLI
+  keeps it in a user-only file.
+- The password field is masked, never copied, and the IME is given bullets, but GPUI
+  has no secure-input mode (macOS `EnableSecureEventInput`), so other processes with
+  input-monitoring permission could read keystrokes while it is focused.
 - No membership revocation flow (no admin API yet), so revocation-while-connected is
   untested. M1 must add revoke → disconnect or unsubscribe → cache purge, with tests.
 - No moderation, reporting, blocking or audit log.

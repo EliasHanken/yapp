@@ -225,8 +225,7 @@ impl Shell {
             Mode::Switch => {
                 let channels: Vec<ChannelId> = self
                     .client
-                    .as_ref()
-                    .and_then(|c| c.workspaces().ok())
+                    .workspaces()
                     .unwrap_or_default()
                     .into_iter()
                     .flat_map(|w| w.channels)

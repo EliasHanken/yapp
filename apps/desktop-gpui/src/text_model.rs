@@ -48,9 +48,61 @@ pub fn reveal(scroll: f32, top: f32, bottom: f32, viewport: f32) -> f32 {
     scroll.max(0.0)
 }
 
+/// How a password input shows its text: one bullet per character. Layout and hit
+/// testing happen on [`Mask::text`]; offsets convert between it and the real text.
+pub struct Mask {
+    /// Byte offset of each char boundary in the real text, including the end.
+    boundaries: Vec<usize>,
+}
+
+pub const BULLET: char = '•';
+
+impl Mask {
+    pub fn new(real: &str) -> Mask {
+        let boundaries = real
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(real.len()))
+            .collect();
+        Mask { boundaries }
+    }
+
+    fn chars(&self) -> usize {
+        self.boundaries.len() - 1
+    }
+
+    pub fn text(&self) -> String {
+        std::iter::repeat_n(BULLET, self.chars()).collect()
+    }
+
+    /// Real byte offset (a char boundary) → displayed byte offset.
+    pub fn shown_offset(&self, real: usize) -> usize {
+        self.boundaries.partition_point(|&b| b < real) * BULLET.len_utf8()
+    }
+
+    /// Displayed byte offset → real byte offset, clamped to the end.
+    pub fn real_offset(&self, shown: usize) -> usize {
+        let chars = (shown / BULLET.len_utf8()).min(self.chars());
+        self.boundaries[chars]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masked_text_shows_one_bullet_per_character_and_maps_offsets_both_ways() {
+        let m = Mask::new("aé😀b");
+        assert_eq!(m.text(), "••••");
+        // Real byte offsets of char boundaries 0, 1, 3, 7, 8 ↔ displayed 0, 3, 6, 9, 12.
+        for (real, shown) in [(0, 0), (1, 3), (3, 6), (7, 9), (8, 12)] {
+            assert_eq!(m.shown_offset(real), shown, "shown_offset({real})");
+            assert_eq!(m.real_offset(shown), real, "real_offset({shown})");
+        }
+        assert_eq!(m.real_offset(99), 8, "past the end clamps to the end");
+        assert_eq!(Mask::new("").text(), "");
+    }
 
     #[test]
     fn pasted_line_breaks_survive_in_multiline_inputs() {

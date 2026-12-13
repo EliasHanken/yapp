@@ -1,0 +1,150 @@
+//! The window's root view: opens the client, then shows the sign-in screen or the chat,
+//! and switches between them on sign-in and sign-out. It also owns the paint probe that
+//! startup marks and benchmarks read.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Instant;
+
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, Styled,
+    Subscription, Task, Window, div, px,
+};
+use yapp_client_core::{ClientConfig, ClientHandle};
+
+use crate::bench::{self, PaintProbe};
+use crate::bridge::{self, Opened, Source};
+use crate::shell::{Shell, SignedOut, centered, mark_at, when_painted};
+use crate::sign_in::{SignIn, SignedIn};
+use crate::theme::Theme;
+
+enum Screen {
+    Opening,
+    Failed(String),
+    SignIn {
+        view: Entity<SignIn>,
+        _sub: Subscription,
+    },
+    Chat {
+        view: Entity<Shell>,
+        _sub: Subscription,
+    },
+}
+
+pub struct Root {
+    rt: tokio::runtime::Handle,
+    bench: Option<bench::Mode>,
+    /// How to sign in; `None` for a fixture, which has no server.
+    config: Option<ClientConfig>,
+    probe: Rc<Cell<Option<Instant>>>,
+    screen: Screen,
+    _appearance: Subscription,
+    _open: Task<()>,
+}
+
+impl Root {
+    pub fn new(
+        rt: tokio::runtime::Handle,
+        source: Source,
+        bench: Option<bench::Mode>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let config = match &source {
+            Source::Live { config } => Some(config.clone()),
+            Source::Fixture { .. } => None,
+        };
+        let opening = rt.spawn(bridge::open(source));
+        let open = cx.spawn_in(window, async move |this, cx| {
+            let result = match opening.await {
+                Ok(r) => r,
+                Err(e) => Err(format!("startup task failed: {e}")),
+            };
+            let _ = this.update_in(cx, |this, window, cx| this.opened(result, window, cx));
+        });
+        let probe: Rc<Cell<Option<Instant>>> = Rc::default();
+        when_painted(window, probe.clone(), Instant::now(), |at, _, _| {
+            mark_at("first_frame", at)
+        });
+        Root {
+            rt,
+            bench,
+            config,
+            probe,
+            screen: Screen::Opening,
+            _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+            _open: open,
+        }
+    }
+
+    fn opened(
+        &mut self,
+        result: Result<Opened, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Err(e) => {
+                self.screen = Screen::Failed(e);
+                cx.notify();
+            }
+            Ok(Opened::Ready(client)) => self.show_chat(client, window, cx),
+            Ok(Opened::SignedOut) => self.show_sign_in(None, None, window, cx),
+        }
+    }
+
+    fn show_chat(&mut self, client: ClientHandle, window: &mut Window, cx: &mut Context<Self>) {
+        let (rt, bench, probe) = (self.rt.clone(), self.bench, self.probe.clone());
+        let fixture = self.config.is_none();
+        let shell = cx.new(|cx| Shell::new(rt, client, fixture, bench, probe, window, cx));
+        let sub = cx.subscribe_in(&shell, window, |this, _, e: &SignedOut, window, cx| {
+            this.show_sign_in(Some(e.username.clone()), e.notice.clone(), window, cx)
+        });
+        self.screen = Screen::Chat {
+            view: shell,
+            _sub: sub,
+        };
+        cx.notify();
+    }
+
+    fn show_sign_in(
+        &mut self,
+        username: Option<String>,
+        notice: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(config) = self.config.clone() else {
+            self.screen = Screen::Failed("Signed out.".into());
+            cx.notify();
+            return;
+        };
+        let rt = self.rt.clone();
+        let view = cx.new(|cx| SignIn::new(rt, config, username, notice, window, cx));
+        let sub = cx.subscribe_in(&view, window, |this, _, e: &SignedIn, window, cx| {
+            this.show_chat(e.0.clone(), window, cx)
+        });
+        self.screen = Screen::SignIn { view, _sub: sub };
+        cx.notify();
+    }
+}
+
+impl Render for Root {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let t = Theme::for_appearance(window.appearance());
+        let content: AnyElement = match &self.screen {
+            Screen::Opening => centered(&t, "Opening…".into()).into_any_element(),
+            Screen::Failed(e) => centered(&t, e.clone()).into_any_element(),
+            Screen::SignIn { view, .. } => view.clone().into_any_element(),
+            Screen::Chat { view, .. } => view.clone().into_any_element(),
+        };
+        div()
+            .size_full()
+            .bg(t.colors.surface_base)
+            .text_color(t.colors.ink)
+            .font_family(".SystemUIFont")
+            .text_size(px(t.size.body))
+            .child(content)
+            .child(PaintProbe(self.probe.clone()))
+    }
+}
