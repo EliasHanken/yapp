@@ -277,10 +277,11 @@ pub async fn list_sessions(
 }
 
 /// Revoke one of `user`'s own live sessions. Someone else's session, or one already
-/// gone, is `NotFound`, so ids cannot be probed.
+/// gone, is `NotFound`, so ids cannot be probed. A device signed out this way no longer
+/// makes its network trusted for the account's login delay (its `client_key` is cleared).
 pub async fn revoke_own(pool: &PgPool, user: UserId, session: SessionId) -> Result<(), AppError> {
     let done = sqlx::query(
-        "UPDATE sessions SET revoked_at = now() \
+        "UPDATE sessions SET revoked_at = now(), client_key = NULL \
          WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at > now()",
     )
     .bind(session.as_uuid())
@@ -330,6 +331,13 @@ pub async fn change_password(
     .bind(keep.as_uuid())
     .fetch_all(&mut *tx)
     .await?;
+    // After a password change only the network that made it stays trusted for the
+    // account's login delay: whoever had the old password may have signed in elsewhere.
+    sqlx::query("UPDATE sessions SET client_key = NULL WHERE user_id = $1 AND id <> $2")
+        .bind(user.as_uuid())
+        .bind(keep.as_uuid())
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(revoked
         .into_iter()
@@ -352,14 +360,15 @@ pub struct RetryAfter(pub u64);
 /// account before ([`signed_in_from`]), so guessing cannot lock the owner out of their
 /// usual networks. Unknown usernames get the same delay, so it does not reveal which
 /// accounts exist, but in their own bounded table: flooding made-up names can never
-/// evict a real account's entry. State is in memory (one server process in M1).
+/// evict a real account's entry, and entries are only ever pruned by age. State is in
+/// memory (one server process in M1).
 #[derive(Debug)]
 pub struct LoginBackoff {
     free: u32,
     max: Duration,
     /// Real accounts: at most one entry each.
     accounts: Mutex<HashMap<String, Attempts>>,
-    /// Unknown usernames; emptied when it reaches `unknown_capacity`.
+    /// Unknown usernames, at most `unknown_capacity`.
     unknown: Mutex<HashMap<String, Attempts>>,
     unknown_capacity: usize,
 }
@@ -403,10 +412,19 @@ impl LoginBackoff {
         let table = if known { &self.accounts } else { &self.unknown };
         let mut table = table.lock().unwrap_or_else(|p| p.into_inner());
         if !table.contains_key(account) {
-            if !known && table.len() >= self.unknown_capacity {
-                table.clear();
-            } else if known && table.len() > PRUNE_ACCOUNTS_ABOVE {
+            let full = if known {
+                PRUNE_ACCOUNTS_ABOVE
+            } else {
+                self.unknown_capacity
+            };
+            if table.len() >= full {
                 table.retain(|_, a| now.duration_since(a.last) < BACKOFF_FORGET_AFTER);
+            }
+            if !known && table.len() >= self.unknown_capacity {
+                // Still full of recent made-up names: don't track this one. Entries
+                // already there keep their delay, so a flood does not reveal which
+                // names are real; untracked names belong to no account.
+                return Ok(());
             }
         }
         let entry = table.entry(account.to_owned()).or_insert(Attempts {

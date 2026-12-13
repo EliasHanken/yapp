@@ -336,4 +336,69 @@ fn unknown_usernames_are_delayed_alike_but_cannot_crowd_out_real_accounts() {
         b.attempt("alice", true, t0).is_err(),
         "alice's delay survives the flood"
     );
+    assert!(
+        b.attempt("ghost", false, t0).is_err(),
+        "so does ghost's: a flood does not tell real names from made-up ones"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn signing_out_a_device_or_changing_the_password_ends_that_networks_trust(pool: PgPool) {
+    use yapp_domain::NewPassword;
+    use yapp_server::auth::{change_password, login_standing, revoke_own};
+    let s = seeded(&pool).await;
+    let alice = name("alice");
+    let from = |client: &'static str| SessionMeta {
+        label: None,
+        client: Some(client),
+    };
+    for net in ["laptop-net", "phone-net"] {
+        login(&pool, &alice, "correct horse", from(net))
+            .await
+            .unwrap();
+    }
+    let (_, phone, _) = login(&pool, &alice, "correct horse", from("phone-net"))
+        .await
+        .unwrap();
+    let (_, desk, _) = login(&pool, &alice, "correct horse", from("desk-net"))
+        .await
+        .unwrap();
+    let trusted = |client: &'static str| {
+        let pool = pool.clone();
+        let alice = alice.clone();
+        async move { login_standing(&pool, &alice, client).await.unwrap().1 }
+    };
+    assert!(trusted("laptop-net").await && trusted("phone-net").await);
+
+    // The phone network has two sessions; signing out one keeps the other's trust.
+    revoke_own(&pool, s.alice, phone.id).await.unwrap();
+    assert!(trusted("phone-net").await);
+
+    let new = NewPassword::parse("a brand new password").unwrap();
+    change_password(&pool, s.alice, desk.id, "correct horse", &new)
+        .await
+        .unwrap();
+    assert!(
+        !trusted("laptop-net").await,
+        "sessions ended by a password change lose trust"
+    );
+    assert!(!trusted("phone-net").await);
+    assert!(
+        trusted("desk-net").await,
+        "the one that changed it keeps it"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_device_signed_out_remotely_is_no_longer_trusted(pool: PgPool) {
+    use yapp_server::auth::{login_standing, revoke_own};
+    let s = seeded(&pool).await;
+    let alice = name("alice");
+    let meta = SessionMeta {
+        label: None,
+        client: Some("stolen-net"),
+    };
+    let (_, stolen, _) = login(&pool, &alice, "correct horse", meta).await.unwrap();
+    revoke_own(&pool, s.alice, stolen.id).await.unwrap();
+    assert!(!login_standing(&pool, &alice, "stolen-net").await.unwrap().1);
 }
