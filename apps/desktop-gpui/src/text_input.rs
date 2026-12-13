@@ -14,12 +14,14 @@
 
 use std::ops::Range;
 
+use std::path::PathBuf;
+
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style, UTF16Selection, Window,
-    actions, div, fill, point, prelude::*, px, relative, size,
+    App, AvailableSpace, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, CursorStyle,
+    ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, GlobalElementId, Hsla, Image, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style,
+    UTF16Selection, Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 
@@ -58,6 +60,32 @@ pub struct Submit;
 pub struct Cancel;
 /// The text changed.
 pub struct Changed;
+/// Images or files were pasted into an input that [accepts files](TextInput::accepts_files).
+pub struct PastedFiles(pub Vec<PastedFile>);
+
+/// One thing pasted that is a file rather than text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PastedFile {
+    /// A file copied in a file manager.
+    Path(PathBuf),
+    /// Image data, such as an image copied in a web browser or a screenshot.
+    Image(Image),
+}
+
+/// The files in a clipboard item; empty if it holds only text.
+pub fn pasted_files(item: &ClipboardItem) -> Vec<PastedFile> {
+    let mut files = Vec::new();
+    for entry in &item.entries {
+        match entry {
+            ClipboardEntry::Image(image) => files.push(PastedFile::Image(image.clone())),
+            ClipboardEntry::ExternalPaths(paths) => {
+                files.extend(paths.paths().iter().cloned().map(PastedFile::Path))
+            }
+            ClipboardEntry::String(_) => {}
+        }
+    }
+    files
+}
 /// Up was pressed with nothing typed (the composer edits your last message).
 pub struct EmptyUp;
 
@@ -107,6 +135,7 @@ impl EventEmitter<Submit> for TextInput {}
 impl EventEmitter<Cancel> for TextInput {}
 impl EventEmitter<Changed> for TextInput {}
 impl EventEmitter<EmptyUp> for TextInput {}
+impl EventEmitter<PastedFiles> for TextInput {}
 
 pub struct TextInput {
     colors: InputColors,
@@ -124,6 +153,8 @@ pub struct TextInput {
     masked: bool,
     max_rows: usize,
     scroll_y: Pixels,
+    /// Pasting images or files emits [`PastedFiles`] instead of inserting text.
+    accepts_files: bool,
 }
 
 impl TextInput {
@@ -295,7 +326,17 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        if self.accepts_files {
+            let files = pasted_files(&item);
+            if !files.is_empty() {
+                cx.emit(PastedFiles(files));
+                return;
+            }
+        }
+        if let Some(text) = item.text() {
             let text = normalize_pasted(&text, self.multiline);
             self.replace_text_in_range(None, &text, window, cx);
         }
@@ -459,10 +500,17 @@ impl TextInput {
             masked: false,
             max_rows: 1,
             scroll_y: px(0.),
+            accepts_files: false,
         }
     }
 
     /// Multi-line mode: wraps, keeps line breaks, grows up to `max_rows` rows, then scrolls.
+    /// Pasted images and files go to the owner as [`PastedFiles`].
+    pub fn accepts_files(mut self) -> Self {
+        self.accepts_files = true;
+        self
+    }
+
     pub fn multiline(mut self, max_rows: usize) -> Self {
         self.multiline = true;
         self.max_rows = max_rows.max(1);
@@ -939,5 +987,48 @@ impl Render for TextInput {
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{ClipboardString, ExternalPaths, ImageFormat};
+
+    fn png() -> Image {
+        Image {
+            format: ImageFormat::Png,
+            bytes: vec![1, 2, 3],
+            id: 7,
+        }
+    }
+
+    #[test]
+    fn text_alone_is_not_a_file() {
+        assert_eq!(
+            pasted_files(&ClipboardItem::new_string("hi".into())),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn images_and_copied_files_are() {
+        let item = ClipboardItem {
+            entries: vec![
+                ClipboardEntry::String(ClipboardString::new("https://example.com/cat.png".into())),
+                ClipboardEntry::Image(png()),
+                ClipboardEntry::ExternalPaths(ExternalPaths(
+                    vec![PathBuf::from("/a.txt"), PathBuf::from("/b.pdf")].into(),
+                )),
+            ],
+        };
+        assert_eq!(
+            pasted_files(&item),
+            vec![
+                PastedFile::Image(png()),
+                PastedFile::Path("/a.txt".into()),
+                PastedFile::Path("/b.pdf".into()),
+            ]
+        );
     }
 }

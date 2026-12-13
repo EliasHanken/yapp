@@ -7164,6 +7164,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "unicode-segmentation",
  "url",

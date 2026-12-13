@@ -21,7 +21,7 @@ use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{AttachmentId, ChannelId, ChannelKind, Seq};
 
 use crate::account::{AccountEvent, AccountPanel};
-use crate::attachments::LocalFile;
+use crate::attachments::{LocalFile, PendingFile};
 use crate::bench;
 use crate::editing::Editing;
 use crate::form;
@@ -34,7 +34,7 @@ use crate::people::conversation_name;
 use crate::search::{ChannelEntry, SearchEvent, SearchOverlay};
 use crate::selectable_text::{SelectEvent, SelectableText};
 use crate::selection::{TextPoint, TextSelection};
-use crate::text_input::{Cancel, EmptyUp, InputColors, Submit, TextInput};
+use crate::text_input::{Cancel, EmptyUp, InputColors, PastedFiles, Submit, TextInput};
 use crate::theme::Theme;
 use crate::unread;
 
@@ -128,7 +128,7 @@ pub struct Shell {
     /// Whether the window has focus: reading only counts while it does.
     pub(crate) window_active: bool,
     /// Files picked or dropped to go with the next message.
-    pub(crate) pending_files: Vec<std::path::PathBuf>,
+    pub(crate) pending_files: Vec<PendingFile>,
     /// Those files are uploading (sending is blocked meanwhile).
     pub(crate) uploading: bool,
     /// Local copies of messages' files, as fetched.
@@ -163,8 +163,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let theme = Theme::for_appearance(window.appearance());
-        let composer =
-            cx.new(|cx| TextInput::new("Message", input_colors(&theme), cx).multiline(10));
+        let composer = cx.new(|cx| {
+            TextInput::new("Message", input_colors(&theme), cx)
+                .multiline(10)
+                .accepts_files()
+        });
         let subs = vec![
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.theme = Theme::for_appearance(window.appearance());
@@ -184,6 +187,11 @@ impl Shell {
             }),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
                 this.edit_last(window, cx)
+            }),
+            cx.subscribe(&composer, |this, _, pasted: &PastedFiles, cx| {
+                if this.editing.is_none() {
+                    this.add_pasted(pasted.0.clone(), cx)
+                }
             }),
         ];
         let mut shell = Shell {

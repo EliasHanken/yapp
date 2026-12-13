@@ -4,9 +4,10 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    img, prelude::FluentBuilder as _, px,
+    AnyElement, Context, FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement,
+    ObjectFit, ParentElement as _, PathPromptOptions, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::error::ClientError;
 use yapp_domain::{ChannelId, MAX_ATTACHMENTS_PER_MESSAGE};
@@ -15,6 +16,7 @@ use yapp_protocol::http::AttachmentDto;
 use crate::errors;
 use crate::form;
 use crate::shell::Shell;
+use crate::text_input::PastedFile;
 use crate::theme::Theme;
 
 /// The largest an inline image is drawn; smaller images keep their size.
@@ -27,6 +29,27 @@ pub fn fit_within(w: u32, h: u32, max_w: f32, max_h: f32) -> (f32, f32) {
     let (w, h) = (w.max(1) as f32, h.max(1) as f32);
     let scale = (max_w / w).min(max_h / h).min(1.0);
     ((w * scale).round().max(1.0), (h * scale).round().max(1.0))
+}
+
+/// The name a pasted image is sent under, like a screenshot's: "Pasted image
+/// 2026-12-13 at 15.30.12.png".
+pub fn pasted_image_name(format: ImageFormat, at: &jiff::civil::DateTime) -> String {
+    let ext = match format {
+        ImageFormat::Png => "png",
+        ImageFormat::Jpeg => "jpg",
+        ImageFormat::Webp => "webp",
+        ImageFormat::Gif => "gif",
+        ImageFormat::Svg => "svg",
+        ImageFormat::Bmp => "bmp",
+        ImageFormat::Tiff => "tiff",
+        ImageFormat::Ico => "ico",
+        ImageFormat::Pnm => "pnm",
+    };
+    format!(
+        "Pasted image {} at {}.{ext}",
+        at.strftime("%Y-%m-%d"),
+        at.strftime("%H.%M.%S")
+    )
 }
 
 /// "512 B", "1.5 KB", "2.3 MB", "1.0 GB" (powers of 1024).
@@ -42,6 +65,50 @@ pub fn format_size(bytes: u64) -> String {
         value /= 1024.0;
     }
     format!("{value:.1} TB")
+}
+
+/// A file waiting to go with the next message. A pasted image is written to a
+/// temporary folder of its own, removed when this is dropped (sent, removed from the
+/// composer, or abandoned).
+pub struct PendingFile {
+    pub path: PathBuf,
+    _temp: Option<tempfile::TempDir>,
+}
+
+impl PendingFile {
+    fn on_disk(path: PathBuf) -> Self {
+        PendingFile { path, _temp: None }
+    }
+
+    /// Write pasted image data to a temporary file named like a screenshot.
+    fn pasted(image: &Image, at: &jiff::civil::DateTime) -> std::io::Result<Self> {
+        let dir = tempfile::Builder::new().prefix("yapp-paste-").tempdir()?;
+        let path = dir.path().join(pasted_image_name(image.format, at));
+        std::fs::write(&path, &image.bytes)?;
+        Ok(PendingFile {
+            path,
+            _temp: Some(dir),
+        })
+    }
+
+    fn name(&self) -> String {
+        self.path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+}
+
+/// Whether a file's name says it is an image the composer can show a thumbnail of
+/// (only a hint for the preview; the server decides what is sent as an image).
+pub fn looks_like_image(name: &str) -> bool {
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && ["png", "jpg", "jpeg", "gif", "webp"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
 }
 
 /// A file's local copy, as far as the UI knows.
@@ -74,17 +141,67 @@ impl Shell {
         paths: impl IntoIterator<Item = PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        for path in paths {
+        let files = paths
+            .into_iter()
+            .filter(|p| p.is_file())
+            .map(PendingFile::on_disk);
+        self.add_pending(files, cx);
+    }
+
+    /// Pasted into the composer: copied files go as they are; image data is written
+    /// to a temporary file first (off the UI thread).
+    pub(crate) fn add_pasted(&mut self, pasted: Vec<PastedFile>, cx: &mut Context<Self>) {
+        let mut images = Vec::new();
+        let mut paths = Vec::new();
+        for file in pasted {
+            match file {
+                PastedFile::Path(path) => paths.push(path),
+                PastedFile::Image(image) => images.push(image),
+            }
+        }
+        self.add_files(paths, cx);
+        if images.is_empty() {
+            return;
+        }
+        let at = jiff::Zoned::now().datetime();
+        let job = self.rt.spawn(async move {
+            images
+                .iter()
+                .map(|image| PendingFile::pasted(image, &at))
+                .collect::<std::io::Result<Vec<_>>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |s, cx| match result {
+                Ok(Ok(files)) => s.add_pending(files, cx),
+                Ok(Err(e)) => s.show_composer_error(format!("Couldn't paste the image: {e}"), cx),
+                Err(e) => s.show_composer_error(format!("Couldn't paste the image: {e}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn add_pending(
+        &mut self,
+        files: impl IntoIterator<Item = PendingFile>,
+        cx: &mut Context<Self>,
+    ) {
+        for file in files {
             if self.pending_files.len() >= MAX_ATTACHMENTS_PER_MESSAGE {
                 self.composer_error = Some(format!(
                     "A message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
                 ));
                 break;
             }
-            if path.is_file() && !self.pending_files.contains(&path) {
-                self.pending_files.push(path);
+            if !self.pending_files.iter().any(|f| f.path == file.path) {
+                self.pending_files.push(file);
             }
         }
+        cx.notify();
+    }
+
+    fn show_composer_error(&mut self, message: String, cx: &mut Context<Self>) {
+        self.composer_error = Some(message);
         cx.notify();
     }
 
@@ -102,7 +219,7 @@ impl Shell {
         }
         self.uploading = true;
         self.composer_error = None;
-        let files = self.pending_files.clone();
+        let files: Vec<PathBuf> = self.pending_files.iter().map(|f| f.path.clone()).collect();
         let client = self.client.clone();
         let job = self.rt.spawn(async move {
             let mut uploaded = Vec::with_capacity(files.len());
@@ -322,11 +439,14 @@ impl Shell {
             .flex_wrap()
             .gap(Theme::space(2))
             .pb(Theme::space(2))
-            .children(self.pending_files.iter().enumerate().map(|(i, path)| {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+            .children(self.pending_files.iter().enumerate().map(|(i, file)| {
+                let name = file.name();
+                let thumbnail = looks_like_image(&name).then(|| {
+                    img(file.path.clone())
+                        .size(px(28.0))
+                        .rounded(px(t.radius.sm))
+                        .object_fit(ObjectFit::Cover)
+                });
                 div()
                     .flex()
                     .items_center()
@@ -336,6 +456,7 @@ impl Shell {
                     .rounded(px(t.radius.sm))
                     .bg(c.surface_hover)
                     .text_size(px(t.size.small))
+                    .children(thumbnail)
                     .child(div().max_w(px(220.0)).truncate().child(name))
                     .when(!uploading, |d| {
                         d.child(
@@ -379,6 +500,34 @@ mod tests {
             (360.0, 1.0),
             "never below 1"
         );
+    }
+
+    #[test]
+    fn pasted_images_are_named_by_time_and_format() {
+        let at = jiff::civil::date(2026, 12, 13).at(15, 30, 12, 0);
+        assert_eq!(
+            pasted_image_name(ImageFormat::Png, &at),
+            "Pasted image 2026-12-13 at 15.30.12.png"
+        );
+        assert_eq!(
+            pasted_image_name(ImageFormat::Jpeg, &at).rsplit('.').next(),
+            Some("jpg")
+        );
+        assert_eq!(
+            pasted_image_name(ImageFormat::Webp, &at).rsplit('.').next(),
+            Some("webp")
+        );
+    }
+
+    #[test]
+    fn image_names_are_recognized_case_insensitively() {
+        assert!(looks_like_image("cat.PNG"));
+        assert!(looks_like_image("Pasted image 2026-12-13 at 15.30.12.jpg"));
+        assert!(
+            looks_like_image("a.jpeg") && looks_like_image("a.gif") && looks_like_image("a.webp")
+        );
+        assert!(!looks_like_image("notes.pdf"));
+        assert!(!looks_like_image("png"));
     }
 
     #[test]
