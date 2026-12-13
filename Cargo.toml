@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+# Crates are added by the M0 plan (docs/plans/2026-12-13-m0.md) as vertical slices need them.
+members = []
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+repository = "https://github.com/EliasHanken/yapp"
+# Default for product crates. Shared-contract crates (domain, protocol, client-core,
+# fixtures) override with `license = "Apache-2.0 OR MIT"`. See docs/adr/0001-licensing.md.
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+strip = "debuginfo"

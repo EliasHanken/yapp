@@ -1,0 +1,12 @@
+/target/
+**/node_modules/
+**/dist/
+.DS_Store
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+# Benchmark scratch output; curated raw results live in docs/benchmarks/raw/
+/benchmarks/out/
