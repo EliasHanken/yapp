@@ -1,0 +1,18 @@
+{
+  "workspaces": [
+    {
+      "channels": [
+        {
+          "id": "01900000-0000-7000-8000-000000000003",
+          "kind": "public",
+          "latest_seq": 42,
+          "name": "general",
+          "workspace_id": "01900000-0000-7000-8000-000000000002"
+        }
+      ],
+      "id": "01900000-0000-7000-8000-000000000002",
+      "name": "Dev Collective",
+      "role": "member"
+    }
+  ]
+}

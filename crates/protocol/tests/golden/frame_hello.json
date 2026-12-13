@@ -1,0 +1,13 @@
+{
+  "d": {
+    "features": [
+      "resume.v1"
+    ],
+    "protocol": 1,
+    "resume": {
+      "01900000-0000-7000-8000-000000000003": 41
+    },
+    "token": "yapp_s_example"
+  },
+  "t": "hello"
+}

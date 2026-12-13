@@ -1,0 +1,22 @@
+[package]
+name = "yapp-protocol"
+version = "0.0.1"
+description = "YAPP wire protocol v1: HTTP DTOs and gateway frames (ADR-0007)."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+yapp-domain = { path = "../domain" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+time = { version = "0.3", features = ["serde-well-known"] }
+
+[dev-dependencies]
+uuid = "1"
+
+[lints]
+workspace = true

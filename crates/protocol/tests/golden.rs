@@ -1,0 +1,222 @@
+//! Golden fixtures freeze the serialized form of every wire type (ADR-0007).
+//! Regenerate with `UPDATE_GOLDEN=1 cargo test -p yapp-protocol`, then review the diff:
+//! a changed golden file is a protocol change.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::Serialize;
+use time::macros::datetime;
+use uuid::Uuid;
+use yapp_domain::{
+    ChannelId, ChannelKind, ClientMessageId, MessageId, Role, Seq, UserId, WorkspaceId,
+};
+use yapp_protocol::gateway::{ClientFrame, Hello, Ready, ServerFrame};
+use yapp_protocol::http::*;
+use yapp_protocol::version::{intersect_features, negotiate};
+
+fn uid(n: u128) -> Uuid {
+    Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000 | n)
+}
+
+fn user() -> UserDto {
+    UserDto {
+        id: UserId::from_uuid(uid(1)),
+        username: "alice".into(),
+        display_name: "Alice".into(),
+    }
+}
+
+fn message() -> MessageDto {
+    MessageDto {
+        id: MessageId::from_uuid(uid(4)),
+        channel_id: ChannelId::from_uuid(uid(3)),
+        seq: Seq::try_from(42).unwrap(),
+        author: user(),
+        client_message_id: ClientMessageId::from_uuid(uid(5)),
+        body: "hello 👋".into(),
+        created_at: datetime!(2026-12-13 10:24:00 UTC),
+    }
+}
+
+fn check<T: Serialize>(name: &str, value: &T) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/{name}.json"));
+    let actual = serde_json::to_value(value).unwrap();
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        let mut text = serde_json::to_string_pretty(&actual).unwrap();
+        text.push('\n');
+        std::fs::write(&path, text).unwrap();
+        return;
+    }
+    let expected: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing golden {name}")),
+    )
+    .unwrap();
+    assert_eq!(actual, expected, "golden mismatch for {name}");
+}
+
+#[test]
+fn golden_login() {
+    check(
+        "login_request",
+        &LoginRequest {
+            username: "alice".into(),
+            password: "pw".into(),
+        },
+    );
+    check(
+        "login_response",
+        &LoginResponse {
+            token: "yapp_s_example".into(),
+            expires_at: datetime!(2026-12-20 10:00:00 UTC),
+            user: user(),
+        },
+    );
+}
+
+#[test]
+fn golden_workspaces() {
+    check(
+        "list_workspaces_response",
+        &ListWorkspacesResponse {
+            workspaces: vec![WorkspaceDto {
+                id: WorkspaceId::from_uuid(uid(2)),
+                name: "Dev Collective".into(),
+                role: Role::Member,
+                channels: vec![ChannelDto {
+                    id: ChannelId::from_uuid(uid(3)),
+                    workspace_id: WorkspaceId::from_uuid(uid(2)),
+                    name: "general".into(),
+                    kind: ChannelKind::Public,
+                    latest_seq: Seq::try_from(42).unwrap(),
+                }],
+            }],
+        },
+    );
+}
+
+#[test]
+fn golden_messages() {
+    check(
+        "post_message_request",
+        &PostMessageRequest {
+            client_message_id: ClientMessageId::from_uuid(uid(5)),
+            body: "hello 👋".into(),
+        },
+    );
+    check("message", &message());
+    check(
+        "history_response",
+        &HistoryResponse {
+            messages: vec![message()],
+            has_more: true,
+        },
+    );
+}
+
+#[test]
+fn golden_error() {
+    check(
+        "error_not_found",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::NotFound,
+                message: "not found".into(),
+            },
+        },
+    );
+}
+
+#[test]
+fn golden_gateway_frames() {
+    let mut resume = BTreeMap::new();
+    resume.insert(ChannelId::from_uuid(uid(3)), Seq::try_from(41).unwrap());
+    check(
+        "frame_hello",
+        &ClientFrame::Hello(Hello {
+            protocol: 1,
+            token: "yapp_s_example".into(),
+            features: vec!["resume.v1".into()],
+            resume,
+        }),
+    );
+    check(
+        "frame_ready",
+        &ServerFrame::Ready(Ready {
+            protocol: 1,
+            features: vec!["resume.v1".into()],
+            user: user(),
+            session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
+        }),
+    );
+    check(
+        "frame_message_created",
+        &ServerFrame::MessageCreated { message: message() },
+    );
+    check(
+        "frame_channel_reset",
+        &ServerFrame::ChannelReset {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            latest_seq: Seq::try_from(600).unwrap(),
+        },
+    );
+    check(
+        "frame_channel_unavailable",
+        &ServerFrame::ChannelUnavailable {
+            channel_id: ChannelId::from_uuid(uid(3)),
+        },
+    );
+    check("frame_resync_required", &ServerFrame::ResyncRequired {});
+}
+
+#[test]
+fn frames_roundtrip() {
+    let f = ServerFrame::MessageCreated { message: message() };
+    let s = serde_json::to_string(&f).unwrap();
+    assert_eq!(ServerFrame::decode(&s).unwrap(), Some(f));
+}
+
+#[test]
+fn unknown_server_frame_is_ignored() {
+    assert!(
+        ServerFrame::decode(r#"{"t":"future.thing","d":{"x":1}}"#)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn unknown_fields_are_ignored() {
+    let f = ServerFrame::decode(r#"{"t":"resync_required","d":{"extra":true}}"#).unwrap();
+    assert!(matches!(f, Some(ServerFrame::ResyncRequired {})));
+}
+
+#[test]
+fn malformed_server_frame_is_error() {
+    assert!(ServerFrame::decode("not json").is_err());
+    assert!(ServerFrame::decode(r#"{"t":"message.created","d":{}}"#).is_err());
+}
+
+#[test]
+fn unknown_client_frame_is_error() {
+    assert!(ClientFrame::decode(r#"{"t":"nope","d":{}}"#).is_err());
+}
+
+#[test]
+fn negotiation() {
+    assert_eq!(negotiate(1), Some(1));
+    assert_eq!(negotiate(2), None);
+    assert_eq!(negotiate(0), None);
+    assert_eq!(
+        intersect_features(&["resume.v1".into(), "x.v9".into()]),
+        vec!["resume.v1".to_string()]
+    );
+}
+
+#[test]
+fn post_request_rejects_unknown_fields() {
+    let r = serde_json::from_str::<PostMessageRequest>(
+        r#"{"client_message_id":"0190a000-0000-7000-8000-000000000005","body":"x","author_id":"x"}"#,
+    );
+    assert!(r.is_err());
+}

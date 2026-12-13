@@ -1,0 +1,22 @@
+use std::ops::RangeInclusive;
+
+/// The protocol version this build speaks by preference.
+pub const PROTOCOL_VERSION: u32 = 1;
+/// Protocol versions this build can speak.
+pub const SUPPORTED_PROTOCOLS: RangeInclusive<u32> = 1..=1;
+/// Optional capabilities this build supports. The effective set is the intersection.
+pub const FEATURES: &[&str] = &["resume.v1"];
+
+/// The version to speak with a peer requesting `client`, if supported.
+pub fn negotiate(client: u32) -> Option<u32> {
+    SUPPORTED_PROTOCOLS.contains(&client).then_some(client)
+}
+
+/// Features both sides support, in our declaration order.
+pub fn intersect_features(client: &[String]) -> Vec<String> {
+    FEATURES
+        .iter()
+        .filter(|f| client.iter().any(|c| c == *f))
+        .map(|f| (*f).to_owned())
+        .collect()
+}
