@@ -93,6 +93,15 @@ fn remove_if_exists(path: &Path) -> Result<()> {
     }
 }
 
+fn remove_cache_files(cache_path: &Path) -> Result<()> {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut p = cache_path.as_os_str().to_owned();
+        p.push(suffix);
+        remove_if_exists(Path::new(&p))?;
+    }
+    Ok(())
+}
+
 fn login_error(e: ApiError) -> ClientError {
     match e {
         ApiError::Status { status: 401, .. } => ClientError::InvalidCredentials,
@@ -124,9 +133,38 @@ impl ClientHandle {
             user: resp.user,
             expires_at: resp.expires_at,
         };
+        Self::retire_previous_session(&config, &http, saved.user.id).await?;
         let handle = Self::start(&config, http, &saved)?;
         session::save(&session_path(&config), &saved)?;
         Ok(handle)
+    }
+
+    /// One saved session per instance: a new login revokes the one it replaces, and if
+    /// that was another account, deletes that account's cache (threat model T9).
+    async fn retire_previous_session(
+        config: &ClientConfig,
+        http: &reqwest::Client,
+        new_user: UserId,
+    ) -> Result<()> {
+        let Ok(Some(prev)) = session::load(&session_path(config)) else {
+            return Ok(());
+        };
+        let api = Api::new(
+            http.clone(),
+            config.server_origin.clone(),
+            Token::new(prev.token),
+        );
+        if let Err(e) = api.logout().await {
+            tracing::warn!(error = %e, "could not revoke the replaced session");
+        }
+        if prev.user.id != new_user {
+            remove_cache_files(&cache_path(
+                &config.data_dir,
+                &config.server_origin,
+                prev.user.id,
+            ))?;
+        }
+        Ok(())
     }
 
     /// Resume the saved session, if there is a current one. Cached data is readable
@@ -339,11 +377,7 @@ impl ClientHandle {
         let wiped = sh.cache.delete_all().await;
         sh.cache.close().await;
         remove_if_exists(&sh.session_path)?;
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let mut p = sh.cache_path.clone().into_os_string();
-            p.push(suffix);
-            remove_if_exists(Path::new(&p))?;
-        }
+        remove_cache_files(&sh.cache_path)?;
         wiped
     }
 

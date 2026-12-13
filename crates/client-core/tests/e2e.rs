@@ -448,3 +448,36 @@ async fn bad_credentials_and_auth_expiry(pool: PgPool) {
         .await
     );
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn switching_accounts_in_one_data_dir_leaves_nothing_behind(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let cfg = env.config(env.origin(), "shared");
+    let alice = ClientHandle::login(cfg.clone(), "alice", PW).await.unwrap();
+    online(&alice).await;
+    alice
+        .send_message(env.s.a_general, "alice was here")
+        .await
+        .unwrap();
+    assert!(eventually(T, || async { all_sent(&alice, env.s.a_general, 1) }).await);
+    alice.shutdown().await;
+
+    // Bob logs in on the same machine and data dir, then logs out.
+    let bob = ClientHandle::login(cfg.clone(), "bob", PW).await.unwrap();
+    online(&bob).await;
+    bob.logout().await.unwrap();
+    assert_eq!(
+        count_files(&env.dir.path().join("shared")),
+        0,
+        "{:?}",
+        walk(&env.dir.path().join("shared"))
+    );
+    // Alice's replaced session was revoked too, not left valid on the server.
+    let live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.username = 'alice' AND s.revoked_at IS NULL",
+    )
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(live, 0);
+}
