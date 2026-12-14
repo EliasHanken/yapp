@@ -1,0 +1,15 @@
+# LiveKit for crates/media-livekit's tests: dev mode, published on 127.0.0.1 only. The
+# command that starts it is at the top of tests/calls.rs.
+# Signalling and the server API on 7880 in the container, published as 127.0.0.1:17890.
+# Media goes over one UDP and one TCP port, published under the same numbers, because the
+# server tells clients to send to node_ip:port (docs/research/livekit-spike.md).
+port: 7880
+rtc:
+  tcp_port: 17891
+  udp_port: 17892
+  use_external_ip: false
+logging:
+  level: info
+# Taking someone out also voids their tokens; YAPP's server requires it.
+token_revocation:
+  enabled: true

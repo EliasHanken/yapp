@@ -13,7 +13,10 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 [[ "$(uname)" == Darwin ]] || { echo "dev-app.sh is for macOS" >&2; exit 1; }
-[[ "${1:-}" == --no-build ]] || cargo build -q -p yapp-gpui
+if [[ "${1:-}" != --no-build ]]; then
+  scripts/libwebrtc.sh >/dev/null  # the checked libwebrtc voice links against
+  cargo build -q -p yapp-gpui
+fi
 
 app="target/debug/YAPP Dev.app"
 mkdir -p "$app/Contents/MacOS"
@@ -32,6 +35,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>YAPP sends your voice to the people in your voice channel.</string>
 </dict>
 </plist>
 PLIST

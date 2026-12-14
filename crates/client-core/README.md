@@ -13,6 +13,9 @@ mobile or web client would too. License: Apache-2.0 OR MIT.
 - **`api`**: typed HTTP calls to the server.
 - **`session`**: the saved session per server, in the OS keychain or a user-only file.
 - One module per feature (`presence`, `voice`, `gifs`, `search`, `reads`, …).
+- **`call`**: voice audio. A port (`CallEngine`) to the media server, and the task that
+  keeps a call connected while this device holds a voice seat. The LiveKit adapter is
+  `crates/media-livekit`, so this crate never links a WebRTC stack.
 
 ## Tests
 

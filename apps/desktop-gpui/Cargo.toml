@@ -20,6 +20,7 @@ gpui_platform = { version = "0.3", features = ["font-kit"] }
 yapp-client-core = { path = "../../crates/client-core" }
 yapp-domain = { path = "../../crates/domain" }
 yapp-marks = { path = "../../crates/marks" }
+yapp-media-livekit = { path = "../../crates/media-livekit" }
 yapp-protocol = { path = "../../crates/protocol" }
 dirs = "7"
 jiff = "0.2"

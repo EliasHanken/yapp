@@ -34,6 +34,10 @@ env:
   # Same throwaway dev credentials as deployment/compose.dev.yaml; the database exists
   # only inside the job.
   DATABASE_URL: postgres://yapp:yapp-dev-only@127.0.0.1:5432/yapp
+  # LiveKit's prebuilt libwebrtc is fetched and checked by scripts/libwebrtc.sh; this
+  # names it for the cache key. Keep it equal to TAG in that script.
+  LIBWEBRTC_TAG: webrtc-a6e4448
+  YAPP_WEBRTC_DOWNLOADS: ${{ github.workspace }}/.libwebrtc/downloads
 
 jobs:
   changes:
@@ -78,13 +82,62 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: GPUI system libraries
-        # Same list as scripts/xplat/run.sh (from Zed's Linux setup).
+      - name: Room on disk
+        # The runner's 72 GB disk was 99% full on main already; libwebrtc (1.1 GB
+        # unpacked, linked into the desktop app's and media-livekit's test binaries)
+        # filled it, and the linker died with SIGBUS. These preinstalled SDKs are unused.
         run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: GPUI and libwebrtc system libraries, and clang 21
+        # GPUI's list is the same as scripts/xplat/run.sh (from Zed's Linux setup).
+        # libwebrtc (crates/media-livekit) is built against Chromium's own libc++, which
+        # needs clang 21 or newer (Ubuntu 24.04 has 18; GCC silently breaks its calling
+        # convention), and glib, X11, DRM and GBM headers. docs/research/livekit-spike.md.
+        # apt.llvm.org's key is checked against its pinned fingerprint and trusted for
+        # that repository only (signed-by), not for every apt source.
+        env:
+          LLVM_KEY_FINGERPRINT: 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+        run: |
+          key="$RUNNER_TEMP/apt.llvm.org.asc"
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$key"
+          primaries="$(gpg --show-keys --with-colons "$key" \
+            | awk -F: '$1 == "pub" { getline; print $10 }')"
+          if [ "$primaries" != "$LLVM_KEY_FINGERPRINT" ]; then
+            echo "::error::apt.llvm.org's key isn't the pinned one: $primaries"
+            exit 1
+          fi
+          gpg --dearmor < "$key" | sudo tee /usr/share/keyrings/apt.llvm.org.gpg >/dev/null
+          echo "deb [signed-by=/usr/share/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-21.list
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends build-essential pkg-config \
             libssl-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
-            libfontconfig-dev libvulkan1 mesa-vulkan-drivers libasound2-dev
+            libfontconfig-dev libvulkan1 mesa-vulkan-drivers libasound2-dev \
+            clang-21 libglib2.0-dev libx11-dev libxext-dev libxfixes-dev libxdamage-dev \
+            libxrandr-dev libxcomposite-dev libdrm-dev libgbm-dev
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
+      - name: libwebrtc download (cached by its tag)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .libwebrtc/downloads
+          key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
+      - name: libwebrtc, checked against its SHA-256
+        run: scripts/libwebrtc.sh
+      - name: LiveKit for the call engine's end-to-end test (loopback only)
+        # LiveKit's documented dev key and secret; the server lives only inside the job.
+        run: |
+          docker run -d --name livekit \
+            -p 127.0.0.1:17890:7880 -p 127.0.0.1:17891:17891 -p 127.0.0.1:17892:17892/udp \
+            -v "$PWD/crates/media-livekit/tests/livekit.yaml:/livekit.yaml:ro" \
+            livekit/livekit-server:v1.14.0@sha256:b0d5e14b41154c43a4b0128f58f82be2aa2ed1eaddbc4bb9aec2913b4fc23df2 \
+            --dev --bind 0.0.0.0 --node-ip 127.0.0.1 --config /livekit.yaml
+          {
+            echo "YAPP_TEST_LIVEKIT_URL=ws://127.0.0.1:17890"
+            echo "YAPP_TEST_LIVEKIT_KEY=devkey"
+            echo "YAPP_TEST_LIVEKIT_SECRET=secret"
+          } >> "$GITHUB_ENV"
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -125,6 +178,16 @@ jobs:
           & $psql -U postgres -c "CREATE ROLE yapp LOGIN SUPERUSER PASSWORD 'yapp-dev-only'"
           & $psql -U postgres -c "CREATE DATABASE yapp OWNER yapp"
           & $psql -U postgres -tc "SELECT version()"
+      # libwebrtc needs the static C runtime, so .cargo/config.toml builds everything
+      # here with +crt-static (GPUI's own home, Zed, does the same).
+      - name: libwebrtc download (cached by its tag)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .libwebrtc/downloads
+          key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
+      - name: libwebrtc, checked against its SHA-256
+        shell: bash
+        run: scripts/libwebrtc.sh
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

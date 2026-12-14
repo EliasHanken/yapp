@@ -99,6 +99,7 @@ Ports today:
 | `MediaBackend` (voice and video rooms) | `apps/server/src/media/` | LiveKit; our own SFU later ([research](research/own-sfu.md)) |
 | `ObjectStore` (attachment bytes) | `apps/server/src/storage.rs` | local disk; S3-compatible when needed |
 | Token store (session tokens on a device) | `crates/client-core` | OS keychain, file |
+| `CallEngine` (a device's voice call) | `crates/client-core/src/call/` | LiveKit (`crates/media-livekit`); a recording fake in client-core's tests |
 
 ## Messaging and sync model (M0)
 

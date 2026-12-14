@@ -23,6 +23,7 @@ use yapp_protocol::http::{
 
 use crate::api::{self, Api, ApiError, Page, Token};
 use crate::cache::{Cache, ChannelView, DirectView, MessageView, SearchHit, WorkspaceView};
+use crate::call::CallEngine;
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result};
 use crate::paths::{attachments_dir, cache_path, instance_dir};
@@ -44,6 +45,9 @@ pub struct ClientConfig {
     /// Certificates (DER) to trust besides the system's, e.g. a private certificate
     /// authority. Usually empty.
     pub extra_root_certs: Vec<Vec<u8>>,
+    /// Connects the audio of the voice seat this device holds ([`crate::call`]). Without
+    /// one, voice works as before, with no sound.
+    pub call_engine: Option<Arc<dyn CallEngine>>,
 }
 
 impl ClientConfig {
@@ -55,6 +59,7 @@ impl ClientConfig {
             token_store: TokenStore::File,
             client_name: "YAPP".into(),
             extra_root_certs: Vec::new(),
+            call_engine: None,
         }
     }
 }
@@ -129,6 +134,10 @@ pub enum ClientEvent {
     TypingChanged {
         channel_id: ChannelId,
     },
+    /// The audio connection for your seat changed (see [`ClientHandle::call_state`]).
+    CallChanged,
+    /// Who is speaking in your call changed (see [`ClientHandle::speakers`]).
+    SpeakingChanged,
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
@@ -330,12 +339,15 @@ impl ClientHandle {
             Some(session_storage(config)),
             false,
         );
-        let tasks = vec![
+        let mut tasks = vec![
             tokio::spawn(engine::gateway_loop(shared.clone())),
             tokio::spawn(engine::outbox_loop(shared.clone())),
             tokio::spawn(engine::hole_filler(shared.clone())),
             tokio::spawn(reads::read_sync_loop(shared.clone())),
         ];
+        if let Some(call_engine) = config.call_engine.clone() {
+            tasks.push(tokio::spawn(crate::call::run(shared.clone(), call_engine)));
+        }
         Ok(ClientHandle {
             shared,
             tasks: Arc::new(Mutex::new(tasks)),
@@ -372,6 +384,7 @@ impl ClientHandle {
             presence: Default::default(),
             blocks: Default::default(),
             voice: Default::default(),
+            calls: Default::default(),
             custom_emoji: Default::default(),
             upload_limit: Default::default(),
             typists: Default::default(),

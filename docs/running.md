@@ -11,6 +11,15 @@ WebSocket. Don't expose it on a network; self-hosting.md covers TLS.
 - Docker, for the development PostgreSQL.
 - `curl` and `jq` for the smoke test and the demo script.
 - `cargo-deny` for `scripts/check.sh` (`cargo install cargo-deny`).
+- libwebrtc, for voice audio (`crates/media-livekit`, linked into the desktop app):
+  `scripts/libwebrtc.sh` downloads LiveKit's prebuilt copy for your machine once (about
+  270 MB on a Mac, 1.1 GB unpacked into `.libwebrtc/`), checks its SHA-256 and unpacks it
+  where cargo looks (`.cargo/config.toml`). `scripts/check.sh` and `scripts/dev-app.sh`
+  run it for you; a plain `cargo build` without it fails and says to run it.
+  - Linux also needs clang 21 or newer as `CXX` (`CXX=clang++-21`) and the glib, X11, DRM
+    and GBM headers; `.github/workflows/ci.yml` lists the packages.
+  - Windows builds use the static C runtime (`+crt-static` in `.cargo/config.toml`),
+    which libwebrtc requires.
 
 ## Database
 
@@ -73,6 +82,29 @@ the password changed) does the same and returns to sign-in.
   Useful while developing: macOS asks for keychain permission again after each rebuild,
   because the binary's signature changes.
 - `YAPP_FIXTURE=<cache.sqlite3>`: open a fixture with no network (benchmarks).
+
+## Voice audio
+
+Without a media server, voice channels show who is in them, with no sound. For audio, run
+LiveKit on this machine (its documented development key `devkey` and secret `secret`, on
+127.0.0.1 only) and point the server at it:
+
+```sh
+docker run -d --name yapp-livekit \
+  -p 127.0.0.1:17890:7880 -p 127.0.0.1:17891:17891 -p 127.0.0.1:17892:17892/udp \
+  -v "$PWD/crates/media-livekit/tests/livekit.yaml:/livekit.yaml:ro" \
+  livekit/livekit-server:v1.14.0 --dev --bind 0.0.0.0 --node-ip 127.0.0.1 --config /livekit.yaml
+YAPP_MEDIA_URL=ws://127.0.0.1:17890 YAPP_MEDIA_API_URL=http://127.0.0.1:17890 \
+  YAPP_MEDIA_API_KEY=devkey YAPP_MEDIA_API_SECRET=secret \
+  cargo run -p yapp-server -- serve --migrate
+```
+
+Joining a voice channel in the desktop app then connects audio with the microphone and
+speakers. macOS asks once for microphone access (for the terminal, or for
+`YAPP Dev.app`). To also run the call engine's test against that LiveKit in
+`scripts/check.sh` (it is skipped otherwise), set `YAPP_TEST_LIVEKIT_URL=ws://127.0.0.1:17890
+YAPP_TEST_LIVEKIT_KEY=devkey YAPP_TEST_LIVEKIT_SECRET=secret`. Stop LiveKit with
+`docker rm -f yapp-livekit`.
 
 ## Simulating a bad network
 

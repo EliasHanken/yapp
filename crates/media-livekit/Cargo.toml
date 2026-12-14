@@ -1,0 +1,35 @@
+[package]
+name = "yapp-media-livekit"
+version = "0.0.1"
+description = "YAPP's call engine for LiveKit: client-core's CallEngine port on the LiveKit Rust SDK (ADR-0009)."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+# Client side, like client-core, so other clients can embed it (ADR-0001).
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+yapp-client-core = { path = "../client-core" }
+yapp-protocol = { path = "../protocol" }
+# Pinned exactly: the SDK is pre-1.0 and its API moves between minor versions
+# (docs/research/livekit-spike.md). It links LiveKit's prebuilt libwebrtc; see
+# scripts/libwebrtc.sh for how that is fetched and checked.
+livekit = { version = "=0.13.0", default-features = false, features = ["native", "rustls-tls-native-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tracing = "0.1"
+
+[dev-dependencies]
+# AGPL server used only to run the end-to-end test; dev-dependencies are not part of
+# this crate's distributed form, so its licence is unaffected (ADR-0001).
+yapp-server = { path = "../../apps/server", features = ["testing"] }
+yapp-domain = { path = "../domain" }
+anyhow = "1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+url = "2"
+
+[lints]
+workspace = true

@@ -66,6 +66,7 @@ impl Env {
             token_store: yapp_client_core::TokenStore::File,
             client_name: "YAPP test".into(),
             extra_root_certs: Vec::new(),
+            call_engine: None,
         }
     }
 

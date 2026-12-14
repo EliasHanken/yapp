@@ -90,11 +90,7 @@ impl ClientHandle {
 
     /// When the microphone sends, as chosen on this device.
     pub fn voice_input(&self) -> VoiceInput {
-        let stored = self.shared.cache.pref(INPUT_KEY).ok().flatten();
-        match stored.as_deref() {
-            Some(name) if name == VoiceInput::PushToTalk.name() => VoiceInput::PushToTalk,
-            _ => VoiceInput::Open,
-        }
+        voice_input(&self.shared)
     }
 
     /// Also lets go of the push-to-talk key: its key-up may now be ignored.
@@ -130,9 +126,7 @@ impl ClientHandle {
 
     /// Whether the microphone should send now: the audio connection follows this.
     pub fn mic_open(&self) -> bool {
-        let here = self.voice_here().is_some();
-        let held = self.shared.voice.talking();
-        mic_open(here, self.voice_choice(), self.voice_input(), held)
+        mic_open_now(&self.shared)
     }
 
     pub fn voice_choice(&self) -> VoiceChoice {
@@ -147,13 +141,22 @@ impl ClientHandle {
             self_mute: choice.self_mute,
             self_deaf: choice.self_deaf,
         };
+        // The seat can reach us from the gateway before this answer does; the call waits
+        // for the pass that comes with it instead of fetching another.
+        let joining = Joining::start(&self.shared, channel);
+        // Joining again is also how you ask a call that couldn't open the microphone to
+        // try again.
+        self.shared.calls.want_retry();
         let joined = self.shared.api.join_voice(channel, &req).await?;
         let states = joined.states;
         learn_unknown(&self.shared, states.iter().map(|s| s.user_id));
-        self.shared
-            .voice
-            .joined_room(self.shared.user.id, channel, states);
-        self.shared.voice.keep_pass(joined.media);
+        self.shared.voice.joined_room(
+            self.shared.user.id,
+            channel,
+            states,
+            joined.media,
+            joining.ticket,
+        );
         self.voice_changed();
         Ok(())
     }
@@ -162,34 +165,25 @@ impl ClientHandle {
     /// connection only: never log or show it. `None` without a seat here or a media
     /// service. The pass from joining is used once, right after; later ones come from
     /// the server, which checks the seat is still this device's (a pass for a seat that
-    /// moved to another device would knock that device out of the room).
+    /// moved to another device would knock that device out of the room). With a call
+    /// engine ([`crate::ClientConfig::call_engine`]) client-core connects with these
+    /// itself; apps don't need to ask.
     pub async fn media_grant(&self) -> Result<Option<MediaGrantDto>, ClientError> {
-        let Some(channel) = self.voice_here() else {
-            return Ok(None);
-        };
-        let soon = time::OffsetDateTime::now_utc() + PASS_MARGIN;
-        if let Some(pass) = self.shared.voice.take_pass()
-            && pass.room == channel.to_string()
-            && pass.expires_at > soon
-        {
-            return Ok(Some(pass));
-        }
-        match self.shared.api.voice_media_token().await {
-            Ok(pass) => Ok(Some(pass)),
-            // The seat is on another device, or there's no media service.
-            Err(e) => match ClientError::from(e) {
-                ClientError::NotFound => Ok(None),
-                e => Err(e),
-            },
-        }
+        media_grant(&self.shared).await
     }
 
+    /// Leave voice. This device hangs up at once, before the server is told: the
+    /// microphone never waits on our server. If the server can't be told (an error),
+    /// you're still out on this device, and a seat it goes on reporting here doesn't
+    /// bring the call back; others may see you in the room until a leave gets through,
+    /// so the app should offer to try again.
     pub async fn leave_voice(&self) -> Result<(), ClientError> {
+        let me = self.shared.user.id;
+        self.shared.voice.leave_here(me);
+        self.voice_changed();
         self.shared.api.leave_voice().await?;
-        self.shared.voice.keep_pass(None);
-        self.shared.voice.set_here(None);
-        self.shared.voice.set_talking(false);
-        self.shared.voice.left(self.shared.user.id);
+        // A frame sent before the server took the leave may have shown us again.
+        self.shared.voice.left(me);
         self.voice_changed();
         Ok(())
     }
@@ -210,22 +204,103 @@ impl ClientHandle {
         .await
     }
 
-    /// Keep `choice`, and tell the server if you're in voice.
+    /// Keep `choice`, and tell the server if you're in voice. Going quieter (muting,
+    /// deafening) acts on the call at once and stays even if the server can't be told;
+    /// going louder waits until the server has it, so you never send while others are
+    /// shown you muted.
     async fn set_choice(&self, choice: VoiceChoice) -> Result<(), ClientError> {
-        if self.my_voice_channel().is_some() {
+        let me = self.shared.user.id;
+        let before = self.voice_choice();
+        let quieter = VoiceChoice {
+            self_mute: before.self_mute || choice.self_mute,
+            self_deaf: before.self_deaf || choice.self_deaf,
+        };
+        if quieter != before {
+            self.shared.voice.set_choice(me, quieter);
+            self.voice_changed();
+        }
+        if self.my_voice_channel().is_some() || self.voice_here().is_some() {
             let req = UpdateVoiceRequest {
                 self_mute: Some(choice.self_mute),
                 self_deaf: Some(choice.self_deaf),
             };
             self.shared.api.update_voice(&req).await?;
         }
-        self.shared.voice.set_choice(self.shared.user.id, choice);
-        self.voice_changed();
+        if choice != quieter {
+            self.shared.voice.set_choice(me, choice);
+            self.voice_changed();
+        }
         Ok(())
     }
 
     fn voice_changed(&self) {
         let _ = self.shared.events.send(ClientEvent::VoiceChanged);
+    }
+}
+
+/// A join waiting for the server's answer. However the wait ends (answered, failed, or
+/// the caller gave up on it), the call stops waiting for its pass.
+struct Joining<'a> {
+    sh: &'a Shared,
+    channel: ChannelId,
+    ticket: JoinTicket,
+}
+
+impl<'a> Joining<'a> {
+    fn start(sh: &'a Shared, channel: ChannelId) -> Self {
+        let ticket = sh.voice.begin_join(channel);
+        Joining {
+            sh,
+            channel,
+            ticket,
+        }
+    }
+}
+
+impl Drop for Joining<'_> {
+    fn drop(&mut self) {
+        // Answered: `joined_room` has already cleared it, and announced the seat.
+        if self.sh.voice.joining() == Some(self.channel) {
+            self.sh.voice.set_joining(None);
+            let _ = self.sh.events.send(ClientEvent::VoiceChanged);
+        }
+    }
+}
+
+/// When the microphone sends, as chosen on this device.
+fn voice_input(sh: &Shared) -> VoiceInput {
+    let stored = sh.cache.pref(INPUT_KEY).ok().flatten();
+    match stored.as_deref() {
+        Some(name) if name == VoiceInput::PushToTalk.name() => VoiceInput::PushToTalk,
+        _ => VoiceInput::Open,
+    }
+}
+
+/// Whether the microphone should send now ([`mic_open`] with this device's state).
+pub(crate) fn mic_open_now(sh: &Shared) -> bool {
+    let here = sh.voice.here().is_some();
+    mic_open(here, sh.voice.choice(), voice_input(sh), sh.voice.talking())
+}
+
+/// See [`ClientHandle::media_grant`].
+pub(crate) async fn media_grant(sh: &Shared) -> Result<Option<MediaGrantDto>, ClientError> {
+    let Some(channel) = sh.voice.here() else {
+        return Ok(None);
+    };
+    let soon = time::OffsetDateTime::now_utc() + PASS_MARGIN;
+    if let Some(pass) = sh.voice.take_pass()
+        && pass.room == channel.to_string()
+        && pass.expires_at > soon
+    {
+        return Ok(Some(pass));
+    }
+    match sh.api.voice_media_token().await {
+        Ok(pass) => Ok(Some(pass)),
+        // The seat is on another device, or there's no media service.
+        Err(e) => match ClientError::from(e) {
+            ClientError::NotFound => Ok(None),
+            e => Err(e),
+        },
     }
 }
 
@@ -265,6 +340,10 @@ pub(crate) fn learn_unknown(sh: &Arc<Shared>, users: impl IntoIterator<Item = Us
     });
 }
 
+/// Which join an answer belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct JoinTicket(u64);
+
 #[derive(Default)]
 pub(crate) struct Voices {
     inner: Mutex<State>,
@@ -286,6 +365,21 @@ struct State {
     lookup: Lookup,
     /// The pass that came with joining from this device, until used.
     pass: Option<MediaGrantDto>,
+    /// A join from this device is waiting for the server's answer.
+    joining: Option<ChannelId>,
+    /// Counts changes to `here`. A join's answer may arrive after the gateway already
+    /// said where the seat is (and where it went next); it seats us only if `here`
+    /// hasn't changed since the join began.
+    here_changes: u64,
+    /// The room this device left while the server may not know yet (the leave is on
+    /// its way, or failed). The server's word that the seat is still there doesn't
+    /// bring it back; its word that the seat is gone, or joining again, ends this.
+    left: Option<ChannelId>,
+    /// A pass for this seat was already asked for. The seat can reach us (from the
+    /// gateway) before the join's answer does, and the call may fetch its own pass
+    /// meanwhile; the join's pass is then stale, and kept it would be used for a later
+    /// reconnect, after a removal may have voided it.
+    pass_spent: bool,
     /// The voice channel whose seat this device holds.
     here: Option<ChannelId>,
     /// The push-to-talk key is held.
@@ -310,8 +404,14 @@ impl Voices {
     /// push-to-talk key held for another seat is let go.
     pub(crate) fn set_here(&self, here: Option<ChannelId>) {
         let mut state = self.lock();
+        if here.is_some() && here == state.left {
+            return;
+        }
+        state.left = None;
+        state.here_changes += 1;
         if state.here != here {
             state.talking = false;
+            state.pass_spent = false;
         }
         state.here = here;
         let room = here.map(|c| c.to_string());
@@ -324,12 +424,40 @@ impl Voices {
         }
     }
 
-    pub(crate) fn take_pass(&self) -> Option<MediaGrantDto> {
-        self.lock().pass.take()
+    pub(crate) fn joining(&self) -> Option<ChannelId> {
+        self.lock().joining
     }
 
-    pub(crate) fn keep_pass(&self, pass: Option<MediaGrantDto>) {
-        self.lock().pass = pass;
+    pub(crate) fn set_joining(&self, channel: Option<ChannelId>) {
+        self.lock().joining = channel;
+    }
+
+    /// A join of `channel` from this device starts; hand its answer the ticket.
+    pub(crate) fn begin_join(&self, channel: ChannelId) -> JoinTicket {
+        let mut state = self.lock();
+        state.joining = Some(channel);
+        JoinTicket(state.here_changes)
+    }
+
+    /// You left voice: out at once on this device, whatever the server says until it
+    /// lets go of the seat (see `State::left`).
+    pub(crate) fn leave_here(&self, me: UserId) {
+        let mut state = self.lock();
+        state.left = state.here.or(state.joining);
+        state.joining = None;
+        state.here = None;
+        state.here_changes += 1;
+        state.pass = None;
+        state.talking = false;
+        state.seats.remove(&me);
+    }
+
+    /// The join's pass, if still unused; from now on this seat's passes come from the
+    /// server.
+    pub(crate) fn take_pass(&self) -> Option<MediaGrantDto> {
+        let mut state = self.lock();
+        state.pass_spent = true;
+        state.pass.take()
     }
 
     pub(crate) fn in_channel(&self, channel: ChannelId) -> Vec<VoiceStateDto> {
@@ -379,14 +507,39 @@ impl Voices {
         }
     }
 
+    /// We joined `channel` from this device: `states` is everyone there now, and `pass`
+    /// came with it. The seat is ours here unless the gateway has said otherwise since
+    /// the join began (`ticket`): its word is the later one. The pass is kept for the
+    /// call unless the call already asked for one for this seat.
     pub(crate) fn left(&self, user: UserId) {
         self.lock().seats.remove(&user);
     }
 
-    /// We joined `channel` from this device: `states` is everyone there now.
-    pub(crate) fn joined_room(&self, me: UserId, channel: ChannelId, states: Vec<VoiceStateDto>) {
+    pub(crate) fn joined_room(
+        &self,
+        me: UserId,
+        channel: ChannelId,
+        states: Vec<VoiceStateDto>,
+        pass: Option<MediaGrantDto>,
+        ticket: JoinTicket,
+    ) {
         let mut state = self.lock();
-        state.here = Some(channel);
+        state.joining = None;
+        // Left meanwhile, or moved on: the ticket is stale and this changes nothing.
+        if state.here_changes == ticket.0 {
+            state.left = None;
+            if state.here != Some(channel) {
+                state.talking = false;
+                state.pass_spent = false;
+            }
+            state.here = Some(channel);
+            state.here_changes += 1;
+        }
+        state.pass = if state.here == Some(channel) && !state.pass_spent {
+            pass
+        } else {
+            None
+        };
         state
             .seats
             .retain(|user, s| s.channel_id != channel && *user != me);
@@ -555,10 +708,86 @@ mod tests {
     }
 
     #[test]
+    fn a_joins_pass_arriving_after_the_call_asked_for_one_is_dropped() {
+        let (me, room) = (UserId::new(), ChannelId::new());
+        let pass = || MediaGrantDto {
+            engine: yapp_protocol::http::MediaEngine::LiveKit,
+            url: "wss://media.example.test".into(),
+            room: room.to_string(),
+            token: "join".into(),
+            expires_at: time::OffsetDateTime::now_utc() + time::Duration::minutes(1),
+        };
+        let voices = Voices::default();
+        // The seat arrives from the gateway first; the call asks for a pass at once.
+        let ticket = voices.begin_join(room);
+        voices.set_here(Some(room));
+        assert!(voices.take_pass().is_none());
+        voices.joined_room(me, room, Vec::new(), Some(pass()), ticket);
+        assert!(
+            voices.take_pass().is_none(),
+            "stale: the call fetched its own"
+        );
+
+        // Leaving and joining again starts afresh.
+        voices.set_here(None);
+        let ticket = voices.begin_join(room);
+        voices.joined_room(me, room, Vec::new(), Some(pass()), ticket);
+        assert_eq!(voices.take_pass().map(|p| p.token).as_deref(), Some("join"));
+    }
+
+    #[test]
+    fn a_join_answered_after_the_seat_moved_on_doesnt_bring_it_back() {
+        let (me, room) = (UserId::new(), ChannelId::new());
+        let voices = Voices::default();
+        let ticket = voices.begin_join(room);
+        // The gateway says the seat is here, then (another device joined) that it isn't;
+        // only then does the join's own answer arrive.
+        voices.set_here(Some(room));
+        voices.set_here(None);
+        voices.joined_room(me, room, vec![seat(me, room, false, false)], None, ticket);
+        assert_eq!(voices.here(), None, "the gateway's later word stands");
+
+        // Answered before the gateway said anything: the answer seats us.
+        let ticket = voices.begin_join(room);
+        voices.joined_room(me, room, Vec::new(), None, ticket);
+        assert_eq!(voices.here(), Some(room));
+    }
+
+    #[test]
+    fn after_leaving_here_the_seat_comes_back_only_by_joining() {
+        let (me, room) = (UserId::new(), ChannelId::new());
+        let voices = Voices::default();
+        let ticket = voices.begin_join(room);
+        voices.joined_room(me, room, vec![seat(me, room, false, false)], None, ticket);
+        voices.leave_here(me);
+        assert_eq!(voices.here(), None);
+        // The server didn't hear the leave (or hadn't yet): a reconnect says the seat
+        // is still here. The call must not come back for it.
+        voices.set_here(Some(room));
+        assert_eq!(voices.here(), None, "still left, on this device");
+        // Leaving while a join is on its way: its answer doesn't seat us either.
+        let ticket = voices.begin_join(room);
+        voices.leave_here(me);
+        voices.joined_room(me, room, Vec::new(), None, ticket);
+        voices.set_here(Some(room));
+        assert_eq!(
+            voices.here(),
+            None,
+            "the join's answer and seat are ignored"
+        );
+        // The server lets go of it: from then on its word counts again.
+        voices.set_here(None);
+        let ticket = voices.begin_join(room);
+        voices.joined_room(me, room, Vec::new(), None, ticket);
+        assert_eq!(voices.here(), Some(room), "joined again");
+    }
+
+    #[test]
     fn a_late_leave_doesnt_undo_a_move() {
         let (me, a, b) = (UserId::new(), ChannelId::new(), ChannelId::new());
         let voices = Voices::default();
-        voices.joined_room(me, b, vec![seat(me, b, false, false)]);
+        let ticket = voices.begin_join(b);
+        voices.joined_room(me, b, vec![seat(me, b, false, false)], None, ticket);
         voices.left_channel(me, a);
         assert_eq!(voices.of(me).map(|s| s.channel_id), Some(b));
     }
