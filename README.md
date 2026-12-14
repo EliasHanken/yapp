@@ -40,6 +40,7 @@ cargo run -p yapp-server -- serve --migrate             # API and gateway on 127
 cargo run -p yapp-server -- seed --profile demo         # demo accounts and a workspace
 cargo run -p yapp-gpui                                  # the desktop app
 scripts/check.sh                                        # format, lints, licenses, all tests
+scripts/sandbox.sh up                                   # or: a throwaway copy, signed in
 ```
 
 ## Repository layout
@@ -54,7 +55,7 @@ scripts/check.sh                                        # format, lints, license
 | [`crates/domain`](crates/domain) | Domain types and rules: identifiers, entities, validation. No I/O. |
 | `crates/fixtures`, `crates/marks`, [`benchmarks/`](benchmarks) | Deterministic benchmark data, timing marks, the harness and the load generator. |
 | [`deployment/`](deployment) | Docker Compose for development. |
-| [`scripts/`](scripts) | The quality gate (`check.sh`), backup and restore, benchmarks, cross-platform runs. |
+| [`scripts/`](scripts) | The quality gate (`check.sh`), a sandbox for testing on screen, backup and restore, benchmarks, cross-platform runs. |
 | [`docs/`](docs) | Plans, decisions, reports, security and design (below). |
 
 ## Documentation
@@ -65,6 +66,7 @@ scripts/check.sh                                        # format, lints, license
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | How we work: branches, pull requests, tests, review |
 | [`docs/conventions.md`](docs/conventions.md) | How the code is written |
 | [`docs/running.md`](docs/running.md) | Running the server, the apps and the demos locally |
+| [`docs/testing-on-screen.md`](docs/testing-on-screen.md) | A sandbox to click through, by hand or with Claude |
 | [`docs/self-hosting.md`](docs/self-hosting.md) | Running your own server, backups and restore |
 | [`docs/roadmap.md`](docs/roadmap.md) | Milestones and where each one stands |
 | [`docs/plans/`](docs/plans) | Plans for each milestone, slice by slice |

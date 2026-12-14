@@ -79,7 +79,9 @@ Wrap at 72 columns.
 - **Where they live:** unit tests in the module (`#[cfg(test)] mod tests`), integration tests
   in the crate's `tests/` folder, one file per feature.
 - **Desktop UI:** logic gets unit tests (GPUI's `TestAppContext` for views); visible changes
-  also get a screenshot in the pull request.
+  also get a pass on screen and a screenshot in the pull request. `scripts/sandbox.sh` gives
+  you a throwaway copy to click through, by hand or with Claude
+  ([docs/testing-on-screen.md](docs/testing-on-screen.md)).
 - **Flaky is broken.** A test that fails sometimes is fixed or removed in its own pull
   request, never retried until green.
 
