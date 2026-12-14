@@ -9,11 +9,13 @@ use yapp_client_core::ClientHandle;
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Status};
 use yapp_protocol::http::UserDto;
 
+use crate::icons::icon;
 use crate::people::conversation_name;
 use crate::remote::Remote;
 use crate::shell::Shell;
 use crate::status;
 use crate::theme::Theme;
+use crate::voice;
 
 /// Who can read the open channel: fetched the first time the panel asks, and forgotten
 /// when channels or people change so the next ask fetches again.
@@ -133,8 +135,12 @@ impl Shell {
                     .gap(px(2.0))
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap(Theme::space(1))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("# {}", ch.name)),
+                            .child(icon(voice::channel_icon(&ch), 14.0, c.ink_muted))
+                            .child(ch.name.clone()),
                     )
                     .child(
                         div()

@@ -920,7 +920,7 @@ impl Shell {
             .flat_map(|w| {
                 w.channels.iter().map(|c| ChannelEntry {
                     id: c.id,
-                    label: format!("# {}", c.name),
+                    label: voice::prose_name(c),
                     context: w.name.clone(),
                 })
             })
@@ -1927,10 +1927,11 @@ impl Shell {
             })
     }
 
-    /// The open channel's title: `# name`, or a conversation's people.
+    /// The open channel's name, or a conversation's people. A channel's heading puts
+    /// its sidebar icon in front.
     fn current_title(&self) -> String {
         if let Some(ch) = self.current_channel() {
-            return format!("# {}", ch.name);
+            return ch.name.clone();
         }
         self.channel
             .and_then(|id| self.directs.iter().find(|d| d.id == id))
@@ -1990,6 +1991,7 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let title = self.current_title();
+        let glyph = self.current_channel().map(voice::channel_icon);
         div()
             .flex_none()
             .h(px(t.layout.header_height))
@@ -2003,8 +2005,13 @@ impl Shell {
                 div()
                     .id("channel-title")
                     .role(Role::Heading)
+                    .aria_label(title.clone())
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(1))
                     .text_size(px(t.size.title))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .children(glyph.map(|g| icon(g, 16.0, c.ink_muted)))
                     .child(title),
             )
             .child(self.render_topic(cx))
@@ -2012,9 +2019,9 @@ impl Shell {
             .children(self.render_block_toggle(cx))
             .when_some(self.channel.filter(|_| !self.fixture), |d, channel| {
                 let (glyph, label) = if self.is_muted(channel) {
-                    (Icon::ChannelMuted, "Unmute")
+                    (Icon::ChannelMuted, "Unmute notifications")
                 } else {
-                    (Icon::ChannelUnmuted, "Mute")
+                    (Icon::ChannelUnmuted, "Mute notifications")
                 };
                 d.child(
                     icon_button("toggle-muted", glyph, label, &t)
@@ -2083,7 +2090,7 @@ impl Shell {
         match &self.list {
             None => notice("No channel selected".into()),
             Some(l) if l.len() == 0 => notice(match self.current_channel() {
-                Some(ch) => format!("No messages in #{} yet", ch.name),
+                Some(ch) => format!("No messages in {} yet", voice::prose_name(ch)),
                 None => format!(
                     "This is the start of your conversation with {}",
                     self.current_title()

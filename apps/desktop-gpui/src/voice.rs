@@ -32,6 +32,15 @@ pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
     }
 }
 
+/// A channel named in running text: `#name` for a text channel, the bare name for a
+/// voice channel, whose speaker icon stands in for the hash everywhere else.
+pub(crate) fn prose_name(ch: &ChannelSummary) -> String {
+    match ch.medium {
+        ChannelMedium::Text => format!("#{}", ch.name),
+        ChannelMedium::Voice => ch.name.clone(),
+    }
+}
+
 /// The sidebar icon for a channel.
 pub(crate) fn channel_icon(ch: &ChannelSummary) -> Icon {
     match (ch.medium, ch.kind) {
@@ -277,6 +286,28 @@ mod tests {
     use yapp_domain::UserId;
 
     use super::*;
+
+    fn channel(medium: ChannelMedium) -> ChannelSummary {
+        ChannelSummary {
+            id: ChannelId::new(),
+            workspace_id: yapp_domain::WorkspaceId::new(),
+            name: "lounge".into(),
+            kind: yapp_domain::ChannelKind::Public,
+            medium,
+            latest_seq: yapp_domain::Seq::ZERO,
+            contiguous_seq: yapp_domain::Seq::ZERO,
+            unread: 0,
+            mentions: 0,
+            topic: String::new(),
+            muted: false,
+        }
+    }
+
+    #[test]
+    fn a_text_channel_is_named_with_a_hash_and_a_voice_channel_without() {
+        assert_eq!(prose_name(&channel(ChannelMedium::Text)), "#lounge");
+        assert_eq!(prose_name(&channel(ChannelMedium::Voice)), "lounge");
+    }
 
     #[test]
     fn people_in_voice_are_read_out_with_mute_or_deafen() {
