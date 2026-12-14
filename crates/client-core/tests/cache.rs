@@ -50,6 +50,7 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
         attachments: Vec::new(),
         reply_to: None,
         reactions: None,
+        gif: None,
     }
 }
 

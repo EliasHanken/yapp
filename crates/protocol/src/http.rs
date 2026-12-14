@@ -466,6 +466,24 @@ pub struct MessageDto {
     /// on reconnecting include it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reactions: Option<Vec<ReactionDto>>,
+    /// A GIF from the server's GIF provider, sent as the message (M1.5). Gone once deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gif: Option<GifDto>,
+}
+
+/// `POST /v1/channels/{id}/gifs`: send a GIF from the server's GIF provider as a
+/// message. Only its id: the server looks the GIF up with the provider itself, so a
+/// message can't carry files from anywhere else. Answers like posting a message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendGifRequest {
+    pub client_message_id: ClientMessageId,
+    /// [`GifDto::id`], from a search or trending page.
+    pub gif_id: String,
+    /// The search that found it (none from trending), which the provider may want.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<MessageId>,
 }
 
 /// One emoji's reactions on a message, in the order they were first added.

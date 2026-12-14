@@ -29,8 +29,8 @@ use yapp_protocol::http::{
     MarkReadRequest, MediaGrantDto, MessageDto, OpenDirectRequest, OpenDirectResponse,
     PinsResponse, PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse,
     RateLimitKind, ReactionsResponse, RegisterRequest, SavedResponse, SearchResponse,
-    SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse,
-    UpdateProfileRequest, UpdateVoiceRequest,
+    SendGifRequest, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
+    StickerListResponse, UpdateProfileRequest, UpdateVoiceRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -1294,6 +1294,52 @@ pub async fn trending_gifs(
 ) -> Result<Json<GifPageDto>, AppError> {
     let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
     gif_page(&state, &session, &crate::gifs::Browse::Trending, q.page).await
+}
+
+/// `POST /v1/channels/{id}/gifs`: send a GIF from the server's provider, looked up here.
+pub async fn send_gif(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+    body: Result<Json<SendGifRequest>, JsonRejection>,
+) -> Result<Response, AppError> {
+    let channel = parse_channel(&id)?;
+    let Json(req) = body.map_err(json_error)?;
+    let gifs = state.gifs.as_ref().ok_or(AppError::NotFound)?;
+    state.limit(RateLimitKind::Messages, session.user.id)?;
+    // Someone who can't post here learns nothing, and costs the provider nothing.
+    let mut conn = state.pool.acquire().await?;
+    let may_post = crate::authz::can_post(&mut conn, session.user.id, channel).await?;
+    drop(conn);
+    if !may_post {
+        return Err(AppError::NotFound);
+    }
+    let gif = gifs.resolve(&req.gif_id).await?;
+    let content = messaging::Content::gif(gif).replying_to(req.reply_to);
+    let outcome = messaging::post_message(
+        &state.pool,
+        session.user.id,
+        channel,
+        req.client_message_id,
+        content,
+    )
+    .await?;
+    let created = matches!(outcome, PostOutcome::Created(_));
+    if created {
+        gifs.report_sent(state.pool.clone(), session.user.id, req.gif_id, req.query);
+    }
+    let (status, message) = match outcome {
+        PostOutcome::Created(m) => (StatusCode::CREATED, m),
+        // Published again, as for any message: see `post_message`.
+        PostOutcome::Replayed(m) => (StatusCode::OK, m),
+    };
+    state.hub.publish(
+        channel,
+        &ServerFrame::MessageCreated {
+            message: message.clone(),
+        },
+    );
+    Ok((status, Json(message)).into_response())
 }
 
 async fn gif_page(

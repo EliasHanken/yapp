@@ -9,7 +9,7 @@ use yapp_domain::{
     MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
-    AttachmentDto, AuditAction, ChannelDto, MessageDto, ReplyRef, WorkspaceDto,
+    AttachmentDto, AuditAction, ChannelDto, GifDto, MessageDto, ReplyRef, WorkspaceDto,
 };
 
 use crate::authz;
@@ -62,6 +62,7 @@ pub(crate) struct MessageRow {
     attachments: sqlx::types::Json<Vec<AttachmentDto>>,
     reply_to: Option<Uuid>,
     reply_to_seq: Option<i64>,
+    gif: Option<sqlx::types::Json<GifDto>>,
 }
 
 impl MessageRow {
@@ -91,6 +92,7 @@ impl MessageRow {
                 _ => None,
             },
             reactions: None,
+            gif: self.gif.map(|g| g.0),
         })
     }
 }
@@ -105,7 +107,7 @@ macro_rules! select_messages {
              THEN NULL ELSE json_build_object('width', a.width, 'height', a.height) END, \
              'sticker', a.sticker) \
              ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments, \
-         m.reply_to, (SELECT r.seq FROM messages r WHERE r.id = m.reply_to) AS reply_to_seq \
+         m.reply_to, (SELECT r.seq FROM messages r WHERE r.id = m.reply_to) AS reply_to_seq, m.gif \
          FROM messages m JOIN users u ON u.id = m.author_id "
     };
 }
@@ -116,6 +118,7 @@ pub struct Content {
     body: String,
     attachments: Vec<AttachmentId>,
     reply_to: Option<MessageId>,
+    gif: Option<GifDto>,
 }
 
 impl Content {
@@ -135,7 +138,19 @@ impl Content {
             body: body.map(MessageBody::into_string).unwrap_or_default(),
             attachments,
             reply_to: None,
+            gif: None,
         })
+    }
+
+    /// A GIF on its own, as the server's GIF provider has it
+    /// ([`crate::gifs::Gifs::resolve`]).
+    pub fn gif(gif: GifDto) -> Self {
+        Content {
+            body: String::new(),
+            attachments: Vec::new(),
+            reply_to: None,
+            gif: Some(gif),
+        }
     }
 
     /// Answering `message`, which must be in the same channel.
@@ -153,6 +168,7 @@ impl From<MessageBody> for Content {
             body: body.into_string(),
             attachments: Vec::new(),
             reply_to: None,
+            gif: None,
         }
     }
 }
@@ -262,8 +278,8 @@ async fn try_post(
     let seq = last_seq + 1;
     let id = MessageId::new();
     sqlx::query(
-        "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body, reply_to) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body, reply_to, gif) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(id.as_uuid())
     .bind(channel.as_uuid())
@@ -272,6 +288,7 @@ async fn try_post(
     .bind(client_message_id.as_uuid())
     .bind(&content.body)
     .bind(content.reply_to.map(|m| m.as_uuid()))
+    .bind(content.gif.clone().map(sqlx::types::Json))
     .execute(&mut *tx)
     .await?;
     attach(&mut tx, id, author, channel, &content.attachments).await?;
@@ -576,11 +593,13 @@ pub async fn delete_message(
             files: Vec::new(),
         });
     }
-    sqlx::query("UPDATE messages SET body = '', deleted_at = now(), rev = $2 WHERE id = $1")
-        .bind(message.as_uuid())
-        .bind(found.rev)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE messages SET body = '', gif = NULL, deleted_at = now(), rev = $2 WHERE id = $1",
+    )
+    .bind(message.as_uuid())
+    .bind(found.rev)
+    .execute(&mut *tx)
+    .await?;
     let files: Vec<Uuid> =
         sqlx::query_scalar("DELETE FROM attachments WHERE message_id = $1 RETURNING id")
             .bind(message.as_uuid())

@@ -10,9 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::StatusCode;
+use serde_json::json;
 use sqlx::PgPool;
 use support::{Ctx, error_code};
-use yapp_protocol::http::{GifDto, GifFileDto, GifPageDto};
+use yapp_domain::ClientMessageId;
+use yapp_protocol::http::{GifDto, GifFileDto, GifPageDto, HistoryResponse, MessageDto};
 use yapp_server::app::Config;
 use yapp_server::gifs::{GifPage, GifProvider, Viewer};
 use yapp_server::ports::BoxFuture;
@@ -24,6 +26,15 @@ type Asked = Vec<(&'static str, String, u32, String)>;
 struct Recording {
     asked: Mutex<Asked>,
     failing: Mutex<bool>,
+    /// What it was told was sent: (id, the search that found it).
+    shared: Mutex<Vec<(String, Option<String>)>>,
+}
+
+/// A GIF whose animated file is at a plain `http` address.
+fn insecure(id: &str) -> GifDto {
+    let mut g = gif(id);
+    g.full.url = format!("http://media.example.test/{id}/full");
+    g
 }
 
 fn gif(id: &str) -> GifDto {
@@ -57,8 +68,13 @@ impl Recording {
             .lock()
             .unwrap()
             .push((what, query.to_owned(), page, viewer.as_str().to_owned()));
+        let gifs = match query {
+            // A provider handing out a file from somewhere other than an https address.
+            "mixed" => vec![gif("fine"), insecure("plain")],
+            _ => vec![gif(&format!("{what}-{page}"))],
+        };
         Ok(GifPage {
-            gifs: vec![gif(&format!("{what}-{page}"))],
+            gifs,
             has_more: page < 2,
         })
     }
@@ -92,16 +108,26 @@ impl GifProvider for Recording {
     }
 
     fn lookup<'a>(&'a self, id: &'a str) -> BoxFuture<'a, anyhow::Result<Option<GifDto>>> {
-        Box::pin(async move { Ok(Some(gif(id))) })
+        Box::pin(async move {
+            Ok(match id {
+                "missing" => None,
+                "plain" => Some(insecure(id)),
+                _ => Some(gif(id)),
+            })
+        })
     }
 
     fn shared<'a>(
         &'a self,
-        _id: &'a str,
-        _query: Option<&'a str>,
+        id: &'a str,
+        query: Option<&'a str>,
         _viewer: &'a Viewer,
     ) -> BoxFuture<'a, anyhow::Result<()>> {
-        Box::pin(async move { Ok(()) })
+        Box::pin(async move {
+            let told = (id.to_owned(), query.map(str::to_owned));
+            self.shared.lock().unwrap().push(told);
+            Ok(())
+        })
     }
 }
 
@@ -185,6 +211,9 @@ async fn without_a_provider_there_are_no_gifs(pool: PgPool) {
     for path in ["/v1/gifs/search?q=cat", "/v1/gifs/trending"] {
         assert_eq!(c.get(&alice, path).await.status(), StatusCode::NOT_FOUND);
     }
+    let body = json!({ "client_message_id": ClientMessageId::new(), "gif_id": "wave" });
+    let r = c.send_gif(&alice, c.s.a_general, body).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "nothing to send");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -245,4 +274,147 @@ async fn a_provider_that_fails_says_so(pool: PgPool) {
     let r = c.get(&alice, "/v1/gifs/trending").await;
     assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(error_code(r).await, "unavailable");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn files_not_at_https_addresses_are_left_out(pool: PgPool) {
+    let provider = Arc::new(Recording::default());
+    let c = Ctx::with_config(pool, with_provider(&provider)).await;
+    let alice = c.login("alice").await;
+    let page: GifPageDto = c
+        .get(&alice, "/v1/gifs/search?q=mixed")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(page.gifs, vec![gif("fine")], "apps load only https files");
+}
+
+impl Ctx {
+    async fn send_gif(
+        &self,
+        token: &str,
+        ch: yapp_domain::ChannelId,
+        body: serde_json::Value,
+    ) -> reqwest::Response {
+        self.post_json(token, &format!("/v1/channels/{ch}/gifs"), &body)
+            .await
+    }
+}
+
+async fn eventually(mut check: impl FnMut() -> bool) -> bool {
+    for _ in 0..100 {
+        if check() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    false
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_gif_is_sent_as_the_provider_has_it(pool: PgPool) {
+    let provider = Arc::new(Recording::default());
+    let c = Ctx::with_config(pool, with_provider(&provider)).await;
+    let alice = c.login("alice").await;
+    let cmid = ClientMessageId::new();
+    let body = json!({ "client_message_id": cmid, "gif_id": "happy-cat", "query": "happy" });
+
+    let r = c.send_gif(&alice, c.s.a_general, body.clone()).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let sent: MessageDto = r.json().await.unwrap();
+    assert_eq!(
+        sent.gif,
+        Some(gif("happy-cat")),
+        "looked up by the server, not taken from the app"
+    );
+    assert_eq!(sent.body, "");
+    assert!(
+        eventually(|| *provider.shared.lock().unwrap()
+            == vec![("happy-cat".to_owned(), Some("happy".to_owned()))])
+        .await,
+        "the provider is told what was sent, and from which search"
+    );
+
+    // Sending again with the same client id (a retry) posts nothing new.
+    let again = c.send_gif(&alice, c.s.a_general, body).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    assert_eq!(again.json::<MessageDto>().await.unwrap().id, sent.id);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        provider.shared.lock().unwrap().len(),
+        1,
+        "a retry isn't a second send"
+    );
+
+    let history: HistoryResponse = c
+        .get(&alice, &format!("/v1/channels/{}/messages", c.s.a_general))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let stored = history.messages.iter().find(|m| m.id == sent.id).unwrap();
+    assert_eq!(stored.gif, Some(gif("happy-cat")), "kept with the message");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_gifs_the_provider_has_at_https_addresses_are_sent(pool: PgPool) {
+    let provider = Arc::new(Recording::default());
+    let c = Ctx::with_config(pool, with_provider(&provider)).await;
+    let alice = c.login("alice").await;
+    for (id, why) in [
+        ("missing", "unknown to the provider"),
+        ("plain", "not https"),
+        ("../x", "not an id"),
+        ("", "empty"),
+    ] {
+        let body = json!({ "client_message_id": ClientMessageId::new(), "gif_id": id });
+        let r = c.send_gif(&alice, c.s.a_general, body).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{why}");
+    }
+    assert!(provider.shared.lock().unwrap().is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn sending_a_gif_follows_the_posting_rules(pool: PgPool) {
+    let provider = Arc::new(Recording::default());
+    let c = Ctx::with_config(pool, with_provider(&provider)).await;
+    let carol = c.login("carol").await;
+    let body = json!({ "client_message_id": ClientMessageId::new(), "gif_id": "wave" });
+    let r = c.send_gif(&carol, c.s.a_general, body).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "not in that workspace");
+    assert!(provider.shared.lock().unwrap().is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_a_gif_message_removes_the_gif(pool: PgPool) {
+    let provider = Arc::new(Recording::default());
+    let c = Ctx::with_config(pool, with_provider(&provider)).await;
+    let alice = c.login("alice").await;
+    let body = json!({ "client_message_id": ClientMessageId::new(), "gif_id": "wave" });
+    let sent: MessageDto = c
+        .send_gif(&alice, c.s.a_general, body)
+        .await
+        .json()
+        .await
+        .unwrap();
+    let r = c
+        .http
+        .delete(c.url(&format!(
+            "/v1/channels/{}/messages/{}",
+            c.s.a_general, sent.id
+        )))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+    let history: HistoryResponse = c
+        .get(&alice, &format!("/v1/channels/{}/messages", c.s.a_general))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let gone = history.messages.iter().find(|m| m.id == sent.id).unwrap();
+    assert!(gone.deleted && gone.gif.is_none());
 }

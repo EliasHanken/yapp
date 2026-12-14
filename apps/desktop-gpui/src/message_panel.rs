@@ -389,6 +389,7 @@ mod tests {
             }],
             reply_to: None,
             reactions: None,
+            gif: None,
         };
         let row = server_row(&m, None, &TimeZone::UTC);
         assert_eq!(

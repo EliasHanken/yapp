@@ -1,0 +1,28 @@
+{
+  "gifs": [
+    {
+      "full": {
+        "height": 498,
+        "size": 1234,
+        "url": "https://static.example.org/hd.webp",
+        "width": 498
+      },
+      "id": "happy-cat-AbC123",
+      "preview": {
+        "height": 220,
+        "size": 1234,
+        "url": "https://static.example.org/sm.webp",
+        "width": 220
+      },
+      "still": {
+        "height": 220,
+        "size": 1234,
+        "url": "https://static.example.org/sm.jpg",
+        "width": 220
+      },
+      "title": "Happy cat"
+    }
+  ],
+  "next_page": 2,
+  "provider": "KLIPY"
+}

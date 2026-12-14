@@ -146,9 +146,48 @@ impl Gifs {
         })?;
         Ok(GifPageDto {
             provider: self.provider.name().to_owned(),
-            gifs: found.gifs,
+            gifs: found.gifs.into_iter().filter(only_https).collect(),
             next_page: found.has_more.then_some(page + 1),
         })
+    }
+
+    /// The GIF `id` names, as the provider has it now, for sending. Refused if it isn't
+    /// an id, the provider doesn't have it, or its files aren't at https addresses.
+    pub async fn resolve(&self, id: &str) -> Result<GifDto, AppError> {
+        let refused = || AppError::InvalidRequest("that GIF isn't available".into());
+        if !is_gif_id(id) {
+            return Err(refused());
+        }
+        let found = self.provider.lookup(id).await.map_err(|e| {
+            tracing::warn!(error = %e, provider = self.provider.name(), "GIF provider failed");
+            AppError::Unavailable("GIF search isn't answering right now")
+        })?;
+        found.filter(only_https).ok_or_else(refused)
+    }
+
+    /// Tell the provider `user` sent GIF `id`, found by `query`; in the background, and
+    /// a failure is only logged: the message is sent either way.
+    pub fn report_sent(
+        self: &Arc<Self>,
+        pool: sqlx::PgPool,
+        user: UserId,
+        id: String,
+        query: Option<String>,
+    ) {
+        let gifs = self.clone();
+        tokio::spawn(async move {
+            let told = async {
+                let viewer = gifs.viewer(&pool, user).await?;
+                let query = query.as_deref().and_then(|q| checked_query(q).ok());
+                gifs.provider
+                    .shared(&id, query, &viewer)
+                    .await
+                    .map_err(AppError::Internal)
+            };
+            if let Err(e) = told.await {
+                tracing::debug!(error = %e, "telling the GIF provider about a send failed");
+            }
+        });
     }
 
     async fn viewer(&self, pool: &sqlx::PgPool, user: UserId) -> Result<Viewer, AppError> {
@@ -158,6 +197,22 @@ impl Gifs {
             .await?;
         Ok(Viewer::of(user, key))
     }
+}
+
+/// Apps load a GIF's files straight from where the provider says: only from https
+/// addresses.
+fn only_https(gif: &GifDto) -> bool {
+    [&gif.preview, &gif.full, &gif.still]
+        .iter()
+        .all(|f| f.url.starts_with("https://"))
+}
+
+/// Whether `id` looks like a provider's GIF id: 1 to 128 letters, digits, `-` or `_`.
+fn is_gif_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// `query` trimmed, if it's something to search for.

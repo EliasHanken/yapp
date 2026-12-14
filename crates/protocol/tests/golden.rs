@@ -49,6 +49,7 @@ fn message() -> MessageDto {
         attachments: Vec::new(),
         reply_to: None,
         reactions: None,
+        gif: None,
     }
 }
 
@@ -1019,4 +1020,46 @@ fn a_media_engine_this_app_does_not_know_reads_as_unsupported() {
     }))
     .expect("still a pass");
     assert_eq!(grant.engine, MediaEngine::Unsupported);
+}
+
+#[test]
+fn gif_types() {
+    let file = |name: &str, px: u32| GifFileDto {
+        url: format!("https://static.example.org/{name}"),
+        width: px,
+        height: px,
+        size: 1234,
+    };
+    let gif = GifDto {
+        id: "happy-cat-AbC123".into(),
+        title: "Happy cat".into(),
+        preview: file("sm.webp", 220),
+        full: file("hd.webp", 498),
+        still: file("sm.jpg", 220),
+    };
+    check(
+        "gif_page",
+        &GifPageDto {
+            provider: "KLIPY".into(),
+            gifs: vec![gif.clone()],
+            next_page: Some(2),
+        },
+    );
+    check(
+        "send_gif_request",
+        &SendGifRequest {
+            client_message_id: ClientMessageId::from_uuid(Uuid::from_u128(9)),
+            gif_id: "happy-cat-AbC123".into(),
+            query: Some("happy cat".into()),
+            reply_to: None,
+        },
+    );
+    check(
+        "message_with_gif",
+        &MessageDto {
+            body: String::new(),
+            gif: Some(gif),
+            ..message()
+        },
+    );
 }
