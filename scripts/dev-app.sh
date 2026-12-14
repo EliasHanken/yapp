@@ -13,7 +13,10 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 [[ "$(uname)" == Darwin ]] || { echo "dev-app.sh is for macOS" >&2; exit 1; }
-[[ "${1:-}" == --no-build ]] || cargo build -q -p yapp-gpui
+if [[ "${1:-}" != --no-build ]]; then
+  scripts/libwebrtc.sh >/dev/null  # the checked libwebrtc voice links against
+  cargo build -q -p yapp-gpui
+fi
 
 app="target/debug/YAPP Dev.app"
 mkdir -p "$app/Contents/MacOS"

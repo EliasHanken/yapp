@@ -14,7 +14,8 @@ WebSocket. Don't expose it on a network; self-hosting.md covers TLS.
 - libwebrtc, for voice audio (`crates/media-livekit`, linked into the desktop app):
   `scripts/libwebrtc.sh` downloads LiveKit's prebuilt copy for your machine once (about
   270 MB on a Mac, 1.1 GB unpacked into `.libwebrtc/`), checks its SHA-256 and unpacks it
-  where cargo looks (`.cargo/config.toml`). `scripts/check.sh` runs it for you.
+  where cargo looks (`.cargo/config.toml`). `scripts/check.sh` and `scripts/dev-app.sh`
+  run it for you; a plain `cargo build` without it fails and says to run it.
   - Linux also needs clang 21 or newer as `CXX` (`CXX=clang++-21`) and the glib, X11, DRM
     and GBM headers; `.github/workflows/ci.yml` lists the packages.
   - Windows builds use the static C runtime (`+crt-static` in `.cargo/config.toml`),

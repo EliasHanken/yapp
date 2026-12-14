@@ -6,9 +6,10 @@
 # PoolTimedOut) and takes 6.5 s at 4.
 RUST_TEST_THREADS = { value = "4", force = false }
 # LiveKit's prebuilt libwebrtc (crates/media-livekit), unpacked and SHA-256-checked by
-# scripts/libwebrtc.sh, which check.sh and CI run first. Without it, the livekit crate's
-# build script downloads the same zip into this folder unchecked; the script replaces such
-# a copy. Outside target/, so `cargo clean` and other profiles don't download it again.
+# scripts/libwebrtc.sh, which check.sh, dev-app.sh and CI run first. Without it, the
+# livekit crate's build script downloads the same zip into this folder unchecked, and
+# crates/media-livekit/build.rs then fails the build until the script has replaced that
+# copy. Outside target/, so `cargo clean` and other profiles don't download it again.
 LK_CUSTOM_WEBRTC = { value = ".libwebrtc/webrtc-a6e4448", relative = true, force = false }
 
 # libwebrtc is built against the static C runtime (/MT), so everything linked with it must

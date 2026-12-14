@@ -13,31 +13,26 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Must match WEBRTC_TAG in webrtc-sys-build, which `livekit = "=0.13.0"` pins (0.3.22).
-# Bumping livekit: take the new tag from webrtc-sys-build's src/lib.rs and the digests
-# from `gh api repos/livekit/rust-sdks/releases/tags/<tag> --jq '.assets[] | .name, .digest'`.
+# Must match WEBRTC_TAG in webrtc-sys-build, which `livekit = "=0.13.0"` pins (0.3.22),
+# and LK_CUSTOM_WEBRTC in .cargo/config.toml. Bumping livekit: take the new tag from
+# webrtc-sys-build's src/lib.rs, and the digests for scripts/libwebrtc.sha256 from
+# `gh api repos/livekit/rust-sdks/releases/tags/<tag> --jq '.assets[] | .name, .digest'`.
+# crates/media-livekit/build.rs reads the same table: a build fails unless the copy it
+# links was checked against it here.
 TAG=webrtc-a6e4448
 
 case "$(uname -s)-$(uname -m)" in
-    Darwin-arm64)
-        triple=mac-arm64-release
-        sha=60a360bf5789ba95d3291b5f6686c4356cf64592f4bd41373ee59c6f45044546 ;;
-    Darwin-x86_64)
-        triple=mac-x64-release
-        sha=201fcf2792e0a76bb8a33d3d64f455fbb1984b1da48dadb3ae812352966f229a ;;
-    Linux-x86_64)
-        triple=linux-x64-release
-        sha=f132b5744dc5b3d0a4a5cf5e06b8331a0a71fc955e73901cacb9f0ca027031fa ;;
-    Linux-aarch64)
-        triple=linux-arm64-release
-        sha=a64d2f14e125e51ceb7a855527401df0d3fce21772c67e2aef95afff0caebdf3 ;;
-    MINGW*-x86_64 | MSYS*-x86_64 | CYGWIN*-x86_64)
-        triple=win-x64-release
-        sha=464c2aff2ff84f78e08c205a21cff82ef093a2532cf0bd800bb34347a0f0360c ;;
+    Darwin-arm64) triple=mac-arm64-release ;;
+    Darwin-x86_64) triple=mac-x64-release ;;
+    Linux-x86_64) triple=linux-x64-release ;;
+    Linux-aarch64) triple=linux-arm64-release ;;
+    MINGW*-x86_64 | MSYS*-x86_64 | CYGWIN*-x86_64) triple=win-x64-release ;;
     *)
         echo "libwebrtc.sh: no prebuilt libwebrtc for $(uname -s) $(uname -m)" >&2
         exit 1 ;;
 esac
+sha="$(awk -v zip="webrtc-$triple.zip" '$2 == zip { print $1 }' scripts/libwebrtc.sha256)"
+[[ -n "$sha" ]] || { echo "libwebrtc.sh: no SHA-256 for $triple" >&2; exit 1; }
 
 dest=".libwebrtc/$TAG"
 if [[ -f "$dest/.sha256" && "$(cat "$dest/.sha256")" == "$sha" ]]; then
