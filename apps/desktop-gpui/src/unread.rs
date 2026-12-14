@@ -2,7 +2,7 @@
 //! line, and marking a channel read while you're looking at its newest messages.
 
 use gpui::Context;
-use yapp_client_core::cache::MessageView;
+use yapp_client_core::cache::{ChannelSummary, MessageView};
 use yapp_domain::{ChannelId, Seq, UserId};
 
 use crate::shell::Shell;
@@ -39,6 +39,27 @@ pub fn row_badge(unread: u32, mentions: u32, muted: bool) -> Option<RowBadge> {
     }
 }
 
+/// What a workspace's tile in the rail shows about its channels.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Attention {
+    None,
+    /// Something unread in a channel you haven't muted.
+    Unread,
+    /// Unread messages mentioning you, in any of its channels (muted too).
+    Mentions(String),
+}
+
+pub fn workspace_attention(channels: &[ChannelSummary]) -> Attention {
+    let mentions: u32 = channels.iter().map(|c| c.mentions).sum();
+    if let Some(m) = mention_badge(mentions) {
+        return Attention::Mentions(m);
+    }
+    match channels.iter().any(|c| c.unread > 0 && !c.muted) {
+        true => Attention::Unread,
+        false => Attention::None,
+    }
+}
+
 /// Does the "New messages" line go above `row`? Above the first message from someone
 /// else after `new_after`, where you had read up to when you opened the channel.
 pub fn starts_new(
@@ -52,6 +73,38 @@ pub fn starts_new(
 }
 
 impl Shell {
+    /// Mark every channel of the open workspace read (here and on your other devices).
+    pub(crate) fn mark_workspace_read(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = self.workspaces.get(self.ws_ix) else {
+            return;
+        };
+        let unread: Vec<ChannelId> = ws
+            .channels
+            .iter()
+            .filter(|c| c.unread > 0)
+            .map(|c| c.id)
+            .collect();
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move {
+            for channel in unread {
+                client.mark_read(channel).await?;
+            }
+            Ok::<_, yapp_client_core::ClientError>(())
+        });
+        cx.spawn(async move |this, cx| {
+            let error = match job.await {
+                Ok(Ok(())) => return,
+                Ok(Err(e)) => crate::errors::user_message(&e, "the server"),
+                Err(e) => e.to_string(),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.composer_error = Some(format!("Not marked read: {error}"));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn unread_of(&self, channel: ChannelId) -> u32 {
         let in_workspaces = self.workspaces.iter().flat_map(|w| &w.channels);
         in_workspaces
@@ -157,6 +210,45 @@ mod tests {
         assert_eq!(mention_badge(0).as_deref(), None);
         assert_eq!(mention_badge(2).as_deref(), Some("@2"));
         assert_eq!(mention_badge(120).as_deref(), Some("@99+"));
+    }
+
+    fn channel(unread: u32, mentions: u32, muted: bool) -> ChannelSummary {
+        ChannelSummary {
+            id: ChannelId::new(),
+            workspace_id: yapp_domain::WorkspaceId::new(),
+            name: "c".into(),
+            kind: yapp_domain::ChannelKind::Public,
+            medium: yapp_domain::ChannelMedium::Text,
+            latest_seq: Seq::ZERO,
+            contiguous_seq: Seq::ZERO,
+            unread,
+            mentions,
+            topic: String::new(),
+            muted,
+        }
+    }
+
+    #[test]
+    fn a_workspace_shows_mentions_then_unread_and_ignores_muted_chatter() {
+        assert_eq!(workspace_attention(&[]), Attention::None);
+        assert_eq!(
+            workspace_attention(&[channel(0, 0, false)]),
+            Attention::None
+        );
+        assert_eq!(
+            workspace_attention(&[channel(0, 0, false), channel(4, 0, false)]),
+            Attention::Unread
+        );
+        assert_eq!(
+            workspace_attention(&[channel(9, 0, true)]),
+            Attention::None,
+            "muted"
+        );
+        assert_eq!(
+            workspace_attention(&[channel(3, 1, false), channel(9, 2, true)]),
+            Attention::Mentions("@3".into()),
+            "mentions count everywhere"
+        );
     }
 
     #[test]

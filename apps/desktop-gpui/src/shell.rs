@@ -912,6 +912,7 @@ impl Shell {
             Command::Pins => self.open_pins(window, cx),
             Command::EditChannel => self.open_channel_editor(false, window, cx),
             Command::ToggleMuted => self.toggle_muted(cx),
+            Command::MarkWorkspaceRead => self.mark_workspace_read(cx),
             Command::ToggleMute => {
                 let mute = !client.voice_choice().self_mute;
                 self.voice_job(async move { client.set_self_mute(mute).await }, cx)
@@ -1473,10 +1474,22 @@ impl Shell {
                     .filter_map(|p| p.chars().next())
                     .take(2)
                     .collect();
-                div()
+                let attention = unread::workspace_attention(&w.channels);
+                let aria = match &attention {
+                    unread::Attention::None => format!("Workspace {}", w.name),
+                    unread::Attention::Unread => format!("Workspace {}, unread", w.name),
+                    unread::Attention::Mentions(m) => {
+                        format!(
+                            "Workspace {}, {} mentioning you",
+                            w.name,
+                            m.trim_start_matches('@')
+                        )
+                    }
+                };
+                let tile = div()
                     .id(("ws", i))
                     .role(Role::Button)
-                    .aria_label(SharedString::from(format!("Workspace {}", w.name)))
+                    .aria_label(SharedString::from(aria))
                     .tab_stop(true)
                     .size(px(40.0))
                     .rounded(px(t.radius.md))
@@ -1495,7 +1508,34 @@ impl Shell {
                     .focus_visible(|s| s.border_color(c.focus_ring))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.switch_workspace(i, cx)))
-                    .child(initials)
+                    .child(initials);
+                // Unread: a dot on the tile's corner; mentions: their count there instead.
+                let marker = match attention {
+                    unread::Attention::None => None,
+                    unread::Attention::Unread => Some(
+                        div()
+                            .size(px(10.0))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(c.surface_rail)
+                            .bg(c.ink),
+                    ),
+                    unread::Attention::Mentions(m) => Some(
+                        div()
+                            .px(px(4.0))
+                            .rounded(px(t.radius.md))
+                            .border_2()
+                            .border_color(c.surface_rail)
+                            .bg(c.danger)
+                            .text_color(c.surface_base)
+                            .text_size(px(t.size.caption))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(m),
+                    ),
+                };
+                div().relative().child(tile).children(
+                    marker.map(|m| div().absolute().top(px(-3.0)).right(px(-3.0)).child(m)),
+                )
             }))
             .when(!self.fixture, |d| {
                 d.child(

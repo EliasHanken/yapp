@@ -589,8 +589,6 @@ impl ClientHandle {
         self.apply_change(edited).await
     }
 
-    /// Delete a message: your own, or any in a workspace channel you own or administer.
-    /// It disappears here as soon as the server accepts it, and live for others.
     /// You have read `channel` up to its newest message: unread clears here at once and
     /// on your other devices soon after (also after being offline).
     pub async fn mark_read(&self, channel: ChannelId) -> Result<()> {
@@ -613,6 +611,8 @@ impl ClientHandle {
         self.shared.cache.read_up_to(channel, self.shared.user.id)
     }
 
+    /// Delete a message: your own, or any in a workspace channel you own or administer.
+    /// It disappears here as soon as the server accepts it, and live for others.
     pub async fn delete_message(&self, channel: ChannelId, message: MessageId) -> Result<()> {
         let tombstone = self.shared.api.delete_message(channel, message).await?;
         self.apply_change(tombstone).await

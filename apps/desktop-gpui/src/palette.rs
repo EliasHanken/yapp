@@ -19,13 +19,14 @@ pub enum Command {
     Pins,
     EditChannel,
     ToggleMuted,
+    MarkWorkspaceRead,
     ToggleMute,
     ToggleDeafen,
     LeaveVoice,
 }
 
 impl Command {
-    const ALL: [Command; 14] = [
+    const ALL: [Command; 15] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -37,6 +38,7 @@ impl Command {
         Command::Pins,
         Command::EditChannel,
         Command::ToggleMuted,
+        Command::MarkWorkspaceRead,
         Command::ToggleMute,
         Command::ToggleDeafen,
         Command::LeaveVoice,
@@ -55,6 +57,7 @@ impl Command {
             Command::Pins => "Show pinned messages",
             Command::EditChannel => "Edit the channel's name or topic",
             Command::ToggleMuted => "Mute or unmute this channel or conversation",
+            Command::MarkWorkspaceRead => "Mark this workspace as read",
             Command::ToggleMute => "Mute or unmute your microphone",
             Command::ToggleDeafen => "Deafen or undeafen",
             Command::LeaveVoice => "Leave voice",
