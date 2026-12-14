@@ -9,11 +9,12 @@ use livekit::webrtc::audio_source::native::NativeAudioSource;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
-    BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents, HeardSpeaker,
-    MediaPass,
+    AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
+    DeviceSelection, HeardSpeaker, MediaPass,
 };
 
 use crate::Audio;
+use crate::devices::{self, IfGone, devices_error};
 use crate::headless::{self, Hear, SAMPLE_RATE};
 
 /// How much of what is sent the headless source queues, in ms.
@@ -32,6 +33,8 @@ pub(crate) struct LiveKitCall {
     /// Holds libwebrtc's device module open while the call lasts; dropping the last one
     /// releases the microphone and speakers.
     devices: Option<PlatformAudio>,
+    /// Devices only: notices microphones and speakers plugged in or out.
+    watcher: Option<JoinHandle<()>>,
 }
 
 impl LiveKitCall {
@@ -39,16 +42,17 @@ impl LiveKitCall {
         audio: Audio,
         pass: MediaPass,
         controls: CallControls,
+        selection: DeviceSelection,
         events: CallEvents,
     ) -> Result<Self, CallError> {
         let (source, devices, headless) = match audio {
             Audio::Devices => {
                 // Opening the devices blocks (and may wait on a permission prompt): not on
                 // an async worker.
-                let devices = tokio::task::spawn_blocking(open_devices)
+                let devices = tokio::task::spawn_blocking(move || open_devices(&selection))
                     .await
                     .map_err(|e| CallError::Devices(format!("opening them stopped: {e}")))??;
-                (devices.rtc_source(), Some(devices), None)
+                (devices.0.rtc_source(), Some(devices), None)
             }
             Audio::Headless(headless) => {
                 let source = NativeAudioSource::new(
@@ -100,6 +104,9 @@ impl LiveKitCall {
             }
             None => (None, None),
         };
+        let watcher = devices.as_ref().map(|(platform, listed)| {
+            devices::watch(platform.clone(), listed.clone(), events.clone())
+        });
         let follower = tokio::spawn(follow(
             room_events,
             events,
@@ -114,14 +121,15 @@ impl LiveKitCall {
             follower,
             mouth,
             ears,
-            devices,
+            devices: devices.map(|(platform, _)| platform),
+            watcher,
         })
     }
 
     fn stop_tasks(&self) {
         self.follower.abort();
-        if let Some(mouth) = &self.mouth {
-            mouth.abort();
+        for task in [&self.mouth, &self.watcher].into_iter().flatten() {
+            task.abort();
         }
         for ear in self
             .ears
@@ -149,6 +157,22 @@ impl Call for LiveKitCall {
                 }
             }
         }
+    }
+
+    fn use_devices(&self, selection: DeviceSelection) -> BoxFuture<'static, Result<(), CallError>> {
+        let platform = self.devices.clone();
+        Box::pin(async move {
+            // Headless: there are none to switch.
+            let Some(platform) = platform else {
+                return Ok(());
+            };
+            // Restarting the sound card blocks.
+            tokio::task::spawn_blocking(move || {
+                devices::select(&platform, &selection, IfGone::Fail)
+            })
+            .await
+            .map_err(|e| CallError::Devices(format!("switching stopped: {e}")))?
+        })
     }
 
     fn hang_up(mut self: Box<Self>) -> BoxFuture<'static, ()> {
@@ -234,8 +258,11 @@ fn end_of(reason: DisconnectReason) -> CallEnd {
 }
 
 /// The platform's microphone and speakers, with echo cancellation, noise suppression and
-/// automatic gain on.
-fn open_devices() -> Result<PlatformAudio, CallError> {
+/// automatic gain on, set to `selection` before anything is captured or played; and the
+/// devices there were then.
+fn open_devices(
+    selection: &DeviceSelection,
+) -> Result<(PlatformAudio, AudioDeviceLists), CallError> {
     let devices = PlatformAudio::new().map_err(devices_error)?;
     // On by default already; said here because the product depends on it.
     devices
@@ -246,11 +273,12 @@ fn open_devices() -> Result<PlatformAudio, CallError> {
             prefer_hardware_processing: false,
         })
         .map_err(devices_error)?;
-    Ok(devices)
-}
-
-fn devices_error(e: AudioError) -> CallError {
-    CallError::Devices(e.to_string())
+    // The device module outlives calls and remembers the last call's devices: always
+    // set them. A pick gone since client-core listed gives way to the default; the
+    // watcher's next listing tells client-core, which then agrees.
+    devices::select(&devices, selection, IfGone::UseDefault)?;
+    let listed = devices::list_with(&devices);
+    Ok((devices, listed))
 }
 
 /// `message` without `secret`: the SDK's errors can quote the address it dialled, which

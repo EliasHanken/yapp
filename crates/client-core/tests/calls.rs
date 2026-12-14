@@ -1,6 +1,9 @@
 //! Audio calls follow your voice seat (M2a slice 3a): joining connects with a pass from
 //! the server, leaving or the seat moving away hangs up, mute and deafen act on the
-//! call without reconnecting, and a dropped call comes back with a fresh pass.
+//! call without reconnecting, and a dropped call comes back with a fresh pass. The
+//! microphone and speakers you pick (slice 3b) are remembered, used from the start and
+//! switched live, and a picked device that goes away is stood in for by the system
+//! default until it's back.
 //!
 //! The media server is outside our control, so both ends of it are fakes behind their
 //! ports: [`FakeMediaServer`] on the server (it mints passes), [`FakeEngine`] in the app
@@ -20,8 +23,9 @@ use support::{Env, PW, eventually};
 use tokio::sync::Notify;
 use url::Url;
 use yapp_client_core::call::{
-    BoxFuture, Call, CallControls, CallEnd, CallEngine, CallError, CallEvent, CallEvents,
-    CallState, HeardSpeaker, MediaPass, Speaker,
+    AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
+    CallEngine, CallError, CallEvent, CallEvents, CallState, DeviceSelection, HeardSpeaker,
+    MediaPass, Speaker,
 };
 use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState, VoiceInput};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium};
@@ -68,6 +72,8 @@ struct Placed {
     pass: MediaPass,
     /// The controls it started with, then each change.
     controls: Vec<CallControls>,
+    /// The devices it started with, then each switch.
+    devices: Vec<DeviceSelection>,
     hung_up: bool,
     events: CallEvents,
 }
@@ -88,6 +94,10 @@ struct FakeEngine {
     abandoned: Arc<AtomicU32>,
     no_devices: AtomicBool,
     hang_up_forever: Arc<AtomicBool>,
+    /// The microphones and speakers plugged in.
+    plugged: Mutex<AudioDeviceLists>,
+    /// Times the devices were listed.
+    listings: AtomicU32,
 }
 
 /// Counts a connect dropped before it finished.
@@ -106,10 +116,17 @@ impl CallEngine for FakeEngine {
         MediaEngine::LiveKit
     }
 
+    fn audio_devices(&self) -> BoxFuture<'_, Result<AudioDeviceLists, CallError>> {
+        self.listings.fetch_add(1, Ordering::SeqCst);
+        let plugged = self.plugged.lock().unwrap().clone();
+        Box::pin(async move { Ok(plugged) })
+    }
+
     fn connect(
         &self,
         pass: MediaPass,
         controls: CallControls,
+        devices: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Box<dyn Call>, CallError>> {
         Box::pin(async move {
@@ -137,6 +154,7 @@ impl CallEngine for FakeEngine {
             calls.push(Placed {
                 pass,
                 controls: vec![controls],
+                devices: vec![devices],
                 hung_up: false,
                 events,
             });
@@ -161,6 +179,11 @@ impl Call for FakeCall {
         self.calls.lock().unwrap()[self.index]
             .controls
             .push(controls);
+    }
+
+    fn use_devices(&self, devices: DeviceSelection) -> BoxFuture<'static, Result<(), CallError>> {
+        self.calls.lock().unwrap()[self.index].devices.push(devices);
+        Box::pin(async { Ok(()) })
     }
 
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()> {
@@ -202,6 +225,57 @@ impl FakeEngine {
     fn report(&self, i: usize, event: CallEvent) {
         self.calls.lock().unwrap()[i].events.send(event);
     }
+
+    /// The devices call `i` uses now.
+    fn devices_of(&self, i: usize) -> Option<DeviceSelection> {
+        let calls = self.calls.lock().unwrap();
+        calls.get(i)?.devices.last().cloned()
+    }
+
+    /// Plug in exactly `lists`, without telling any call (as when none is up).
+    fn plug_quietly(&self, lists: AudioDeviceLists) {
+        *self.plugged.lock().unwrap() = lists;
+    }
+
+    /// Plug in exactly `lists`, and tell call `i`, as an engine does during a call.
+    fn plug(&self, i: usize, lists: AudioDeviceLists) {
+        self.plug_quietly(lists.clone());
+        self.report(i, CallEvent::DevicesChanged(lists));
+    }
+}
+
+fn audio_device(id: &str, name: &str, is_default: bool) -> AudioDevice {
+    AudioDevice {
+        id: AudioDeviceId::new(id),
+        name: name.into(),
+        is_default,
+    }
+}
+
+/// A laptop's own microphone and speakers (the system's defaults), with a USB
+/// microphone and headphones plugged in, or not.
+fn laptop(usb_mic: Option<&str>, headphones: bool) -> AudioDeviceLists {
+    let mut inputs = vec![audio_device("mic-1", "Built-in Microphone", true)];
+    if let Some(id) = usb_mic {
+        inputs.push(audio_device(id, "USB Microphone", false));
+    }
+    let mut outputs = vec![audio_device("spk-1", "Built-in Speakers", true)];
+    if headphones {
+        outputs.push(audio_device("hp-1", "Headphones", false));
+    }
+    AudioDeviceLists { inputs, outputs }
+}
+
+fn selection(input: Option<&str>, output: Option<&str>) -> DeviceSelection {
+    DeviceSelection {
+        input: input.map(AudioDeviceId::new),
+        output: output.map(AudioDeviceId::new),
+    }
+}
+
+/// Waits for call `i` to use `want`.
+async fn uses(engine: &FakeEngine, i: usize, want: DeviceSelection) -> bool {
+    eventually(T, || async { engine.devices_of(i).as_ref() == Some(&want) }).await
 }
 
 const OPEN: CallControls = CallControls {
@@ -669,4 +743,175 @@ async fn a_hang_up_that_never_finishes_doesnt_hold_up_shutting_down(pool: PgPool
         .await
         .expect("shutdown gives up on the hang-up");
     assert!(engine.call(0).unwrap().2, "it was asked to hang up");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_devices_you_pick_are_remembered_and_used_from_the_start(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.plug_quietly(laptop(Some("usb-1"), true));
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let alice = device(&env, "alice", "alice", &engine).await;
+    assert!(
+        alice.audio_devices().inputs.is_empty(),
+        "nothing listed until asked"
+    );
+    let mut events = alice.events();
+    let listed = alice.refresh_audio_devices().await;
+    assert_eq!(listed.inputs, laptop(Some("usb-1"), true).inputs);
+    assert_eq!(listed.outputs, laptop(Some("usb-1"), true).outputs);
+    assert_eq!(
+        listed.input.chosen, None,
+        "the system default until you pick"
+    );
+    assert_eq!(engine.placed(), 0, "listing opens no call");
+    let told = tokio::time::timeout(T, async {
+        while events.recv().await.unwrap() != ClientEvent::AudioDevicesChanged {}
+    });
+    told.await.expect("a new list is announced");
+
+    alice
+        .set_input_device(Some(&AudioDeviceId::new("usb-1")))
+        .await
+        .unwrap();
+    alice
+        .set_output_device(Some(&AudioDeviceId::new("hp-1")))
+        .await
+        .unwrap();
+    let chosen = alice.audio_devices();
+    assert_eq!(
+        chosen.input.chosen.as_ref().map(|c| c.name.as_str()),
+        Some("USB Microphone")
+    );
+    assert_eq!(chosen.input.using, Some(AudioDeviceId::new("usb-1")));
+    assert!(!chosen.input.missing);
+    alice.shutdown().await;
+
+    // Another run of the app on this device.
+    let alice = ClientHandle::restore(config).await.unwrap().unwrap();
+    assert_eq!(
+        alice.audio_devices().output.chosen.map(|c| c.id),
+        Some(AudioDeviceId::new("hp-1")),
+        "remembered"
+    );
+    assert!(
+        eventually(T, || async {
+            alice.connection() == ConnectionState::Online
+        })
+        .await
+    );
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(
+        engine.calls.lock().unwrap()[0].devices,
+        vec![selection(Some("usb-1"), Some("hp-1"))],
+        "the call opens the picked devices, not the defaults first"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn picking_devices_during_a_call_switches_without_reconnecting(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.plug_quietly(laptop(Some("usb-1"), true));
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(engine.devices_of(0), Some(selection(None, None)));
+    assert!(
+        !alice.audio_devices().inputs.is_empty(),
+        "a call lists the devices"
+    );
+
+    alice
+        .set_input_device(Some(&AudioDeviceId::new("usb-1")))
+        .await
+        .unwrap();
+    assert!(uses(&engine, 0, selection(Some("usb-1"), None)).await);
+    alice
+        .set_output_device(Some(&AudioDeviceId::new("hp-1")))
+        .await
+        .unwrap();
+    assert!(uses(&engine, 0, selection(Some("usb-1"), Some("hp-1"))).await);
+    alice.set_input_device(None).await.unwrap();
+    assert!(
+        uses(&engine, 0, selection(None, Some("hp-1"))).await,
+        "back to following the system"
+    );
+    assert_eq!(engine.placed(), 1, "all on the same call");
+    assert_eq!(alice.call_state(), CallState::Connected);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_picked_device_that_goes_away_is_stood_in_for_until_it_is_back(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.plug_quietly(laptop(Some("usb-1"), true));
+    let alice = device(&env, "alice", "alice", &engine).await;
+    alice.refresh_audio_devices().await;
+    alice
+        .set_input_device(Some(&AudioDeviceId::new("usb-1")))
+        .await
+        .unwrap();
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(engine.devices_of(0), Some(selection(Some("usb-1"), None)));
+
+    let mut events = alice.events();
+    engine.plug(0, laptop(None, true));
+    assert!(
+        uses(&engine, 0, selection(None, None)).await,
+        "the system default stands in"
+    );
+    let now = alice.audio_devices();
+    assert!(now.input.missing, "and the app can say why");
+    assert_eq!(now.input.using, None);
+    assert_eq!(
+        now.input.chosen.map(|c| c.id),
+        Some(AudioDeviceId::new("usb-1")),
+        "the pick is kept"
+    );
+    let told = tokio::time::timeout(T, async {
+        while events.recv().await.unwrap() != ClientEvent::AudioDevicesChanged {}
+    });
+    told.await.expect("announced");
+
+    // Plugged in again, the system may give it another id; its name is the same.
+    engine.plug(0, laptop(Some("usb-2"), true));
+    assert!(
+        uses(&engine, 0, selection(Some("usb-2"), None)).await,
+        "back on the picked microphone"
+    );
+    assert!(!alice.audio_devices().input.missing);
+    assert_eq!(engine.placed(), 1, "without reconnecting");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_picked_device_unplugged_between_calls_isnt_asked_for(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.plug_quietly(laptop(Some("usb-1"), true));
+    let alice = device(&env, "alice", "alice", &engine).await;
+    alice.refresh_audio_devices().await;
+    alice
+        .set_output_device(Some(&AudioDeviceId::new("hp-1")))
+        .await
+        .unwrap();
+    engine.plug_quietly(laptop(Some("usb-1"), false));
+
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(
+        engine.calls.lock().unwrap()[0].devices,
+        vec![selection(None, None)],
+        "the call starts on the default speakers"
+    );
+    assert!(alice.audio_devices().output.missing);
 }

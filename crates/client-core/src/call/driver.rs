@@ -1,8 +1,10 @@
 //! Makes the call follow the seat: connected while this device holds a seat, to that
-//! seat's room, sending and hearing as your mute, deafen and push-to-talk say.
+//! seat's room, sending and hearing as your mute, deafen and push-to-talk say, on the
+//! microphone and speakers you picked (or the stand-ins while they're gone).
 //!
 //! One task per client, started with it when the app gave a [`CallEngine`]. It wakes
-//! when voice state changes, when the call reports something, or when a retry is due.
+//! when voice state or your device pick changes, when the call reports something, or
+//! when a retry is due.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,8 +14,8 @@ use tokio::time::Instant;
 use yapp_domain::{ChannelId, UserId};
 
 use super::{
-    Call, CallControls, CallEngine, CallError, CallEvent, CallEvents, CallState, HeardSpeaker,
-    MediaPass, Speaker,
+    Call, CallControls, CallEngine, CallError, CallEvent, CallEvents, CallState, DeviceSelection,
+    HeardSpeaker, MediaPass, Speaker, devices,
 };
 use crate::client::ClientEvent;
 use crate::engine::Shared;
@@ -31,6 +33,9 @@ const UNAVAILABLE_RETRY: Duration = Duration::from_secs(30);
 /// Past this we stop waiting (the media server notices by itself), so leaving, moving
 /// and shutting down never hang on it.
 const HANG_UP_TIMEOUT: Duration = Duration::from_secs(2);
+/// Switching devices stops and restarts the sound card; past this something is stuck,
+/// and the call goes on as it was.
+const SWITCH_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A call that is up, and what it was last told.
 struct Live {
@@ -38,6 +43,8 @@ struct Live {
     call: Box<dyn Call>,
     events: mpsc::UnboundedReceiver<CallEvent>,
     controls: CallControls,
+    /// The devices it was last told to use.
+    devices: DeviceSelection,
 }
 
 /// Why no call came up this time.
@@ -113,6 +120,10 @@ impl Driver {
                         live.call.apply(controls);
                         live.controls = controls;
                     }
+                    let devices = devices::selection(sh);
+                    if devices != live.devices {
+                        switch_devices(live, devices).await;
+                    }
                 }
                 (None, Some(room)) if self.retry.due() => {
                     let state = if self.retry.attempts > 0 {
@@ -171,7 +182,11 @@ impl Driver {
             tokio::select! {
                 _ = self.sh.cancel.cancelled() => return Next::Stop,
                 woke = self.wake.recv() => match woke {
-                    Ok(ClientEvent::VoiceChanged | ClientEvent::Connection(_))
+                    Ok(
+                        ClientEvent::VoiceChanged
+                        | ClientEvent::Connection(_)
+                        | ClientEvent::AudioDevicesChanged,
+                    )
                     | Err(broadcast::error::RecvError::Lagged(_)) => return Next::Continue,
                     // Messages and the like: nothing for the call.
                     Ok(_) => {}
@@ -180,6 +195,7 @@ impl Driver {
                 event = next_event(self.live.as_mut()) => {
                     match event {
                         Some(CallEvent::Speakers(heard)) => set_speakers(&self.sh, &heard),
+                        Some(CallEvent::DevicesChanged(lists)) => devices::listed(&self.sh, lists),
                         Some(CallEvent::Reconnecting) => {
                             set_state(&self.sh, CallState::Reconnecting);
                         }
@@ -232,18 +248,23 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
         tracing::warn!(engine = ?pass.engine, "the server's media service isn't one this app speaks");
         return Err(NoCall::Unavailable);
     }
+    // A fresh list, so that a pick unplugged since isn't asked for.
+    devices::refresh(sh, engine).await;
+    let devices = devices::selection(sh);
     let controls = controls(sh);
     let (events, receiver) = CallEvents::channel();
     let pass = MediaPass {
         url: pass.url,
         token: pass.token,
     };
-    match tokio::time::timeout(CONNECT_TIMEOUT, engine.connect(pass, controls, events)).await {
+    let connecting = engine.connect(pass, controls, devices.clone(), events);
+    match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
         Ok(Ok(call)) => Ok(Live {
             room,
             call,
             events: receiver,
             controls,
+            devices,
         }),
         Ok(Err(e @ CallError::Devices(_))) => {
             tracing::warn!(error = %e, "couldn't open the microphone or speakers");
@@ -258,6 +279,17 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
             Err(NoCall::Failed)
         }
     }
+}
+
+/// Move `live` to `devices`. A switch that fails isn't tried again until something
+/// changes: the device is likely gone, and the engine's next list says so.
+async fn switch_devices(live: &mut Live, devices: DeviceSelection) {
+    match tokio::time::timeout(SWITCH_TIMEOUT, live.call.use_devices(devices.clone())).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "couldn't switch the call's devices"),
+        Err(_) => tracing::warn!("switching the call's devices took too long"),
+    }
+    live.devices = devices;
 }
 
 async fn hang_up(sh: &Shared, live: Option<Live>) {

@@ -1,10 +1,10 @@
 //! YAPP's call engine for LiveKit (ADR-0009): client-core's
 //! [`CallEngine`](yapp_client_core::call::CallEngine) port on the LiveKit Rust SDK.
 //!
-//! Client-core decides when to connect, to which room and what to send; this crate only
-//! carries that out. A call publishes one microphone track and plays everyone else's.
-//! Mute mutes that track (it stays published, so unmuting is instant); deafen stops
-//! fetching and playing others' tracks.
+//! Client-core decides when to connect, to which room, what to send and on which devices;
+//! this crate only carries that out. A call publishes one microphone track and plays
+//! everyone else's. Mute mutes that track; deafen stops fetching and playing others'
+//! tracks.
 //!
 //! Audio comes from one of two places:
 //! - [`LiveKitEngine::devices`]: the microphone and speakers, through libwebrtc's own
@@ -14,23 +14,27 @@
 //!   are functions ([`Headless`]); nothing here touches a microphone, so no OS permission
 //!   prompt appears.
 //!
-//! For slice 3b: device choice belongs on [`LiveKitEngine`] (`PlatformAudio` lists
-//! devices and switches them while running), and per-person volume on the call. The SDK
-//! has no per-person volume: see "Per-person volume" in docs/research/livekit-spike.md.
-//! When the devices won't open (permission denied, none there), the connect fails with
-//! [`CallError::Devices`] and the call waits in `CallState::NoDevices` instead of
-//! reopening them every few seconds: 3b shows why, and calls `ClientHandle::retry_call`
-//! once the user granted permission or picked a device. And while muted the track stays
-//! published, so the OS's "microphone in use" indicator stays on; whether muting should
-//! unpublish instead (indicator off, unmuting takes a moment) is 3b's call.
+//! Devices ([`devices`]): listed without opening them, switched during a call, and
+//! listed again every couple of seconds while a call is up, since the SDK doesn't pass on
+//! libwebrtc's own device-change notice. When the devices won't open (permission denied,
+//! none there), the connect fails with [`CallError::Devices`] and the call waits in
+//! `CallState::NoDevices` instead of reopening them every few seconds.
+//!
+//! Muting keeps the track published. libwebrtc (LiveKit's fork) then also stops capturing
+//! once every track it sends is muted, which should turn the OS's "microphone in use"
+//! indicator off while muted, at the cost of restarting capture on unmute. Not yet seen on
+//! a real Mac. Why not unpublish instead, and per-person volume (not in the SDK): see
+//! "Microphone indicator" and "Per-person volume" in docs/research/livekit-spike.md.
 
 mod call;
+mod devices;
 mod headless;
 
 use std::fmt;
 
 use yapp_client_core::call::{
-    BoxFuture, Call, CallControls, CallEngine, CallError, CallEvents, MediaPass,
+    AudioDeviceLists, BoxFuture, Call, CallControls, CallEngine, CallError, CallEvents,
+    DeviceSelection, MediaPass,
 };
 use yapp_protocol::http::MediaEngine;
 
@@ -82,15 +86,28 @@ impl CallEngine for LiveKitEngine {
         MediaEngine::LiveKit
     }
 
+    fn audio_devices(&self) -> BoxFuture<'_, Result<AudioDeviceLists, CallError>> {
+        let devices = matches!(self.audio, Audio::Devices);
+        Box::pin(async move {
+            if !devices {
+                return Ok(AudioDeviceLists::default());
+            }
+            tokio::task::spawn_blocking(devices::list)
+                .await
+                .map_err(|e| CallError::Devices(format!("listing them stopped: {e}")))?
+        })
+    }
+
     fn connect(
         &self,
         pass: MediaPass,
         controls: CallControls,
+        devices: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Box<dyn Call>, CallError>> {
         let audio = self.audio.clone();
         Box::pin(async move {
-            let call = call::LiveKitCall::connect(audio, pass, controls, events).await?;
+            let call = call::LiveKitCall::connect(audio, pass, controls, devices, events).await?;
             let call: Box<dyn Call> = Box::new(call);
             Ok(call)
         })

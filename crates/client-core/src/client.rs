@@ -138,6 +138,9 @@ pub enum ClientEvent {
     CallChanged,
     /// Who is speaking in your call changed (see [`ClientHandle::speakers`]).
     SpeakingChanged,
+    /// The microphones and speakers there are changed, or your pick, or whether your
+    /// pick is missing (see [`ClientHandle::audio_devices`]).
+    AudioDevicesChanged,
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
@@ -346,6 +349,7 @@ impl ClientHandle {
             tokio::spawn(reads::read_sync_loop(shared.clone())),
         ];
         if let Some(call_engine) = config.call_engine.clone() {
+            shared.calls.set_engine(call_engine.clone());
             tasks.push(tokio::spawn(crate::call::run(shared.clone(), call_engine)));
         }
         Ok(ClientHandle {
