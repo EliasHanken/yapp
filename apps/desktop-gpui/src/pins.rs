@@ -3,20 +3,20 @@
 //! the open channel's pins, from the server. The open channel's pinned ids are kept to
 //! show Pin or Unpin, loaded when it opens.
 
-use std::collections::HashSet;
-
 use gpui::{Context, Window};
 use yapp_domain::{ChannelId, MessageId};
 
 use crate::errors;
+use crate::id_set::IdSet;
 use crate::message_actions;
 use crate::message_panel::{self, PINNED, PanelKind};
 use crate::shell::{ModalKind, Shell};
 
-/// The pinned messages of one channel, as last heard from the server.
+/// The pinned messages of one channel, as last heard from the server (empty until the
+/// first load answers).
 pub(crate) struct PinnedHere {
     channel: ChannelId,
-    ids: HashSet<MessageId>,
+    ids: IdSet,
 }
 
 impl Shell {
@@ -28,21 +28,36 @@ impl Shell {
     /// Learn which messages are pinned in `channel`, if you may pin there (others
     /// don't see the action, so they don't need to know).
     pub(crate) fn load_pinned(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
-        self.pinned = None;
         if !self.may_pin() {
+            self.pinned = None;
             return;
         }
+        let here = self.pinned.get_or_insert_with(|| PinnedHere {
+            channel,
+            ids: IdSet::default(),
+        });
+        if here.channel != channel {
+            *here = PinnedHere {
+                channel,
+                ids: IdSet::default(),
+            };
+        }
+        let mark = here.ids.mark();
         let client = self.client.clone();
         let job = self.rt.spawn(async move { client.pins(channel).await });
         cx.spawn(async move |this, cx| {
             let pins = job.await;
             let _ = this.update(cx, |this, cx| match pins {
-                Ok(Ok(messages)) if this.channel == Some(channel) => {
+                Ok(Ok(messages)) => {
+                    let Some(here) = this.pinned.as_mut().filter(|p| p.channel == channel) else {
+                        return; // switched away meanwhile
+                    };
                     let ids = messages.iter().map(|m| m.id).collect();
-                    this.pinned = Some(PinnedHere { channel, ids });
+                    if !here.ids.apply_loaded(mark, ids) {
+                        return this.load_pinned(channel, cx); // you pinned meanwhile
+                    }
                     cx.notify();
                 }
-                Ok(Ok(_)) => {} // switched away meanwhile
                 Ok(Err(e)) => log::warn!("loading pinned messages: {e}"),
                 Err(e) => log::warn!("loading pinned messages: {e}"),
             });
@@ -53,17 +68,12 @@ impl Shell {
     pub(crate) fn is_pinned(&self, channel: ChannelId, message: MessageId) -> bool {
         self.pinned
             .as_ref()
-            .is_some_and(|p| p.channel == channel && p.ids.contains(&message))
+            .is_some_and(|p| p.channel == channel && p.ids.contains(message))
     }
 
     fn mark_pinned(&mut self, channel: ChannelId, message: MessageId, on: bool) {
-        let Some(p) = self.pinned.as_mut().filter(|p| p.channel == channel) else {
-            return;
-        };
-        if on {
-            p.ids.insert(message);
-        } else {
-            p.ids.remove(&message);
+        if let Some(p) = self.pinned.as_mut().filter(|p| p.channel == channel) {
+            p.ids.set(message, on);
         }
     }
 

@@ -18,6 +18,7 @@ mod emoji_picker;
 mod errors;
 mod form;
 mod icons;
+mod id_set;
 mod idle;
 mod members;
 mod mentions;

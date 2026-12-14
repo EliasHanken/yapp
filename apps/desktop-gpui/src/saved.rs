@@ -2,8 +2,6 @@
 //! listing them (from the server, so every device sees the same list). Which messages
 //! are saved is kept here to show the action's state, refreshed on each connection.
 
-use std::collections::HashSet;
-
 use gpui::{Context, Window};
 use yapp_domain::{ChannelId, MessageId};
 
@@ -12,18 +10,22 @@ use crate::message_panel::{self, SAVED};
 use crate::shell::{ModalKind, Shell};
 
 /// The saved messages' ids, as last heard from the server.
-pub(crate) type SavedIds = HashSet<MessageId>;
+pub(crate) type SavedIds = crate::id_set::IdSet;
 
 impl Shell {
     /// Ask the server which messages are saved.
     pub(crate) fn load_saved_ids(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
+        let mark = self.saved_ids.mark();
         let job = self.rt.spawn(async move { client.saved().await });
         cx.spawn(async move |this, cx| {
             let saved = job.await;
             let _ = this.update(cx, |this, cx| match saved {
                 Ok(Ok(messages)) => {
-                    this.saved_ids = messages.iter().map(|m| m.id).collect();
+                    let ids = messages.iter().map(|m| m.id).collect();
+                    if !this.saved_ids.apply_loaded(mark, ids) {
+                        return this.load_saved_ids(cx); // you saved meanwhile
+                    }
                     cx.notify();
                 }
                 Ok(Err(e)) => log::warn!("loading saved messages: {e}"),
@@ -34,7 +36,7 @@ impl Shell {
     }
 
     pub(crate) fn is_saved(&self, message: MessageId) -> bool {
-        self.saved_ids.contains(&message)
+        self.saved_ids.contains(message)
     }
 
     /// Save or unsave: shown at once, undone if the server refuses.
@@ -45,11 +47,7 @@ impl Shell {
         on: bool,
         cx: &mut Context<Self>,
     ) {
-        if on {
-            self.saved_ids.insert(message);
-        } else {
-            self.saved_ids.remove(&message);
-        }
+        self.saved_ids.set(message, on);
         cx.notify();
         let client = self.client.clone();
         let job = self
@@ -63,11 +61,7 @@ impl Shell {
                     Ok(Err(e)) => errors::user_message(&e, "the server"),
                     Err(e) => e.to_string(),
                 };
-                if on {
-                    this.saved_ids.remove(&message);
-                } else {
-                    this.saved_ids.insert(message);
-                }
+                this.saved_ids.set(message, !on);
                 let what = if on { "saved" } else { "unsaved" };
                 this.composer_error = Some(format!("Not {what}: {error}"));
                 cx.notify();
