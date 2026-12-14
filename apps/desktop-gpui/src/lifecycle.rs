@@ -2,8 +2,11 @@
 //! window hides the app instead of destroying the window: the connection, unread state
 //! and notifications carry on, and clicking the Dock icon brings the window back as it
 //! was. Elsewhere there's no Dock to come back from, so closing the window quits.
+//!
+//! The window opens centered on the main display, or on the one `YAPP_DISPLAY` names
+//! (for development: a spare screen to test on); the displays are logged at start.
 
-use gpui::{App, Window};
+use gpui::{App, Bounds, DisplayId, Pixels, Size, Window};
 
 /// Set up what closing `window`, the app's only window, does on this platform.
 pub fn manage(window: &Window, cx: &mut App) {
@@ -36,12 +39,42 @@ pub fn bring_back(cx: &mut App) {
     cx.activate(true);
 }
 
+/// Where the window opens: centered on the display `YAPP_DISPLAY` names, else the main
+/// one.
+pub fn placement(size: Size<Pixels>, cx: &App) -> (Option<DisplayId>, Bounds<Pixels>) {
+    let displays = cx.displays();
+    for (i, d) in displays.iter().enumerate() {
+        log::info!("display {}: {:?}", i + 1, d.bounds());
+    }
+    let wanted = std::env::var("YAPP_DISPLAY").ok();
+    let id = chosen_display(wanted.as_deref(), displays.len()).map(|i| displays[i].id());
+    (id, Bounds::centered(id, size, cx))
+}
+
+/// The display `YAPP_DISPLAY` asks for: `value` is 1 for the first of `count`
+/// displays, 2 for the second, and so on. Anything else (or none) asks for none.
+pub(crate) fn chosen_display(value: Option<&str>, count: usize) -> Option<usize> {
+    let n: usize = value?.trim().parse().ok()?;
+    (1..=count).contains(&n).then(|| n - 1)
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
     use super::*;
+
+    #[test]
+    fn a_display_is_chosen_by_its_number_from_one() {
+        assert_eq!(chosen_display(Some("2"), 3), Some(1));
+        assert_eq!(chosen_display(Some(" 1 "), 3), Some(0));
+        assert_eq!(chosen_display(Some("3"), 3), Some(2));
+        assert_eq!(chosen_display(Some("4"), 3), None, "no such display");
+        assert_eq!(chosen_display(Some("0"), 3), None);
+        assert_eq!(chosen_display(Some("left"), 3), None);
+        assert_eq!(chosen_display(None, 3), None);
+    }
 
     #[gpui::test]
     fn closing_the_window_hides_the_app_and_keeps_the_window(cx: &mut gpui::TestAppContext) {
