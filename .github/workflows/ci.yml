@@ -170,7 +170,9 @@ jobs:
       - name: Calls over a bad network (prints what it measured)
         env:
           YAPP_TEST_NETEM_CONTAINER: livekit-netem
-        run: cargo test -p yapp-media-livekit --test impaired -- --nocapture
+        # `--workspace`, as above, so cargo reuses that build (`-p` resolves features
+        # differently and rebuilt 156 crates).
+        run: cargo test --workspace --test impaired -- --nocapture
       - name: Disk left
         if: always()
         run: df -h . && du -sh target

@@ -335,7 +335,8 @@ Issue #14. Tests in `crates/media-livekit/tests/`; every participant is a headle
 (client-core with our LiveKit engine, a tone in place of a microphone), signed in to our
 server, which mints the passes, as in the two-person test. Measured on the reference Mac
 (Apple M5 Pro, macOS 27.0.1, Rust 1.100.0, debug build), LiveKit 1.14.0 (linux/arm64) in
-Docker Desktop 29.9.3 (Linux kernel 7.0.14-linuxkit) on 127.0.0.1. The founder's own
+Docker Desktop 29.9.3 (Linux kernel 7.0.14-linuxkit) on 127.0.0.1, and, for the first
+two tests, in Linux CI (below). Mouth-to-ear ran on the Mac only. The founder's own
 Windows and Linux runs are #25 and #26 and stay theirs.
 
 **Five people** (`multi_user.rs`, runs in Linux CI): five people with tones 110 Hz apart
@@ -367,6 +368,19 @@ runner. Each scenario is removed by a guard when it ends, also when the test fai
 | `delay 300ms 30ms` | 0.0–0.3% | 279–320 ms | 14–16 ms | Fair (3 of 3) | 1.00 | 0 |
 | `loss 20%` | 16.2–19.0% | 1 ms | 1 ms | Poor (4 of 4) | 1.00 | 0 |
 
+**Linux CI** (GitHub's `ubuntu-24.04` runner, x86-64, LiveKit 1.14.0 linux/amd64 in
+Docker, `sch_netem` loaded with `modprobe`; one run, PR #43):
+
+| netem on LiveKit's side | Loss (mean) | Round trip (median) | Jitter (median) | Worst quality | Bob's tone | Not connected |
+|---|---|---|---|---|---|---|
+| none (loopback) | 0.0% | 0 ms | 0 ms | Good | 1.00 | 0 of 6 |
+| `loss 5%` | 3.3% | 0 ms | 0 ms | Poor | 1.00 | 0 |
+| `delay 150ms 30ms` | 0.6% | 154 ms | 18 ms | Fair | 1.00 | 0 |
+| `delay 300ms 30ms` | 0.7% | 314 ms | 16 ms | Fair | 1.00 | 0 |
+| `loss 20%` | 20.3% | 0 ms | 0 ms | Poor | 1.00 | 0 |
+
+The five-person test took 5.2 s there, the bad-network one 52 s.
+
 The test asserts, per scenario: both still hear each other's tone, the call is
 Connected, loss at least 1% (5%) or 10% (20%), round trip at least 120 ms (150 ms) or
 250 ms (300 ms), jitter at least 5 ms (delays), quality at worst Fair (5%, 300 ms) or Poor
@@ -384,8 +398,8 @@ Connected, loss at least 1% (5%) or 10% (20%), round trip at least 120 ms (150 m
 - **Jitter adds a little "loss"**: ±30 ms reorders packets, and RTP counts a late one as
   lost until it comes; our per-second loss doesn't take that back (0–0.7% in the delay
   rows).
-- Loss measured is below what netem drops at 20% (16–19%). Not investigated; LiveKit
-  resending lost packets when asked (NACK) is a likely reason.
+- Loss measured on the Mac is below what netem drops at 20% (16–19%; CI: 20.3%). Not
+  investigated; LiveKit resending lost packets when asked (NACK) is a possible reason.
 
 **Mouth-to-ear delay, measured once** (`mouth_to_ear.rs`, ignored; run by hand). Bare SDK
 participants with passes from our server code: a talker hands libwebrtc a 10 ms frame
