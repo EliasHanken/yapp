@@ -15,7 +15,7 @@ evidence), **deferred** (direction recorded, decided at a later milestone),
 | [0006](0006-m0-auth-and-sessions.md) | M0 authentication and sessions | proposed |
 | [0007](0007-wire-protocol.md) | Wire protocol and versioning | proposed |
 | [0008](0008-desktop-ui-framework.md) | Desktop UI framework | accepted: GPUI (founder, 2026-12-13) |
-| [0009](0009-media-sfu.md) | Voice and media stack | deferred |
+| [0009](0009-media-sfu.md) | Voice and media stack | accepted |
 | [0010](0010-extension-model.md) | Extension model | deferred |
 | [0011](0011-object-storage.md) | Object storage | deferred |
 | [0012](0012-repository-workflow.md) | Repository workflow, protection and conventions | accepted (founder, 2026-12-14) |
