@@ -42,15 +42,16 @@ pub fn step_focus(fields: &[Entity<TextInput>], by: isize, window: &mut Window, 
     window.focus(&fields[next].focus_handle(cx), cx);
 }
 
-/// A labelled text field.
+/// A labelled text field. The label also names the input for assistive technology.
 pub fn field(
     label: &'static str,
     input: &Entity<TextInput>,
     t: &Theme,
     window: &Window,
-    cx: &App,
+    cx: &mut App,
 ) -> impl IntoElement + use<> {
     let c = t.colors;
+    input.update(cx, |input, cx| input.set_label(label, cx));
     let focused = input.focus_handle(cx).is_focused(window);
     div()
         .flex()
@@ -63,10 +64,8 @@ pub fn field(
                 .child(label),
         )
         .child(
+            // Only the frame: the input inside is the field assistive technology sees.
             div()
-                .id(label)
-                .role(Role::TextInput)
-                .aria_label(label)
                 .px(Theme::space(3))
                 .py(Theme::space(2))
                 .rounded(px(t.radius.md))
@@ -86,9 +85,11 @@ pub fn primary_button(
     t: &Theme,
 ) -> Stateful<Div> {
     let c = t.colors;
+    let label = label.into();
     div()
         .id(id)
         .role(Role::Button)
+        .aria_label(label.clone())
         .tab_stop(true)
         .px(Theme::space(4))
         .py(Theme::space(2))
@@ -100,7 +101,7 @@ pub fn primary_button(
         .justify_center()
         .when(!enabled, |d| d.opacity(0.6))
         .when(enabled, |d| d.cursor_pointer())
-        .child(label.into())
+        .child(label)
 }
 
 /// A quiet button beside a primary one (Cancel, Close).
@@ -110,9 +111,11 @@ pub fn secondary_button(
     t: &Theme,
 ) -> Stateful<Div> {
     let c = t.colors;
+    let label = label.into();
     div()
         .id(id)
         .role(Role::Button)
+        .aria_label(label.clone())
         .tab_stop(true)
         .px(Theme::space(4))
         .py(Theme::space(2))
@@ -125,7 +128,7 @@ pub fn secondary_button(
         .cursor_pointer()
         .hover(|s| s.bg(c.surface_hover))
         .focus_visible(|s| s.border_color(c.focus_ring))
-        .child(label.into())
+        .child(label)
 }
 
 /// Why `password` can't be chosen as a password (`confirm` is the second entry), checked
@@ -138,23 +141,25 @@ pub fn check_new_password(password: &str, confirm: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A small text button.
+/// A small text button. Its text names it; a symbol (like "×") needs an `.aria_label`.
 pub fn link(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     color: gpui::Hsla,
     t: &Theme,
 ) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
         .role(Role::Button)
+        .aria_label(label.clone())
         .tab_stop(true)
         .text_size(px(t.size.small))
         .text_color(color)
         .cursor_pointer()
         .hover(|s| s.underline())
         .focus_visible(|s| s.underline())
-        .child(label.into())
+        .child(label)
 }
 
 /// One option of a small choice shown as cards side by side (such as Public / Private):
@@ -292,6 +297,47 @@ mod tests {
                         .debug_selector(|| "close".into()),
                     &t,
                 ))
+        }
+    }
+
+    struct Fields {
+        username: Entity<TextInput>,
+    }
+
+    impl Render for Fields {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(true);
+            div()
+                .child(field("Username", &self.username, &t, window, cx))
+                .child(primary_button("save", "Save", true, &t))
+                .child(secondary_button("cancel", "Cancel", &t))
+                .child(link("forgot", "Forgot it?", t.colors.accent, &t))
+        }
+    }
+
+    fn fields(cx: &mut TestAppContext) -> crate::a11y_tree::A11yTree {
+        let (_, cx) = cx.add_window_view(|_, cx| Fields {
+            username: cx.new(|cx| {
+                let colors = crate::shell::input_colors(&Theme::load(true));
+                TextInput::new("ada", colors, cx).with_text("grace")
+            }),
+        });
+        crate::a11y_tree::tree(cx)
+    }
+
+    #[gpui::test]
+    fn a_field_is_one_text_input_named_by_its_label(cx: &mut TestAppContext) {
+        let tree = fields(cx);
+        let input = tree.one("TextInput");
+        assert_eq!(input.label.as_deref(), Some("Username"));
+        assert_eq!(input.value.as_deref(), Some("grace"));
+    }
+
+    #[gpui::test]
+    fn form_buttons_are_named_by_their_text(cx: &mut TestAppContext) {
+        let tree = fields(cx);
+        for name in ["Save", "Cancel", "Forgot it?"] {
+            assert_eq!(tree.labelled(name).role, "Button");
         }
     }
 

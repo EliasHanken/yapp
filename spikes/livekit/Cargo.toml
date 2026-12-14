@@ -1,0 +1,20 @@
+# The LiveKit media-stack spike (M2a slice 0, issue #11). Findings:
+# docs/research/livekit-spike.md.
+#
+# Its own workspace on purpose: the main workspace, scripts/check.sh and CI never build
+# it, so they never download or compile libwebrtc. Build it from this directory.
+[workspace]
+resolver = "3"
+members = ["voice", "probe"]
+
+[workspace.package]
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+# The same release profile as the main workspace, so binary sizes compare.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+strip = "debuginfo"

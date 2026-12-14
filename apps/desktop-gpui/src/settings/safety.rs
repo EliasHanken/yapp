@@ -89,7 +89,6 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(Theme::space(4))
-            .child(form::section_heading("Blocked people", &t))
             .child(
                 div()
                     .text_size(px(t.size.small))
@@ -138,7 +137,6 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(Theme::space(4))
-            .child(form::section_heading("Rate limits", &t))
             .child(
                 div()
                     .text_size(px(t.size.small))

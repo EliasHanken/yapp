@@ -506,8 +506,12 @@ impl SettingsPanel {
                 .font_weight(FontWeight::MEDIUM)
                 .child(e),
         });
+        // The page's title already says "Invites": no section heading under it.
         Some(
-            section(&t, "Invites")
+            div()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(3))
                 .child(
                     div()
                         .text_color(c.ink_muted)

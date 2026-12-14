@@ -1,8 +1,10 @@
 # ADR-0009: Voice and media stack
 
-- Status: deferred (direction recorded; decided in M2a). Founder 2026-12-14: LiveKit for
-  M2a and M2b, subject to slice 0's checks; our own SFU on str0m is a research track
-  ([docs/research/own-sfu.md](../research/own-sfu.md))
+- Status: accepted (founder, 2026-12-14, after the media stack spike:
+  [docs/research/livekit-spike.md](../research/livekit-spike.md)). LiveKit for M2a and
+  M2b; our own SFU on str0m stays a research track
+  ([docs/research/own-sfu.md](../research/own-sfu.md)). Carried open: echo cancellation
+  quality on a real microphone, and per-person volume (not in the SDK).
 - Date: 2026-12-13
 
 ## Direction

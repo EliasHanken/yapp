@@ -512,7 +512,10 @@ impl Render for EmojiPicker {
                 .child(face)
                 .on_click(cx.listener(move |this, _, _, cx| this.pick(cell.clone(), cx)))
         });
+        // The kind tabs come first, where the GIF tab has them too, so switching
+        // between kinds doesn't move them or the search box.
         self.frame()
+            .children(kinds)
             .child(
                 div()
                     .px(Theme::space(3))
@@ -522,7 +525,6 @@ impl Render for EmojiPicker {
                     .text_size(px(t.size.body))
                     .child(self.input.clone()),
             )
-            .children(kinds)
             .children(tabs)
             .when(emoji, |d| {
                 d.child(

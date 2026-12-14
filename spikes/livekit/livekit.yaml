@@ -1,0 +1,15 @@
+# LiveKit for the spike only: dev mode, on 127.0.0.1 (docs/research/livekit-spike.md).
+# Signalling and the server API on 7880 in the container, published as 127.0.0.1:17880.
+# Media goes over one UDP port and one TCP port, published under the same numbers,
+# because the server tells clients to send to node_ip:port.
+port: 7880
+rtc:
+  tcp_port: 17881
+  udp_port: 17882
+  use_external_ip: false
+logging:
+  level: info
+# Removal also revokes the tokens the person holds (ours and the ones LiveKit refreshes),
+# so they can't rejoin with them. See docs/research/livekit-spike.md.
+token_revocation:
+  enabled: true
