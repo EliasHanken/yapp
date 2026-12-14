@@ -1143,7 +1143,7 @@ pub async fn post_message(
 ) -> Result<Response, AppError> {
     let channel = parse_channel(&id)?;
     let Json(req) = body.map_err(json_error)?;
-    let content = messaging::Content::new(&req.body, req.attachment_ids)?;
+    let content = messaging::Content::new(&req.body, req.attachment_ids)?.replying_to(req.reply_to);
     state.limit(RateLimitKind::Messages, session.user.id)?;
     let outcome = messaging::post_message(
         &state.pool,

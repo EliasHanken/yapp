@@ -381,6 +381,17 @@ pub struct PostMessageRequest {
     /// [`yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachment_ids: Vec<AttachmentId>,
+    /// The message in this channel this one answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<MessageId>,
+}
+
+/// The message another answers: where it is, not what it says, so its edits and
+/// deletion show wherever it's quoted. Clients show it from what they hold, or fetch it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ReplyRef {
+    pub id: MessageId,
+    pub seq: Seq,
 }
 
 /// A file sent with a message. Uploaded with
@@ -437,6 +448,9 @@ pub struct MessageDto {
     pub rev: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentDto>,
+    /// The message this one answers, in the same channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<ReplyRef>,
     /// Reactions, as the person receiving this sees them (M1.5). Left out means "this
     /// doesn't say": keep what you hold, or none for a message you didn't have. Live
     /// frames for new or edited messages leave it out; history and the edits replayed

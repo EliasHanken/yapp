@@ -47,6 +47,7 @@ fn message() -> MessageDto {
         deleted: false,
         rev: 0,
         attachments: Vec::new(),
+        reply_to: None,
         reactions: None,
     }
 }
@@ -123,9 +124,25 @@ fn golden_messages() {
             client_message_id: ClientMessageId::from_uuid(uid(5)),
             body: "hello 👋".into(),
             attachment_ids: Vec::new(),
+            reply_to: None,
         },
     );
     check("message", &message());
+    check(
+        "post_message_request_reply",
+        &PostMessageRequest {
+            client_message_id: ClientMessageId::from_uuid(uid(5)),
+            body: "yes".into(),
+            attachment_ids: Vec::new(),
+            reply_to: Some(MessageId::from_uuid(uid(4))),
+        },
+    );
+    let mut reply = message();
+    reply.reply_to = Some(ReplyRef {
+        id: MessageId::from_uuid(uid(6)),
+        seq: Seq::try_from(41).unwrap(),
+    });
+    check("message_reply", &reply);
     check(
         "history_response",
         &HistoryResponse {
@@ -695,6 +712,7 @@ fn attachment_types() {
             client_message_id: ClientMessageId::from_uuid(uid(5)),
             body: String::new(),
             attachment_ids: vec![photo.id],
+            reply_to: None,
         },
     );
 }

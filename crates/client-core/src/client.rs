@@ -452,6 +452,28 @@ impl ClientHandle {
         text: &str,
         attachments: Vec<AttachmentDto>,
     ) -> Result<ClientMessageId> {
+        self.send_draft(channel, text, attachments, None).await
+    }
+
+    /// [`send_message_with`](Self::send_message_with), answering the message `to` in
+    /// the same channel. The reply shows its quote at once.
+    pub async fn send_reply(
+        &self,
+        channel: ChannelId,
+        to: MessageId,
+        text: &str,
+        attachments: Vec<AttachmentDto>,
+    ) -> Result<ClientMessageId> {
+        self.send_draft(channel, text, attachments, Some(to)).await
+    }
+
+    async fn send_draft(
+        &self,
+        channel: ChannelId,
+        text: &str,
+        attachments: Vec<AttachmentDto>,
+        reply_to: Option<MessageId>,
+    ) -> Result<ClientMessageId> {
         let invalid = |why: String| ClientError::InvalidMessage(why);
         let body = MessageBody::parse_optional(text).map_err(|e| invalid(e.to_string()))?;
         if body.is_none() && attachments.is_empty() {
@@ -463,7 +485,7 @@ impl ClientHandle {
             )));
         }
         let body = body.map(MessageBody::into_string).unwrap_or_default();
-        self.enqueue(channel, body, attachments).await
+        self.enqueue(channel, body, attachments, reply_to).await
     }
 
     /// Upload the file at `path` to send in `channel`. Needs a connection (uploads are
@@ -631,7 +653,8 @@ impl ClientHandle {
         channel: ChannelId,
         text: &str,
     ) -> Result<ClientMessageId> {
-        self.enqueue(channel, text.to_owned(), Vec::new()).await
+        self.enqueue(channel, text.to_owned(), Vec::new(), None)
+            .await
     }
 
     async fn enqueue(
@@ -639,6 +662,7 @@ impl ClientHandle {
         channel: ChannelId,
         body: String,
         attachments: Vec<AttachmentDto>,
+        reply_to: Option<MessageId>,
     ) -> Result<ClientMessageId> {
         let key = ClientMessageId::new();
         self.shared
@@ -646,8 +670,11 @@ impl ClientHandle {
             .enqueue_text(
                 channel,
                 key,
-                body,
-                attachments,
+                crate::cache::Draft {
+                    body,
+                    attachments,
+                    reply_to,
+                },
                 self.shared.user.clone(),
                 now_ms(),
             )

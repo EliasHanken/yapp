@@ -32,6 +32,7 @@ mod profile_editor;
 mod push_to_talk;
 mod reactions;
 mod remote;
+mod replies;
 mod root;
 mod search;
 mod selectable_text;

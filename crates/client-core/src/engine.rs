@@ -539,6 +539,7 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
             it.client_message_id,
             &it.body,
             it.attachments,
+            it.reply_to,
         )
         .await;
     let stored = match result {

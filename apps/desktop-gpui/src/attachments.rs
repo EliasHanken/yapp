@@ -224,12 +224,16 @@ impl Shell {
         self.composer_error = None;
         let files: Vec<PathBuf> = self.pending_files.iter().map(|f| f.path.clone()).collect();
         let client = self.client.clone();
+        let reply_to = self.replying_to.as_ref().map(|r| r.id);
         let job = self.rt.spawn(async move {
             let mut uploaded = Vec::with_capacity(files.len());
             for file in &files {
                 uploaded.push(client.upload_attachment(channel, file).await?);
             }
-            client.send_message_with(channel, &text, uploaded).await
+            match reply_to {
+                Some(to) => client.send_reply(channel, to, &text, uploaded).await,
+                None => client.send_message_with(channel, &text, uploaded).await,
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = job.await;
@@ -238,6 +242,7 @@ impl Shell {
                 match result {
                     Ok(Ok(_)) => {
                         s.pending_files.clear();
+                        s.replying_to = None;
                         s.composer.update(cx, |c, cx| c.clear(window, cx));
                     }
                     Ok(Err(e)) => {

@@ -40,7 +40,7 @@ use crate::selection::{TextPoint, TextSelection};
 use crate::settings::{SettingsEvent, SettingsPanel};
 use crate::status;
 use crate::text_input::{
-    Changed, EmptyUp, InputColors, PastedFiles, Submit, TabPressed, TextInput,
+    Cancel, Changed, EmptyUp, InputColors, PastedFiles, Submit, TabPressed, TextInput,
 };
 use crate::theme::Theme;
 use crate::unread;
@@ -139,6 +139,8 @@ pub struct Shell {
     pub(crate) composer_error: Option<String>,
     /// Redraws while someone in the open channel is typing, so they drop off in time.
     pub(crate) typing_ticker: Option<Task<()>>,
+    /// The message the composer's next send answers.
+    pub(crate) replying_to: Option<crate::replies::ReplyTarget>,
     /// The message being edited in place.
     pub(crate) editing: Option<Editing>,
     /// Where you had read the open channel up to when you opened it (the "New
@@ -237,6 +239,9 @@ impl Shell {
             cx.subscribe(&composer, |this, _, _: &TabPressed, cx| {
                 this.accept_first_match(cx)
             }),
+            cx.subscribe(&composer, |this, _, _: &Cancel, cx| {
+                this.cancel_reply(cx);
+            }),
         ];
         let mut shell = Shell {
             theme,
@@ -261,6 +266,7 @@ impl Shell {
             composer,
             composer_error: None,
             typing_ticker: None,
+            replying_to: None,
             editing: None,
             confirm_delete: None,
             reacting: None,
@@ -470,6 +476,10 @@ impl Shell {
             self.ws_ix = ws;
         }
         self.text_selection = None;
+        if self.channel != Some(channel) {
+            // A reply answers a message in its own channel.
+            self.replying_to = None;
+        }
         // Keep the view being left, so a revisit refreshes instead of rebuilding.
         if let (Some(prev), Some(list)) = (self.channel, self.list.take()) {
             self.views.insert(prev, list.view);
@@ -822,7 +832,7 @@ impl Shell {
     }
 
     /// Scroll to the cached message `local_id` and highlight it.
-    fn reveal_row(&mut self, local_id: i64) {
+    pub(crate) fn reveal_row(&mut self, local_id: i64) {
         if let Some(list) = &self.list
             && let Ok(Some(ix)) = list.view.position_of(local_id)
         {
@@ -832,7 +842,7 @@ impl Shell {
     }
 
     /// A search hit that isn't cached: load the channel's history back to it, then show it.
-    fn reveal_remote(
+    pub(crate) fn reveal_remote(
         &mut self,
         channel: ChannelId,
         message: MessageId,
@@ -1136,6 +1146,9 @@ impl Shell {
                                         ),
                                 )
                             })
+                            .when_some(row.reply_to.as_ref().filter(|_| !collapsed), |d, quote| {
+                                d.child(self.render_quote(local_id, quote, cx))
+                            })
                             .child(
                                 div()
                                     .text_size(px(t.size.body))
@@ -1218,6 +1231,7 @@ impl Shell {
                     .when(editable || deletable || reactable, |d| {
                         let can = RowActions {
                             react: reactable,
+                            reply: reactable,
                             edit: editable,
                             delete: deletable,
                         };
@@ -1272,6 +1286,14 @@ impl Shell {
                         cx.listener(move |this, _, _, cx| {
                             this.toggle_quick_reactions(local_id, cx)
                         }),
+                    ),
+                )
+            })
+            .when(can.reply, |d| {
+                let row = row.clone();
+                d.child(
+                    icon_button(("msg-reply", id), Icon::Reply, "Reply", &t).on_click(
+                        cx.listener(move |this, _, window, cx| this.start_reply(&row, window, cx)),
                     ),
                 )
             })
@@ -1988,6 +2010,7 @@ enum Lead {
 #[derive(Clone, Copy)]
 struct RowActions {
     react: bool,
+    reply: bool,
     edit: bool,
     delete: bool,
 }

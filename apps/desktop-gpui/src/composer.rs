@@ -50,9 +50,13 @@ impl Shell {
         }
         self.composer_error = None;
         self.composer.update(cx, |c, cx| c.clear(window, cx));
-        let job = self
-            .rt
-            .spawn(async move { client.send_message(channel, &text).await });
+        let reply_to = self.replying_to.take().map(|r| r.id);
+        let job = self.rt.spawn(async move {
+            match reply_to {
+                Some(to) => client.send_reply(channel, to, &text, Vec::new()).await,
+                None => client.send_message(channel, &text).await,
+            }
+        });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
@@ -95,6 +99,7 @@ impl Shell {
             .when(!self.pending_files.is_empty(), |d| {
                 d.child(self.render_pending_files(cx))
             })
+            .children(self.render_reply_bar(cx))
             .children(self.render_shortcode_matches(cx))
             .children(self.render_mention_matches(cx))
             .children(self.render_sticker_suggestions(cx))

@@ -8,7 +8,9 @@ use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId,
     MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
 };
-use yapp_protocol::http::{AttachmentDto, AuditAction, ChannelDto, MessageDto, WorkspaceDto};
+use yapp_protocol::http::{
+    AttachmentDto, AuditAction, ChannelDto, MessageDto, ReplyRef, WorkspaceDto,
+};
 
 use crate::authz;
 use crate::blocks;
@@ -58,6 +60,8 @@ pub(crate) struct MessageRow {
     display_name: String,
     avatar_id: Option<Uuid>,
     attachments: sqlx::types::Json<Vec<AttachmentDto>>,
+    reply_to: Option<Uuid>,
+    reply_to_seq: Option<i64>,
 }
 
 impl MessageRow {
@@ -79,6 +83,13 @@ impl MessageRow {
             deleted: self.deleted_at.is_some(),
             rev: self.rev.max(0) as u64,
             attachments: self.attachments.0,
+            reply_to: match (self.reply_to, self.reply_to_seq) {
+                (Some(id), Some(seq)) => Some(ReplyRef {
+                    id: MessageId::from_uuid(id),
+                    seq: Seq::try_from(seq).map_err(|e| AppError::Internal(e.into()))?,
+                }),
+                _ => None,
+            },
             reactions: None,
         })
     }
@@ -93,16 +104,18 @@ macro_rules! select_messages {
              'size', a.size, 'content_type', a.content_type, 'image', CASE WHEN a.width IS NULL \
              THEN NULL ELSE json_build_object('width', a.width, 'height', a.height) END, \
              'sticker', a.sticker) \
-             ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments \
+             ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments, \
+         m.reply_to, (SELECT r.seq FROM messages r WHERE r.id = m.reply_to) AS reply_to_seq \
          FROM messages m JOIN users u ON u.id = m.author_id "
     };
 }
 pub(crate) use select_messages;
 
-/// What a new message carries: text, files, or both.
+/// What a new message carries: text, files, or both; and what it answers, if anything.
 pub struct Content {
     body: String,
     attachments: Vec<AttachmentId>,
+    reply_to: Option<MessageId>,
 }
 
 impl Content {
@@ -121,7 +134,16 @@ impl Content {
         Ok(Content {
             body: body.map(MessageBody::into_string).unwrap_or_default(),
             attachments,
+            reply_to: None,
         })
+    }
+
+    /// Answering `message`, which must be in the same channel.
+    pub fn replying_to(self, message: Option<MessageId>) -> Self {
+        Content {
+            reply_to: message,
+            ..self
+        }
     }
 }
 
@@ -130,6 +152,7 @@ impl From<MessageBody> for Content {
         Content {
             body: body.into_string(),
             attachments: Vec::new(),
+            reply_to: None,
         }
     }
 }
@@ -220,11 +243,27 @@ async fn try_post(
         return Err(PostError::App(AppError::Forbidden));
     }
 
+    if let Some(original) = content.reply_to {
+        // Deleted ones too: a reply queued offline still sends.
+        let here: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND channel_id = $2)",
+        )
+        .bind(original.as_uuid())
+        .bind(channel.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
+        if !here {
+            return Err(PostError::App(AppError::InvalidRequest(
+                "the message replied to isn't in this channel".to_owned(),
+            )));
+        }
+    }
+
     let seq = last_seq + 1;
     let id = MessageId::new();
     sqlx::query(
-        "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body) \
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body, reply_to) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(id.as_uuid())
     .bind(channel.as_uuid())
@@ -232,6 +271,7 @@ async fn try_post(
     .bind(author.as_uuid())
     .bind(client_message_id.as_uuid())
     .bind(&content.body)
+    .bind(content.reply_to.map(|m| m.as_uuid()))
     .execute(&mut *tx)
     .await?;
     attach(&mut tx, id, author, channel, &content.attachments).await?;

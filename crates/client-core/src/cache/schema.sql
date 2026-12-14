@@ -65,6 +65,9 @@ CREATE TABLE messages (
     -- apart from the text so late news of one can't shadow the other.
     reactions         TEXT NOT NULL DEFAULT '[]',
     reactions_rev     INTEGER NOT NULL DEFAULT 0,
+    -- The message this one answers (its server id), and its seq when known.
+    reply_to          BLOB,
+    reply_to_seq      INTEGER,
     UNIQUE (channel_id, seq),
     -- Idempotency keys are unique per author on the server, so only per author here:
     -- another member may reuse a key they saw on one of our messages.

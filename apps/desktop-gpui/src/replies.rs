@@ -1,0 +1,234 @@
+//! Replies: answer a message from its actions, see "Replying to …" above the composer,
+//! and on each reply a quote of the original that jumps to it when clicked. The quote
+//! comes from what this device holds, so it follows the original's edits and deletion.
+
+use gpui::{
+    AnyElement, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder, px,
+};
+use yapp_client_core::cache::{MessageView, Quote};
+use yapp_domain::MessageId;
+
+use crate::icons::{Icon, icon, icon_button};
+use crate::shell::Shell;
+use crate::theme::Theme;
+
+/// How much of the original a quote shows.
+const EXCERPT_CHARS: usize = 90;
+
+/// A quote's parts: who wrote the original (if known) and what to show of it.
+pub fn quote_text(quote: &Quote) -> (Option<String>, String) {
+    match &quote.held {
+        None => (None, "Replying to an earlier message".into()),
+        Some(q) if q.deleted => (None, "The original message was deleted".into()),
+        Some(q) => (
+            Some(q.author.display_name.clone()),
+            preview(&q.body, q.files),
+        ),
+    }
+}
+
+/// What to show of a message with `body` and `files`.
+fn preview(body: &str, files: usize) -> String {
+    match (excerpt(body), files) {
+        (text, _) if !text.is_empty() => text,
+        (_, 1) => "A file".into(),
+        (_, n) => format!("{n} files"),
+    }
+}
+
+/// The message being answered from the composer.
+pub(crate) struct ReplyTarget {
+    pub id: MessageId,
+    author: String,
+    text: String,
+}
+
+impl Shell {
+    /// Answer `row` with the next message sent from the composer.
+    pub(crate) fn start_reply(
+        &mut self,
+        row: &MessageView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = row.id else { return };
+        self.replying_to = Some(ReplyTarget {
+            id,
+            author: row.author.display_name.clone(),
+            text: preview(&row.body, row.attachments.len()),
+        });
+        window.focus(&self.composer.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Stop answering. Returns whether a reply was being written.
+    pub(crate) fn cancel_reply(&mut self, cx: &mut Context<Self>) -> bool {
+        let was = self.replying_to.take().is_some();
+        if was {
+            cx.notify();
+        }
+        was
+    }
+
+    /// "Replying to …" above the composer, with a way out.
+    pub(crate) fn render_reply_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let target = self.replying_to.as_ref()?;
+        let t = self.theme;
+        let c = t.colors;
+        Some(
+            div()
+                .id("reply-bar")
+                .role(Role::Status)
+                .flex()
+                .items_center()
+                .gap(Theme::space(2))
+                .px(Theme::space(3))
+                .py(Theme::space(1))
+                .mb(Theme::space(1))
+                .rounded(px(t.radius.sm))
+                .bg(c.surface_hover)
+                .text_size(px(t.size.small))
+                .child(icon(Icon::Reply, 14.0, c.ink_muted))
+                .child(div().text_color(c.ink_muted).child("Replying to"))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(target.author.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(c.ink_muted)
+                        .child(target.text.clone()),
+                )
+                .child(
+                    icon_button("reply-cancel", Icon::Close, "Don't reply (Esc)", &t).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.cancel_reply(cx);
+                        }),
+                    ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The quote above a reply's text; clicking it goes to the original.
+    pub(crate) fn render_quote(
+        &self,
+        local_id: i64,
+        quote: &Quote,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let (author, text) = quote_text(quote);
+        let quote = quote.clone();
+        div()
+            .id(("quote", local_id as u64 as usize))
+            .role(Role::Link)
+            .aria_label(format!("Go to the message this answers: {text}"))
+            .flex()
+            .items_center()
+            .gap(Theme::space(1))
+            .max_w_full()
+            .overflow_hidden()
+            .text_size(px(t.size.small))
+            .text_color(c.ink_muted)
+            .cursor_pointer()
+            .hover(|s| s.text_color(c.ink))
+            .child(icon(Icon::Reply, 12.0, c.ink_muted))
+            .when_some(author, |d, name| {
+                d.child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+            })
+            .child(
+                div()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(text),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.go_to_quote(&quote, cx)))
+            .into_any_element()
+    }
+
+    fn go_to_quote(&mut self, quote: &Quote, cx: &mut Context<Self>) {
+        match (&quote.held, quote.seq, self.channel) {
+            (Some(held), _, _) if !held.deleted => self.reveal_row(held.local_id),
+            (None, Some(seq), Some(channel)) => self.reveal_remote(channel, quote.id, seq, cx),
+            _ => return,
+        }
+        cx.notify();
+    }
+}
+
+/// The first line of `body`, cut to [`EXCERPT_CHARS`] characters.
+pub fn excerpt(body: &str) -> String {
+    let line = body.trim().lines().next().unwrap_or_default();
+    match line.char_indices().nth(EXCERPT_CHARS) {
+        Some((cut, _)) => format!("{}…", &line[..cut]),
+        None => line.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yapp_client_core::cache::Quoted;
+    use yapp_domain::{MessageId, UserId};
+    use yapp_protocol::http::UserDto;
+
+    fn quote(held: Option<(&str, bool, usize)>) -> Quote {
+        Quote {
+            id: MessageId::new(),
+            seq: None,
+            held: held.map(|(body, deleted, files)| Quoted {
+                local_id: 1,
+                author: UserDto {
+                    id: UserId::new(),
+                    username: "alice".into(),
+                    display_name: "Alice".into(),
+                    avatar: None,
+                },
+                body: body.into(),
+                deleted,
+                files,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_quote_says_who_and_what_or_why_not() {
+        assert_eq!(
+            quote_text(&quote(Some(("lunch?", false, 0)))),
+            (Some("Alice".into()), "lunch?".into())
+        );
+        assert_eq!(
+            quote_text(&quote(Some(("", false, 2)))),
+            (Some("Alice".into()), "2 files".into())
+        );
+        assert_eq!(
+            quote_text(&quote(Some(("", false, 1)))),
+            (Some("Alice".into()), "A file".into())
+        );
+        assert_eq!(
+            quote_text(&quote(Some(("", true, 0)))),
+            (None, "The original message was deleted".into())
+        );
+        assert_eq!(
+            quote_text(&quote(None)),
+            (None, "Replying to an earlier message".into())
+        );
+    }
+
+    #[test]
+    fn an_excerpt_is_the_first_line_cut_short() {
+        assert_eq!(excerpt("  hi\nthere"), "hi");
+        assert_eq!(excerpt(&"é".repeat(100)), format!("{}…", "é".repeat(90)));
+        assert_eq!(excerpt(&"a".repeat(90)), "a".repeat(90), "exactly fits");
+    }
+}

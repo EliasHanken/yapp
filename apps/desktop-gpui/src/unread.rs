@@ -130,6 +130,7 @@ mod tests {
             state: DeliveryState::Sent,
             edited: false,
             attachments: Vec::new(),
+            reply_to: None,
             reactions: Vec::new(),
         }
     }

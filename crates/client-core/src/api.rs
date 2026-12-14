@@ -336,6 +336,7 @@ impl Api {
         client_message_id: ClientMessageId,
         body: &str,
         attachment_ids: Vec<AttachmentId>,
+        reply_to: Option<MessageId>,
     ) -> Result<MessageDto, ApiError> {
         let resp = self
             .http
@@ -348,6 +349,7 @@ impl Api {
                 client_message_id,
                 body: body.to_owned(),
                 attachment_ids,
+                reply_to,
             })
             .send()
             .await

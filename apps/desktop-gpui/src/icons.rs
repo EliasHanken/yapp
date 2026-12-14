@@ -75,6 +75,7 @@ icons! {
     React => "smile-plus",
     Emoji => "smile",
     Sticker => "sticker",
+    Reply => "reply",
     Retry => "rotate-cw",
     Search => "search",
     Send => "send-horizontal",

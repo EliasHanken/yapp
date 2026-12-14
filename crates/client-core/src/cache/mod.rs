@@ -27,11 +27,11 @@ use yapp_protocol::http::{
 
 use crate::error::{ClientError, Result};
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
-pub use view::{ChannelView, DeliveryState, MessageView};
+pub use view::{ChannelView, DeliveryState, MessageView, Quote, Quoted};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -94,7 +94,16 @@ pub struct OutboxItem {
     pub client_message_id: ClientMessageId,
     pub body: String,
     pub attachments: Vec<AttachmentId>,
+    pub reply_to: Option<MessageId>,
     pub attempts: i64,
+}
+
+/// What an outgoing message carries.
+pub(crate) struct Draft {
+    pub(crate) body: String,
+    pub(crate) attachments: Vec<AttachmentDto>,
+    /// The message it answers.
+    pub(crate) reply_to: Option<MessageId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,6 +205,17 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        10 => {
+            // v11: replies.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN reply_to BLOB;
+                 ALTER TABLE messages ADD COLUMN reply_to_seq INTEGER;
+                 PRAGMA user_version = 11;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         9 => {
@@ -583,15 +603,13 @@ impl Cache {
         author: UserDto,
         now_ms: i64,
     ) -> Result<i64> {
-        self.enqueue_text(
-            channel,
-            client_message_id,
-            body.as_str().to_owned(),
-            Vec::new(),
-            author,
-            now_ms,
-        )
-        .await
+        let draft = Draft {
+            body: body.as_str().to_owned(),
+            attachments: Vec::new(),
+            reply_to: None,
+        };
+        self.enqueue_text(channel, client_message_id, draft, author, now_ms)
+            .await
     }
 
     /// `enqueue_send` without body validation (the public API always validates).
@@ -599,11 +617,15 @@ impl Cache {
         &self,
         channel: ChannelId,
         client_message_id: ClientMessageId,
-        body: String,
-        attachments: Vec<AttachmentDto>,
+        draft: Draft,
         author: UserDto,
         now_ms: i64,
     ) -> Result<i64> {
+        let Draft {
+            body,
+            attachments,
+            reply_to,
+        } = draft;
         self.inner
             .writer
             .run(move |conn| {
@@ -614,15 +636,17 @@ impl Cache {
                 upsert_user(&tx, &author)?;
                 tx.execute(
                     "INSERT INTO messages (channel_id, author_id, client_message_id, body, created_at_ms,
-                     state, attachments)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
+                     state, attachments, reply_to, reply_to_seq)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7,
+                      (SELECT seq FROM messages WHERE id = ?7))",
                     params![
                         blob(channel.as_uuid()),
                         blob(author.id.as_uuid()),
                         blob(client_message_id.as_uuid()),
                         body,
                         now_ms,
-                        attachments_json(&attachments)
+                        attachments_json(&attachments),
+                        reply_to.map(|m| blob(m.as_uuid()))
                     ],
                 )?;
                 let local_id = tx.last_insert_rowid();
@@ -969,7 +993,7 @@ impl Cache {
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT o.local_id, o.channel_id, m.client_message_id, m.body, o.attempts,
-                 m.attachments FROM outbox o JOIN messages m ON m.local_id = o.local_id
+                 m.attachments, m.reply_to FROM outbox o JOIN messages m ON m.local_id = o.local_id
                  WHERE o.local_id IN (SELECT MIN(local_id) FROM outbox GROUP BY channel_id)
                    AND o.next_attempt_ms <= ?1
                  ORDER BY o.local_id",
@@ -984,6 +1008,7 @@ impl Cache {
                         .into_iter()
                         .map(|a| a.id)
                         .collect(),
+                    reply_to: opt_uuid_at(r, 6)?.map(MessageId::from_uuid),
                     attempts: r.get(4)?,
                 })
             })?;
@@ -1281,7 +1306,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             tx.execute(
                 "UPDATE messages SET id = ?2, seq = ?3, created_at_ms = ?4, state = 'sent', fail_reason = NULL,
                  body = ?5, edited_at_ms = ?6, deleted = ?7, rev = ?8, attachments = ?9,
-                 reactions = coalesce(?10, reactions), reactions_rev = ?8
+                 reactions = coalesce(?10, reactions), reactions_rev = ?8,
+                 reply_to = ?11, reply_to_seq = ?12
                  WHERE local_id = ?1",
                 params![
                     local_id,
@@ -1293,7 +1319,9 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     m.deleted,
                     m.rev as i64,
                     attachments_json(&m.attachments),
-                    reactions_json(m.reactions.as_ref())
+                    reactions_json(m.reactions.as_ref()),
+                    m.reply_to.map(|r| blob(r.id.as_uuid())),
+                    m.reply_to.map(|r| r.seq.get())
                 ],
             )?;
             tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
@@ -1301,9 +1329,10 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             let n = tx.execute(
                 "INSERT OR IGNORE INTO messages
                  (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state,
-                  edited_at_ms, deleted, rev, attachments, reactions, reactions_rev)
+                  edited_at_ms, deleted, rev, attachments, reactions, reactions_rev,
+                  reply_to, reply_to_seq)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9, ?10, ?11,
-                  coalesce(?12, '[]'), ?10)",
+                  coalesce(?12, '[]'), ?10, ?13, ?14)",
                 params![
                     id,
                     blob(m.channel_id.as_uuid()),
@@ -1316,7 +1345,9 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     m.deleted,
                     m.rev as i64,
                     attachments_json(&m.attachments),
-                    reactions_json(m.reactions.as_ref())
+                    reactions_json(m.reactions.as_ref()),
+                    m.reply_to.map(|r| blob(r.id.as_uuid())),
+                    m.reply_to.map(|r| r.seq.get())
                 ],
             )?;
             if n == 0 {

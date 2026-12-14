@@ -38,6 +38,30 @@ pub struct MessageView {
     pub attachments: Vec<AttachmentDto>,
     /// Reactions, first added first; `me` marks yours.
     pub reactions: Vec<ReactionDto>,
+    /// The message this one answers.
+    pub reply_to: Option<Quote>,
+}
+
+/// The message a reply answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Quote {
+    pub id: MessageId,
+    /// Where it is in the channel, when known: to jump to it if it isn't held.
+    pub seq: Option<Seq>,
+    /// What it says, if this device holds it.
+    pub held: Option<Quoted>,
+}
+
+/// A quoted message as this device holds it, edits and deletion included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Quoted {
+    pub local_id: i64,
+    pub author: UserDto,
+    /// Empty once deleted.
+    pub body: String,
+    pub deleted: bool,
+    /// How many files it carries.
+    pub files: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,8 +83,14 @@ pub struct ChannelView {
 
 pub(super) const SELECT_ROWS: &str = "SELECT m.local_id, m.id, m.seq, m.author_id, coalesce(u.username, ''), \
      coalesce(u.display_name, ''), m.body, m.created_at_ms, m.state, m.fail_reason, \
-     m.edited_at_ms, m.attachments, u.avatar_id, m.reactions FROM messages m \
-     LEFT JOIN users u ON u.id = m.author_id ";
+     m.edited_at_ms, m.attachments, u.avatar_id, m.reactions, \
+     m.reply_to, coalesce(q.seq, m.reply_to_seq), q.local_id, q.author_id, \
+     coalesce(qu.username, ''), coalesce(qu.display_name, ''), qu.avatar_id, q.body, q.deleted, \
+     q.attachments \
+     FROM messages m \
+     LEFT JOIN users u ON u.id = m.author_id \
+     LEFT JOIN messages q ON q.id = m.reply_to \
+     LEFT JOIN users qu ON qu.id = q.author_id ";
 
 pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
     let state: String = r.get(8)?;
@@ -87,7 +117,36 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
         edited: r.get::<_, Option<i64>>(10)?.is_some(),
         attachments: super::attachments_from(&r.get::<_, String>(11)?),
         reactions: super::reactions_from(&r.get::<_, String>(13)?),
+        reply_to: map_quote(r)?,
     })
+}
+
+/// Columns 14 to 23 of [`SELECT_ROWS`].
+fn map_quote(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Quote>> {
+    let Some(id) = opt_uuid_at(r, 14)? else {
+        return Ok(None);
+    };
+    let seq: Option<i64> = r.get(15)?;
+    let held = match r.get::<_, Option<i64>>(16)? {
+        None => None,
+        Some(local_id) => Some(Quoted {
+            local_id,
+            author: UserDto {
+                id: UserId::from_uuid(uuid_at(r, 17)?),
+                username: r.get(18)?,
+                display_name: r.get(19)?,
+                avatar: opt_uuid_at(r, 20)?.map(ProfileImageId::from_uuid),
+            },
+            body: r.get(21)?,
+            deleted: r.get(22)?,
+            files: super::attachments_from(&r.get::<_, String>(23)?).len(),
+        }),
+    };
+    Ok(Some(Quote {
+        id: MessageId::from_uuid(id),
+        seq: seq.and_then(|s| Seq::try_from(s).ok()),
+        held,
+    }))
 }
 
 fn load_sent(conn: &Connection, channel: &[u8], after: i64) -> rusqlite::Result<Vec<i64>> {
