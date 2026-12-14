@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_util::sync::CancellationToken;
 use yapp_domain::{ChannelId, Seq};
 use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, close};
-use yapp_protocol::http::{ListWorkspacesResponse, UserDto};
+use yapp_protocol::http::{ListWorkspacesResponse, SetActivityRequest, UserDto};
 use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION};
 
 use crate::api::{Api, ApiError, Page, code_name};
@@ -269,6 +269,16 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 }
             }
             sh.set_state(ConnectionState::Online);
+            // Every device starts out active on the server: say so if this one isn't.
+            if sh.presence.idle() {
+                let sh = sh.clone();
+                tokio::spawn(async move {
+                    let req = SetActivityRequest { idle: true };
+                    if let Err(e) = sh.api.set_activity(&req).await {
+                        tracing::debug!(error = %e, "re-sending idle after connecting failed");
+                    }
+                });
+            }
             if let Err(e) = sh.cache.make_outbox_due(now_ms()).await {
                 tracing::warn!(error = %e, "rescheduling outbox failed");
             }

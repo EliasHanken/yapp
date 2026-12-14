@@ -19,8 +19,8 @@ use yapp_protocol::http::{
     ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
     ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
     MemberDto, MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto,
-    RegisterRequest, SessionDto, SetPresenceRequest, SetRoleRequest, UpdateProfileRequest, UserDto,
-    WorkspaceDto,
+    RegisterRequest, SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
+    UpdateProfileRequest, UserDto, WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -615,6 +615,19 @@ impl Api {
             .await
             .map_err(transport)?;
         check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn set_activity(&self, req: &SetActivityRequest) -> Result<(), ApiError> {
+        let resp = self
+            .http
+            .put(join(&self.base, "/v1/account/activity"))
+            .bearer_auth(self.token.expose())
+            .json(req)
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?;
+        Ok(())
     }
 
     pub(crate) async fn set_presence(&self, req: &SetPresenceRequest) -> Result<(), ApiError> {

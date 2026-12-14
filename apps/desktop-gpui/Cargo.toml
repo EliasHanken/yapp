@@ -32,6 +32,10 @@ unicode-segmentation = "1"
 url = "2"
 uuid = "1"
 
+# How long since the last keyboard or mouse input anywhere, for going idle on its own.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
+
 [features]
 # Compile Metal shaders at startup instead of at build time. On by default because the
 # reference machine lacks Xcode's Metal Toolchain component; it adds startup time, so

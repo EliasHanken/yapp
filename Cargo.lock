@@ -7162,6 +7162,7 @@ dependencies = [
  "gpui_platform",
  "jiff",
  "log",
+ "objc2-core-graphics",
  "serde",
  "serde_json",
  "tempfile",

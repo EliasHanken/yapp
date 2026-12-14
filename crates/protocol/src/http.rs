@@ -232,6 +232,14 @@ pub struct SetPresenceRequest {
     pub presence: Presence,
 }
 
+/// `PUT /v1/account/activity`: whether this device has been left alone a while. You
+/// show as idle (if you chose Online) while every device you have connected is idle.
+/// Only counts while the device is connected; it starts out active each time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetActivityRequest {
+    pub idle: bool,
+}
+
 /// `PATCH /v1/account/profile`: change what is given, keep the rest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateProfileRequest {

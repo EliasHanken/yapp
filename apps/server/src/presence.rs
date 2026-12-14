@@ -5,7 +5,7 @@
 
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
-use yapp_domain::{Presence, UserId};
+use yapp_domain::{Presence, SessionId, UserId};
 
 use crate::app::AppState;
 use crate::error::AppError;
@@ -43,6 +43,20 @@ pub async fn watchers_of(pool: &PgPool, user: UserId) -> Result<Vec<UserId>, App
 }
 
 /// `user` chooses `presence`: store it, tell their own devices, and show it to watchers.
+/// `session`'s device is idle or in use again: tell watchers if that changes what
+/// they see.
+pub async fn set_idle(
+    state: &AppState,
+    user: UserId,
+    session: SessionId,
+    idle: bool,
+) -> Result<(), AppError> {
+    state.hub.set_idle(user, session, idle);
+    let watchers = watchers_of(&state.pool, user).await?;
+    state.hub.announce_presence(user, &watchers);
+    Ok(())
+}
+
 pub async fn set(state: &AppState, user: UserId, presence: Presence) -> Result<(), AppError> {
     let mut conn = state.pool.acquire().await?;
     let rev: i64 = sqlx::query_scalar(

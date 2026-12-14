@@ -114,6 +114,8 @@ pub struct Shell {
     pub(crate) status_menu: bool,
     /// Why the last status change failed, shown in the menu.
     pub(crate) presence_error: Option<String>,
+    /// Decides when this device has been left alone.
+    pub(crate) idle: crate::idle::IdleWatch,
     pub(crate) workspaces: Vec<WorkspaceView>,
     /// Direct-message conversations, newest first; shown with every workspace.
     pub(crate) directs: Vec<DirectView>,
@@ -211,6 +213,7 @@ impl Shell {
             signing_out: false,
             status_menu: false,
             presence_error: None,
+            idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
             directs: Vec::new(),
             ws_ix: 0,
@@ -242,6 +245,9 @@ impl Shell {
             _tasks: Vec::new(),
         };
         shell.listen(window, cx);
+        if !fixture {
+            shell.watch_idle(cx);
+        }
         shell.reload_workspaces();
         if let Some((ws, ch)) = shell.initial_channel() {
             shell.ws_ix = ws;
@@ -1571,6 +1577,9 @@ impl Render for Shell {
                 this.inspector = !this.inspector;
                 cx.notify();
             }))
+            // Any input in the window means someone's here (for going idle on its own).
+            .on_mouse_move(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
+            .capture_key_down(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
             .size_full()
             .relative()
             .flex()

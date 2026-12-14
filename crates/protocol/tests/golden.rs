@@ -573,6 +573,7 @@ fn presence_types() {
             presence: Presence::DoNotDisturb,
         },
     );
+    check("set_activity_request", &SetActivityRequest { idle: true });
     check(
         "frame_ready_invisible",
         &ServerFrame::Ready(Ready {

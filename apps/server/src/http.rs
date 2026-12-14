@@ -25,8 +25,8 @@ use yapp_protocol::http::{
     JoinWorkspaceRequest, JoinWorkspaceResponse, ListChannelMembersResponse, ListInvitesResponse,
     ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
     LoginRequest, LoginResponse, MarkReadRequest, MessageDto, OpenDirectRequest,
-    OpenDirectResponse, PostMessageRequest, ProfileDto, RegisterRequest, SetPresenceRequest,
-    SetRoleRequest, UpdateProfileRequest,
+    OpenDirectResponse, PostMessageRequest, ProfileDto, RegisterRequest, SetActivityRequest,
+    SetPresenceRequest, SetRoleRequest, UpdateProfileRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -640,6 +640,20 @@ pub async fn set_presence(
         .check(&format!("presence:{}", session.user.id))
         .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
     presence::set(&state, session.user.id, req.presence).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn set_activity(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<SetActivityRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    state
+        .send_limiter
+        .check(&format!("presence:{}", session.user.id))
+        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+    presence::set_idle(&state, session.user.id, session.session_id, req.idle).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

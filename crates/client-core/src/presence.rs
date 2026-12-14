@@ -6,9 +6,9 @@ use std::sync::Mutex;
 
 use yapp_domain::{Presence, Status, UserId};
 use yapp_protocol::gateway::PresenceEntry;
-use yapp_protocol::http::SetPresenceRequest;
+use yapp_protocol::http::{SetActivityRequest, SetPresenceRequest};
 
-use crate::client::{ClientEvent, ClientHandle};
+use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::error::ClientError;
 
 impl ClientHandle {
@@ -20,6 +20,29 @@ impl ClientHandle {
     /// The status you chose (as of the last connection, or your last change).
     pub fn my_presence(&self) -> Presence {
         self.shared.presence.mine()
+    }
+
+    /// What others see of you now: your choice, shown as idle while you've left this
+    /// device alone (if you chose Online); offline while disconnected.
+    pub fn my_status(&self) -> Status {
+        let online = self.connection() == ConnectionState::Online;
+        self.shared.presence.my_status(online)
+    }
+
+    /// Whether you've left this device alone a while (the app decides, from input). Held
+    /// here and told to the server now if connected, and again after each reconnect.
+    pub async fn set_idle(&self, idle: bool) -> Result<(), ClientError> {
+        if self.shared.presence.set_idle(idle) {
+            let _ = self.shared.events.send(ClientEvent::PresenceChanged);
+        }
+        if self.connection() != ConnectionState::Online {
+            return Ok(());
+        }
+        self.shared
+            .api
+            .set_activity(&SetActivityRequest { idle })
+            .await?;
+        Ok(())
     }
 
     /// Choose the status others see. Needs a connection.
@@ -44,6 +67,7 @@ pub(crate) struct Presences {
 struct State {
     others: HashMap<UserId, Status>,
     mine: Presence,
+    idle: bool,
 }
 
 impl Presences {
@@ -58,6 +82,23 @@ impl Presences {
 
     pub(crate) fn set_mine(&self, presence: Presence) {
         self.lock().mine = presence;
+    }
+
+    pub(crate) fn idle(&self) -> bool {
+        self.lock().idle
+    }
+
+    /// Returns whether it changed.
+    pub(crate) fn set_idle(&self, idle: bool) -> bool {
+        std::mem::replace(&mut self.lock().idle, idle) != idle
+    }
+
+    pub(crate) fn my_status(&self, connected: bool) -> Status {
+        let state = self.lock();
+        match state.mine.shown(connected) {
+            Status::Online if state.idle => Status::Idle,
+            shown => shown,
+        }
     }
 
     /// A fresh snapshot replaces everything we knew.

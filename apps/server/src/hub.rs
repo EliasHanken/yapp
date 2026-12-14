@@ -8,7 +8,7 @@
 //! changes when their first device connects, their last one leaves, or they choose
 //! another status. Presence frames go only to connections that negotiated `presence.v1`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -121,14 +121,38 @@ struct Inner {
     chosen: HashMap<UserId, (Presence, i64)>,
     /// What others were last told of each user; missing means offline.
     shown: HashMap<UserId, Status>,
+    /// Connected sessions (devices) whose person has left them alone. Someone who
+    /// chose Online shows as idle when every device they have connected is idle.
+    idle: HashSet<SessionId>,
 }
 
 impl Inner {
     /// What others should see of `user` now.
     fn status_of(&self, user: UserId) -> Status {
-        let connected = self.by_user.contains_key(&user);
+        let conns = self.by_user.get(&user);
         let chosen = self.chosen.get(&user).map(|(p, _)| *p).unwrap_or_default();
-        chosen.shown(connected)
+        let shown = chosen.shown(conns.is_some());
+        let all_idle = conns.is_some_and(|conns| {
+            conns.keys().all(|id| {
+                self.conns
+                    .get(id)
+                    .is_some_and(|e| self.idle.contains(&e.session))
+            })
+        });
+        if shown == Status::Online && all_idle {
+            Status::Idle
+        } else {
+            shown
+        }
+    }
+
+    /// Whether `session` still has a connection.
+    fn session_connected(&self, user: UserId, session: SessionId) -> bool {
+        self.by_user.get(&user).is_some_and(|conns| {
+            conns
+                .keys()
+                .any(|id| self.conns.get(id).is_some_and(|e| e.session == session))
+        })
     }
 
     /// Record `presence` unless what's held is as new or newer.
@@ -239,6 +263,10 @@ impl Hub {
                     inner.chosen.remove(&entry.user);
                 }
             }
+            // A device that reconnects starts out active; it says again if it's idle.
+            if !inner.session_connected(entry.user, entry.session) {
+                inner.idle.remove(&entry.session);
+            }
             for ch in entry.channels {
                 if let Some(conns) = inner.by_channel.get_mut(&ch) {
                     conns.remove(&conn);
@@ -267,6 +295,20 @@ impl Hub {
         let mut inner = self.write();
         if inner.by_user.contains_key(&user) {
             inner.choose(user, presence, rev);
+        }
+    }
+
+    /// Record whether `session`'s person has left it alone (only while it's connected:
+    /// a device starts out active each time it connects).
+    pub fn set_idle(&self, user: UserId, session: SessionId, idle: bool) {
+        let mut inner = self.write();
+        if !inner.session_connected(user, session) {
+            return;
+        }
+        if idle {
+            inner.idle.insert(session);
+        } else {
+            inner.idle.remove(&session);
         }
     }
 

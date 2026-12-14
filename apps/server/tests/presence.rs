@@ -84,6 +84,17 @@ async fn set_presence(c: &Ctx, token: &str, presence: &str) -> StatusCode {
         .status()
 }
 
+async fn set_idle(c: &Ctx, token: &str, idle: bool) -> StatusCode {
+    c.http
+        .put(c.url("/v1/account/activity"))
+        .bearer_auth(token)
+        .json(&json!({ "idle": idle }))
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn people_who_share_something_see_you_come_and_go(pool: PgPool) {
     let c = Ctx::new(pool).await;
@@ -218,4 +229,74 @@ fn an_older_status_never_replaces_a_newer_one() {
             status: Status::Idle
         }]
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_device_left_alone_shows_idle_until_used_again(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.s.alice;
+    let (mut colleague, _, _) = join(&c, &c.login("bob").await).await;
+    let token = c.login("alice").await;
+    let (_own, _, _) = join(&c, &token).await;
+    expect_status(&mut colleague, alice, Status::Online).await;
+    assert_eq!(set_idle(&c, &token, true).await, StatusCode::NO_CONTENT);
+    expect_status(&mut colleague, alice, Status::Idle).await;
+    assert_eq!(set_idle(&c, &token, true).await, StatusCode::NO_CONTENT);
+    expect_quiet(&mut colleague, "already idle").await;
+    assert_eq!(set_idle(&c, &token, false).await, StatusCode::NO_CONTENT);
+    expect_status(&mut colleague, alice, Status::Online).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn idle_only_when_every_device_is(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.s.alice;
+    let (mut colleague, _, _) = join(&c, &c.login("bob").await).await;
+    let (laptop_token, phone_token) = (c.login("alice").await, c.login("alice").await);
+    let (laptop, _, _) = join(&c, &laptop_token).await;
+    let (_phone, _, _) = join(&c, &phone_token).await;
+    expect_status(&mut colleague, alice, Status::Online).await;
+    set_idle(&c, &laptop_token, true).await;
+    expect_quiet(&mut colleague, "the phone is still in use").await;
+    set_idle(&c, &phone_token, true).await;
+    expect_status(&mut colleague, alice, Status::Idle).await;
+    set_idle(&c, &phone_token, false).await;
+    expect_status(&mut colleague, alice, Status::Online).await;
+    drop(laptop);
+    expect_quiet(&mut colleague, "the phone is in use").await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_chosen_status_wins_over_idle(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.s.alice;
+    let (mut colleague, _, _) = join(&c, &c.login("bob").await).await;
+    let token = c.login("alice").await;
+    let (_own, _, _) = join(&c, &token).await;
+    expect_status(&mut colleague, alice, Status::Online).await;
+    set_presence(&c, &token, "do_not_disturb").await;
+    expect_status(&mut colleague, alice, Status::DoNotDisturb).await;
+    set_idle(&c, &token, true).await;
+    expect_quiet(&mut colleague, "do not disturb stays").await;
+    set_presence(&c, &token, "invisible").await;
+    expect_status(&mut colleague, alice, Status::Offline).await;
+    set_presence(&c, &token, "online").await;
+    expect_status(&mut colleague, alice, Status::Idle).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_reconnecting_device_starts_out_active(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.s.alice;
+    let (mut colleague, _, _) = join(&c, &c.login("bob").await).await;
+    let token = c.login("alice").await;
+    assert_eq!(set_idle(&c, &token, true).await, StatusCode::NO_CONTENT);
+    let (own, _, _) = join(&c, &token).await;
+    expect_status(&mut colleague, alice, Status::Online).await;
+    set_idle(&c, &token, true).await;
+    expect_status(&mut colleague, alice, Status::Idle).await;
+    drop(own);
+    expect_status(&mut colleague, alice, Status::Offline).await;
+    let (_back, _, _) = join(&c, &token).await;
+    expect_status(&mut colleague, alice, Status::Online).await;
 }

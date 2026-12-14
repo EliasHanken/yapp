@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually};
-use yapp_client_core::ClientEvent;
+use yapp_client_core::{ClientEvent, ConnectionState};
 use yapp_domain::{Presence, Status};
 
 const T: Duration = Duration::from_secs(5);
@@ -37,4 +37,40 @@ async fn colleagues_see_your_status_and_when_you_leave(pool: PgPool) {
 
     alice.shutdown().await;
     assert!(eventually(T, || async { bob.status_of(a) == Status::Offline }).await);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn leaving_your_device_alone_shows_idle_even_after_reconnecting(pool: PgPool) {
+    let mut env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    let a = alice.user_id();
+    assert!(eventually(T, || async { bob.status_of(a) == Status::Online }).await);
+    let alice_online = || async { alice.connection() == ConnectionState::Online };
+    assert!(eventually(T, alice_online).await);
+
+    alice.set_idle(true).await.unwrap();
+    assert_eq!(alice.my_status(), Status::Idle, "yours, at once");
+    assert!(eventually(T, || async { bob.status_of(a) == Status::Idle }).await);
+
+    env.stop_server().await;
+    let offline = || async {
+        alice.connection() != ConnectionState::Online && bob.connection() != ConnectionState::Online
+    };
+    assert!(eventually(T, offline).await, "both notice");
+    env.start_server().await;
+    let online = || async {
+        alice.connection() == ConnectionState::Online && bob.connection() == ConnectionState::Online
+    };
+    assert!(eventually(T, online).await, "both are back");
+    assert!(
+        eventually(T, || async { bob.status_of(a) == Status::Idle }).await,
+        "still idle once both are back"
+    );
+
+    alice.set_idle(false).await.unwrap();
+    assert_eq!(alice.my_status(), Status::Online);
+    assert!(eventually(T, || async { bob.status_of(a) == Status::Online }).await);
+    alice.set_presence(Presence::DoNotDisturb).await.unwrap();
+    alice.set_idle(true).await.unwrap();
+    assert_eq!(alice.my_status(), Status::DoNotDisturb, "a choice wins");
 }

@@ -24,12 +24,19 @@ impl Shell {
         let connected = self.connection == ConnectionState::Online;
         let mine = self.client.my_presence();
         let picture = self.render_avatar(&me, AVATAR, cx);
-        let shown = mine.shown(connected && !self.fixture);
+        let shown = if self.fixture {
+            Status::Offline
+        } else {
+            self.client.my_status()
+        };
         let avatar = status::with_status(picture, AVATAR, shown, c.surface_side, &t);
         // Under the name: a connection problem if there is one, else your status unless
         // it's plain online (the dot says that), else your username.
         let (caption, caption_color) = match (&self.connection, self.fixture) {
             (_, true) => ("Offline fixture".to_string(), c.ink_muted),
+            (ConnectionState::Online, _) if shown == Status::Idle && mine == Presence::Online => {
+                ("Idle".to_string(), c.ink_muted)
+            }
             (ConnectionState::Online, _) if mine == Presence::Online => {
                 (format!("@{}", me.username), c.ink_muted)
             }

@@ -15,6 +15,7 @@ mod editing;
 mod errors;
 mod form;
 mod icons;
+mod idle;
 mod members;
 mod message_actions;
 mod message_list;
