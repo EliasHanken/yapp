@@ -13,6 +13,7 @@ pub mod paths;
 mod presence;
 mod profiles;
 mod reads;
+mod search;
 mod session;
 
 pub use client::{
@@ -20,4 +21,5 @@ pub use client::{
 };
 pub use error::ClientError;
 pub use profiles::ProfileImage;
+pub use search::{MAX_REVEAL_PAGES, SearchScope};
 pub use session::TokenStore;

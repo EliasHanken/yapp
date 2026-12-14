@@ -3,6 +3,7 @@
 use std::fmt;
 use std::time::Duration;
 
+use crate::search::SearchScope;
 use reqwest::{Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -19,8 +20,8 @@ use yapp_protocol::http::{
     ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
     ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
     MemberDto, MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto,
-    RegisterRequest, SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
-    UpdateProfileRequest, UserDto, WorkspaceDto,
+    RegisterRequest, SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest,
+    SetRoleRequest, UpdateProfileRequest, UserDto, WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -231,6 +232,37 @@ impl Api {
     pub(crate) async fn people(&self) -> Result<Vec<UserDto>, ApiError> {
         let body: ListPeopleResponse = self.get_json("/v1/people").await?;
         Ok(body.people)
+    }
+
+    pub(crate) async fn search(
+        &self,
+        query: &str,
+        scope: SearchScope,
+        before: Option<MessageId>,
+    ) -> Result<SearchResponse, ApiError> {
+        let mut url = join(&self.base, "/v1/search");
+        {
+            let mut q = url.query_pairs_mut();
+            q.append_pair("q", query);
+            if let Some(w) = scope.workspace {
+                q.append_pair("workspace", &w.to_string());
+            }
+            if let Some(c) = scope.channel {
+                q.append_pair("channel", &c.to_string());
+            }
+            if let Some(b) = before {
+                q.append_pair("before", &b.to_string());
+            }
+        }
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        let resp = check(resp).await?;
+        resp.json().await.map_err(transport)
     }
 
     pub(crate) async fn history(

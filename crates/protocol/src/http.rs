@@ -451,6 +451,15 @@ pub struct HistoryResponse {
     pub has_more: bool,
 }
 
+/// `GET /v1/search?q=…[&workspace=…][&channel=…][&before=<message id>][&limit=…]`:
+/// messages matching every word of `q` (each as a word or the start of one), newest
+/// first, from channels you can read. `before` pages back from a message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchResponse {
+    pub messages: Vec<MessageDto>,
+    pub has_more: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorBody {
     pub error: ErrorDetail,

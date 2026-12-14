@@ -40,7 +40,7 @@ pub enum Page {
 }
 
 #[derive(FromRow)]
-struct MessageRow {
+pub(crate) struct MessageRow {
     id: Uuid,
     channel_id: Uuid,
     seq: i64,
@@ -58,7 +58,7 @@ struct MessageRow {
 }
 
 impl MessageRow {
-    fn into_dto(self) -> Result<MessageDto, AppError> {
+    pub(crate) fn into_dto(self) -> Result<MessageDto, AppError> {
         Ok(MessageDto {
             id: MessageId::from_uuid(self.id),
             channel_id: ChannelId::from_uuid(self.channel_id),
@@ -92,6 +92,7 @@ macro_rules! select_messages {
          FROM messages m JOIN users u ON u.id = m.author_id "
     };
 }
+pub(crate) use select_messages;
 
 /// What a new message carries: text, files, or both.
 pub struct Content {

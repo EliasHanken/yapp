@@ -174,6 +174,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/workspaces/{id}/channels", post(http::create_channel))
         .route("/v1/dms", post(http::open_direct))
+        .route("/v1/search", get(http::search))
         .route("/v1/people", get(http::list_people))
         .route("/v1/workspaces/{id}/members", get(http::list_members))
         .route(

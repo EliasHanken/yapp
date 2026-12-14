@@ -25,8 +25,8 @@ use yapp_protocol::http::{
     JoinWorkspaceRequest, JoinWorkspaceResponse, ListChannelMembersResponse, ListInvitesResponse,
     ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
     LoginRequest, LoginResponse, MarkReadRequest, MessageDto, OpenDirectRequest,
-    OpenDirectResponse, PostMessageRequest, ProfileDto, RegisterRequest, SetActivityRequest,
-    SetPresenceRequest, SetRoleRequest, UpdateProfileRequest,
+    OpenDirectResponse, PostMessageRequest, ProfileDto, RegisterRequest, SearchResponse,
+    SetActivityRequest, SetPresenceRequest, SetRoleRequest, UpdateProfileRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -37,7 +37,7 @@ use crate::error::AppError;
 use crate::messaging::{self, Page, PostOutcome};
 use crate::presence;
 use crate::profiles::{self, ProfileImage};
-use crate::{attachments, channel_members, direct, reading, workspaces};
+use crate::{attachments, channel_members, direct, reading, search, workspaces};
 
 impl FromRequestParts<AppState> for AuthedSession {
     type Rejection = AppError;
@@ -764,6 +764,42 @@ pub async fn history(
     )
     .await?;
     Ok(Json(HistoryResponse { messages, has_more }))
+}
+
+#[derive(Deserialize)]
+pub struct SearchQuery {
+    q: String,
+    workspace: Option<String>,
+    channel: Option<String>,
+    before: Option<String>,
+    limit: Option<u16>,
+}
+
+pub async fn search(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    query: Result<Query<SearchQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<SearchResponse>, AppError> {
+    let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
+    let scope = search::Scope {
+        workspace: q.workspace.as_deref().map(parse_id).transpose()?,
+        channel: q.channel.as_deref().map(parse_id).transpose()?,
+    };
+    let before = q.before.as_deref().map(parse_id).transpose()?;
+    state
+        .send_limiter
+        .check(&format!("search:{}", session.user.id))
+        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+    let (messages, has_more) = search::search(
+        &state.pool,
+        session.user.id,
+        &q.q,
+        scope,
+        before,
+        q.limit.unwrap_or(25),
+    )
+    .await?;
+    Ok(Json(SearchResponse { messages, has_more }))
 }
 
 pub async fn post_message(

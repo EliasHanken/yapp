@@ -21,6 +21,7 @@ pub mod messaging;
 pub mod presence;
 pub mod profiles;
 pub mod reading;
+pub mod search;
 pub mod seed;
 pub mod storage;
 #[cfg(feature = "testing")]

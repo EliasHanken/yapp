@@ -1,15 +1,21 @@
-//! ⌘K / Ctrl+K search overlay: channels by name, plus local message search.
+//! ⌘K / Ctrl+K search overlay: channels by name, and messages. Cached messages match
+//! at once as you type; once you pause, the server's search (every channel you can read)
+//! replaces them while online.
 
 use std::ops::Range;
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     HighlightStyle, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, Subscription, Window, actions, div,
+    StatefulInteractiveElement, Styled, StyledText, Subscription, Task, Window, actions, div,
     prelude::FluentBuilder, px,
 };
-use yapp_client_core::ClientHandle;
-use yapp_domain::ChannelId;
+use std::time::Duration;
+
+use yapp_client_core::{ClientHandle, ConnectionState, SearchScope};
+use yapp_domain::{ChannelId, MessageId, Seq};
+
+use crate::errors;
 
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
@@ -31,27 +37,52 @@ pub struct ChannelEntry {
     pub context: String,
 }
 
+/// Where a message hit is: cached here, or only on the server (loaded on opening).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Local(i64),
+    Remote { message: MessageId, seq: Seq },
+}
+
 #[derive(Clone)]
 enum Hit {
     Channel(ChannelEntry),
     Message {
         channel: ChannelEntry,
-        local_id: i64,
-        snippet: String,
+        target: Target,
+        text: String,
+        highlight: Option<Range<usize>>,
     },
 }
 
 pub enum SearchEvent {
     Open {
         channel: ChannelId,
-        local_id: Option<i64>,
+        message: Option<Target>,
     },
     Dismiss,
+}
+
+/// How long typing must pause before asking the server.
+const SERVER_PAUSE: Duration = Duration::from_millis(250);
+
+/// The server's part of the current query.
+enum ServerSearch {
+    /// Offline, or nothing in the query the server can search for.
+    NotAsked,
+    Waiting,
+    Done,
+    Failed(String),
 }
 
 pub struct SearchOverlay {
     input: Entity<TextInput>,
     client: ClientHandle,
+    rt: tokio::runtime::Handle,
+    server: ServerSearch,
+    /// Bumped on every change of the query, so a late answer to an old one is dropped.
+    generation: u64,
+    _server_task: Option<Task<()>>,
     channels: Vec<ChannelEntry>,
     hits: Vec<Hit>,
     selected: usize,
@@ -72,6 +103,7 @@ impl Focusable for SearchOverlay {
 impl SearchOverlay {
     pub fn new(
         client: ClientHandle,
+        rt: tokio::runtime::Handle,
         channels: Vec<ChannelEntry>,
         theme: Theme,
         window: &mut Window,
@@ -98,6 +130,10 @@ impl SearchOverlay {
         let mut this = SearchOverlay {
             input,
             client,
+            rt,
+            server: ServerSearch::NotAsked,
+            generation: 0,
+            _server_task: None,
             channels,
             hits: Vec::new(),
             selected: 0,
@@ -126,11 +162,13 @@ impl SearchOverlay {
         if self.query_len >= MIN_QUERY_CHARS {
             match self.client.search(&query, MAX_MESSAGES) {
                 Ok(found) => hits.extend(found.into_iter().filter_map(|h| {
-                    let channel = self.channels.iter().find(|c| c.id == h.channel_id)?.clone();
+                    let channel = self.channel(h.channel_id)?;
+                    let (text, highlight) = parse_snippet(&h.snippet);
                     Some(Hit::Message {
                         channel,
-                        local_id: h.local_id,
-                        snippet: h.snippet,
+                        target: Target::Local(h.local_id),
+                        text,
+                        highlight,
                     })
                 })),
                 Err(e) => self.error = Some(format!("Search failed: {e}")),
@@ -138,7 +176,78 @@ impl SearchOverlay {
         }
         self.hits = hits;
         self.selected = 0;
+        self.ask_server(query, cx);
         cx.notify();
+    }
+
+    fn channel(&self, id: ChannelId) -> Option<ChannelEntry> {
+        self.channels.iter().find(|c| c.id == id).cloned()
+    }
+
+    /// After a pause in typing, search the server and put its message hits in place of
+    /// the cached ones (it sees every channel you can read, the cache only some).
+    fn ask_server(&mut self, query: String, cx: &mut Context<Self>) {
+        self.generation += 1;
+        let generation = self.generation;
+        let searchable = query
+            .split(|ch: char| !ch.is_alphanumeric())
+            .any(|w| w.chars().count() >= 2);
+        if !searchable || self.client.connection() != ConnectionState::Online {
+            self.server = ServerSearch::NotAsked;
+            self._server_task = None;
+            return;
+        }
+        self.server = ServerSearch::Waiting;
+        let (client, rt) = (self.client.clone(), self.rt.clone());
+        self._server_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SERVER_PAUSE).await;
+            let q = query.clone();
+            let job = rt.spawn(async move {
+                client
+                    .search_messages(&q, SearchScope::default(), None)
+                    .await
+            });
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(Ok(page)) => {
+                        this.server = ServerSearch::Done;
+                        let found: Vec<Hit> = page
+                            .messages
+                            .into_iter()
+                            .filter_map(|m| {
+                                let channel = this.channel(m.channel_id)?;
+                                let (text, highlight) = excerpt(&m.body, &query);
+                                Some(Hit::Message {
+                                    channel,
+                                    target: Target::Remote {
+                                        message: m.id,
+                                        seq: m.seq,
+                                    },
+                                    text,
+                                    highlight,
+                                })
+                            })
+                            .collect();
+                        let keep_selection =
+                            matches!(this.hits.get(this.selected), Some(Hit::Channel(_)));
+                        this.hits.retain(|h| matches!(h, Hit::Channel(_)));
+                        this.hits.extend(found);
+                        if !keep_selection {
+                            this.selected = 0;
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        this.server = ServerSearch::Failed(errors::user_message(&e, "the server"))
+                    }
+                    Err(e) => this.server = ServerSearch::Failed(e.to_string()),
+                }
+                cx.notify();
+            });
+        }));
     }
 
     fn open(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -146,13 +255,13 @@ impl SearchOverlay {
         cx.emit(match hit {
             Hit::Channel(c) => SearchEvent::Open {
                 channel: c.id,
-                local_id: None,
+                message: None,
             },
             Hit::Message {
-                channel, local_id, ..
+                channel, target, ..
             } => SearchEvent::Open {
                 channel: channel.id,
-                local_id: Some(*local_id),
+                message: Some(*target),
             },
         });
     }
@@ -192,16 +301,16 @@ impl Render for SearchOverlay {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
-        let hint = if self.hits.is_empty() {
-            Some(if let Some(e) = &self.error {
-                e.clone()
-            } else if self.query_len < MIN_QUERY_CHARS {
-                format!("Type at least {MIN_QUERY_CHARS} characters to search messages")
-            } else {
-                "No matches in cached messages".into()
-            })
-        } else {
-            None
+        let hint = match (&self.server, self.hits.is_empty()) {
+            (ServerSearch::Failed(e), _) => Some(format!("Server search failed: {e}")),
+            (_, false) => None,
+            (_, true) if self.error.is_some() => self.error.clone(),
+            (ServerSearch::Waiting, true) => Some("Searching…".into()),
+            (ServerSearch::Done, true) => Some("No matches".into()),
+            (ServerSearch::NotAsked, true) if self.query_len < MIN_QUERY_CHARS => Some(format!(
+                "Type at least {MIN_QUERY_CHARS} characters to search messages"
+            )),
+            (ServerSearch::NotAsked, true) => Some("No matches in cached messages".into()),
         };
         let rows = self.hits.iter().enumerate().map(|(i, hit)| {
             let selected = i == self.selected;
@@ -211,11 +320,13 @@ impl Render for SearchOverlay {
                     Some(StyledText::new(ch.context.clone())),
                 ),
                 Hit::Message {
-                    channel, snippet, ..
+                    channel,
+                    text,
+                    highlight,
+                    ..
                 } => {
-                    let (text, range) = parse_snippet(snippet);
-                    let styled =
-                        StyledText::new(text.replace('\n', " ")).with_highlights(range.map(|r| {
+                    let styled = StyledText::new(text.replace('\n', " ")).with_highlights(
+                        highlight.clone().map(|r| {
                             (
                                 r,
                                 HighlightStyle {
@@ -224,7 +335,8 @@ impl Render for SearchOverlay {
                                     ..Default::default()
                                 },
                             )
-                        }));
+                        }),
+                    );
                     (channel.label.clone().into(), Some(styled))
                 }
             };
@@ -305,9 +417,95 @@ impl Render for SearchOverlay {
     }
 }
 
+/// The part of `body` to show for a server hit, and where in it the first word of
+/// `query` matches (as a word or the start of one, any case), for highlighting.
+pub fn excerpt(body: &str, query: &str) -> (String, Option<Range<usize>>) {
+    const CONTEXT_BEFORE: usize = 40;
+    const WIDTH: usize = 100;
+    let terms: Vec<Vec<char>> = query
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 2)
+        .map(|w| w.chars().flat_map(char::to_lowercase).collect())
+        .collect();
+    let found = word_starts(body).find_map(|start| {
+        terms
+            .iter()
+            .find_map(|t| prefix_len(&body[start..], t).map(|len| start..start + len))
+    });
+    let chars = body.chars().count();
+    if chars <= WIDTH {
+        return (body.to_owned(), found);
+    }
+    let match_char = found
+        .as_ref()
+        .map_or(0, |r| body[..r.start].chars().count());
+    let first = match_char.saturating_sub(CONTEXT_BEFORE).min(chars - WIDTH);
+    let byte_at = |c: usize| body.char_indices().nth(c).map_or(body.len(), |(i, _)| i);
+    let (from, to) = (byte_at(first), byte_at(first + WIDTH));
+    let lead = if from > 0 { "…" } else { "" };
+    let tail = if to < body.len() { "…" } else { "" };
+    let text = format!("{lead}{}{tail}", &body[from..to]);
+    let shift = |i: usize| i - from + lead.len();
+    let range = found
+        .filter(|r| r.start >= from && r.end <= to)
+        .map(|r| shift(r.start)..shift(r.end));
+    (text, range)
+}
+
+/// Byte offsets where words start in `text`.
+fn word_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
+    let mut prev_alnum = false;
+    text.char_indices().filter_map(move |(i, ch)| {
+        let starts = ch.is_alphanumeric() && !prev_alnum;
+        prev_alnum = ch.is_alphanumeric();
+        starts.then_some(i)
+    })
+}
+
+/// If `text` starts with `term` (already lowercase), ignoring case: the bytes it covers.
+fn prefix_len(text: &str, term: &[char]) -> Option<usize> {
+    let mut want = term.iter();
+    let mut next = want.next();
+    for (i, ch) in text.char_indices() {
+        for lower in ch.to_lowercase() {
+            match next {
+                Some(w) if *w == lower => next = want.next(),
+                Some(_) => return None,
+                None => return Some(i),
+            }
+        }
+        if next.is_none() {
+            return Some(i + ch.len_utf8());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_excerpt_highlights_where_a_word_starts_matching() {
+        assert_eq!(
+            excerpt("Who brings the Boardgames?", "board"),
+            ("Who brings the Boardgames?".to_owned(), Some(15..20))
+        );
+        assert_eq!(
+            excerpt("aboard the boat", "boa"),
+            ("aboard the boat".to_owned(), Some(11..14)),
+            "only at the start of a word"
+        );
+        assert_eq!(excerpt("nothing here", "zebra").1, None);
+        let long = format!("{} needle {}", "hay ".repeat(40), "stack ".repeat(40));
+        let (text, range) = excerpt(&long, "needle");
+        let range = range.unwrap();
+        assert_eq!(&text[range.clone()], "needle");
+        assert!(text.starts_with('…') && text.ends_with('…'), "{text}");
+        assert!(text.chars().count() < 120, "trimmed around the match");
+        let (text, range) = excerpt("Ärger über Öl", "öl");
+        assert_eq!(&text[range.unwrap()], "Öl", "non-ASCII case");
+    }
 
     #[test]
     fn snippet_markers_become_a_highlight_range() {

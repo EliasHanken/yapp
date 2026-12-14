@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ClientMessageId, MessageBody, ProfileImageId, Role, Seq,
-    UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, ProfileImageId,
+    Role, Seq, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{AttachmentDto, DirectDto, MessageDto, UserDto, WorkspaceDto};
 
@@ -859,6 +859,19 @@ impl Cache {
                 [],
                 |r| r.get(0),
             )?)
+        })
+    }
+
+    /// The local id of the cached message with server id `message`.
+    pub fn local_id_of(&self, message: MessageId) -> Result<Option<i64>> {
+        self.inner.reads.with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT local_id FROM messages WHERE id = ?1",
+                    [blob(message.as_uuid())],
+                    |r| r.get(0),
+                )
+                .optional()?)
         })
     }
 

@@ -128,6 +128,13 @@ fn golden_messages() {
             has_more: true,
         },
     );
+    check(
+        "search_response",
+        &SearchResponse {
+            messages: vec![message()],
+            has_more: false,
+        },
+    );
 }
 
 #[test]

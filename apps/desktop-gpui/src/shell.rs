@@ -18,12 +18,13 @@ use yapp_client_core::cache::{
     ChannelSummary, ChannelView, DeliveryState, DirectView, MessageView, WorkspaceView,
 };
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
-use yapp_domain::{AttachmentId, ChannelId, ChannelKind, Seq};
+use yapp_domain::{AttachmentId, ChannelId, ChannelKind, MessageId, Seq};
 
 use crate::attachments::{LocalFile, PendingFile};
 use crate::avatar::ProfileImages;
 use crate::bench;
 use crate::editing::Editing;
+use crate::errors;
 use crate::form;
 use crate::icons::{Icon, icon, icon_button};
 use crate::members::{MembersEvent, MembersPanel, MembersTarget};
@@ -32,7 +33,7 @@ use crate::message_list::{MessageList, Refreshed, layout_for, now_ms, shows_pend
 use crate::new_direct::{NewDirectDialog, NewDirectEvent};
 use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
 use crate::people::conversation_name;
-use crate::search::{ChannelEntry, SearchEvent, SearchOverlay};
+use crate::search::{ChannelEntry, SearchEvent, SearchOverlay, Target};
 use crate::selectable_text::{SelectEvent, SelectableText};
 use crate::selection::{TextPoint, TextSelection};
 use crate::settings::{SettingsEvent, SettingsPanel};
@@ -681,20 +682,73 @@ impl Shell {
             .chain(directs)
             .collect();
         let theme = self.theme;
-        let overlay = cx.new(|cx| SearchOverlay::new(client, channels, theme, window, cx));
+        let rt = self.rt.clone();
+        let overlay = cx.new(|cx| SearchOverlay::new(client, rt, channels, theme, window, cx));
         let sub = cx.subscribe_in(&overlay, window, |this, _, ev: &SearchEvent, window, cx| {
-            if let SearchEvent::Open { channel, local_id } = ev {
+            if let SearchEvent::Open { channel, message } = ev {
                 this.select_channel(*channel, cx);
-                if let (Some(id), Some(list)) = (local_id, &this.list)
-                    && let Ok(Some(ix)) = list.view.position_of(*id)
-                {
-                    list.state.scroll_to_reveal_item(ix);
-                    this.highlighted = Some(*id);
+                match message {
+                    Some(Target::Local(id)) => this.reveal_row(*id),
+                    Some(Target::Remote { message, seq }) => {
+                        this.reveal_remote(*channel, *message, *seq, cx)
+                    }
+                    None => {}
                 }
             }
             this.close_modal(window, cx);
         });
         self.open_modal(ModalKind::Search, overlay, sub, window, cx);
+    }
+
+    /// Scroll to the cached message `local_id` and highlight it.
+    fn reveal_row(&mut self, local_id: i64) {
+        if let Some(list) = &self.list
+            && let Ok(Some(ix)) = list.view.position_of(local_id)
+        {
+            list.state.scroll_to_reveal_item(ix);
+            self.highlighted = Some(local_id);
+        }
+    }
+
+    /// A search hit that isn't cached: load the channel's history back to it, then show it.
+    fn reveal_remote(
+        &mut self,
+        channel: ChannelId,
+        message: MessageId,
+        seq: Seq,
+        cx: &mut Context<Self>,
+    ) {
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.reveal(channel, message, seq).await });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.channel != Some(channel) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(local_id))) => {
+                        s.refresh_list();
+                        s.reveal_row(local_id);
+                    }
+                    Ok(Ok(None)) => {
+                        s.composer_error =
+                            Some("That message is too far back to show here yet.".into())
+                    }
+                    Ok(Err(e)) => {
+                        s.composer_error = Some(format!(
+                            "Couldn't load that message: {}",
+                            errors::user_message(&e, "the server")
+                        ))
+                    }
+                    Err(e) => s.composer_error = Some(format!("Couldn't load that message: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// ⌘C: the text selected in the message list.
