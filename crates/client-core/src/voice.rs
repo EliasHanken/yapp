@@ -342,7 +342,12 @@ pub(crate) fn learn_unknown(sh: &Arc<Shared>, users: impl IntoIterator<Item = Us
 
 /// Which join an answer belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct JoinTicket(u64);
+pub(crate) struct JoinTicket {
+    /// `State::here_changes` when the join began.
+    here_changes: u64,
+    /// `State::connections` when the join began.
+    connection: u64,
+}
 
 #[derive(Default)]
 pub(crate) struct Voices {
@@ -382,6 +387,15 @@ struct State {
     pass_spent: bool,
     /// The voice channel whose seat this device holds.
     here: Option<ChannelId>,
+    /// Counts the gateway's `ready`s, naming the connection now up (or last up).
+    connections: u64,
+    /// That connection's seat snapshot hasn't come yet. The server takes it after
+    /// `ready`, and every seat change after `ready` follows it as a seat word of its own.
+    snapshot_due: bool,
+    /// The seat was taken by a join begun after that `ready` and answered before the
+    /// snapshot came. The answer and the gateway travel apart, so the snapshot may be
+    /// older than the join; it is skipped (the join's own seat word follows it).
+    joined_before_snapshot: bool,
     /// The push-to-talk key is held.
     talking: bool,
 }
@@ -404,6 +418,10 @@ impl Voices {
     /// push-to-talk key held for another seat is let go.
     pub(crate) fn set_here(&self, here: Option<ChannelId>) {
         let mut state = self.lock();
+        let snapshot = std::mem::take(&mut state.snapshot_due);
+        if snapshot && std::mem::take(&mut state.joined_before_snapshot) {
+            return;
+        }
         if here.is_some() && here == state.left {
             return;
         }
@@ -428,6 +446,14 @@ impl Voices {
         self.lock().joining
     }
 
+    /// The gateway said `ready`: its seat snapshot is next.
+    pub(crate) fn connected(&self) {
+        let mut state = self.lock();
+        state.connections += 1;
+        state.snapshot_due = true;
+        state.joined_before_snapshot = false;
+    }
+
     pub(crate) fn set_joining(&self, channel: Option<ChannelId>) {
         self.lock().joining = channel;
     }
@@ -436,7 +462,10 @@ impl Voices {
     pub(crate) fn begin_join(&self, channel: ChannelId) -> JoinTicket {
         let mut state = self.lock();
         state.joining = Some(channel);
-        JoinTicket(state.here_changes)
+        JoinTicket {
+            here_changes: state.here_changes,
+            connection: state.connections,
+        }
     }
 
     /// You left voice: out at once on this device, whatever the server says until it
@@ -526,7 +555,7 @@ impl Voices {
         let mut state = self.lock();
         state.joining = None;
         // Left meanwhile, or moved on: the ticket is stale and this changes nothing.
-        if state.here_changes == ticket.0 {
+        if state.here_changes == ticket.here_changes {
             state.left = None;
             if state.here != Some(channel) {
                 state.talking = false;
@@ -534,6 +563,8 @@ impl Voices {
             }
             state.here = Some(channel);
             state.here_changes += 1;
+            state.joined_before_snapshot =
+                state.snapshot_due && ticket.connection == state.connections;
         }
         state.pass = if state.here == Some(channel) && !state.pass_spent {
             pass
@@ -751,6 +782,40 @@ mod tests {
         let ticket = voices.begin_join(room);
         voices.joined_room(me, room, Vec::new(), None, ticket);
         assert_eq!(voices.here(), Some(room));
+    }
+
+    #[test]
+    fn a_connections_seat_snapshot_older_than_a_join_doesnt_undo_it() {
+        let (me, room) = (UserId::new(), ChannelId::new());
+        let voices = Voices::default();
+        voices.connected();
+        // Joined right after `ready`: the answer comes before the connection's seat
+        // snapshot, which the server took before the join.
+        let ticket = voices.begin_join(room);
+        voices.joined_room(me, room, Vec::new(), None, ticket);
+        voices.set_here(None);
+        assert_eq!(voices.here(), Some(room), "the snapshot is older");
+        // The join's own seat word follows it; later words count as ever.
+        voices.set_here(Some(room));
+        voices.set_here(None);
+        assert_eq!(voices.here(), None, "moved on since");
+
+        // A join begun while reconnecting may be older than the next connection's
+        // snapshot: that snapshot counts.
+        let ticket = voices.begin_join(room);
+        voices.connected();
+        voices.joined_room(me, room, Vec::new(), None, ticket);
+        voices.set_here(None);
+        assert_eq!(voices.here(), None);
+
+        // A snapshot that came before the answer already counted (the ticket).
+        voices.connected();
+        let ticket = voices.begin_join(room);
+        voices.set_here(None);
+        voices.joined_room(me, room, Vec::new(), None, ticket);
+        assert_eq!(voices.here(), None);
+        voices.set_here(Some(room));
+        assert_eq!(voices.here(), Some(room), "the join's own word seats us");
     }
 
     #[test]

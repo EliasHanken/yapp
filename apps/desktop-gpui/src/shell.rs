@@ -432,12 +432,20 @@ impl Shell {
             Some(ClientEvent::BlocksChanged) => {}
             // Who is in voice is read while rendering.
             Some(ClientEvent::VoiceChanged) => {}
-            // The call's state and who is speaking aren't shown yet (slice 3b).
+            // The call's state (voice bar) and who is speaking (rings) are read while
+            // rendering.
             Some(ClientEvent::CallChanged | ClientEvent::SpeakingChanged) => {}
             // How the call is doing isn't shown yet (slice 5, the UI half).
             Some(ClientEvent::CallStatsChanged) => {}
             // Device choice isn't shown yet (slice 3b, the UI half).
-            Some(ClientEvent::AudioDevicesChanged) => {}
+            // Settings' Voice page reads the devices while rendering: redraw it if open.
+            Some(ClientEvent::AudioDevicesChanged) => {
+                if let Some(modal) = &self.modal {
+                    let page = modal.view.entity_id();
+                    let app: &mut gpui::App = cx;
+                    app.notify(page);
+                }
+            }
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
             Some(ClientEvent::CustomEmojiChanged { workspace_id }) => {
                 self.custom_emoji_changed(workspace_id, cx)

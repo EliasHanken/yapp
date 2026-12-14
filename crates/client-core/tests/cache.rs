@@ -998,3 +998,26 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
     f.cache.upsert_directory(vec![ws], vec![]).await.unwrap();
     assert_eq!(f.cache.draft(f.y).unwrap(), "", "y is gone, and its draft");
 }
+
+#[tokio::test]
+async fn mentions_sent_in_the_same_millisecond_keep_the_order_they_were_sent() {
+    let f = fixture().await;
+    let a = user("a");
+    let at = datetime!(2026-12-13 10:00:00 UTC);
+    let mut first = msg(f.x, 1, &a, "hey @me");
+    let mut second = msg(f.y, 1, &a, "@me, look");
+    (first.created_at, second.created_at) = (at, at);
+    // The server's ids follow the order it took the messages in; this cache hears of
+    // the later one first (another channel's sync came in sooner).
+    f.cache.apply_messages(vec![second]).await.unwrap();
+    f.cache.apply_messages(vec![first]).await.unwrap();
+
+    let newest_first: Vec<_> = f
+        .cache
+        .mentions(f.me.id, "me", 10, |_| false)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.message.body)
+        .collect();
+    assert_eq!(newest_first, ["@me, look", "hey @me"]);
+}
