@@ -27,6 +27,7 @@ pub mod presence;
 pub mod profiles;
 pub mod reactions;
 pub mod reading;
+pub mod saved;
 pub mod search;
 pub mod seed;
 pub mod stickers;

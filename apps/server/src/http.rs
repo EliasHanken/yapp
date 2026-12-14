@@ -28,8 +28,9 @@ use yapp_protocol::http::{
     ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
     MarkReadRequest, MediaGrantDto, MessageDto, OpenDirectRequest, OpenDirectResponse,
     PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind,
-    ReactionsResponse, RegisterRequest, SearchResponse, SetActivityRequest, SetPresenceRequest,
-    SetRoleRequest, StickerDto, StickerListResponse, UpdateProfileRequest, UpdateVoiceRequest,
+    ReactionsResponse, RegisterRequest, SavedResponse, SearchResponse, SetActivityRequest,
+    SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse, UpdateProfileRequest,
+    UpdateVoiceRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -646,6 +647,36 @@ pub async fn mark_read(
         );
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn save_message(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, message)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let message = parse_id::<MessageId>(&message)?;
+    crate::saved::set(&state.pool, session.user.id, channel, message, true).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn unsave_message(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, message)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let message = parse_id::<MessageId>(&message)?;
+    crate::saved::set(&state.pool, session.user.id, channel, message, false).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_saved(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<SavedResponse>, AppError> {
+    let messages = crate::saved::list(&state.pool, session.user.id).await?;
+    Ok(Json(SavedResponse { messages }))
 }
 
 pub async fn typing(

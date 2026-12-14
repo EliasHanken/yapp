@@ -28,9 +28,9 @@ use crate::errors;
 use crate::form;
 use crate::icons::{Icon, icon, icon_button};
 use crate::members::{MembersEvent, MembersPanel, MembersTarget};
-use crate::mentions_panel::{self, MentionsEvent, MentionsPanel};
 use crate::message_actions::{can_delete, can_edit};
 use crate::message_list::{MessageList, Refreshed, layout_for, now_ms, shows_pending, time_label};
+use crate::message_panel;
 use crate::new_direct::{NewDirectDialog, NewDirectEvent};
 use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
 use crate::palette::Command;
@@ -69,6 +69,7 @@ pub(crate) enum ModalKind {
     NewDirect,
     Members,
     Mentions,
+    Saved,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -143,6 +144,8 @@ pub struct Shell {
     pub(crate) typing_ticker: Option<Task<()>>,
     /// The message the composer's next send answers.
     pub(crate) replying_to: Option<crate::replies::ReplyTarget>,
+    /// Which messages are saved (to show the Save action's state).
+    pub(crate) saved_ids: crate::saved::SavedIds,
     /// The message being edited in place.
     pub(crate) editing: Option<Editing>,
     /// Where you had read the open channel up to when you opened it (the "New
@@ -179,7 +182,7 @@ pub struct Shell {
     inspector: bool,
     focus: FocusHandle,
     list_focus: FocusHandle,
-    tz: TimeZone,
+    pub(crate) tz: TimeZone,
     loading_older: bool,
     history_complete: HashSet<ChannelId>,
     /// Views of channels visited before, kept across switches (see `views.rs`).
@@ -269,6 +272,7 @@ impl Shell {
             composer_error: None,
             typing_ticker: None,
             replying_to: None,
+            saved_ids: Default::default(),
             editing: None,
             confirm_delete: None,
             reacting: None,
@@ -400,6 +404,7 @@ impl Shell {
                 // Stickers may have changed while we weren't listening.
                 if state == ConnectionState::Online && self.connection != ConnectionState::Online {
                     self.stickers_changed(None, cx);
+                    self.load_saved_ids(cx);
                 }
                 self.connection = state;
             }
@@ -769,7 +774,7 @@ impl Shell {
     }
 
     /// Every channel and conversation, named as the sidebar names them.
-    fn channel_entries(&self) -> Vec<ChannelEntry> {
+    pub(crate) fn channel_entries(&self) -> Vec<ChannelEntry> {
         let directs = self.directs.iter().map(|d| ChannelEntry {
             id: d.id,
             label: conversation_name(&d.others),
@@ -795,12 +800,12 @@ impl Shell {
         }
         let (client, entries, tz) = (self.client.clone(), self.channel_entries(), self.tz.clone());
         let job = self.rt.spawn_blocking(move || {
-            client.mentions(mentions_panel::LIMIT).map(|found| {
+            client.mentions(message_panel::MENTIONS_LIMIT).map(|found| {
                 found
                     .iter()
                     .map(|m| {
                         let place = entries.iter().find(|e| e.id == m.channel_id);
-                        mentions_panel::mention_row(m, place, &tz)
+                        message_panel::mention_row(m, place, &tz)
                     })
                     .collect()
             })
@@ -812,16 +817,13 @@ impl Shell {
                 Err(e) => Err(e.to_string()),
             }
         };
-        let theme = self.theme;
-        let panel = cx.new(|cx| MentionsPanel::new(load, theme, cx));
-        let sub = cx.subscribe_in(&panel, window, |this, _, ev: &MentionsEvent, window, cx| {
-            this.close_modal(window, cx);
-            if let MentionsEvent::Open { channel, local_id } = *ev {
-                this.select_channel(channel, cx);
-                this.reveal_row(local_id);
-            }
-        });
-        self.open_modal(ModalKind::Mentions, panel, sub, window, cx);
+        self.open_message_panel(
+            ModalKind::Mentions,
+            message_panel::MENTIONS,
+            load,
+            window,
+            cx,
+        );
     }
 
     /// Open the one-to-one conversation with `user`, starting it if there is none.
@@ -862,6 +864,7 @@ impl Shell {
             Command::JoinWorkspace => self.open_new_item(NewItem::Join, window, cx),
             Command::Members => self.open_members(window, cx),
             Command::Mentions => self.open_mentions(window, cx),
+            Command::Saved => self.open_saved(window, cx),
             Command::ToggleMute => {
                 let mute = !client.voice_choice().self_mute;
                 self.voice_job(async move { client.set_self_mute(mute).await }, cx)
@@ -1275,6 +1278,7 @@ impl Shell {
                         let can = RowActions {
                             react: reactable,
                             reply: reactable,
+                            save: reactable,
                             edit: editable,
                             delete: deletable,
                         };
@@ -1338,6 +1342,23 @@ impl Shell {
                     icon_button(("msg-reply", id), Icon::Reply, "Reply", &t).on_click(
                         cx.listener(move |this, _, window, cx| this.start_reply(&row, window, cx)),
                     ),
+                )
+            })
+            .when_some(row.id.filter(|_| can.save), |d, message| {
+                let saved = self.is_saved(message);
+                let (glyph, label) = if saved {
+                    (Icon::Saved, "Unsave")
+                } else {
+                    (Icon::Save, "Save")
+                };
+                d.child(
+                    icon_button(("msg-save", id), glyph, label, &t).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(channel) = this.channel {
+                                this.set_saved(channel, message, !saved, cx)
+                            }
+                        },
+                    )),
                 )
             })
             .when(can.edit, |d| {
@@ -1465,6 +1486,11 @@ impl Shell {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_mentions(window, cx)
                                 })),
+                        )
+                        .child(
+                            icon_button("open-saved", Icon::Save, "Saved messages", &t).on_click(
+                                cx.listener(|this, _, window, cx| this.open_saved(window, cx)),
+                            ),
                         )
                     }),
             )
@@ -2069,6 +2095,7 @@ enum Lead {
 struct RowActions {
     react: bool,
     reply: bool,
+    save: bool,
     edit: bool,
     delete: bool,
 }

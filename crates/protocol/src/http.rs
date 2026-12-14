@@ -547,6 +547,14 @@ pub struct HistoryResponse {
     pub has_more: bool,
 }
 
+/// `GET /v1/account/saved`: your saved messages you can still read, newest saved first
+/// (at most 200). Save with `PUT /v1/channels/{id}/messages/{message_id}/saved`, unsave
+/// with `DELETE` there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedResponse {
+    pub messages: Vec<MessageDto>,
+}
+
 /// `GET /v1/search?q=…[&workspace=…][&channel=…][&before=<message id>][&limit=…]`:
 /// messages matching every word of `q` (each as a word or the start of one), newest
 /// first, from channels you can read. `before` pages back from a message.

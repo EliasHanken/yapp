@@ -715,6 +715,29 @@ impl Api {
         Ok(bytes.to_vec())
     }
 
+    pub(crate) async fn save_message(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        on: bool,
+    ) -> Result<(), ApiError> {
+        let method = if on {
+            reqwest::Method::PUT
+        } else {
+            reqwest::Method::DELETE
+        };
+        self.send(
+            method,
+            &format!("/v1/channels/{channel}/messages/{message}/saved"),
+        )
+        .await
+    }
+
+    pub(crate) async fn saved(&self) -> Result<Vec<MessageDto>, ApiError> {
+        let r: yapp_protocol::http::SavedResponse = self.get_json("/v1/account/saved").await?;
+        Ok(r.messages)
+    }
+
     pub(crate) async fn typing(&self, channel: ChannelId) -> Result<(), ApiError> {
         self.send(
             reqwest::Method::POST,

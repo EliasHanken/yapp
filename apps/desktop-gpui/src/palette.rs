@@ -15,13 +15,14 @@ pub enum Command {
     JoinWorkspace,
     Members,
     Mentions,
+    Saved,
     ToggleMute,
     ToggleDeafen,
     LeaveVoice,
 }
 
 impl Command {
-    const ALL: [Command; 10] = [
+    const ALL: [Command; 11] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -29,6 +30,7 @@ impl Command {
         Command::JoinWorkspace,
         Command::Members,
         Command::Mentions,
+        Command::Saved,
         Command::ToggleMute,
         Command::ToggleDeafen,
         Command::LeaveVoice,
@@ -43,6 +45,7 @@ impl Command {
             Command::JoinWorkspace => "Join a workspace with an invite link",
             Command::Members => "Show members",
             Command::Mentions => "Show your mentions",
+            Command::Saved => "Show saved messages",
             Command::ToggleMute => "Mute or unmute your microphone",
             Command::ToggleDeafen => "Deafen or undeafen",
             Command::LeaveVoice => "Leave voice",

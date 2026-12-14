@@ -1,0 +1,386 @@
+//! A panel listing messages from across channels: your mentions (from this device's
+//! cache) or your saved messages (from the server). Opening one goes to it; saved ones
+//! can be unsaved from here. First pieces of a personal home.
+
+use gpui::{
+    App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+};
+use jiff::tz::TimeZone;
+use yapp_client_core::cache::Mention;
+use yapp_domain::{ChannelId, MessageId};
+use yapp_protocol::http::MessageDto;
+
+use crate::icons::{Icon, icon_button};
+use crate::message_list::moment_label;
+use crate::replies::preview;
+use crate::search::{ChannelEntry, Target};
+use crate::shell::{ModalKind, Shell};
+use crate::theme::Theme;
+
+/// How many mentions are listed at most.
+pub const MENTIONS_LIMIT: usize = 50;
+
+/// One message as listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelRow {
+    pub channel: ChannelId,
+    pub target: Target,
+    /// The server's id, when known (needed to unsave).
+    pub message: Option<MessageId>,
+    /// "Alice in # general".
+    pub title: String,
+    pub text: String,
+    pub when: String,
+}
+
+fn title(who: &str, place: Option<&ChannelEntry>) -> String {
+    match place {
+        Some(p) => format!("{who} in {}", p.label),
+        None => who.to_owned(),
+    }
+}
+
+/// The listed form of `mention`, `place` being its channel as the sidebar names it.
+pub fn mention_row(mention: &Mention, place: Option<&ChannelEntry>, tz: &TimeZone) -> PanelRow {
+    let m = &mention.message;
+    PanelRow {
+        channel: mention.channel_id,
+        target: Target::Local(m.local_id),
+        message: m.id,
+        title: title(&m.author.display_name, place),
+        text: preview(&m.body, m.attachments.len()),
+        when: moment_label(m.created_at_ms, tz),
+    }
+}
+
+/// The listed form of a saved message from the server.
+pub fn saved_row(m: &MessageDto, place: Option<&ChannelEntry>, tz: &TimeZone) -> PanelRow {
+    PanelRow {
+        channel: m.channel_id,
+        target: Target::Remote {
+            message: m.id,
+            seq: m.seq,
+        },
+        message: Some(m.id),
+        title: title(&m.author.display_name, place),
+        text: preview(&m.body, m.attachments.len()),
+        when: moment_label((m.created_at.unix_timestamp_nanos() / 1_000_000) as i64, tz),
+    }
+}
+
+/// What the panel lists, and how.
+#[derive(Clone, Copy)]
+pub struct PanelKind {
+    pub title: &'static str,
+    pub empty: &'static str,
+    /// Rows have a button to take them off the list (unsave).
+    pub removable: bool,
+}
+
+pub const MENTIONS: PanelKind = PanelKind {
+    title: "Your mentions",
+    empty: "Nobody has mentioned you in the messages this device holds.",
+    removable: false,
+};
+
+pub const SAVED: PanelKind = PanelKind {
+    title: "Saved messages",
+    empty: "Nothing saved yet. Save a message from its actions to find it here.",
+    removable: true,
+};
+
+pub enum PanelEvent {
+    Open {
+        channel: ChannelId,
+        target: Target,
+    },
+    Remove {
+        channel: ChannelId,
+        message: MessageId,
+    },
+    Dismiss,
+}
+
+pub struct MessagePanel {
+    kind: PanelKind,
+    rows: Option<Result<Vec<PanelRow>, String>>,
+    focus: FocusHandle,
+    theme: Theme,
+}
+
+impl EventEmitter<PanelEvent> for MessagePanel {}
+
+impl Focusable for MessagePanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl MessagePanel {
+    /// A panel that lists the rows once `load` (run off the UI thread) answers.
+    pub fn new(
+        kind: PanelKind,
+        load: impl Future<Output = Result<Vec<PanelRow>, String>> + 'static,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.spawn(async move |this, cx| {
+            let rows = load.await;
+            let _ = this.update(cx, |this, cx| {
+                this.rows = Some(rows);
+                cx.notify();
+            });
+        })
+        .detach();
+        MessagePanel {
+            kind,
+            rows: None,
+            focus: cx.focus_handle(),
+            theme,
+        }
+    }
+}
+
+impl Render for MessagePanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let c = t.colors;
+        let note = |text: SharedString| {
+            div()
+                .px(Theme::space(3))
+                .py(Theme::space(2))
+                .text_size(px(t.size.small))
+                .text_color(c.ink_muted)
+                .child(text)
+        };
+        let body = match &self.rows {
+            None => note("Looking…".into()).into_any_element(),
+            Some(Err(e)) => note(format!("Couldn't list them: {e}").into()).into_any_element(),
+            Some(Ok(rows)) if rows.is_empty() => note(self.kind.empty.into()).into_any_element(),
+            Some(Ok(rows)) => div()
+                .flex()
+                .flex_col()
+                .children(rows.iter().enumerate().map(|(i, row)| {
+                    let (channel, target) = (row.channel, row.target);
+                    let remove = row.message.filter(|_| self.kind.removable);
+                    div()
+                        .id(("panel-row", i))
+                        .role(Role::ListItem)
+                        .aria_label(SharedString::from(row.title.clone()))
+                        .px(Theme::space(3))
+                        .py(Theme::space(2))
+                        .rounded(px(t.radius.sm))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c.surface_hover))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PanelEvent::Open { channel, target })
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(Theme::space(2))
+                                .child(
+                                    div()
+                                        .text_size(px(t.size.small))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(row.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(t.size.caption))
+                                        .text_color(c.ink_muted)
+                                        .flex_1()
+                                        .child(row.when.clone()),
+                                )
+                                .children(remove.map(|message| {
+                                    icon_button(("panel-remove", i), Icon::Close, "Unsave", &t)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(Ok(rows)) = &mut this.rows {
+                                                rows.retain(|r| r.message != Some(message));
+                                            }
+                                            cx.emit(PanelEvent::Remove { channel, message });
+                                            cx.notify();
+                                        }))
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(t.size.small))
+                                .text_color(c.ink_muted)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(row.text.clone()),
+                        )
+                }))
+                .into_any_element(),
+        };
+        div()
+            .id("mentions")
+            .track_focus(&self.focus)
+            .role(Role::Dialog)
+            .aria_label(self.kind.title)
+            .w(px(560.0))
+            .max_h(px(520.0))
+            .flex()
+            .flex_col()
+            .bg(c.surface_base)
+            .border_1()
+            .border_color(c.line)
+            .rounded(px(t.radius.md))
+            .shadow_lg()
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .px(Theme::space(4))
+                    .py(Theme::space(3))
+                    .border_b_1()
+                    .border_color(c.line)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(t.size.body))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.kind.title),
+                    )
+                    .child(
+                        icon_button("mentions-close", Icon::Close, "Close", &t)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Dismiss))),
+                    ),
+            )
+            .child(
+                div()
+                    .id("mentions-list")
+                    .role(Role::List)
+                    .p(Theme::space(2))
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+    }
+}
+
+impl Shell {
+    /// Show a panel of `kind` as the `modal`, listing what `load` answers.
+    pub(crate) fn open_message_panel(
+        &mut self,
+        modal: ModalKind,
+        kind: PanelKind,
+        load: impl Future<Output = Result<Vec<PanelRow>, String>> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let theme = self.theme;
+        let panel = cx.new(|cx| MessagePanel::new(kind, load, theme, cx));
+        let sub = cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, ev: &PanelEvent, window, cx| match *ev {
+                PanelEvent::Open { channel, target } => {
+                    this.close_modal(window, cx);
+                    this.select_channel(channel, cx);
+                    match target {
+                        Target::Local(local_id) => this.reveal_row(local_id),
+                        Target::Remote { message, seq } => {
+                            this.reveal_remote(channel, message, seq, cx)
+                        }
+                    }
+                }
+                PanelEvent::Remove { channel, message } => {
+                    this.set_saved(channel, message, false, cx)
+                }
+                PanelEvent::Dismiss => this.close_modal(window, cx),
+            },
+        );
+        self.open_modal(modal, panel, sub, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yapp_client_core::cache::{DeliveryState, MessageView};
+    use yapp_domain::UserId;
+    use yapp_protocol::http::UserDto;
+
+    fn mention(body: &str) -> Mention {
+        Mention {
+            channel_id: ChannelId::new(),
+            message: MessageView {
+                local_id: 7,
+                id: None,
+                seq: None,
+                author: UserDto {
+                    id: UserId::new(),
+                    username: "alice".into(),
+                    display_name: "Alice".into(),
+                    avatar: None,
+                },
+                body: body.into(),
+                created_at_ms: 0,
+                state: DeliveryState::Sent,
+                edited: false,
+                attachments: Vec::new(),
+                reactions: Vec::new(),
+                reply_to: None,
+            },
+        }
+    }
+
+    #[test]
+    fn who_where_and_what() {
+        let m = mention("hey @bob\nsecond line");
+        let place = ChannelEntry {
+            id: m.channel_id,
+            label: "# general".into(),
+            context: "Acme".into(),
+        };
+        let row = mention_row(&m, Some(&place), &TimeZone::UTC);
+        assert_eq!(row.title, "Alice in # general");
+        assert_eq!(row.text, "hey @bob");
+        assert_eq!(row.when, "1 Jan 1970, 00:00");
+        assert_eq!((row.channel, row.target), (m.channel_id, Target::Local(7)));
+        assert_eq!(mention_row(&m, None, &TimeZone::UTC).title, "Alice");
+    }
+
+    #[test]
+    fn a_saved_message_opens_from_the_server() {
+        let m = MessageDto {
+            id: MessageId::new(),
+            channel_id: ChannelId::new(),
+            seq: yapp_domain::Seq::try_from(4).unwrap(),
+            author: mention("").message.author,
+            client_message_id: yapp_domain::ClientMessageId::new(),
+            body: String::new(),
+            created_at: time::OffsetDateTime::UNIX_EPOCH,
+            edited_at: None,
+            deleted: false,
+            rev: 0,
+            attachments: vec![yapp_protocol::http::AttachmentDto {
+                id: yapp_domain::AttachmentId::new(),
+                name: "a.png".into(),
+                size: 1,
+                content_type: "image/png".into(),
+                image: None,
+                sticker: false,
+            }],
+            reply_to: None,
+            reactions: None,
+        };
+        let row = saved_row(&m, None, &TimeZone::UTC);
+        assert_eq!(
+            row.target,
+            Target::Remote {
+                message: m.id,
+                seq: m.seq
+            }
+        );
+        assert_eq!((row.message, row.text.as_str()), (Some(m.id), "A file"));
+        assert_eq!(row.when, "1 Jan 1970, 00:00");
+    }
+}

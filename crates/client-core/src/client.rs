@@ -684,6 +684,22 @@ impl ClientHandle {
         Ok(key)
     }
 
+    /// Save `message` in `channel` to come back to (`on`), or unsave it. Needs a
+    /// connection; kept on the server, so your other devices see it too.
+    pub async fn save_message(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        on: bool,
+    ) -> Result<()> {
+        Ok(self.shared.api.save_message(channel, message, on).await?)
+    }
+
+    /// Your saved messages you can still read, newest saved first, from the server.
+    pub async fn saved(&self) -> Result<Vec<yapp_protocol::http::MessageDto>> {
+        Ok(self.shared.api.saved().await?)
+    }
+
     /// Messages that mention you across every channel this device holds, newest first,
     /// at most `limit`; not from people you've blocked.
     pub fn mentions(&self, limit: usize) -> Result<Vec<crate::cache::Mention>> {

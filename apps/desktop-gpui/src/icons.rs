@@ -52,6 +52,8 @@ icons! {
     AtSign => "at-sign",
     Attach => "paperclip",
     Blocked => "ban",
+    Save => "bookmark",
+    Saved => "bookmark-check",
     Channel => "hash",
     Check => "check",
     Close => "x",

@@ -296,6 +296,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/attachments/{id}", get(http::download_attachment))
         .route("/v1/channels/{id}/members", get(http::list_channel_members))
         .route("/v1/channels/{id}/typing", post(http::typing))
+        .route(
+            "/v1/channels/{id}/messages/{message_id}/saved",
+            axum::routing::put(http::save_message).delete(http::unsave_message),
+        )
+        .route("/v1/account/saved", get(http::list_saved))
         .route("/v1/invites/join", post(http::join_workspace))
         .route(
             "/v1/workspaces/{id}/invites",
