@@ -55,6 +55,12 @@ enum Scenario {
     SlowConsumer,
     /// `small`; mid-run `--restart-cmd` kills and restarts the server.
     Restart,
+    /// `small`; mid-run 10 users each leave their private channel (the server path an
+    /// admin's removal takes too). The server closes their connections at once, and
+    /// they learn on reconnecting that the channel is gone. Measures leaving → socket
+    /// closed and → `channel_unavailable`, and fails if anything from the channel
+    /// arrives after that.
+    Revoke,
 }
 
 #[derive(Parser)]
@@ -115,6 +121,9 @@ const BACKOFF_MIN: Duration = Duration::from_millis(250);
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
 const POST_GIVE_UP: Duration = Duration::from_secs(60);
+/// Users who leave their private channel in the `revoke` scenario (users 0..10, each in
+/// a different channel).
+const REVOKED: usize = 10;
 
 struct User {
     token: String,
@@ -134,6 +143,16 @@ struct ClientState {
     /// Generation of the last `ready` (bumped by the reconnect burst).
     ready_generation: u64,
     connects: u64,
+    /// `revoke`: the channel being left and when the request went out.
+    revoke_started: Option<(ChannelId, Instant)>,
+    /// Leaving → this user's socket closed (delivery stops here).
+    revoke_closed: Option<Duration>,
+    /// Leaving → `channel_unavailable` after reconnecting (includes the reconnect wait).
+    revoke_latency: Option<Duration>,
+    /// Channels this socket was told are no longer available.
+    unavailable: HashSet<ChannelId>,
+    /// Messages from such a channel that arrived after it was unavailable (must be 0).
+    leaks: u64,
 }
 
 struct Shared {
@@ -145,6 +164,8 @@ struct Shared {
     posts_failed: AtomicU64,
     rate_limited: AtomicU64,
     ready: AtomicUsize,
+    /// Users no longer posting to their private channel (`revoke`).
+    revoked: Box<[std::sync::atomic::AtomicBool]>,
 }
 
 #[tokio::main]
@@ -194,6 +215,9 @@ async fn main() -> Result<()> {
         posts_failed: AtomicU64::new(0),
         rate_limited: AtomicU64::new(0),
         ready: AtomicUsize::new(0),
+        revoked: (0..users.len())
+            .map(|_| std::sync::atomic::AtomicBool::new(false))
+            .collect(),
     });
 
     // Connect everyone and wait for all `ready` before traffic starts.
@@ -254,6 +278,8 @@ async fn main() -> Result<()> {
     ));
 
     let mut extra = serde_json::Map::new();
+    // `revoke`: per revoked user, the newest seq acked in its channel before it left.
+    let mut cutoffs: HashMap<usize, i64> = HashMap::new();
     let mid = args.duration / 2;
     match args.scenario {
         Scenario::ReconnectBurst => {
@@ -275,7 +301,11 @@ async fn main() -> Result<()> {
             );
             let deadline = Instant::now() + Duration::from_secs(60);
             loop {
-                if missing(&users, &states, &acked_before, false).await.0 == 0 {
+                if missing(&users, &states, &acked_before, &HashMap::new(), false)
+                    .await
+                    .0
+                    == 0
+                {
                     break;
                 }
                 if Instant::now() > deadline {
@@ -308,6 +338,64 @@ async fn main() -> Result<()> {
                 (t.elapsed().as_secs_f64() * 1000.0).into(),
             );
         }
+        Scenario::Revoke => {
+            if users.len() < REVOKED {
+                bail!("revoke needs at least {REVOKED} connections");
+            }
+            let ids = user_ids(&http, &base, &users[..REVOKED]).await?;
+            tokio::time::sleep(mid).await;
+            let acked_now = shared.acked.lock().await.clone();
+            let mut leaving = Vec::new();
+            for (i, id) in ids.into_iter().enumerate() {
+                let ch = users[i].private;
+                shared.revoked[i].store(true, Ordering::Relaxed);
+                let newest = acked_now.get(&ch).and_then(|s| s.iter().max().copied());
+                cutoffs.insert(i, newest.unwrap_or(0));
+                states[i].lock().await.revoke_started = Some((ch, Instant::now()));
+                let url = format!("{base}/v1/channels/{}/members/{id}", ch.as_uuid());
+                let req = http.delete(url).bearer_auth(&users[i].token);
+                leaving.push(tokio::spawn(req.send()));
+            }
+            for l in leaving {
+                let status = l.await??.status();
+                if status != reqwest::StatusCode::NO_CONTENT {
+                    bail!("leaving a channel answered {status}");
+                }
+            }
+            let told = wait_until(Duration::from_secs(10), || {
+                states.iter().take(REVOKED).all(|s| {
+                    s.try_lock()
+                        .map(|s| s.revoke_latency.is_some())
+                        .unwrap_or(false)
+                })
+            })
+            .await;
+            let (mut latency, mut closed) = (Latencies::default(), Latencies::default());
+            let mut told_count = 0usize;
+            for st in states.iter().take(REVOKED) {
+                let st = st.lock().await;
+                if let Some(d) = st.revoke_latency {
+                    told_count += 1;
+                    latency.record_us(d.as_micros() as u64);
+                }
+                if let Some(d) = st.revoke_closed {
+                    closed.record_us(d.as_micros() as u64);
+                }
+            }
+            extra.insert(
+                "revoke_to_close".into(),
+                serde_json::to_value(closed.summary())?,
+            );
+            extra.insert("revoked".into(), REVOKED.into());
+            extra.insert("revoked_told".into(), told_count.into());
+            extra.insert(
+                "revoke_to_unavailable".into(),
+                serde_json::to_value(latency.summary())?,
+            );
+            if told.is_err() {
+                eprintln!("only {told_count} of {REVOKED} were told within 10 s");
+            }
+        }
         _ => {}
     }
     sender.await??;
@@ -317,7 +405,7 @@ async fn main() -> Result<()> {
     let acked = shared.acked.lock().await.clone();
     let drain_started = Instant::now();
     let (lost, duplicates) = loop {
-        let (lost, dups) = missing(&users, &states, &acked, true).await;
+        let (lost, dups) = missing(&users, &states, &acked, &cutoffs, true).await;
         if lost == 0 || drain_started.elapsed() > DRAIN_TIMEOUT {
             break (lost, dups);
         }
@@ -338,9 +426,10 @@ async fn main() -> Result<()> {
     // Aggregate.
     let mut s2d = Latencies::default();
     let mut c2d = Latencies::default();
-    let (mut resets, mut connects, mut redeliveries) = (0u64, 0u64, 0u64);
+    let (mut resets, mut connects, mut redeliveries, mut leaks) = (0u64, 0u64, 0u64, 0u64);
     for st in &states {
         let mut st = st.lock().await;
+        leaks += st.leaks;
         s2d.merge(std::mem::take(&mut st.send_to_delivery));
         c2d.merge(std::mem::take(&mut st.commit_to_delivery));
         resets += st.resets;
@@ -370,6 +459,7 @@ async fn main() -> Result<()> {
         "duplicates": duplicates,
         "wire_redeliveries": redeliveries,
         "channel_resets": resets,
+        "revoke_leaks": leaks,
         "gateway_connects": connects,
         "post_ack": post_ack,
         "send_to_delivery": s2d_summary,
@@ -402,6 +492,13 @@ async fn main() -> Result<()> {
     println!("{text}");
     if lost > 0 || duplicates > 0 {
         bail!("lost {lost}, duplicates {duplicates}");
+    }
+    if leaks > 0 {
+        bail!("{leaks} messages arrived from a channel after it was unavailable");
+    }
+    if args.scenario == Scenario::Revoke && report["revoked_told"].as_u64() != Some(REVOKED as u64)
+    {
+        bail!("not every user who left was told the channel is unavailable");
     }
     Ok(())
 }
@@ -459,6 +556,27 @@ async fn setup_users(http: &reqwest::Client, base: &str, tokens: Vec<String>) ->
         users.push(j.await??);
     }
     Ok(users)
+}
+
+/// The account ids of `users`, in order.
+async fn user_ids(
+    http: &reqwest::Client,
+    base: &str,
+    users: &[User],
+) -> Result<Vec<yapp_domain::UserId>> {
+    let mut ids = Vec::with_capacity(users.len());
+    for u in users {
+        let account: yapp_protocol::http::AccountDto = http
+            .get(format!("{base}/v1/account"))
+            .bearer_auth(&u.token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        ids.push(account.user.id);
+    }
+    Ok(ids)
 }
 
 fn gateway_url(base: &str) -> String {
@@ -556,6 +674,16 @@ async fn client(
                             on_message(&state, message).await;
                         }
                         Ok(Some(ServerFrame::ChannelReset { .. })) => state.lock().await.resets += 1,
+                        Ok(Some(ServerFrame::ChannelUnavailable { channel_id })) => {
+                            let mut st = state.lock().await;
+                            st.unavailable.insert(channel_id);
+                            if let Some((ch, at)) = st.revoke_started
+                                && ch == channel_id
+                                && st.revoke_latency.is_none()
+                            {
+                                st.revoke_latency = Some(at.elapsed());
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -563,6 +691,14 @@ async fn client(
         }
         drop(permit);
         drop(ws);
+        {
+            let mut st = state.lock().await;
+            if let Some((_, at)) = st.revoke_started
+                && st.revoke_closed.is_none()
+            {
+                st.revoke_closed = Some(at.elapsed());
+            }
+        }
         if !reconnect_now {
             let jitter = fastrand::u64(0..=backoff.as_millis() as u64);
             tokio::time::sleep(Duration::from_millis(jitter)).await;
@@ -575,6 +711,10 @@ async fn on_message(state: &Mutex<ClientState>, m: MessageDto) {
     let now = now_ns();
     let seq = m.seq.get();
     let mut st = state.lock().await;
+    if st.unavailable.contains(&m.channel_id) {
+        st.leaks += 1;
+        return;
+    }
     if !st.got.record(m.channel_id, seq, parse_field(&m.body, "n=")) {
         return;
     }
@@ -604,20 +744,27 @@ fn parse_field(body: &str, key: &str) -> Option<u64> {
 }
 
 /// Missing deliveries over every client and its channels for `acked`, and the number
-/// of distinct sends seen stored under two seqs (double commits).
+/// of distinct sends seen stored under two seqs (double commits). A user in `cutoffs`
+/// left its private channel: only what was acked there before it left must arrive.
 async fn missing(
     users: &[User],
     states: &[Arc<Mutex<ClientState>>],
     acked: &HashMap<ChannelId, HashSet<i64>>,
+    cutoffs: &HashMap<usize, i64>,
     count_dups: bool,
 ) -> (u64, u64) {
     let mut lost = 0u64;
     let mut doubles: HashSet<(ChannelId, u64)> = HashSet::new();
-    for (u, st) in users.iter().zip(states) {
+    for (i, (u, st)) in users.iter().zip(states).enumerate() {
         let st = st.lock().await;
         for ch in [u.private, u.hot] {
-            if let Some(want) = acked.get(&ch) {
-                lost += st.got.missing(ch, want);
+            let Some(want) = acked.get(&ch) else { continue };
+            match cutoffs.get(&i).filter(|_| ch == u.private) {
+                Some(&cut) => {
+                    let before: HashSet<i64> = want.iter().copied().filter(|&s| s <= cut).collect();
+                    lost += st.got.missing(ch, &before);
+                }
+                None => lost += st.got.missing(ch, want),
             }
         }
         if count_dups {
@@ -644,7 +791,11 @@ async fn send_loop(
     while start.elapsed() < duration {
         tick.tick().await;
         nonce += 1;
-        let u = fastrand::usize(..users.len());
+        // `revoke`: those who left their private channel stop posting there.
+        let mut u = fastrand::usize(..users.len());
+        while shared.revoked[u].load(Ordering::Relaxed) {
+            u = fastrand::usize(..users.len());
+        }
         let channel = if scenario == Scenario::Hot {
             users[u].hot
         } else {

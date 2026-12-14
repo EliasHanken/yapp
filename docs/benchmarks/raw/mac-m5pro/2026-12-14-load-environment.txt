@@ -1,0 +1,18 @@
+date: 2026-12-14T05:05:44Z
+commit: faec487d9a10a3d83f2d67bc10347ca1171a254b (dirty)
+duration per scenario: 30s
+ulimit -n: 65536
+kern.ipc.somaxconn: 128
+docker: 15 CPUs, 14685601792 bytes memory, Docker Desktop
+postgres: postgres (PostgreSQL) 18.7 (Debian 18.7-1.pgdg13+5)
+topology: load generator, server and Postgres (Docker VM) share this host; loopback, RTT ~0
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+ProductName:		macOS
+ProductVersion:		27.0.1
+BuildVersion:		26A434

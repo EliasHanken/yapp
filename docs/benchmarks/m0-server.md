@@ -113,7 +113,7 @@ none were rate-limited.
 | p50/p95/p99, throughput, errors, RSS, CPU | Reported | — |
 | Database and queue latency | **Not measured** | Needs server-side instrumentation (M1) |
 | Small channels, hot channel, reconnect burst, slow consumer, process restart | All run | — |
-| Permission revoke under load | **Not run** | Not in the M0 plan. `apps/server/tests/gateway.rs` covers logout → close 4004 (`logout_closes_gateway_with_4004`) and resuming an unreadable channel → `channel_unavailable`; membership removed during a live session is not tested yet, with or without load |
+| Permission revoke under load | **Run 2026-12-14 (M1)**, `revoke` scenario, 30 s, same machine | 1000 connections at 200 msg/s; halfway through, 10 users leave their private channel (the server path an admin's removal takes too). Leaving → their socket closed (delivery stops): p50 70 ms, max 81 ms (n = 10; includes the leave request under load). Leaving → `channel_unavailable` after reconnecting: p50 343 ms, max 440 ms, most of it the load client's reconnect wait (random 0–250 ms). 10 of 10 told, 0 messages from the channel after that, 0 lost, 0 duplicates. Raw: `raw/mac-m5pro/2026-12-14-load-revoke.json` (with a `small` run from the same session for comparison). n = 10 is too few for a stable p95 |
 
 ## Caveats
 
