@@ -91,6 +91,10 @@ async fn fake_klipy() -> (String, Asked) {
                         asked.lock().unwrap().push(("items".into(), json!(q)));
                         let found = match q.get("slugs").map(String::as_str) {
                             Some("happy-cat") => vec![item("happy-cat")],
+                            // As the real one does: search hands out slugs with a
+                            // per-search suffix, a lookup answers with the plain slug.
+                            Some("happy-cat--s3arch") => vec![item("happy-cat")],
+                            Some("other-cat--s3arch") => vec![item("happy-cat")],
                             _ => vec![],
                         };
                         Json(page(found, false))
@@ -191,6 +195,18 @@ async fn a_gif_is_looked_up_by_its_slug() {
         "happy-cat"
     );
     assert!(k.lookup("no-such-gif").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_slug_from_a_search_finds_its_gif() {
+    let (api, _) = fake_klipy().await;
+    let k = klipy(&api);
+    let found = k.lookup("happy-cat--s3arch").await.unwrap().expect("found");
+    assert_eq!(found.id, "happy-cat");
+    assert!(
+        k.lookup("other-cat--s3arch").await.unwrap().is_none(),
+        "only the GIF asked for"
+    );
 }
 
 #[tokio::test]

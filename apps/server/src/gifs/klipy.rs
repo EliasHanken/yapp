@@ -143,7 +143,7 @@ impl GifProvider for Klipy {
                 .data
                 .data
                 .iter()
-                .find(|item| item.slug == id)
+                .find(|item| plain_slug(&item.slug) == plain_slug(id))
                 .and_then(Item::gif))
         })
     }
@@ -178,6 +178,12 @@ impl GifProvider for Klipy {
 
 /// `id` safe as one path segment: Klipy's slugs are letters, digits, `-` and `_`, and
 /// anything else is dropped rather than sent.
+/// A slug without the suffix a search adds to it (`happy-cat--s3arch` is `happy-cat`):
+/// a lookup answers with the plain slug.
+fn plain_slug(slug: &str) -> &str {
+    slug.split_once("--").map_or(slug, |(plain, _)| plain)
+}
+
 fn urlencoding_segment(id: &str) -> String {
     id.chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
