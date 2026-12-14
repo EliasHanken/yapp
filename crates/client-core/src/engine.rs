@@ -57,6 +57,8 @@ pub(crate) struct Shared {
     pub(crate) blocks: crate::moderation::Blocks,
     /// Who is in which voice channel, and your mute/deafen choice.
     pub(crate) voice: crate::voice::Voices,
+    /// The calls ringing you.
+    pub(crate) rings: crate::rings::Rings,
     /// The audio call for the seat this device holds, and who is speaking in it.
     pub(crate) calls: crate::call::Calls,
     /// Workspaces' custom emoji, as fetched.
@@ -79,6 +81,9 @@ impl Shared {
             }
             if s != ConnectionState::Online && self.voice.forget() {
                 let _ = self.events.send(ClientEvent::VoiceChanged);
+            }
+            if s != ConnectionState::Online {
+                crate::rings::forget(self);
             }
             if s != ConnectionState::Online {
                 for channel in self.typists.forget() {
@@ -476,6 +481,17 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::VoiceSeat { channel_id } => {
             sh.voice.set_here(channel_id);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
+        }
+        ServerFrame::CallRings { rings } => {
+            crate::voice::learn_unknown(sh, rings.iter().map(|r| r.from));
+            crate::rings::replace(sh, rings);
+        }
+        ServerFrame::CallRinging(ring) => {
+            crate::voice::learn_unknown(sh, [ring.from]);
+            crate::rings::ringing(sh, ring);
+        }
+        ServerFrame::CallRingEnded { channel_id, reason } => {
+            crate::rings::stopped(sh, channel_id, reason);
         }
     }
     None

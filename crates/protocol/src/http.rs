@@ -469,6 +469,32 @@ pub struct MessageDto {
     /// A GIF from the server's GIF provider, sent as the message (M1.5). Gone once deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gif: Option<GifDto>,
+    /// Set on the record the server writes when a conversation's call ends (M2a slice
+    /// 8, ADR-0013); its author is whoever started the call. Only the server makes
+    /// these: they can't be sent, edited or deleted. `body` holds a plain-language
+    /// summary for apps that don't know this field, and search skips it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<CallRecordDto>,
+}
+
+/// A call in a direct or group conversation, as recorded when it ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallRecordDto {
+    #[serde(with = "time::serde::rfc3339")]
+    pub started_at: OffsetDateTime,
+    /// When the last person left.
+    #[serde(with = "time::serde::rfc3339")]
+    pub ended_at: OffsetDateTime,
+    /// Nobody but the person who started it joined: show "Missed call".
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub missed: bool,
+}
+
+impl CallRecordDto {
+    /// How long the call went on, from its start until the last person left.
+    pub fn duration(&self) -> time::Duration {
+        (self.ended_at - self.started_at).max(time::Duration::ZERO)
+    }
 }
 
 /// `POST /v1/channels/{id}/gifs`: send a GIF from the server's GIF provider as a
@@ -775,6 +801,8 @@ pub enum RateLimitKind {
     Reactions,
     /// Searching for GIFs or browsing trending ones (M1.5).
     Gifs,
+    /// Starting calls in conversations (M2a slice 8); joining one going on is free.
+    Calls,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

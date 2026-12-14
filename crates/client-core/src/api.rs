@@ -598,6 +598,12 @@ impl Api {
         self.send(reqwest::Method::DELETE, "/v1/voice").await
     }
 
+    /// Stop the conversation's call ringing you, on all your devices.
+    pub(crate) async fn decline_call(&self, channel: ChannelId) -> Result<(), ApiError> {
+        let path = format!("/v1/channels/{channel}/call/decline");
+        self.send(reqwest::Method::POST, &path).await
+    }
+
     pub(crate) async fn rate_limit_hits(&self) -> Result<Vec<RateLimitHitDto>, ApiError> {
         let r: RateLimitHitsResponse = self.get_json("/v1/admin/rate-limits").await?;
         Ok(r.hits)

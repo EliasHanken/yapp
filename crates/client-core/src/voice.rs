@@ -59,7 +59,8 @@ pub struct VoiceChoice {
 }
 
 impl ClientHandle {
-    /// Who is in `channel`'s voice room, ordered by user id; empty when unknown.
+    /// Who is in `channel`'s voice room, ordered by user id; empty when unknown. For a
+    /// direct or group conversation, who is in its call.
     pub fn voice_in(&self, channel: ChannelId) -> Vec<VoiceStateDto> {
         self.shared.voice.in_channel(channel)
     }
@@ -134,7 +135,11 @@ impl ClientHandle {
     }
 
     /// Join `channel`'s voice room from this device, leaving any other. Needs a gateway
-    /// connection.
+    /// connection. In a direct or group conversation this joins its call, or starts it
+    /// and rings everyone else there; answering a call that rings you is joining it
+    /// (see [`ClientHandle::incoming_calls`]). Starting calls is rate-limited
+    /// (`ClientError::RateLimited`), and one-to-one with someone blocked either way is
+    /// `ClientError::Forbidden`.
     pub async fn join_voice(&self, channel: ChannelId) -> Result<(), ClientError> {
         let choice = self.voice_choice();
         let req = JoinVoiceRequest {

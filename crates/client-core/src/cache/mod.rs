@@ -32,7 +32,7 @@ pub use view::{ChannelView, DeliveryState, MessageView, Quote, Quoted};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -163,6 +163,16 @@ pub(crate) fn gif_from(json: Option<String>) -> Option<yapp_protocol::http::GifD
     json.and_then(|j| serde_json::from_str(&j).ok())
 }
 
+/// A call's record as stored in a message's `call` column.
+fn call_json(call: Option<&yapp_protocol::http::CallRecordDto>) -> Option<String> {
+    call.and_then(|c| serde_json::to_string(c).ok())
+}
+
+/// A call's record from a message's `call` column; one this app can't read shows as none.
+pub(crate) fn call_from(json: Option<String>) -> Option<yapp_protocol::http::CallRecordDto> {
+    json.and_then(|j| serde_json::from_str(&j).ok())
+}
+
 /// A message's files as stored in its `attachments` column.
 fn attachments_json(files: &[AttachmentDto]) -> String {
     serde_json::to_string(files).unwrap_or_else(|_| "[]".to_owned())
@@ -254,6 +264,16 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        15 => {
+            // v16: the records of calls in conversations (M2a slice 8).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN call TEXT;
+                 PRAGMA user_version = 16;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         14 => {
@@ -1206,7 +1226,8 @@ impl Cache {
         query: &MessageQuery<'_>,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
-        const FILTERS: &str = "(?3 IS NULL OR m.author_id IN
+        // Calls' records are the server's summaries, not anyone's words.
+        const FILTERS: &str = "m.call IS NULL AND (?3 IS NULL OR m.author_id IN
                  (SELECT id FROM users WHERE lower(username) = ?3))
              AND (?4 IS NULL OR m.channel_id IN (SELECT id FROM channels WHERE name = ?4))";
         let filtered = query.from.is_some() || query.channel.is_some();
@@ -1524,7 +1545,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 "UPDATE messages SET id = ?2, seq = ?3, created_at_ms = ?4, state = 'sent', fail_reason = NULL,
                  body = ?5, edited_at_ms = ?6, deleted = ?7, rev = ?8, attachments = ?9,
                  reactions = coalesce(?10, reactions), reactions_rev = ?8,
-                 reply_to = ?11, reply_to_seq = ?12, gif = ?13
+                 reply_to = ?11, reply_to_seq = ?12, gif = ?13, call = ?14
                  WHERE local_id = ?1",
                 params![
                     local_id,
@@ -1539,7 +1560,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     reactions_json(m.reactions.as_ref()),
                     m.reply_to.map(|r| blob(r.id.as_uuid())),
                     m.reply_to.map(|r| r.seq.get()),
-                    gif_json(m.gif.as_ref())
+                    gif_json(m.gif.as_ref()),
+                    call_json(m.call.as_ref())
                 ],
             )?;
             tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
@@ -1548,9 +1570,9 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 "INSERT OR IGNORE INTO messages
                  (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state,
                   edited_at_ms, deleted, rev, attachments, reactions, reactions_rev,
-                  reply_to, reply_to_seq, gif)
+                  reply_to, reply_to_seq, gif, call)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9, ?10, ?11,
-                  coalesce(?12, '[]'), ?10, ?13, ?14, ?15)",
+                  coalesce(?12, '[]'), ?10, ?13, ?14, ?15, ?16)",
                 params![
                     id,
                     blob(m.channel_id.as_uuid()),
@@ -1566,7 +1588,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     reactions_json(m.reactions.as_ref()),
                     m.reply_to.map(|r| blob(r.id.as_uuid())),
                     m.reply_to.map(|r| r.seq.get()),
-                    gif_json(m.gif.as_ref())
+                    gif_json(m.gif.as_ref()),
+                    call_json(m.call.as_ref())
                 ],
             )?;
             if n == 0 {

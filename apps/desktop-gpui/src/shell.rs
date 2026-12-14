@@ -437,6 +437,8 @@ impl Shell {
             Some(ClientEvent::CallChanged | ClientEvent::SpeakingChanged) => {}
             // How the call is doing isn't shown yet (slice 5, the UI half).
             Some(ClientEvent::CallStatsChanged) => {}
+            // Incoming calls aren't shown yet (slice 8, the UI half).
+            Some(ClientEvent::RingChanged { .. }) => {}
             // Device choice isn't shown yet (slice 3b, the UI half).
             // Settings' Voice page reads the devices while rendering: redraw it if open.
             Some(ClientEvent::AudioDevicesChanged) => {

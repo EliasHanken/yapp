@@ -72,6 +72,11 @@ pub struct Config {
     pub gifs: Option<Arc<dyn GifProvider>>,
     /// GIF searches and trending pages per user: each costs a call to the provider.
     pub gif_searches_per_user: (usize, Duration),
+    /// Calls a user may start in conversations (joining one going on doesn't count):
+    /// each rings every device of everyone else in the conversation.
+    pub calls_per_user: (usize, Duration),
+    /// How long a call rings someone who doesn't answer or decline.
+    pub ring_timeout: Duration,
 }
 
 impl Default for Config {
@@ -96,6 +101,10 @@ impl Default for Config {
             media_reconcile: crate::media::RECONCILE_EVERY,
             gifs: None,
             gif_searches_per_user: (30, Duration::from_secs(60)),
+            // Five in five minutes: retrying someone who doesn't pick up a few times
+            // stays free, while ringing anyone over and over is held to one a minute.
+            calls_per_user: (5, Duration::from_secs(5 * 60)),
+            ring_timeout: crate::calls::RING_TIMEOUT,
         }
     }
 }
@@ -114,6 +123,7 @@ pub struct AppState {
     pub send_limiter: Arc<LoginLimiter>,
     pub conversation_limiter: Arc<LoginLimiter>,
     pub gif_limiter: Arc<LoginLimiter>,
+    pub call_limiter: Arc<LoginLimiter>,
     /// Who hit a per-user limit lately, for instance admins.
     pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
@@ -164,6 +174,10 @@ impl AppState {
                 config.gif_searches_per_user.0,
                 config.gif_searches_per_user.1,
             )),
+            call_limiter: Arc::new(LoginLimiter::new(
+                config.calls_per_user.0,
+                config.calls_per_user.1,
+            )),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
             media: config.media.clone(),
@@ -213,6 +227,7 @@ impl AppState {
         let limiter = match kind {
             RateLimitKind::NewConversations => &self.conversation_limiter,
             RateLimitKind::Gifs => &self.gif_limiter,
+            RateLimitKind::Calls => &self.call_limiter,
             _ => &self.send_limiter,
         };
         let key = format!("{}:{user}", crate::limits::key_prefix(kind));
@@ -375,6 +390,7 @@ pub fn router(state: AppState) -> Router {
             axum::routing::patch(http::update_voice).delete(http::leave_voice),
         )
         .route("/v1/voice/media-token", post(http::voice_media_token))
+        .route("/v1/channels/{id}/call/decline", post(http::decline_call))
         .route(
             "/v1/channels/{id}/members/{user_id}",
             axum::routing::put(http::add_channel_member).delete(http::remove_channel_member),
@@ -478,6 +494,7 @@ async fn spawn_inner(
     let token = state.shutdown.clone();
     crate::attachments::spawn_sweeper(state.clone());
     crate::media::spawn_revoker(state.clone());
+    crate::calls::spawn_recorder(state.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
         None => tokio::spawn(async move {

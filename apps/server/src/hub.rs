@@ -8,8 +8,10 @@
 //! changes when their first device connects, their last one leaves, or they choose
 //! another status. Presence frames go only to connections that negotiated `presence.v1`.
 //!
-//! And it knows who is in which voice channel ([`voice`]).
+//! And it knows who is in which voice channel ([`voice`]), and which calls in
+//! conversations ring whom ([`calls`]).
 
+mod calls;
 mod typing;
 mod voice;
 
@@ -30,6 +32,7 @@ pub type ConnId = u64;
 /// A frame serialized once and shared by every recipient.
 pub type EncodedFrame = Utf8Bytes;
 
+pub use calls::CallEnded;
 pub use voice::JoinRefused;
 
 /// Why the hub cancelled a connection.
@@ -89,6 +92,8 @@ struct Conn {
     typing: bool,
     /// Negotiated `directory.v1`.
     directory: bool,
+    /// Negotiated `calls.v1`.
+    calls: bool,
 }
 
 /// A gateway connection joining the hub.
@@ -110,6 +115,7 @@ pub struct Registration {
     pub wants_voice: bool,
     pub wants_typing: bool,
     pub wants_directory: bool,
+    pub wants_calls: bool,
 }
 
 struct ConnEntry {
@@ -146,6 +152,8 @@ struct Inner {
     idle: HashSet<SessionId>,
     /// Who is in which voice channel.
     seats: voice::Seats,
+    /// The calls going on in conversations, and whom they ring.
+    calls: calls::Calls,
 }
 
 impl Inner {
@@ -202,6 +210,8 @@ pub struct Hub {
     inner: RwLock<Inner>,
     /// Told of every voice seat that ends, (who, where), when someone listens.
     seat_ends: std::sync::Mutex<Option<mpsc::UnboundedSender<(UserId, ChannelId)>>>,
+    /// Told of every call in a conversation that ends, when someone listens.
+    call_ends: std::sync::Mutex<Option<mpsc::UnboundedSender<CallEnded>>>,
 }
 
 impl Hub {
@@ -211,6 +221,7 @@ impl Hub {
             next_id: AtomicU64::new(1),
             inner: RwLock::new(Inner::default()),
             seat_ends: Default::default(),
+            call_ends: Default::default(),
         }
     }
 
@@ -239,6 +250,7 @@ impl Hub {
             wants_voice,
             wants_typing,
             wants_directory,
+            wants_calls,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -247,6 +259,7 @@ impl Hub {
             voice: wants_voice,
             typing: wants_typing,
             directory: wants_directory,
+            calls: wants_calls,
         };
         let mut inner = self.write();
         if inner.recently_revoked.contains_key(&session) {

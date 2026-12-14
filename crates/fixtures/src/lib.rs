@@ -413,6 +413,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                     reply_to: None,
                     reactions: None,
                     gif: None,
+                    call: None,
                 });
             }
             channels.push(ChannelDto {

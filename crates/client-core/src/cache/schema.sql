@@ -76,6 +76,8 @@ CREATE TABLE messages (
     reply_to_seq      INTEGER,
     -- A GIF sent as the message (JSON, the protocol's GifDto), or NULL.
     gif               TEXT,
+    -- The record of a conversation's call, as JSON (CallRecordDto); NULL otherwise.
+    call              TEXT,
     UNIQUE (channel_id, seq),
     -- Idempotency keys are unique per author on the server, so only per author here:
     -- another member may reuse a key they saw on one of our messages.

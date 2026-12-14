@@ -50,6 +50,7 @@ fn message() -> MessageDto {
         reply_to: None,
         reactions: None,
         gif: None,
+        call: None,
     }
 }
 
@@ -1083,4 +1084,70 @@ fn gif_types() {
             ..message()
         },
     );
+}
+
+#[test]
+fn call_types() {
+    use yapp_protocol::gateway::{RingDto, RingEnd};
+    let dm = ChannelId::from_uuid(uid(3));
+    let ring = RingDto {
+        channel_id: dm,
+        from: UserId::from_uuid(uid(1)),
+        since: datetime!(2026-12-15 09:00:00 UTC),
+    };
+    check(
+        "frame_call_rings",
+        &ServerFrame::CallRings { rings: vec![ring] },
+    );
+    check("frame_call_ringing", &ServerFrame::CallRinging(ring));
+    check(
+        "frame_call_ring_ended",
+        &ServerFrame::CallRingEnded {
+            channel_id: dm,
+            reason: RingEnd::AnsweredElsewhere,
+        },
+    );
+    let record = CallRecordDto {
+        started_at: datetime!(2026-12-15 09:00:00 UTC),
+        ended_at: datetime!(2026-12-15 09:12:30 UTC),
+        missed: false,
+    };
+    assert_eq!(record.duration(), time::Duration::seconds(750));
+    check(
+        "message_call_record",
+        &MessageDto {
+            body: "Call, 12 min".into(),
+            call: Some(record),
+            ..message()
+        },
+    );
+    check(
+        "message_missed_call",
+        &MessageDto {
+            body: "Missed call".into(),
+            call: Some(CallRecordDto {
+                ended_at: record.started_at,
+                missed: true,
+                ..record
+            }),
+            ..message()
+        },
+    );
+    check("rate_limit_calls", &RateLimitKind::Calls);
+}
+
+#[test]
+fn a_ring_end_this_app_does_not_know_reads_as_unknown() {
+    use yapp_protocol::gateway::RingEnd;
+    let frame = ServerFrame::decode(
+        r#"{"t":"call.ring_ended","d":{"channel_id":"01900000-0000-7000-8000-000000000003","reason":"some_future_reason"}}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        frame,
+        Some(ServerFrame::CallRingEnded {
+            reason: RingEnd::Unknown,
+            ..
+        })
+    ));
 }

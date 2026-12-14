@@ -1,0 +1,528 @@
+//! Calls in direct messages and groups (M2a slice 8, ADR-0013): joining a conversation's
+//! voice room starts its call, which rings everyone else in it on every device until
+//! they answer, decline, it times out or the caller leaves. Blocked people are never
+//! rung, starting calls is rate-limited, and when the last person leaves the
+//! conversation gets a record of the call that nobody can forge, edit or delete.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use reqwest::StatusCode;
+use serde_json::json;
+use sqlx::PgPool;
+use support::{Ctx, PW, Ws, error_code};
+use tokio_tungstenite::tungstenite::Message;
+use yapp_domain::{ChannelId, ClientMessageId, UserId};
+use yapp_protocol::gateway::{RingDto, RingEnd, ServerFrame};
+use yapp_protocol::http::{
+    CallRecordDto, HistoryResponse, JoinVoiceResponse, MessageDto, OpenDirectResponse,
+    SearchResponse,
+};
+use yapp_server::app::Config;
+use yapp_server::auth::hash_password;
+use yapp_server::testing::{add_member, insert_user};
+
+const CALLS: &[&str] = &["resume.v1", "voice.v1", "calls.v1"];
+const QUIET: Duration = Duration::from_millis(300);
+const WAIT: Duration = Duration::from_secs(3);
+
+impl Ctx {
+    /// The conversation between `token`'s user and `with`.
+    async fn conversation(&self, token: &str, with: &[UserId]) -> ChannelId {
+        let r = self
+            .post_json(token, "/v1/dms", &json!({ "user_ids": with }))
+            .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json::<OpenDirectResponse>().await.unwrap().direct.id
+    }
+
+    async fn join(&self, token: &str, ch: ChannelId) -> reqwest::Response {
+        self.http
+            .put(self.url(&format!("/v1/channels/{ch}/voice")))
+            .bearer_auth(token)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn leave(&self, token: &str) {
+        let r = self
+            .http
+            .delete(self.url("/v1/voice"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+
+    async fn decline(&self, token: &str, ch: ChannelId) -> StatusCode {
+        self.post_json(
+            token,
+            &format!("/v1/channels/{ch}/call/decline"),
+            &json!({}),
+        )
+        .await
+        .status()
+    }
+
+    async fn block(&self, token: &str, user: UserId) {
+        let r = self
+            .http
+            .put(self.url(&format!("/v1/account/blocks/{user}")))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+
+    /// A device speaking `calls.v1`, and the calls ringing it as it connected.
+    async fn device(&self, token: &str) -> (Ws, Vec<RingDto>) {
+        let mut ws = self.gateway_with(token, CALLS).await;
+        let rings = next_call_frame(&mut ws, WAIT).await;
+        match rings {
+            Some(ServerFrame::CallRings { rings }) => (ws, rings),
+            other => panic!("expected call.rings, got {other:?}"),
+        }
+    }
+
+    /// A fourth person, dave, in workspace A with alice and bob; carol joins it too.
+    async fn group_of_four(&self) -> UserId {
+        let dave = insert_user(&self.pool, "dave", &hash_password(PW).unwrap()).await;
+        add_member(&self.pool, self.s.ws_a, dave, "member").await;
+        add_member(&self.pool, self.s.ws_a, self.s.carol, "member").await;
+        dave
+    }
+}
+
+/// The next frame about calls (`call.*`), skipping everything else.
+async fn next_call_frame(ws: &mut Ws, wait: Duration) -> Option<ServerFrame> {
+    loop {
+        let frame = match tokio::time::timeout(wait, ws.next()).await {
+            Ok(Some(Ok(Message::Text(t)))) => ServerFrame::decode(&t).unwrap(),
+            Ok(Some(Ok(_))) => continue,
+            _ => return None,
+        };
+        if let Some(
+            f @ (ServerFrame::CallRings { .. }
+            | ServerFrame::CallRinging(_)
+            | ServerFrame::CallRingEnded { .. }),
+        ) = frame
+        {
+            return Some(f);
+        }
+    }
+}
+
+async fn expect_ring(ws: &mut Ws, channel: ChannelId, from: UserId) -> RingDto {
+    match next_call_frame(ws, WAIT).await {
+        Some(ServerFrame::CallRinging(ring)) => {
+            assert_eq!((ring.channel_id, ring.from), (channel, from));
+            ring
+        }
+        other => panic!("expected call.ringing, got {other:?}"),
+    }
+}
+
+async fn expect_ring_end(ws: &mut Ws, channel: ChannelId, reason: RingEnd) {
+    let got = next_call_frame(ws, WAIT).await;
+    assert_eq!(
+        got,
+        Some(ServerFrame::CallRingEnded {
+            channel_id: channel,
+            reason
+        })
+    );
+}
+
+async fn expect_no_ring(ws: &mut Ws, why: &str) {
+    let got = next_call_frame(ws, QUIET).await;
+    assert!(got.is_none(), "{why}: got {got:?}");
+}
+
+/// The next message posted, skipping other frames.
+async fn next_message(ws: &mut Ws, wait: Duration) -> Option<MessageDto> {
+    loop {
+        match tokio::time::timeout(wait, ws.next()).await {
+            Ok(Some(Ok(Message::Text(t)))) => {
+                if let Ok(Some(ServerFrame::MessageCreated { message })) = ServerFrame::decode(&t) {
+                    return Some(message);
+                }
+            }
+            Ok(Some(Ok(_))) => continue,
+            _ => return None,
+        }
+    }
+}
+
+async fn expect_record(ws: &mut Ws, channel: ChannelId) -> (MessageDto, CallRecordDto) {
+    let message = next_message(ws, WAIT).await.expect("the call's record");
+    assert_eq!(message.channel_id, channel);
+    let record = message.call.expect("a call record");
+    (message, record)
+}
+
+fn quick_rings() -> Config {
+    Config {
+        ring_timeout: Duration::from_millis(400),
+        ..Config::default()
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn starting_a_call_rings_everyone_else_on_every_device_and_answering_stops_it(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let dave = c.group_of_four().await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let (bob_phone, dave_t) = (c.login("bob").await, c.login("dave").await);
+    let group = c.conversation(&alice, &[c.s.bob, c.s.carol]).await;
+    let (mut alice_ws, _) = c.device(&alice).await;
+    let (mut bob_ws, none) = c.device(&bob).await;
+    assert!(none.is_empty());
+    let (mut bob_phone_ws, _) = c.device(&bob_phone).await;
+    let (mut carol_ws, _) = c.device(&carol).await;
+    let (mut dave_ws, _) = c.device(&dave_t).await;
+    let mut bob_old = c.gateway_with(&bob, &["resume.v1", "voice.v1"]).await;
+
+    let r = c.join(&alice, group).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let ring = expect_ring(&mut bob_ws, group, c.s.alice).await;
+    expect_ring(&mut bob_phone_ws, group, c.s.alice).await;
+    expect_ring(&mut carol_ws, group, c.s.alice).await;
+    expect_no_ring(&mut alice_ws, "the caller isn't rung").await;
+    expect_no_ring(&mut dave_ws, "dave isn't in the conversation").await;
+    expect_no_ring(&mut bob_old, "an app without calls.v1 gets no ring frames").await;
+
+    // A device that connects while it rings learns of it.
+    let (_late, rings) = c.device(&bob).await;
+    assert_eq!(rings, vec![ring]);
+
+    // Answering is joining, from one device: that one hears it was answered here.
+    let joined: JoinVoiceResponse = c.join(&bob_phone, group).await.json().await.unwrap();
+    let mut who: Vec<UserId> = joined.states.iter().map(|s| s.user_id).collect();
+    who.sort();
+    let mut want = vec![c.s.alice, c.s.bob];
+    want.sort();
+    assert_eq!(who, want);
+    expect_ring_end(&mut bob_phone_ws, group, RingEnd::AnsweredHere).await;
+    expect_ring_end(&mut bob_ws, group, RingEnd::AnsweredElsewhere).await;
+    expect_no_ring(&mut carol_ws, "carol is still rung").await;
+
+    // Joining a call that's going on rings nobody again.
+    c.leave(&bob_phone).await;
+    let r = c.join(&bob, group).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    expect_no_ring(&mut carol_ws, "only starting a call rings").await;
+    let _ = dave;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn declining_stops_the_ring_on_all_your_devices(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob, bob_phone) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("bob").await,
+    );
+    let dm = c.conversation(&alice, &[c.s.bob]).await;
+    let (_alice_ws, _) = c.device(&alice).await;
+    let (mut bob_ws, _) = c.device(&bob).await;
+    let (mut bob_phone_ws, _) = c.device(&bob_phone).await;
+    assert_eq!(c.join(&alice, dm).await.status(), StatusCode::OK);
+    expect_ring(&mut bob_ws, dm, c.s.alice).await;
+    expect_ring(&mut bob_phone_ws, dm, c.s.alice).await;
+
+    assert_eq!(c.decline(&bob_phone, dm).await, StatusCode::NO_CONTENT);
+    expect_ring_end(&mut bob_ws, dm, RingEnd::Declined).await;
+    expect_ring_end(&mut bob_phone_ws, dm, RingEnd::Declined).await;
+    assert_eq!(
+        c.decline(&bob, dm).await,
+        StatusCode::NO_CONTENT,
+        "declining again is fine"
+    );
+    expect_no_ring(&mut bob_ws, "nothing more to stop").await;
+    let (_, rings) = c.device(&bob).await;
+    assert!(rings.is_empty(), "a new device isn't rung either");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn nobody_answering_times_out_and_the_call_is_recorded_missed(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick_rings()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let dm = c.conversation(&alice, &[c.s.bob]).await;
+    let (_alice_ws, _) = c.device(&alice).await;
+    let (mut bob_ws, _) = c.device(&bob).await;
+    assert_eq!(c.join(&alice, dm).await.status(), StatusCode::OK);
+    expect_ring(&mut bob_ws, dm, c.s.alice).await;
+    expect_ring_end(&mut bob_ws, dm, RingEnd::TimedOut).await;
+
+    c.leave(&alice).await;
+    let (message, record) = expect_record(&mut bob_ws, dm).await;
+    assert!(record.missed);
+    assert_eq!(message.author.id, c.s.alice, "by whoever called");
+    assert_eq!(message.body, "Missed call");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_last_one_out_ends_the_call_and_the_record_says_how_long(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let dm = c.conversation(&alice, &[c.s.bob]).await;
+    let (_alice_ws, _) = c.device(&alice).await;
+    let (mut bob_ws, _) = c.device(&bob).await;
+    let before = time::OffsetDateTime::now_utc();
+    assert_eq!(c.join(&alice, dm).await.status(), StatusCode::OK);
+    expect_ring(&mut bob_ws, dm, c.s.alice).await;
+    assert_eq!(c.join(&bob, dm).await.status(), StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    // The caller leaving doesn't end it while someone is still there.
+    c.leave(&alice).await;
+    assert!(
+        next_message(&mut bob_ws, QUIET).await.is_none(),
+        "no record yet"
+    );
+    c.leave(&bob).await;
+    let after = time::OffsetDateTime::now_utc();
+    let (message, record) = expect_record(&mut bob_ws, dm).await;
+    assert!(!record.missed);
+    assert_eq!(message.author.id, c.s.alice);
+    assert!(record.started_at >= before - time::Duration::seconds(1));
+    assert!(record.ended_at <= after + time::Duration::seconds(1));
+    assert!(
+        record.duration() >= time::Duration::seconds(1),
+        "{record:?}"
+    );
+    assert!(
+        record.duration() < time::Duration::seconds(10),
+        "{record:?}"
+    );
+    assert!(message.body.starts_with("Call, "), "{}", message.body);
+
+    // It's in the history for both, and nobody can change it.
+    let page: HistoryResponse = c
+        .get(&bob, &format!("/v1/channels/{dm}/messages"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        page.messages,
+        vec![MessageDto {
+            reactions: Some(Vec::new()),
+            ..message.clone()
+        }]
+    );
+    let path = format!("/v1/channels/{dm}/messages/{}", message.id);
+    let edit = c
+        .http
+        .patch(c.url(&path))
+        .bearer_auth(&alice)
+        .json(&json!({"body": "Call, 3 hours"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(edit.status(), StatusCode::BAD_REQUEST);
+    let delete = c
+        .http
+        .delete(c.url(&path))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(delete.status(), StatusCode::BAD_REQUEST);
+
+    // Search doesn't find it.
+    let found: SearchResponse = c
+        .get(&alice, "/v1/search?q=call")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(found.messages.is_empty(), "{:?}", found.messages);
+
+    // A client can't make one.
+    let forged = json!({
+        "client_message_id": ClientMessageId::new(),
+        "body": "Call, 2 hours",
+        "call": {"started_at": "2026-12-15T09:00:00Z", "ended_at": "2026-12-15T11:00:00Z"},
+    });
+    let r = c
+        .post_json(&alice, &format!("/v1/channels/{dm}/messages"), &forged)
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_caller_leaving_stops_the_rings_but_not_the_call(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    c.group_of_four().await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let group = c.conversation(&alice, &[c.s.bob, c.s.carol]).await;
+    let (_alice_ws, _) = c.device(&alice).await;
+    let (mut bob_ws, _) = c.device(&bob).await;
+    let (mut carol_ws, _) = c.device(&carol).await;
+    assert_eq!(c.join(&alice, group).await.status(), StatusCode::OK);
+    expect_ring(&mut bob_ws, group, c.s.alice).await;
+    expect_ring(&mut carol_ws, group, c.s.alice).await;
+    assert_eq!(c.join(&bob, group).await.status(), StatusCode::OK);
+
+    c.leave(&alice).await;
+    expect_ring_end(&mut carol_ws, group, RingEnd::CallerLeft).await;
+    // Carol can still join the call that's going on.
+    assert_eq!(c.join(&carol, group).await.status(), StatusCode::OK);
+    c.leave(&bob).await;
+    c.leave(&carol).await;
+    let (message, record) = expect_record(&mut carol_ws, group).await;
+    assert!(!record.missed);
+    assert_eq!(message.author.id, c.s.alice);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_caller_alone_who_leaves_ends_the_ring_and_the_call(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let dm = c.conversation(&alice, &[c.s.bob]).await;
+    let (_alice_ws, _) = c.device(&alice).await;
+    let (mut bob_ws, _) = c.device(&bob).await;
+    assert_eq!(c.join(&alice, dm).await.status(), StatusCode::OK);
+    expect_ring(&mut bob_ws, dm, c.s.alice).await;
+    c.leave(&alice).await;
+    expect_ring_end(&mut bob_ws, dm, RingEnd::CallerLeft).await;
+    let (_, record) = expect_record(&mut bob_ws, dm).await;
+    assert!(record.missed);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn blocked_people_are_never_rung(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    c.group_of_four().await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let dm = c.conversation(&alice, &[c.s.bob]).await;
+    let group = c.conversation(&alice, &[c.s.bob, c.s.carol]).await;
+    let (_alice_ws, _) = c.device(&alice).await;
+    let (mut bob_ws, _) = c.device(&bob).await;
+    let (mut carol_ws, _) = c.device(&carol).await;
+
+    // bob blocked alice: she can't call him one-to-one, nor ring him in a group.
+    c.block(&bob, c.s.alice).await;
+    let r = c.join(&alice, dm).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = c.join(&bob, dm).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN, "nor he her");
+    assert_eq!(c.join(&alice, group).await.status(), StatusCode::OK);
+    expect_ring(&mut carol_ws, group, c.s.alice).await;
+    expect_no_ring(&mut bob_ws, "bob blocked the caller").await;
+
+    // Blocking the caller while rung stops the ring.
+    c.block(&carol, c.s.alice).await;
+    expect_ring_end(&mut carol_ws, group, RingEnd::Ended).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn blocking_someone_in_a_one_to_one_call_takes_them_out(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let dm = c.conversation(&alice, &[c.s.bob]).await;
+    let (_alice_ws, _) = c.device(&alice).await;
+    let (_bob_ws, _) = c.device(&bob).await;
+    assert_eq!(c.join(&alice, dm).await.status(), StatusCode::OK);
+    assert_eq!(c.join(&bob, dm).await.status(), StatusCode::OK);
+    c.block(&alice, c.s.bob).await;
+    let hub = &c.srv.state().hub;
+    assert_eq!(hub.voice_channel_of(c.s.bob), None, "bob is out");
+    assert_eq!(hub.voice_channel_of(c.s.alice), Some(dm), "alice stays");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn starting_calls_is_rate_limited_but_joining_one_is_not(pool: PgPool) {
+    let config = Config {
+        calls_per_user: (2, Duration::from_secs(60)),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let dm = c.conversation(&alice, &[c.s.bob]).await;
+    let (_alice_ws, _) = c.device(&alice).await;
+    let (_bob_ws, _) = c.device(&bob).await;
+    for _ in 0..2 {
+        assert_eq!(c.join(&alice, dm).await.status(), StatusCode::OK);
+        c.leave(&alice).await;
+    }
+    let r = c.join(&alice, dm).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(error_code(r).await, "rate_limited");
+
+    assert_eq!(c.join(&bob, dm).await.status(), StatusCode::OK);
+    assert_eq!(
+        c.join(&alice, dm).await.status(),
+        StatusCode::OK,
+        "joining bob's call isn't starting one"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_the_conversations_people_can_join_or_decline(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    c.group_of_four().await;
+    let (alice, carol) = (c.login("alice").await, c.login("carol").await);
+    let dm = c.conversation(&alice, &[c.s.bob]).await;
+    let (_carol_ws, _) = c.device(&carol).await;
+    assert_eq!(c.join(&carol, dm).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(c.decline(&carol, dm).await, StatusCode::NOT_FOUND);
+    assert_eq!(
+        c.decline(&carol, ChannelId::new()).await,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn losing_the_conversation_ends_your_part(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    c.group_of_four().await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let group = c.conversation(&alice, &[c.s.bob, c.s.carol]).await;
+    let (_alice_ws, _) = c.device(&alice).await;
+    let (_bob_ws, _) = c.device(&bob).await;
+    let (mut carol_ws, _) = c.device(&carol).await;
+    assert_eq!(c.join(&alice, group).await.status(), StatusCode::OK);
+    expect_ring(&mut carol_ws, group, c.s.alice).await;
+    assert_eq!(c.join(&bob, group).await.status(), StatusCode::OK);
+
+    // Conversations have no "remove" yet; take bob and carol out directly.
+    sqlx::query("DELETE FROM channel_members WHERE channel_id = $1 AND user_id = ANY($2)")
+        .bind(group.as_uuid())
+        .bind(vec![c.s.bob.as_uuid(), c.s.carol.as_uuid()])
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    c.srv.state().access_changed(&[c.s.bob, c.s.carol]).await;
+    let hub = &c.srv.state().hub;
+    assert_eq!(
+        hub.voice_channel_of(c.s.bob),
+        None,
+        "bob is out of the call"
+    );
+    assert!(hub.rings_of(c.s.carol).is_empty(), "carol isn't rung");
+}

@@ -67,6 +67,7 @@ mod tests {
             reply_to: None,
             reactions: Vec::new(),
             gif: None,
+            call: None,
         }
     }
 
