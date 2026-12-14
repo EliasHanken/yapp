@@ -172,6 +172,8 @@ pub struct Shell {
     pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
     /// Local copies of profile pictures and banners, as fetched.
     pub(crate) profile_images: ProfileImages,
+    /// GIF files, in memory only, shared with the picker.
+    pub(crate) gif_images: Entity<crate::gif_images::GifImages>,
     /// The message whose Delete was clicked once (a second click deletes it).
     pub(crate) confirm_delete: Option<i64>,
     /// The row (local id) whose quick reactions are open.
@@ -221,7 +223,9 @@ impl Shell {
                 .multiline(10)
                 .accepts_files()
         });
+        let gif_images = cx.new(|_| crate::gif_images::GifImages::new(client.clone(), rt.clone()));
         let subs = vec![
+            cx.observe(&gif_images, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.theme = Theme::for_appearance(window.appearance());
                 let colors = input_colors(&this.theme);
@@ -307,6 +311,7 @@ impl Shell {
             uploading: false,
             local_files: HashMap::new(),
             profile_images: ProfileImages::default(),
+            gif_images,
             modal: None,
             inspector: true,
             focus: cx.focus_handle(),
@@ -1094,13 +1099,22 @@ impl Shell {
         // Someone you blocked: collapsed until you ask to see it.
         let collapsed =
             self.client.is_blocked(row.author.id) && !self.shown_anyway.contains(&row.local_id);
+        let gif_label = match &row.gif {
+            Some(g) if g.title.trim().is_empty() => " (GIF)".to_owned(),
+            Some(g) => format!(" (GIF: {})", g.title.trim()),
+            None => String::new(),
+        };
         let label: String = if collapsed {
             format!("{name}, {time}: message from someone you blocked")
         } else {
             format!(
-                "{name}, {time}: {}{files}",
+                "{name}, {time}: {}{files}{gif_label}",
                 row.body.chars().take(280).collect::<String>()
             )
+        };
+        let gif = match (&row.gif, collapsed) {
+            (Some(g), false) => Some(self.render_gif(g, row.local_id, cx)),
+            _ => None,
         };
         let being_edited = self.editing.as_ref().is_some_and(|e| e.is(row.id));
         let attachments = match (row.attachments.is_empty() || collapsed, being_edited) {
@@ -1311,6 +1325,7 @@ impl Shell {
                                     }),
                             )
                             .children(edit_box)
+                            .children(gif)
                             .children(attachments)
                             .children(reactions)
                             .children(quick_reactions)

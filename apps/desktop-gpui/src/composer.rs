@@ -129,6 +129,9 @@ impl Shell {
                             .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
                     )
                     .child(div().flex_1().min_w_0().child(self.composer.clone()))
+                    .child(crate::gif_shelf::gif_button("composer-gifs", &t).on_click(
+                        cx.listener(|this, _, window, cx| this.open_gif_picker(window, cx)),
+                    ))
                     .child(
                         icon_button("composer-stickers", Icon::Sticker, "Stickers", &t)
                             .size(px(22.0))

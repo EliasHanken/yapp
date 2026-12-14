@@ -50,7 +50,7 @@ pub fn mention_row(mention: &Mention, place: Option<&ChannelEntry>, tz: &TimeZon
         target: Target::Local(m.local_id),
         message: m.id,
         title: title(&m.author.display_name, place),
-        text: preview(&m.body, m.attachments.len()),
+        text: preview(&m.body, m.attachments.len(), m.gif.is_some()),
         when: moment_label(m.created_at_ms, tz),
     }
 }
@@ -65,7 +65,7 @@ pub fn server_row(m: &MessageDto, place: Option<&ChannelEntry>, tz: &TimeZone) -
         },
         message: Some(m.id),
         title: title(&m.author.display_name, place),
-        text: preview(&m.body, m.attachments.len()),
+        text: preview(&m.body, m.attachments.len(), m.gif.is_some()),
         when: moment_label((m.created_at.unix_timestamp_nanos() / 1_000_000) as i64, tz),
     }
 }
@@ -346,6 +346,7 @@ mod tests {
                 attachments: Vec::new(),
                 reactions: Vec::new(),
                 reply_to: None,
+                gif: None,
             },
         }
     }

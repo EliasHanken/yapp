@@ -64,6 +64,8 @@ pub struct Quoted {
     pub deleted: bool,
     /// How many files it carries.
     pub files: usize,
+    /// Whether it's a GIF.
+    pub gif: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +90,7 @@ pub(super) const SELECT_ROWS: &str = "SELECT m.local_id, m.id, m.seq, m.author_i
      m.edited_at_ms, m.attachments, u.avatar_id, m.reactions, \
      m.reply_to, coalesce(q.seq, m.reply_to_seq), q.local_id, q.author_id, \
      coalesce(qu.username, ''), coalesce(qu.display_name, ''), qu.avatar_id, q.body, q.deleted, \
-     q.attachments, m.channel_id, m.gif \
+     q.attachments, m.channel_id, m.gif, q.gif IS NOT NULL \
      FROM messages m \
      LEFT JOIN users u ON u.id = m.author_id \
      LEFT JOIN messages q ON q.id = m.reply_to \
@@ -143,6 +145,7 @@ fn map_quote(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Quote>> {
             body: r.get(21)?,
             deleted: r.get(22)?,
             files: super::attachments_from(&r.get::<_, String>(23)?).len(),
+            gif: r.get(26)?,
         }),
     };
     Ok(Some(Quote {

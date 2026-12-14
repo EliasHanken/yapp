@@ -19,6 +19,8 @@ mod editing;
 mod emoji_picker;
 mod errors;
 mod form;
+mod gif_images;
+mod gif_shelf;
 mod icons;
 mod id_set;
 mod idle;

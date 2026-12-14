@@ -24,15 +24,16 @@ pub fn quote_text(quote: &Quote) -> (Option<String>, String) {
         Some(q) if q.deleted => (None, "The original message was deleted".into()),
         Some(q) => (
             Some(q.author.display_name.clone()),
-            preview(&q.body, q.files),
+            preview(&q.body, q.files, q.gif),
         ),
     }
 }
 
-/// What to show of a message with `body` and `files`.
-pub(crate) fn preview(body: &str, files: usize) -> String {
+/// What to show of a message with `body`, `files` and maybe a GIF.
+pub(crate) fn preview(body: &str, files: usize, gif: bool) -> String {
     match (excerpt(body), files) {
         (text, _) if !text.is_empty() => text,
+        (_, 0) if gif => "GIF".into(),
         (_, 1) => "A file".into(),
         (_, n) => format!("{n} files"),
     }
@@ -57,7 +58,7 @@ impl Shell {
         self.replying_to = Some(ReplyTarget {
             id,
             author: row.author.display_name.clone(),
-            text: preview(&row.body, row.attachments.len()),
+            text: preview(&row.body, row.attachments.len(), row.gif.is_some()),
         });
         window.focus(&self.composer.focus_handle(cx), cx);
         cx.notify();
@@ -183,10 +184,14 @@ mod tests {
     use yapp_protocol::http::UserDto;
 
     fn quote(held: Option<(&str, bool, usize)>) -> Quote {
+        quote_of(held.map(|(body, deleted, files)| (body, deleted, files, false)))
+    }
+
+    fn quote_of(held: Option<(&str, bool, usize, bool)>) -> Quote {
         Quote {
             id: MessageId::new(),
             seq: None,
-            held: held.map(|(body, deleted, files)| Quoted {
+            held: held.map(|(body, deleted, files, gif)| Quoted {
                 local_id: 1,
                 author: UserDto {
                     id: UserId::new(),
@@ -197,6 +202,7 @@ mod tests {
                 body: body.into(),
                 deleted,
                 files,
+                gif,
             }),
         }
     }
@@ -214,6 +220,10 @@ mod tests {
         assert_eq!(
             quote_text(&quote(Some(("", false, 1)))),
             (Some("Alice".into()), "A file".into())
+        );
+        assert_eq!(
+            quote_text(&quote_of(Some(("", false, 0, true)))),
+            (Some("Alice".into()), "GIF".into())
         );
         assert_eq!(
             quote_text(&quote(Some(("", true, 0)))),

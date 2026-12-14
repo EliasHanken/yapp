@@ -551,6 +551,12 @@ impl TextInput {
         cx.notify();
     }
 
+    /// What shows while it's empty.
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = text.into();
+        cx.notify();
+    }
+
     /// Password mode: bullets on screen, no copy or cut.
     pub fn masked(mut self) -> Self {
         self.masked = true;
