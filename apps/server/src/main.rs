@@ -160,8 +160,20 @@ async fn main() -> anyhow::Result<()> {
                 std::env::var("YAPP_MEDIA_API_SECRET").ok(),
             )?
             .map(yapp_server::media::livekit::LiveKit::new)
-            .transpose()?
-            .map(|lk| {
+            .transpose()?;
+            if let Some(livekit) = &media {
+                // Fail closed: without revocation, someone taken out of a voice channel
+                // could rejoin with a token they still hold.
+                let revokes = livekit.revokes_tokens().await.context(
+                    "asking the media server whether it revokes tokens (is it running?)",
+                )?;
+                anyhow::ensure!(
+                    revokes,
+                    "the media server doesn't revoke tokens: set `token_revocation: {{ enabled: true }}` \
+                     in LiveKit's config (docs/self-hosting.md)"
+                );
+            }
+            let media = media.map(|lk| {
                 std::sync::Arc::new(lk) as std::sync::Arc<dyn yapp_server::app::MediaBackend>
             });
             let gifs = config::gif_config(

@@ -24,10 +24,10 @@ use yapp_protocol::http::{MediaEngine, MediaGrantDto};
 use crate::app::AppState;
 use crate::hub::Hub;
 
-/// How long a pass lets you connect. The media server checks it only when connecting,
-/// and taking someone out doesn't void it, so it is kept just long enough to connect: a
-/// pass left unused when the seat ends can't get anyone back in for long. Reconnecting
-/// takes a fresh one.
+/// How long a pass lets you connect. The media server checks it only when connecting, so
+/// it is kept just long enough to connect; reconnecting takes a fresh one. Taking someone
+/// out also voids the passes and media-server tokens they hold
+/// ([`livekit::LiveKit::revokes_tokens`]), so a pass doesn't outlive the seat.
 pub const GRANT_TTL: Duration = Duration::from_secs(60);
 /// How often the media server's rooms are checked against the seats.
 pub const RECONCILE_EVERY: Duration = Duration::from_secs(15);

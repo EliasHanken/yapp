@@ -108,9 +108,9 @@ headers yet. The per-account limits still work.
 
 Voice channels work without this: people see who is in them. Audio will come from a
 separate media server (LiveKit, ADR-0009). The app server already hands out passes into
-voice rooms and removes people from rooms when they leave or lose access. **No client
-plays audio yet, and none of this has been run against a real LiveKit server**, so skip
-this section for now. To configure it anyway, add to `/etc/yapp/yapp.env`:
+voice rooms and removes people from rooms when they leave or lose access; that much was
+tried against LiveKit 1.14 (docs/research/livekit-spike.md). **No client plays audio
+yet**, so skip this section for now. To configure it anyway, add to `/etc/yapp/yapp.env`:
 
 ```sh
 YAPP_MEDIA_URL=wss://media.example.org        # where clients will connect
@@ -122,6 +122,18 @@ YAPP_MEDIA_API_SECRET=...                      # and its secret: only ever in th
 Set all four or none of them; the server refuses to start with only some. The secret
 is read only from the environment, never from a flag, so it doesn't show up in process
 lists.
+
+LiveKit must void the tokens of someone the server takes out, or they could rejoin with
+a token they still hold for up to ten minutes. Turn that on in LiveKit's config:
+
+```yaml
+token_revocation:
+  enabled: true
+```
+
+The app server checks this when it starts and refuses to run if LiveKit isn't reachable
+or doesn't revoke tokens. Start LiveKit first. Keep the two servers' clocks in sync (NTP):
+LiveKit refuses removals from a server whose clock is more than a minute off.
 
 ## 6. The first account
 
