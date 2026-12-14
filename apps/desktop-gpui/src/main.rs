@@ -40,6 +40,7 @@ mod theme;
 mod unread;
 mod user_card;
 mod views;
+mod voice;
 
 use gpui::{App, AppContext as _, Bounds, KeyBinding, WindowBounds, WindowOptions, px, size};
 

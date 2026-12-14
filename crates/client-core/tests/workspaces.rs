@@ -8,7 +8,7 @@ use std::time::Duration;
 use sqlx::PgPool;
 use support::{Env, eventually};
 use yapp_client_core::{ClientError, ConnectionState};
-use yapp_domain::{ChannelKind, Role};
+use yapp_domain::{ChannelKind, ChannelMedium, Role};
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_new_workspace_and_channel_show_up_at_once_here_and_live_elsewhere(pool: PgPool) {
@@ -30,7 +30,12 @@ async fn a_new_workspace_and_channel_show_up_at_once_here_and_live_elsewhere(poo
     // A channel in a shared workspace reaches bob's running client by itself.
     let shared = env.s.ws_a;
     let ch = alice
-        .create_channel(shared, "Game Night", ChannelKind::Public)
+        .create_channel(
+            shared,
+            "Game Night",
+            ChannelKind::Public,
+            ChannelMedium::Text,
+        )
         .await
         .unwrap();
     assert!(
@@ -63,21 +68,24 @@ async fn names_are_checked_here_first_and_server_refusals_are_specific(pool: PgP
         Err(ClientError::InvalidName(_))
     ));
     assert!(matches!(
-        alice.create_channel(ws, "what?", ChannelKind::Public).await,
+        alice
+            .create_channel(ws, "what?", ChannelKind::Public, ChannelMedium::Text)
+            .await,
         Err(ClientError::InvalidName(_))
     ));
     assert!(matches!(
         alice
-            .create_channel(ws, "General", ChannelKind::Public)
+            .create_channel(ws, "General", ChannelKind::Public, ChannelMedium::Text)
             .await,
         Err(ClientError::NameTaken)
     ));
     assert!(matches!(
-        bob.create_channel(ws, "mine", ChannelKind::Public).await,
+        bob.create_channel(ws, "mine", ChannelKind::Public, ChannelMedium::Text)
+            .await,
         Err(ClientError::Forbidden)
     ));
     assert!(matches!(
-        bob.create_channel(env.s.ws_b, "mine", ChannelKind::Public)
+        bob.create_channel(env.s.ws_b, "mine", ChannelKind::Public, ChannelMedium::Text)
             .await,
         Err(ClientError::NotFound)
     ));
@@ -106,7 +114,7 @@ async fn the_owner_promotes_a_member_who_then_sees_the_new_role(pool: PgPool) {
         eventually(Duration::from_secs(5), bob_role).await,
         "bob's client learns it live"
     );
-    bob.create_channel(ws, "admins-can", ChannelKind::Private)
+    bob.create_channel(ws, "admins-can", ChannelKind::Private, ChannelMedium::Text)
         .await
         .unwrap();
 }

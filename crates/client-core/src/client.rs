@@ -11,9 +11,9 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 use yapp_domain::{
-    AttachmentId, BodyError, ChannelId, ChannelKind, ChannelName, ClientMessageId, DisplayName,
-    InviteId, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, Role, Seq,
-    SessionId, UserId, Username, WorkspaceId, WorkspaceName,
+    AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ChannelName, ClientMessageId,
+    DisplayName, InviteId, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, Role,
+    Seq, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, CreateInviteRequest, CreateWorkspaceInviteRequest, ErrorCode,
@@ -113,6 +113,9 @@ pub enum ClientEvent {
     PresenceChanged,
     /// You blocked or unblocked someone (here, or on another device since connecting).
     BlocksChanged,
+    /// Someone joined or left a voice channel you can see, or changed their mute or
+    /// deafen; or you did; or we lost track (offline).
+    VoiceChanged,
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
@@ -355,6 +358,7 @@ impl ClientHandle {
             offline,
             presence: Default::default(),
             blocks: Default::default(),
+            voice: Default::default(),
         })
     }
 
@@ -692,12 +696,13 @@ impl ClientHandle {
         workspace: WorkspaceId,
         name: &str,
         kind: ChannelKind,
+        medium: ChannelMedium,
     ) -> Result<ChannelId> {
         let name = ChannelName::parse(name).map_err(|e| ClientError::InvalidName(e.to_string()))?;
         let id = self
             .shared
             .api
-            .create_channel(workspace, name.as_str(), kind)
+            .create_channel(workspace, name.as_str(), kind, medium)
             .await?;
         self.refresh_workspaces().await?;
         Ok(id)

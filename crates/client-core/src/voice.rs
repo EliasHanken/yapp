@@ -1,0 +1,309 @@
+//! Voice from the client (M2a slice 1): who is in the voice channels you can see, and
+//! your own seat and mute/deafen choice. Held in memory only, like presence: it is
+//! ephemeral, and unknown while disconnected (a reconnect brings a fresh snapshot).
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::http::{JoinVoiceRequest, UpdateVoiceRequest, VoiceStateDto};
+
+use crate::client::{ClientEvent, ClientHandle};
+use crate::engine::Shared;
+use crate::error::ClientError;
+
+/// Your mute and deafen choice. It's kept while you're out of voice and applies when you
+/// join; deafened also shows you as muted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VoiceChoice {
+    pub self_mute: bool,
+    pub self_deaf: bool,
+}
+
+impl ClientHandle {
+    /// Who is in `channel`'s voice room, ordered by user id; empty when unknown.
+    pub fn voice_in(&self, channel: ChannelId) -> Vec<VoiceStateDto> {
+        self.shared.voice.in_channel(channel)
+    }
+
+    /// The voice channel you're in (from any of your devices), if known.
+    pub fn my_voice_channel(&self) -> Option<ChannelId> {
+        self.shared
+            .voice
+            .of(self.shared.user.id)
+            .map(|s| s.channel_id)
+    }
+
+    /// A person's name and picture, if this device knows them. Someone in voice who
+    /// isn't known yet is looked up; [`ClientEvent::VoiceChanged`] follows.
+    pub fn known_user(&self, user: UserId) -> Option<yapp_protocol::http::UserDto> {
+        self.shared.cache.user(user).ok().flatten()
+    }
+
+    pub fn voice_choice(&self) -> VoiceChoice {
+        self.shared.voice.choice()
+    }
+
+    /// Join `channel`'s voice room from this device, leaving any other. Needs a gateway
+    /// connection.
+    pub async fn join_voice(&self, channel: ChannelId) -> Result<(), ClientError> {
+        let choice = self.voice_choice();
+        let req = JoinVoiceRequest {
+            self_mute: choice.self_mute,
+            self_deaf: choice.self_deaf,
+        };
+        let states = self.shared.api.join_voice(channel, &req).await?;
+        learn_unknown(&self.shared, states.iter().map(|s| s.user_id));
+        self.shared
+            .voice
+            .joined_room(self.shared.user.id, channel, states);
+        self.voice_changed();
+        Ok(())
+    }
+
+    pub async fn leave_voice(&self) -> Result<(), ClientError> {
+        self.shared.api.leave_voice().await?;
+        self.shared.voice.left(self.shared.user.id);
+        self.voice_changed();
+        Ok(())
+    }
+
+    pub async fn set_self_mute(&self, self_mute: bool) -> Result<(), ClientError> {
+        self.set_choice(VoiceChoice {
+            self_mute,
+            ..self.voice_choice()
+        })
+        .await
+    }
+
+    pub async fn set_self_deaf(&self, self_deaf: bool) -> Result<(), ClientError> {
+        self.set_choice(VoiceChoice {
+            self_deaf,
+            ..self.voice_choice()
+        })
+        .await
+    }
+
+    /// Keep `choice`, and tell the server if you're in voice.
+    async fn set_choice(&self, choice: VoiceChoice) -> Result<(), ClientError> {
+        if self.my_voice_channel().is_some() {
+            let req = UpdateVoiceRequest {
+                self_mute: Some(choice.self_mute),
+                self_deaf: Some(choice.self_deaf),
+            };
+            self.shared.api.update_voice(&req).await?;
+        }
+        self.shared.voice.set_choice(self.shared.user.id, choice);
+        self.voice_changed();
+        Ok(())
+    }
+
+    fn voice_changed(&self) {
+        let _ = self.shared.events.send(ClientEvent::VoiceChanged);
+    }
+}
+
+/// Look up the people among `users` this device doesn't know yet, in the background:
+/// their names and pictures go into the cache, then [`ClientEvent::VoiceChanged`]. Voice
+/// channels are workspace channels, so everyone in one is among the people you can
+/// message. One lookup at a time.
+pub(crate) fn learn_unknown(sh: &Arc<Shared>, users: impl IntoIterator<Item = UserId>) {
+    let unknown = users
+        .into_iter()
+        .any(|u| matches!(sh.cache.user(u), Ok(None)));
+    if !unknown || sh.voice.looking_up.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let sh = sh.clone();
+    tokio::spawn(async move {
+        match sh.api.people().await {
+            Ok(people) => {
+                for person in people {
+                    if let Err(e) = sh.cache.store_user(person).await {
+                        tracing::warn!(error = %e, "storing a person failed");
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "looking up people in voice failed"),
+        }
+        sh.voice.looking_up.store(false, Ordering::Release);
+        let _ = sh.events.send(ClientEvent::VoiceChanged);
+    });
+}
+
+#[derive(Default)]
+pub(crate) struct Voices {
+    inner: Mutex<State>,
+    /// A lookup of unknown people is running ([`learn_unknown`]).
+    looking_up: AtomicBool,
+}
+
+#[derive(Default)]
+struct State {
+    seats: HashMap<UserId, VoiceStateDto>,
+    choice: VoiceChoice,
+}
+
+impl Voices {
+    pub(crate) fn in_channel(&self, channel: ChannelId) -> Vec<VoiceStateDto> {
+        let mut states: Vec<_> = self
+            .lock()
+            .seats
+            .values()
+            .filter(|s| s.channel_id == channel)
+            .copied()
+            .collect();
+        states.sort_by_key(|s| s.user_id);
+        states
+    }
+
+    pub(crate) fn of(&self, user: UserId) -> Option<VoiceStateDto> {
+        self.lock().seats.get(&user).copied()
+    }
+
+    pub(crate) fn choice(&self) -> VoiceChoice {
+        self.lock().choice
+    }
+
+    /// A fresh snapshot replaces everything we knew. Your own seat in it (taken on any
+    /// device) also sets your choice, so this device's buttons match.
+    pub(crate) fn replace(&self, me: UserId, states: Vec<VoiceStateDto>) {
+        let mut state = self.lock();
+        state.seats = states.into_iter().map(|s| (s.user_id, s)).collect();
+        state.adopt_mine(me);
+    }
+
+    /// Someone joined or changed: replaces what we held for them.
+    pub(crate) fn joined(&self, me: UserId, seat: VoiceStateDto) {
+        let mut state = self.lock();
+        state.seats.insert(seat.user_id, seat);
+        state.adopt_mine(me);
+    }
+
+    /// `user` left `channel` (a later join elsewhere may already be held: keep that).
+    pub(crate) fn left_channel(&self, user: UserId, channel: ChannelId) {
+        let mut state = self.lock();
+        if state
+            .seats
+            .get(&user)
+            .is_some_and(|s| s.channel_id == channel)
+        {
+            state.seats.remove(&user);
+        }
+    }
+
+    pub(crate) fn left(&self, user: UserId) {
+        self.lock().seats.remove(&user);
+    }
+
+    /// We joined `channel`: `states` is everyone there now.
+    pub(crate) fn joined_room(&self, me: UserId, channel: ChannelId, states: Vec<VoiceStateDto>) {
+        let mut state = self.lock();
+        state
+            .seats
+            .retain(|user, s| s.channel_id != channel && *user != me);
+        state
+            .seats
+            .extend(states.into_iter().map(|s| (s.user_id, s)));
+    }
+
+    pub(crate) fn set_choice(&self, me: UserId, choice: VoiceChoice) {
+        let mut state = self.lock();
+        state.choice = choice;
+        if let Some(seat) = state.seats.get_mut(&me) {
+            seat.self_mute = choice.self_mute || choice.self_deaf;
+            seat.self_deaf = choice.self_deaf;
+        }
+    }
+
+    /// Disconnected: we no longer know who is where. Returns whether anything changed.
+    pub(crate) fn forget(&self) -> bool {
+        let mut state = self.lock();
+        let had = !state.seats.is_empty();
+        state.seats.clear();
+        had
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+impl State {
+    /// The server's word on your seat wins over what this device last chose (you may
+    /// have changed it on another device). Mute shown while deafened isn't a choice.
+    fn adopt_mine(&mut self, me: UserId) {
+        if let Some(seat) = self.seats.get(&me) {
+            let self_mute = if seat.self_deaf {
+                self.choice.self_mute
+            } else {
+                seat.self_mute
+            };
+            self.choice = VoiceChoice {
+                self_mute,
+                self_deaf: seat.self_deaf,
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seat(user: UserId, channel: ChannelId, mute: bool, deaf: bool) -> VoiceStateDto {
+        VoiceStateDto {
+            user_id: user,
+            channel_id: channel,
+            self_mute: mute,
+            self_deaf: deaf,
+        }
+    }
+
+    #[test]
+    fn your_seat_from_another_device_sets_the_choice_here() {
+        let (me, other, room) = (UserId::new(), UserId::new(), ChannelId::new());
+        let voices = Voices::default();
+        voices.joined(me, seat(other, room, true, false));
+        assert_eq!(
+            voices.choice(),
+            VoiceChoice::default(),
+            "others' seats don't"
+        );
+
+        voices.joined(me, seat(me, room, true, false));
+        assert_eq!(
+            voices.choice(),
+            VoiceChoice {
+                self_mute: true,
+                self_deaf: false
+            }
+        );
+        voices.set_choice(
+            me,
+            VoiceChoice {
+                self_mute: false,
+                self_deaf: false,
+            },
+        );
+        // Deafened shows as muted; that isn't a choice to mute.
+        voices.replace(me, vec![seat(me, room, true, true)]);
+        assert_eq!(
+            voices.choice(),
+            VoiceChoice {
+                self_mute: false,
+                self_deaf: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_late_leave_doesnt_undo_a_move() {
+        let (me, a, b) = (UserId::new(), ChannelId::new(), ChannelId::new());
+        let voices = Voices::default();
+        voices.joined_room(me, b, vec![seat(me, b, false, false)]);
+        voices.left_channel(me, a);
+        assert_eq!(voices.of(me).map(|s| s.channel_id), Some(b));
+    }
+}

@@ -1,0 +1,273 @@
+//! Voice channels in the app (M2a slice 1, no audio yet). Under each voice channel in
+//! the sidebar, who is in it and whether they muted or deafened themselves. An open
+//! voice channel's header offers Join. While you're in voice, a bar above your card
+//! shows where, with mute, deafen and leave.
+
+use std::collections::HashMap;
+use std::future::Future;
+
+use gpui::{
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+};
+use yapp_client_core::ClientError;
+use yapp_client_core::cache::ChannelSummary;
+use yapp_domain::{ChannelId, ChannelMedium};
+use yapp_protocol::http::{UserDto, VoiceStateDto};
+
+use crate::errors;
+use crate::form;
+use crate::icons::{Icon, icon, icon_button};
+use crate::shell::Shell;
+use crate::theme::Theme;
+
+const ROSTER_AVATAR: f32 = 18.0;
+
+/// How someone in voice is read out: their name, and muted or deafened.
+pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
+    match (state.self_deaf, state.self_mute) {
+        (true, _) => format!("{name}, deafened"),
+        (false, true) => format!("{name}, muted"),
+        (false, false) => name.to_owned(),
+    }
+}
+
+/// The sidebar icon for a channel.
+pub(crate) fn channel_icon(ch: &ChannelSummary) -> Icon {
+    match (ch.medium, ch.kind) {
+        (ChannelMedium::Voice, _) => Icon::Voice,
+        (ChannelMedium::Text, yapp_domain::ChannelKind::Private) => Icon::PrivateChannel,
+        (ChannelMedium::Text, yapp_domain::ChannelKind::Public) => Icon::Channel,
+    }
+}
+
+impl Shell {
+    /// For each voice channel in the open workspace that has people in it, the list shown
+    /// under its row.
+    pub(crate) fn voice_rosters(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> HashMap<ChannelId, AnyElement> {
+        let voice_channels: Vec<ChannelId> = self
+            .workspaces
+            .get(self.ws_ix)
+            .into_iter()
+            .flat_map(|w| w.channels.iter())
+            .filter(|ch| ch.medium == ChannelMedium::Voice)
+            .map(|ch| ch.id)
+            .collect();
+        let mut rosters = HashMap::new();
+        for channel in voice_channels {
+            let states = self.client.voice_in(channel);
+            if states.is_empty() {
+                continue;
+            }
+            let rows: Vec<AnyElement> = states
+                .iter()
+                .map(|state| self.render_voice_person(state, cx))
+                .collect();
+            let roster = div()
+                .id(SharedString::from(format!("voice-roster-{channel}")))
+                .role(Role::List)
+                .aria_label("In voice")
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .pl(Theme::space(6))
+                .children(rows)
+                .into_any_element();
+            rosters.insert(channel, roster);
+        }
+        rosters
+    }
+
+    fn render_voice_person(&mut self, state: &VoiceStateDto, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let person = self.client.known_user(state.user_id).unwrap_or(UserDto {
+            id: state.user_id,
+            username: String::new(),
+            display_name: "…".into(),
+            avatar: None,
+        });
+        let picture = self.render_avatar(&person, ROSTER_AVATAR, cx);
+        let marker = match (state.self_deaf, state.self_mute) {
+            (true, _) => Some(Icon::Deafen),
+            (false, true) => Some(Icon::Muted),
+            (false, false) => None,
+        };
+        div()
+            .id(SharedString::from(format!("in-voice-{}", state.user_id)))
+            .role(Role::ListItem)
+            .aria_label(SharedString::from(describe(&person.display_name, state)))
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .py(px(2.0))
+            .text_size(px(t.size.small))
+            .text_color(c.ink_muted)
+            .child(picture)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(person.display_name),
+            )
+            .children(marker.map(|m| icon(m, 13.0, c.ink_muted)))
+            .into_any_element()
+    }
+
+    /// Join, for an open voice channel you aren't in.
+    pub(crate) fn render_voice_join(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.fixture {
+            return None;
+        }
+        let ch = self.current_channel()?;
+        if ch.medium != ChannelMedium::Voice || self.client.my_voice_channel() == Some(ch.id) {
+            return None;
+        }
+        let channel = ch.id;
+        let t = self.theme;
+        Some(
+            form::primary_button("join-voice", "Join voice", true, &t)
+                .py(px(4.0))
+                .on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)))
+                .into_any_element(),
+        )
+    }
+
+    /// Above your card while you're in voice: where, and mute, deafen and leave.
+    pub(crate) fn render_voice_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let channel = self.client.my_voice_channel()?;
+        let t = self.theme;
+        let c = t.colors;
+        let name = self
+            .workspaces
+            .iter()
+            .flat_map(|w| w.channels.iter())
+            .find(|ch| ch.id == channel)
+            .map(|ch| ch.name.clone())
+            .unwrap_or_default();
+        let choice = self.client.voice_choice();
+        let (mic, mic_label) = match choice.self_mute {
+            true => (Icon::Muted, "Unmute"),
+            false => (Icon::Mic, "Mute"),
+        };
+        let (ears, ears_label) = match choice.self_deaf {
+            true => (Icon::Deafen, "Undeafen"),
+            false => (Icon::Listening, "Deafen"),
+        };
+        Some(
+            div()
+                .id("voice-bar")
+                .role(Role::Region)
+                .aria_label(SharedString::from(format!("In voice: {name}")))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(Theme::space(2))
+                .px(Theme::space(3))
+                .py(Theme::space(2))
+                .border_t_1()
+                .border_color(c.line)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(px(t.size.small))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c.accent)
+                                .child("In voice"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(t.size.caption))
+                                .text_color(c.ink_muted)
+                                .truncate()
+                                .child(name),
+                        ),
+                )
+                .child(
+                    icon_button("voice-mute", mic, mic_label, &t).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let client = this.client.clone();
+                            let mute = !choice.self_mute;
+                            this.voice_job(async move { client.set_self_mute(mute).await }, cx)
+                        },
+                    )),
+                )
+                .child(
+                    icon_button("voice-deafen", ears, ears_label, &t).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let client = this.client.clone();
+                            let deaf = !choice.self_deaf;
+                            this.voice_job(async move { client.set_self_deaf(deaf).await }, cx)
+                        },
+                    )),
+                )
+                .child(
+                    icon_button("voice-leave", Icon::LeaveVoice, "Leave voice", &t).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            let client = this.client.clone();
+                            this.voice_job(async move { client.leave_voice().await }, cx)
+                        }),
+                    ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn join_voice(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        self.voice_job(async move { client.join_voice(channel).await }, cx);
+    }
+
+    /// Run a voice change on the client's runtime; a failure shows where the composer's
+    /// errors do. The change itself arrives as [`yapp_client_core::ClientEvent::VoiceChanged`].
+    fn voice_job(
+        &mut self,
+        job: impl Future<Output = Result<(), ClientError>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let job = self.rt.spawn(job);
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        this.composer_error = Some(errors::user_message(&e, "the server"))
+                    }
+                    Err(e) => this.composer_error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use yapp_domain::UserId;
+
+    use super::*;
+
+    #[test]
+    fn people_in_voice_are_read_out_with_mute_or_deafen() {
+        let state = |mute, deaf| VoiceStateDto {
+            user_id: UserId::new(),
+            channel_id: ChannelId::new(),
+            self_mute: mute,
+            self_deaf: deaf,
+        };
+        assert_eq!(describe("Ada", &state(false, false)), "Ada");
+        assert_eq!(describe("Ada", &state(true, false)), "Ada, muted");
+        assert_eq!(describe("Ada", &state(true, true)), "Ada, deafened");
+    }
+}

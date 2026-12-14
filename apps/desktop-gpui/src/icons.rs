@@ -54,6 +54,7 @@ icons! {
     Channel => "hash",
     Check => "check",
     Close => "x",
+    Deafen => "headphone-off",
     Delete => "trash-2",
     Devices => "monitor-smartphone",
     Download => "arrow-down-to-line",
@@ -61,7 +62,11 @@ icons! {
     Failed => "circle-alert",
     File => "file",
     Invites => "ticket",
+    LeaveVoice => "phone-off",
+    Listening => "headphones",
     Members => "users",
+    Mic => "mic",
+    Muted => "mic-off",
     NewMessage => "message-circle-plus",
     Pending => "clock",
     PrivateChannel => "lock",
@@ -72,6 +77,7 @@ icons! {
     Send => "send-horizontal",
     Settings => "settings",
     SignOut => "log-out",
+    Voice => "volume-2",
 }
 
 /// Serves the bundled icons to GPUI (`Application::with_assets`).

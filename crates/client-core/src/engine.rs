@@ -54,6 +54,8 @@ pub(crate) struct Shared {
     pub(crate) presence: Presences,
     /// The people you've blocked.
     pub(crate) blocks: crate::moderation::Blocks,
+    /// Who is in which voice channel, and your mute/deafen choice.
+    pub(crate) voice: crate::voice::Voices,
 }
 
 impl Shared {
@@ -63,6 +65,9 @@ impl Shared {
             // Off the gateway, others' statuses are unknown; a reconnect sends a snapshot.
             if s != ConnectionState::Online && self.presence.forget() {
                 let _ = self.events.send(ClientEvent::PresenceChanged);
+            }
+            if s != ConnectionState::Online && self.voice.forget() {
+                let _ = self.events.send(ClientEvent::VoiceChanged);
             }
             let _ = self.events.send(ClientEvent::Connection(s));
         }
@@ -374,10 +379,23 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         }
         // The server closes with RESYNC_REQUIRED next; reconnecting resumes from cursors.
         ServerFrame::ResyncRequired {} => {}
-        // Voice state isn't kept by this client yet.
-        ServerFrame::VoiceSnapshot { .. }
-        | ServerFrame::VoiceJoined(_)
-        | ServerFrame::VoiceLeft { .. } => {}
+        ServerFrame::VoiceSnapshot { states } => {
+            crate::voice::learn_unknown(sh, states.iter().map(|s| s.user_id));
+            sh.voice.replace(sh.user.id, states);
+            let _ = sh.events.send(ClientEvent::VoiceChanged);
+        }
+        ServerFrame::VoiceJoined(seat) => {
+            crate::voice::learn_unknown(sh, [seat.user_id]);
+            sh.voice.joined(sh.user.id, seat);
+            let _ = sh.events.send(ClientEvent::VoiceChanged);
+        }
+        ServerFrame::VoiceLeft {
+            user_id,
+            channel_id,
+        } => {
+            sh.voice.left_channel(user_id, channel_id);
+            let _ = sh.events.send(ClientEvent::VoiceChanged);
+        }
     }
     None
 }

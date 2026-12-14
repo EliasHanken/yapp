@@ -18,7 +18,7 @@ use yapp_client_core::cache::{
     ChannelSummary, ChannelView, DeliveryState, DirectView, MessageView, WorkspaceView,
 };
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed};
-use yapp_domain::{AttachmentId, ChannelId, ChannelKind, MessageId, Seq};
+use yapp_domain::{AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq};
 
 use crate::attachments::{LocalFile, PendingFile};
 use crate::avatar::ProfileImages;
@@ -41,6 +41,7 @@ use crate::status;
 use crate::text_input::{EmptyUp, InputColors, PastedFiles, Submit, TextInput};
 use crate::theme::Theme;
 use crate::unread;
+use crate::voice;
 
 actions!(
     yapp,
@@ -120,7 +121,7 @@ pub struct Shell {
     pub(crate) workspaces: Vec<WorkspaceView>,
     /// Direct-message conversations, newest first; shown with every workspace.
     pub(crate) directs: Vec<DirectView>,
-    ws_ix: usize,
+    pub(crate) ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
     list_error: Option<String>,
@@ -335,6 +336,8 @@ impl Shell {
             Some(ClientEvent::PresenceChanged) => {}
             // Whose messages are hidden is read while rendering.
             Some(ClientEvent::BlocksChanged) => {}
+            // Who is in voice is read while rendering.
+            Some(ClientEvent::VoiceChanged) => {}
             Some(ClientEvent::Connection(ConnectionState::AuthExpired)) => {
                 self.connection = ConnectionState::AuthExpired;
                 let notice = "You were signed out: your session ended or was signed out from another device.";
@@ -1205,6 +1208,8 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let card = self.render_user_card(cx);
+        let voice_bar = self.render_voice_bar(cx);
+        let mut rosters = self.voice_rosters(cx);
         let direct_leads = self.direct_leads(cx);
         let ws = self.workspaces.get(self.ws_ix);
         div()
@@ -1268,20 +1273,28 @@ impl Shell {
                             .flat_map(|w| w.channels.iter())
                             .enumerate()
                             .map(|(i, ch)| {
-                                self.sidebar_item(
+                                let row = self.sidebar_item(
                                     SidebarItem {
                                         id: ("channel", i),
                                         channel: ch.id,
-                                        lead: Lead::Icon(match ch.kind {
-                                            ChannelKind::Public => Icon::Channel,
-                                            ChannelKind::Private => Icon::PrivateChannel,
-                                        }),
-                                        aria: format!("Channel {}", ch.name),
+                                        lead: Lead::Icon(voice::channel_icon(ch)),
+                                        aria: match ch.medium {
+                                            ChannelMedium::Voice => {
+                                                format!("Voice channel {}", ch.name)
+                                            }
+                                            ChannelMedium::Text => format!("Channel {}", ch.name),
+                                        },
                                         label: ch.name.clone(),
                                         unread: ch.unread,
                                     },
                                     cx,
-                                )
+                                );
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(row)
+                                    .children(rosters.remove(&ch.id))
                             }),
                     )
                     .child(
@@ -1330,6 +1343,7 @@ impl Shell {
                         },
                     )),
             )
+            .children(voice_bar)
             .child(card)
     }
 
@@ -1437,7 +1451,7 @@ impl Shell {
             .unwrap_or_default()
     }
 
-    fn current_channel(&self) -> Option<&ChannelSummary> {
+    pub(crate) fn current_channel(&self) -> Option<&ChannelSummary> {
         let id = self.channel?;
         self.workspaces
             .iter()
@@ -1467,6 +1481,7 @@ impl Shell {
                     .child(title),
             )
             .child(div().flex_1())
+            .children(self.render_voice_join(cx))
             .children(self.render_block_toggle(cx))
             .when(!self.fixture && self.current_channel().is_some(), |d| {
                 d.child(

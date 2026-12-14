@@ -17,6 +17,7 @@ mod reads;
 mod search;
 mod session;
 mod tls;
+mod voice;
 
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, NewAccount,
@@ -25,3 +26,4 @@ pub use error::ClientError;
 pub use profiles::ProfileImage;
 pub use search::{MAX_REVEAL_PAGES, Revealed, SearchScope};
 pub use session::TokenStore;
+pub use voice::VoiceChoice;

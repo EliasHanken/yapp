@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, ProfileImageId,
-    Role, Seq, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, MessageBody, MessageId,
+    ProfileImageId, Role, Seq, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{AttachmentDto, DirectDto, MessageDto, UserDto, WorkspaceDto};
 
@@ -27,7 +27,7 @@ pub use view::{ChannelView, DeliveryState, MessageView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -56,6 +56,7 @@ pub struct ChannelSummary {
     pub workspace_id: WorkspaceId,
     pub name: String,
     pub kind: ChannelKind,
+    pub medium: ChannelMedium,
     pub latest_seq: Seq,
     pub contiguous_seq: Seq,
     /// Others' messages you haven't read (see [`read_state::UNREAD_COUNT_CAP`]).
@@ -153,6 +154,16 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        7 => {
+            // v8: voice channels (M2a).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE channels ADD COLUMN medium TEXT NOT NULL DEFAULT 'text';
+                 PRAGMA user_version = 8;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         6 => {
@@ -631,7 +642,7 @@ impl Cache {
                 .collect::<rusqlite::Result<_>>()?;
             let mut ch_stmt = conn.prepare_cached(
                 "SELECT id, workspace_id, name, kind, latest_seq, contiguous_seq, last_read_seq,
-                 base_seq FROM channels WHERE workspace_id IS NOT NULL ORDER BY position",
+                 base_seq, medium FROM channels WHERE workspace_id IS NOT NULL ORDER BY position",
             )?;
             let rows = ch_stmt.query_map([], |r| {
                 Ok((
@@ -643,16 +654,18 @@ impl Cache {
                     r.get::<_, i64>(5)?,
                     r.get::<_, i64>(6)?,
                     r.get::<_, i64>(7)?,
+                    r.get::<_, String>(8)?,
                 ))
             })?;
             for row in rows {
-                let (id, ws, name, kind, latest, contiguous, mark, base) = row?;
+                let (id, ws, name, kind, latest, contiguous, mark, base, medium) = row?;
                 let unread = read_state::unread_count(conn, &blob(id), &me, mark, base)?;
                 let summary = ChannelSummary {
                     id: ChannelId::from_uuid(id),
                     workspace_id: WorkspaceId::from_uuid(ws),
                     name,
                     kind: ChannelKind::parse(&kind).unwrap_or(ChannelKind::Private),
+                    medium: ChannelMedium::parse(&medium).unwrap_or_default(),
                     latest_seq: seq(latest)?,
                     contiguous_seq: seq(contiguous)?,
                     unread,
@@ -982,10 +995,11 @@ fn upsert_workspaces_in_tx(
             keep_ch.insert(blob(ch.id.as_uuid()));
             tx.execute(
                 "INSERT INTO channels (id, workspace_id, name, kind, position, latest_seq,
-                 last_read_seq)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 last_read_seq, medium)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT (id) DO UPDATE SET workspace_id = excluded.workspace_id,
                  name = excluded.name, kind = excluded.kind, position = excluded.position,
+                 medium = excluded.medium,
                  latest_seq = max(latest_seq, excluded.latest_seq),
                  last_read_seq = max(last_read_seq, excluded.last_read_seq)",
                 params![
@@ -995,7 +1009,8 @@ fn upsert_workspaces_in_tx(
                     ch.kind.as_str(),
                     cpos as i64,
                     ch.latest_seq.get(),
-                    ch.last_read_seq.get()
+                    ch.last_read_seq.get(),
+                    ch.medium.as_str()
                 ],
             )?;
             note_read_ahead(tx, ch.id, ch.last_read_seq, &mut ahead)?;

@@ -1,5 +1,5 @@
 //! "New workspace", "Join a workspace" and "New channel" dialogs: a name (for channels,
-//! public or private) or an invite link. On success the shell opens the result.
+//! public or private, text or voice) or an invite link. On success the shell opens the result.
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -8,7 +8,7 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use yapp_client_core::ClientHandle;
-use yapp_domain::{ChannelId, ChannelKind, ChannelName, WorkspaceId};
+use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, ChannelName, WorkspaceId};
 
 use crate::errors;
 use crate::form;
@@ -47,6 +47,8 @@ pub struct NewItemDialog {
     item: NewItem,
     name: Entity<TextInput>,
     private: bool,
+    /// A voice channel (it also has a text chat).
+    voice: bool,
     error: Option<String>,
     busy: bool,
     focus: FocusHandle,
@@ -88,6 +90,7 @@ impl NewItemDialog {
             item,
             name,
             private: false,
+            voice: false,
             error: None,
             busy: false,
             focus: cx.focus_handle(),
@@ -107,6 +110,11 @@ impl NewItemDialog {
         } else {
             ChannelKind::Public
         };
+        let medium = if self.voice {
+            ChannelMedium::Voice
+        } else {
+            ChannelMedium::Text
+        };
         let job = match self.item.clone() {
             NewItem::Workspace => self.rt.spawn(async move {
                 client
@@ -122,7 +130,7 @@ impl NewItemDialog {
             }),
             NewItem::Channel { workspace, .. } => self.rt.spawn(async move {
                 client
-                    .create_channel(workspace, &name, kind)
+                    .create_channel(workspace, &name, kind, medium)
                     .await
                     .map(NewItemEvent::CreatedChannel)
             }),
@@ -199,6 +207,7 @@ impl Render for NewItemDialog {
             NewItem::Channel { .. } => "A place to talk about one thing.",
         };
         let private = self.private;
+        let voice = self.voice;
         let preview = self.channel_preview(cx).map(|p| match p {
             Ok(name) => div()
                 .flex()
@@ -206,10 +215,10 @@ impl Render for NewItemDialog {
                 .gap(px(4.0))
                 .text_color(c.ink_muted)
                 .child(icon(
-                    if private {
-                        Icon::PrivateChannel
-                    } else {
-                        Icon::Channel
+                    match (voice, private) {
+                        (true, _) => Icon::Voice,
+                        (false, true) => Icon::PrivateChannel,
+                        (false, false) => Icon::Channel,
                     },
                     12.0,
                     c.ink_muted,
@@ -266,7 +275,43 @@ impl Render for NewItemDialog {
                         cx.notify();
                     })
                 };
+                let choose_medium = |voice: bool| {
+                    cx.listener(move |this: &mut Self, _, _, cx| {
+                        this.voice = voice;
+                        cx.notify();
+                    })
+                };
                 d.child(
+                    div()
+                        .id("channel-medium")
+                        .role(Role::RadioGroup)
+                        .aria_label("What it's for")
+                        .flex()
+                        .gap(Theme::space(2))
+                        .child(
+                            form::choice_card(
+                                "medium-text",
+                                Icon::Channel,
+                                "Text",
+                                "Messages and files".into(),
+                                !voice,
+                                &t,
+                            )
+                            .on_click(choose_medium(false)),
+                        )
+                        .child(
+                            form::choice_card(
+                                "medium-voice",
+                                Icon::Voice,
+                                "Voice",
+                                "Talk, with a text chat".into(),
+                                voice,
+                                &t,
+                            )
+                            .on_click(choose_medium(true)),
+                        ),
+                )
+                .child(
                     div()
                         .id("channel-access")
                         .role(Role::RadioGroup)

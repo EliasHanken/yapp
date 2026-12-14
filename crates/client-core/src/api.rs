@@ -11,20 +11,21 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, ProfileImageId,
-    Role, Seq, SessionId, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, InviteId, MessageId,
+    ProfileImageId, Role, Seq, SessionId, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanDto, BanRequest, ChangePasswordRequest,
     CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
     CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse,
-    EditMessageRequest, ErrorBody, ErrorCode, HistoryResponse, InviteDto, JoinWorkspaceRequest,
-    JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse, ListChannelMembersResponse,
-    ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
-    ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest, MemberDto, MessageDto,
-    OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto,
-    RateLimitHitsResponse, RegisterRequest, SearchResponse, SessionDto, SetActivityRequest,
-    SetPresenceRequest, SetRoleRequest, UpdateProfileRequest, UserDto, WorkspaceDto,
+    EditMessageRequest, ErrorBody, ErrorCode, HistoryResponse, InviteDto, JoinVoiceRequest,
+    JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse,
+    ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
+    ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
+    MarkReadRequest, MemberDto, MessageDto, OpenDirectRequest, OpenDirectResponse,
+    PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RegisterRequest,
+    SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
+    UpdateProfileRequest, UpdateVoiceRequest, UserDto, VoiceStateDto, WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -490,6 +491,28 @@ impl Api {
         Ok(r.users)
     }
 
+    /// Join `channel`'s voice room; returns everyone in it.
+    pub(crate) async fn join_voice(
+        &self,
+        channel: ChannelId,
+        req: &JoinVoiceRequest,
+    ) -> Result<Vec<VoiceStateDto>, ApiError> {
+        let path = format!("/v1/channels/{channel}/voice");
+        let resp = self.send_json(reqwest::Method::PUT, &path, req).await?;
+        let body: JoinVoiceResponse = resp.json().await.map_err(transport)?;
+        Ok(body.states)
+    }
+
+    pub(crate) async fn update_voice(&self, req: &UpdateVoiceRequest) -> Result<(), ApiError> {
+        self.send_json(reqwest::Method::PATCH, "/v1/voice", req)
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn leave_voice(&self) -> Result<(), ApiError> {
+        self.send(reqwest::Method::DELETE, "/v1/voice").await
+    }
+
     pub(crate) async fn rate_limit_hits(&self) -> Result<Vec<RateLimitHitDto>, ApiError> {
         let r: RateLimitHitsResponse = self.get_json("/v1/admin/rate-limits").await?;
         Ok(r.hits)
@@ -509,11 +532,12 @@ impl Api {
         workspace: WorkspaceId,
         name: &str,
         kind: ChannelKind,
+        medium: ChannelMedium,
     ) -> Result<ChannelId, ApiError> {
         let req = CreateChannelRequest {
             name: name.into(),
             kind,
-            medium: Default::default(),
+            medium,
         };
         let path = format!("/v1/workspaces/{workspace}/channels");
         let resp = self.send_json(reqwest::Method::POST, &path, &req).await?;
