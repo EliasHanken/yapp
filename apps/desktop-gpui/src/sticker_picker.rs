@@ -65,6 +65,9 @@ pub struct StickerPicker {
     editing: bool,
     busy: bool,
     error: Option<String>,
+    /// The lists being fetched; replacing them cancels an older fetch, so it can't
+    /// overwrite a newer one.
+    loads: Vec<Task<()>>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -111,6 +114,7 @@ impl StickerPicker {
             editing: false,
             busy: false,
             error: None,
+            loads: Vec::new(),
             _tasks: Vec::new(),
         };
         picker.reload(cx);
@@ -118,13 +122,14 @@ impl StickerPicker {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.loads.clear();
         for i in 0..self.shelves.len() {
             let collection = self.shelves[i].0;
             let client = self.client.clone();
             let job = self
                 .rt
                 .spawn(async move { load(&client, collection).await });
-            self._tasks.push(cx.spawn(async move |this, cx| {
+            self.loads.push(cx.spawn(async move |this, cx| {
                 let result = job.await;
                 let _ = this.update(cx, |this, cx| {
                     if let Some(shelf) = this.shelves.iter_mut().find(|s| s.0 == collection) {

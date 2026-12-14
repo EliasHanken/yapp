@@ -133,7 +133,7 @@ pub async fn add(
     // Stored: record it in a task of its own, so a client hanging up now can't leave
     // the file without a row.
     let state = state.clone();
-    let size = i64::try_from(screened.size).map_err(|e| AppError::Internal(e.into()))?;
+    let size = screened.size;
     let content_type = screened.content_type;
     tokio::spawn(async move {
         let recorded = record(
@@ -173,9 +173,10 @@ async fn record(
     id: StickerId,
     name: &StickerName,
     content_type: &str,
-    size: i64,
+    size: u64,
     image: ImageInfo,
 ) -> Result<StickerDto, AppError> {
+    let size = i64::try_from(size).map_err(|e| AppError::Internal(e.into()))?;
     let mut tx = state.pool.begin().await?;
     ensure_keeper(&mut tx, user, collection).await?;
     // One add at a time per collection, so its cap holds.
