@@ -76,8 +76,14 @@ and a `body` that summarises it in plain words ("Missed call", "Call, 45 s",
   free; ringing someone over and over is held to one a minute after that. Joining a call
   that's going on isn't limited.
 - Losing the conversation (an access recheck) takes you out of its call, as for voice
-  channels, and stops its ring. Blocking someone stops rings between you and takes them
-  out of a one-to-one call you share.
+  channels, and stops its ring. Blocking someone stops rings between you and ends a call
+  in your one-to-one conversation (both are taken out); a one-to-one conversation with a
+  block gets no record, as it takes no messages.
+- Blocks are checked before the hub takes a join and again after: a block landing in
+  between (when the blocking side's cleanup ran before the hub had the join) refuses a
+  one-to-one join (403, the seat is given back) and stops any ring it started for someone
+  now blocked. The blocking side commits the block, then looks at the hub; the join
+  updates the hub, then looks at the blocks; so one of the two always sees the other.
 - Ring frames carry only the conversation's id, the caller's id and a time; they go only
   to people in the conversation. Passes stay out of logs and `Debug` as before.
 

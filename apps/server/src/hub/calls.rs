@@ -49,7 +49,7 @@ pub struct CallEnded {
 impl Outbox {
     /// Queue `frame` for each of `user`'s `calls.v1` connections whose device (session)
     /// `on` picks.
-    fn to_ringed(
+    fn tell_rung(
         &mut self,
         inner: &Inner,
         user: UserId,
@@ -71,7 +71,7 @@ impl Outbox {
             channel_id: channel,
             reason,
         };
-        self.to_ringed(inner, user, &frame, |_| true);
+        self.tell_rung(inner, user, &frame, |_| true);
     }
 
     /// `user`'s seat in `channel` ended: a caller who leaves stops their rings, and the
@@ -134,9 +134,9 @@ impl Hub {
                             channel_id: channel,
                             reason,
                         };
-                        out.to_ringed(inner, user, &answered(RingEnd::AnsweredHere), here);
+                        out.tell_rung(inner, user, &answered(RingEnd::AnsweredHere), here);
                         let elsewhere = |s| !here(s);
-                        out.to_ringed(
+                        out.tell_rung(
                             inner,
                             user,
                             &answered(RingEnd::AnsweredElsewhere),
@@ -240,7 +240,7 @@ fn start(
         since: started_at,
     });
     for user in &ringing {
-        out.to_ringed(inner, *user, &frame, |_| true);
+        out.tell_rung(inner, *user, &frame, |_| true);
     }
     let rings = !ringing.is_empty();
     inner.calls.by_channel.insert(

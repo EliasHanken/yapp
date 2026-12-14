@@ -24,6 +24,31 @@ use crate::voice;
 /// How long a call rings before it gives up on whoever hasn't answered.
 pub const RING_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// For tests: holds a join that would start or answer a call after its checks and
+/// before the hub takes it, so a test can make something happen in between.
+#[derive(Debug, Default)]
+pub struct JoinPause {
+    reached: tokio::sync::Notify,
+    go: tokio::sync::Notify,
+}
+
+impl JoinPause {
+    async fn hold(&self) {
+        self.reached.notify_one();
+        self.go.notified().await;
+    }
+
+    /// Wait until a join is held.
+    pub async fn reached(&self) {
+        self.reached.notified().await;
+    }
+
+    /// Let the held join go on.
+    pub fn release(&self) {
+        self.go.notify_one();
+    }
+}
+
 /// Join the conversation `channel`'s call from `session`, starting it (and ringing the
 /// others) if none is going on. The caller checked that `user` is in the conversation.
 /// Nobody can call, or be in a call with, someone they share a one-to-one conversation
@@ -41,6 +66,9 @@ pub(crate) async fn join(
     }
     let ring = ring_targets(&mut conn, user, channel).await?;
     drop(conn);
+    if let Some(pause) = &state.config.call_join_pause {
+        pause.hold().await;
+    }
     if !state.hub.call_going(channel) {
         state.limit(RateLimitKind::Calls, user)?;
     }
@@ -54,6 +82,12 @@ pub(crate) async fn join(
             &ring,
         )
         .map_err(voice::refused)?;
+    // A block may have landed since the checks above, with the blocking side's cleanup
+    // ([`blocked`]) running before the hub had this join. Looking again closes that gap.
+    if let Err(e) = recheck_blocks(state, user, channel, rang.map(|_| ring.as_slice())).await {
+        state.hub.leave_voice_in(user, channel);
+        return Err(e);
+    }
     if let Some(id) = rang {
         let (hub, wait, shutdown) = (
             state.hub.clone(),
@@ -68,6 +102,27 @@ pub(crate) async fn join(
         });
     }
     Ok(states)
+}
+
+/// After `user` joined `channel`'s call: refused if a block now stands between them and
+/// the other person of a one-to-one conversation; and if the join started the call,
+/// those of `rang` with a block between them and `user` now stop being rung.
+async fn recheck_blocks(
+    state: &AppState,
+    user: UserId,
+    channel: ChannelId,
+    rang: Option<&[UserId]>,
+) -> Result<(), AppError> {
+    let mut conn = state.pool.acquire().await?;
+    if blocks::blocks_direct(&mut conn, user, channel).await? {
+        return Err(AppError::Forbidden);
+    }
+    let Some(rang) = rang else { return Ok(()) };
+    let still = ring_targets(&mut conn, user, channel).await?;
+    for gone in rang.iter().filter(|u| !still.contains(u)) {
+        state.hub.stop_ring(*gone, channel, RingEnd::Ended);
+    }
+    Ok(())
 }
 
 /// Whom `caller` starting a call in `channel` rings: the conversation's others, less
@@ -103,8 +158,8 @@ pub async fn decline(state: &AppState, user: UserId, channel: ChannelId) -> Resu
     Ok(())
 }
 
-/// `blocker` blocked `blocked`: no call between them rings any more, and a one-to-one
-/// call between them loses `blocked`.
+/// `blocker` blocked `blocked`: no call between them rings any more, and a call in
+/// their one-to-one conversation ends.
 pub async fn blocked(state: &AppState, blocker: UserId, blocked: UserId) -> Result<(), AppError> {
     for (rung, by) in [(blocked, blocker), (blocker, blocked)] {
         for ring in state.hub.rings_of(rung) {
@@ -113,14 +168,15 @@ pub async fn blocked(state: &AppState, blocker: UserId, blocked: UserId) -> Resu
             }
         }
     }
-    let Some(channel) = state.hub.voice_channel_of(blocked) else {
-        return Ok(());
-    };
     let mut conn = state.pool.acquire().await?;
-    if state.hub.voice_channel_of(blocker) == Some(channel)
-        && blocks::blocks_direct(&mut conn, blocker, channel).await?
-    {
-        state.hub.leave_voice_in(blocked, channel);
+    for person in [blocked, blocker] {
+        // Since the block, any one-to-one conversation of theirs that blocks_direct
+        // names is theirs, and can't have a call.
+        if let Some(channel) = state.hub.voice_channel_of(person)
+            && blocks::blocks_direct(&mut conn, person, channel).await?
+        {
+            state.hub.leave_voice_in(person, channel);
+        }
     }
     Ok(())
 }
@@ -161,7 +217,8 @@ pub fn spawn_recorder(state: AppState) {
                 },
             };
             match record(&state, &call).await {
-                Ok(message) => {
+                Ok(None) => {}
+                Ok(Some(message)) => {
                     state
                         .hub
                         .publish(call.channel, &ServerFrame::MessageCreated { message });
@@ -175,13 +232,18 @@ pub fn spawn_recorder(state: AppState) {
 }
 
 /// Append `call`'s record to its conversation, authored by whoever started it.
-async fn record(state: &AppState, call: &CallEnded) -> Result<MessageDto, AppError> {
+async fn record(state: &AppState, call: &CallEnded) -> Result<Option<MessageDto>, AppError> {
     let record = CallRecordDto {
         started_at: call.started_at,
         ended_at: call.ended_at.max(call.started_at),
         missed: !call.answered,
     };
     let mut tx = state.pool.begin().await?;
+    // A one-to-one conversation with a block takes no new messages, records included
+    // (its call ended because of the block, or raced it).
+    if blocks::blocks_direct(&mut tx, call.caller, call.channel).await? {
+        return Ok(None);
+    }
     // Serializes with posts, as they do among themselves: seq order is commit order.
     let last_seq: i64 = sqlx::query_scalar(
         "SELECT last_seq FROM channels WHERE id = $1 AND kind = 'direct' FOR UPDATE",
@@ -213,7 +275,7 @@ async fn record(state: &AppState, call: &CallEnded) -> Result<MessageDto, AppErr
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
-    row.into_dto()
+    row.into_dto().map(Some)
 }
 
 /// The record in plain words, for apps that don't know call records: "Missed call",

@@ -7,6 +7,7 @@
 
 mod support;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -23,6 +24,7 @@ use yapp_protocol::http::{
 };
 use yapp_server::app::Config;
 use yapp_server::auth::hash_password;
+use yapp_server::calls::JoinPause;
 use yapp_server::testing::{add_member, insert_user};
 
 const CALLS: &[&str] = &["resume.v1", "voice.v1", "calls.v1"];
@@ -420,6 +422,8 @@ async fn blocked_people_are_never_rung(pool: PgPool) {
     let (_alice_ws, _) = c.device(&alice).await;
     let (mut bob_ws, _) = c.device(&bob).await;
     let (mut carol_ws, _) = c.device(&carol).await;
+    let carol_phone = c.login("carol").await;
+    let (mut carol_phone_ws, _) = c.device(&carol_phone).await;
 
     // bob blocked alice: she can't call him one-to-one, nor ring him in a group.
     c.block(&bob, c.s.alice).await;
@@ -429,26 +433,116 @@ async fn blocked_people_are_never_rung(pool: PgPool) {
     assert_eq!(r.status(), StatusCode::FORBIDDEN, "nor he her");
     assert_eq!(c.join(&alice, group).await.status(), StatusCode::OK);
     expect_ring(&mut carol_ws, group, c.s.alice).await;
+    expect_ring(&mut carol_phone_ws, group, c.s.alice).await;
     expect_no_ring(&mut bob_ws, "bob blocked the caller").await;
 
-    // Blocking the caller while rung stops the ring.
-    c.block(&carol, c.s.alice).await;
+    // Blocking the caller while rung stops the ring on all your devices.
+    c.block(&carol_phone, c.s.alice).await;
     expect_ring_end(&mut carol_ws, group, RingEnd::Ended).await;
+    expect_ring_end(&mut carol_phone_ws, group, RingEnd::Ended).await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn blocking_someone_in_a_one_to_one_call_takes_them_out(pool: PgPool) {
+async fn blocking_someone_ends_your_one_to_one_call(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let dm = c.conversation(&alice, &[c.s.bob]).await;
     let (_alice_ws, _) = c.device(&alice).await;
-    let (_bob_ws, _) = c.device(&bob).await;
+    let (mut bob_ws, _) = c.device(&bob).await;
     assert_eq!(c.join(&alice, dm).await.status(), StatusCode::OK);
     assert_eq!(c.join(&bob, dm).await.status(), StatusCode::OK);
     c.block(&alice, c.s.bob).await;
     let hub = &c.srv.state().hub;
     assert_eq!(hub.voice_channel_of(c.s.bob), None, "bob is out");
-    assert_eq!(hub.voice_channel_of(c.s.alice), Some(dm), "alice stays");
+    assert_eq!(hub.voice_channel_of(c.s.alice), None, "and so is alice");
+    assert!(!hub.call_going(dm));
+    assert!(
+        next_message(&mut bob_ws, QUIET).await.is_none(),
+        "a blocked conversation takes no record either"
+    );
+}
+
+/// A join of `ch` by `token` that waits, after its checks, until `pause` lets it go.
+fn paused_join(c: &Ctx, token: &str, ch: ChannelId) -> tokio::task::JoinHandle<StatusCode> {
+    let (http, url, token) = (
+        c.http.clone(),
+        c.url(&format!("/v1/channels/{ch}/voice")),
+        token.to_owned(),
+    );
+    tokio::spawn(async move {
+        let r = http
+            .put(url)
+            .bearer_auth(token)
+            .json(&json!({}))
+            .send()
+            .await;
+        r.unwrap().status()
+    })
+}
+
+fn pausing() -> (Config, Arc<JoinPause>) {
+    let pause = Arc::new(JoinPause::default());
+    let config = Config {
+        call_join_pause: Some(pause.clone()),
+        ..Config::default()
+    };
+    (config, pause)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_block_landing_while_a_call_starts_leaves_no_ring(pool: PgPool) {
+    let (config, pause) = pausing();
+    let c = Ctx::with_config(pool, config).await;
+    c.group_of_four().await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let group = c.conversation(&alice, &[c.s.bob, c.s.carol]).await;
+    let (_alice_ws, _) = c.device(&alice).await;
+    let (mut bob_ws, _) = c.device(&bob).await;
+    let (mut carol_ws, _) = c.device(&carol).await;
+
+    let joining = paused_join(&c, &alice, group);
+    pause.reached().await;
+    // Checked, not yet in the hub: bob blocks alice now.
+    c.block(&bob, c.s.alice).await;
+    pause.release();
+    assert_eq!(joining.await.unwrap(), StatusCode::OK);
+    expect_ring(&mut carol_ws, group, c.s.alice).await;
+    assert!(
+        c.srv.state().hub.rings_of(c.s.bob).is_empty(),
+        "no ring stands for bob"
+    );
+    // He may have seen it start; it must have stopped.
+    if let Some(ServerFrame::CallRinging(_)) = next_call_frame(&mut bob_ws, QUIET).await {
+        expect_ring_end(&mut bob_ws, group, RingEnd::Ended).await;
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_block_landing_while_a_one_to_one_call_starts_refuses_it(pool: PgPool) {
+    let (config, pause) = pausing();
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let dm = c.conversation(&alice, &[c.s.bob]).await;
+    let (_alice_ws, _) = c.device(&alice).await;
+    let (mut bob_ws, _) = c.device(&bob).await;
+
+    let joining = paused_join(&c, &alice, dm);
+    pause.reached().await;
+    c.block(&bob, c.s.alice).await;
+    pause.release();
+    assert_eq!(joining.await.unwrap(), StatusCode::FORBIDDEN);
+    let hub = &c.srv.state().hub;
+    assert_eq!(hub.voice_channel_of(c.s.alice), None);
+    assert!(hub.rings_of(c.s.bob).is_empty());
+    assert!(!hub.call_going(dm));
+    assert!(
+        next_message(&mut bob_ws, QUIET).await.is_none(),
+        "and no record"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
