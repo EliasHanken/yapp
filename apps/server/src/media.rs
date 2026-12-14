@@ -236,19 +236,26 @@ pub fn spawn_revoker(state: AppState) {
     };
     let (tx, mut ended) = mpsc::unbounded_channel();
     state.hub.on_seat_end(tx);
-    let shutdown = state.shutdown.clone();
-    let mut check = tokio::time::interval(state.config.media_reconcile);
-    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Checking every room may take a while on a slow media server: it runs on its own,
+    // so removals for seats that just ended never wait behind it.
+    let (checker, check_media) = (state.clone(), media.clone());
+    tokio::spawn(async move {
+        let mut check = tokio::time::interval(checker.config.media_reconcile);
+        check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = checker.shutdown.cancelled() => return,
+                _ = check.tick() => {}
+            }
+            if let Err(e) = check_media.reconcile(&checker.hub).await {
+                tracing::warn!(error = %e, "checking media rooms against seats failed");
+            }
+        }
+    });
     tokio::spawn(async move {
         loop {
             let (user, channel) = tokio::select! {
-                _ = shutdown.cancelled() => return,
-                _ = check.tick() => {
-                    if let Err(e) = media.reconcile(&state.hub).await {
-                        tracing::warn!(error = %e, "checking media rooms against seats failed");
-                    }
-                    continue;
-                }
+                _ = state.shutdown.cancelled() => return,
                 next = ended.recv() => match next {
                     Some(seat) => seat,
                     None => return,
