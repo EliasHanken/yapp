@@ -1346,7 +1346,6 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let title = self.current_title();
-        let count = self.list.as_ref().map_or(0, MessageList::len);
         div()
             .flex_none()
             .h(px(t.layout.header_height))
@@ -1363,12 +1362,6 @@ impl Shell {
                     .text_size(px(t.size.title))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
-            )
-            .child(
-                div()
-                    .text_size(px(t.size.caption))
-                    .text_color(c.ink_muted)
-                    .child(format!("{count} cached messages")),
             )
             .child(div().flex_1())
             .when(!self.fixture && self.current_channel().is_some(), |d| {

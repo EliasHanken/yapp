@@ -10,6 +10,7 @@ use gpui::{
 use yapp_domain::NewPassword;
 
 use crate::errors;
+use crate::icons::{Icon, icon};
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 
@@ -154,6 +155,59 @@ pub fn link(
         .hover(|s| s.underline())
         .focus_visible(|s| s.underline())
         .child(label.into())
+}
+
+/// One option of a small choice shown as cards side by side (such as Public / Private):
+/// an icon, a title and a one-line hint; the chosen one is outlined in the accent.
+pub fn choice_card(
+    id: &'static str,
+    glyph: Icon,
+    title: &'static str,
+    hint: SharedString,
+    chosen: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    let c = t.colors;
+    let tint = if chosen { c.accent } else { c.ink_muted };
+    div()
+        .id(id)
+        .role(Role::RadioButton)
+        .aria_label(title)
+        .aria_selected(chosen)
+        .tab_stop(true)
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_start()
+        .gap(Theme::space(2))
+        .p(Theme::space(3))
+        .rounded(px(t.radius.md))
+        .border_1()
+        .border_color(if chosen { c.accent } else { c.line })
+        .when(chosen, |d| d.bg(c.surface_hover))
+        .cursor_pointer()
+        .hover(|s| s.bg(c.surface_hover))
+        .focus_visible(|s| s.border_color(c.focus_ring))
+        .child(div().pt(px(1.0)).child(icon(glyph, 16.0, tint)))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .min_w_0()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if chosen { c.ink } else { c.ink_muted })
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(t.size.caption))
+                        .text_color(c.ink_muted)
+                        .child(hint),
+                ),
+        )
 }
 
 #[cfg(test)]

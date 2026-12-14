@@ -14,6 +14,14 @@ use crate::message_list::PENDING_GRACE_MS;
 use crate::shell::Shell;
 use crate::theme::Theme;
 
+/// How to use the composer, shown under it. Pasting covers images copied from
+/// anywhere, including a browser, which can't drag them in yet.
+const HINT: &str = if cfg!(target_os = "macos") {
+    "Enter to send · ↑ to edit your last message · ⌘V or drop to attach images and files"
+} else {
+    "Enter to send · ↑ to edit your last message · Ctrl+V or drop to attach images and files"
+};
+
 impl Shell {
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let client = self.client.clone();
@@ -76,9 +84,7 @@ impl Shell {
         let focused = self.composer.focus_handle(cx).is_focused(window);
         let hint = match &self.composer_error {
             Some(e) => div().text_color(c.danger).child(e.clone()),
-            None => div()
-                .text_color(c.ink_muted)
-                .child("Enter to send · ↑ to edit your last message · drop files to attach"),
+            None => div().text_color(c.ink_muted).child(HINT),
         };
         div()
             .flex_none()

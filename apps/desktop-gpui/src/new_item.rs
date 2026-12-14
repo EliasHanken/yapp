@@ -12,6 +12,7 @@ use yapp_domain::{ChannelId, ChannelKind, ChannelName, WorkspaceId};
 
 use crate::errors;
 use crate::form;
+use crate::icons::{Icon, icon, icon_button};
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
@@ -179,7 +180,10 @@ impl Render for NewItemDialog {
                 format!("New channel in {workspace_name}").into()
             }
         };
-        let is_channel = matches!(self.item, NewItem::Channel { .. });
+        let audience = match &self.item {
+            NewItem::Channel { workspace_name, .. } => Some(workspace_name.clone()),
+            _ => None,
+        };
         let joining = matches!(self.item, NewItem::Join);
         let button: SharedString = match (joining, self.busy) {
             (true, true) => "Joining…",
@@ -189,11 +193,30 @@ impl Render for NewItemDialog {
         }
         .into();
         let field_label = if joining { "Invite link" } else { "Name" };
+        let subtitle = match self.item {
+            NewItem::Workspace => "A home for your group, with its own channels and members.",
+            NewItem::Join => "Paste the link someone in the workspace sent you.",
+            NewItem::Channel { .. } => "A place to talk about one thing.",
+        };
+        let private = self.private;
         let preview = self.channel_preview(cx).map(|p| match p {
-            Ok(name) => div().text_color(c.ink_muted).child(name),
+            Ok(name) => div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .text_color(c.ink_muted)
+                .child(icon(
+                    if private {
+                        Icon::PrivateChannel
+                    } else {
+                        Icon::Channel
+                    },
+                    12.0,
+                    c.ink_muted,
+                ))
+                .child(name.trim_start_matches('#').to_owned()),
             Err(why) => div().text_color(c.danger).child(why),
         });
-        let private = self.private;
         div()
             .id("new-item")
             .track_focus(&self.focus)
@@ -212,47 +235,66 @@ impl Render for NewItemDialog {
             .text_size(px(t.size.small))
             .child(
                 div()
-                    .text_size(px(t.size.title))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
+                    .flex()
+                    .items_start()
+                    .gap(Theme::space(2))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(t.size.title))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(div().text_color(c.ink_muted).child(subtitle)),
+                    )
+                    .child(
+                        icon_button("new-item-close", Icon::Close, "Close (Esc)", &t)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(NewItemEvent::Dismiss))),
+                    ),
             )
             .child(form::field(field_label, &self.name, &t, window, cx))
-            .when(joining, |d| {
-                d.child(
-                    div()
-                        .text_color(c.ink_muted)
-                        .child("Paste the link someone in the workspace sent you."),
-                )
-            })
             .children(preview)
-            .when(is_channel, |d| {
+            .when_some(audience, |d, workspace_name| {
+                let choose = |private: bool| {
+                    cx.listener(move |this: &mut Self, _, _, cx| {
+                        this.private = private;
+                        cx.notify();
+                    })
+                };
                 d.child(
                     div()
-                        .id("private-toggle")
-                        .role(Role::CheckBox)
-                        .aria_label("Private channel")
-                        .tab_stop(true)
+                        .id("channel-access")
+                        .role(Role::RadioGroup)
+                        .aria_label("Who can see it")
                         .flex()
-                        .items_center()
                         .gap(Theme::space(2))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.private = !this.private;
-                            cx.notify();
-                        }))
                         .child(
-                            div()
-                                .size(px(14.0))
-                                .rounded(px(3.0))
-                                .border_1()
-                                .border_color(if private { c.accent } else { c.line })
-                                .when(private, |d| d.bg(c.accent)),
+                            form::choice_card(
+                                "access-public",
+                                Icon::Channel,
+                                "Public",
+                                format!("Everyone in {workspace_name}").into(),
+                                !private,
+                                &t,
+                            )
+                            .on_click(choose(false)),
                         )
-                        .child(div().child(if private {
-                            "Private: only people in it can see it (starts with just you)"
-                        } else {
-                            "Public: everyone in the workspace can see it"
-                        })),
+                        .child(
+                            form::choice_card(
+                                "access-private",
+                                Icon::PrivateChannel,
+                                "Private",
+                                "Only people you add".into(),
+                                private,
+                                &t,
+                            )
+                            .on_click(choose(true)),
+                        ),
                 )
             })
             .when_some(self.error.clone(), |d, e| {

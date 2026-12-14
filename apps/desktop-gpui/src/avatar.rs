@@ -53,6 +53,18 @@ pub fn corner(size: f32) -> f32 {
     size * 0.3
 }
 
+/// The size of the initials on an avatar `size` across.
+pub fn initials_size(size: f32) -> f32 {
+    (size * 0.4).max(9.0)
+}
+
+/// How far to lift the initials so capitals look centred: the line box keeps room
+/// below the baseline for descenders that capitals don't have, so centring the box
+/// leaves them a little low.
+pub fn initials_lift(size: f32) -> f32 {
+    initials_size(size) * 0.05
+}
+
 /// Local copies of profile pictures and banners, fetched once each. A view keeps one
 /// and asks it for paths while rendering.
 #[derive(Default)]
@@ -133,10 +145,15 @@ pub fn avatar(user: &UserDto, picture: Option<PathBuf>, size: f32) -> AnyElement
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px((size * 0.4).max(9.0)))
+        .text_size(px(initials_size(size)))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(white())
-        .child(initials(name))
+        .child(
+            div()
+                .line_height(px(initials_size(size)))
+                .mt(px(-initials_lift(size)))
+                .child(initials(name)),
+        )
         .into_any_element()
 }
 
@@ -168,6 +185,17 @@ mod tests {
         assert_eq!(initials("élodie"), "É");
         assert_eq!(initials("🦊 fox"), "🦊F");
         assert_eq!(initials(""), "?");
+    }
+
+    #[test]
+    fn initials_are_lifted_a_little_and_in_proportion() {
+        for size in [20.0, 24.0, 32.0, 80.0] {
+            let lift = initials_lift(size);
+            let font = initials_size(size);
+            assert!(lift > 0.0, "{size}: capitals sit low without a lift");
+            assert!(lift < font * 0.1, "{size}: a nudge, not a jump");
+        }
+        assert!(initials_lift(80.0) > initials_lift(20.0));
     }
 
     #[test]
