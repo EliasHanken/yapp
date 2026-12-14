@@ -61,8 +61,10 @@ CREATE TABLE messages (
     rev               INTEGER NOT NULL DEFAULT 0,
     -- The message's files: a JSON array of the protocol's AttachmentDto.
     attachments       TEXT NOT NULL DEFAULT '[]',
-    -- Reactions as you see them (JSON, M1.5).
+    -- Reactions as you see them (JSON, M1.5), and the revision they're from: versioned
+    -- apart from the text so late news of one can't shadow the other.
     reactions         TEXT NOT NULL DEFAULT '[]',
+    reactions_rev     INTEGER NOT NULL DEFAULT 0,
     UNIQUE (channel_id, seq),
     -- Idempotency keys are unique per author on the server, so only per author here:
     -- another member may reuse a key they saw on one of our messages.

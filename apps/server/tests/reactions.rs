@@ -141,6 +141,17 @@ async fn reactions_are_counted_live_and_yours_are_marked_only_for_you(pool: PgPo
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let ch = c.s.a_general;
     let m = c.say(&alice, ch, "board games tonight?").await;
+    let page: HistoryResponse = c
+        .get(&bob, &format!("/v1/channels/{ch}/messages"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        page.messages.last().unwrap().reactions,
+        Some(Vec::new()),
+        "history says none outright"
+    );
     let mut watcher = connect(&c, &bob, BTreeMap::new(), BTreeMap::new()).await;
 
     let after = mine(c.react(&alice, ch, m.id, "👍", true).await).await;

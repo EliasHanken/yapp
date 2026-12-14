@@ -107,11 +107,11 @@ fn attachments_json(files: &[AttachmentDto]) -> String {
     serde_json::to_string(files).unwrap_or_else(|_| "[]".to_owned())
 }
 
-/// A held message's revision and reactions.
+/// A held message's reactions and the revision they're from.
 fn held_reactions(conn: &Connection, id: &[u8]) -> Result<Option<(u64, Vec<ReactionDto>)>> {
     let row: Option<(i64, String)> = conn
         .query_row(
-            "SELECT rev, reactions FROM messages WHERE id = ?1",
+            "SELECT reactions_rev, reactions FROM messages WHERE id = ?1",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -127,7 +127,7 @@ fn store_reactions(
 ) -> Result<()> {
     let json = serde_json::to_string(reactions).unwrap_or_else(|_| "[]".to_owned());
     conn.execute(
-        "UPDATE messages SET reactions = ?2, rev = ?3 WHERE id = ?1",
+        "UPDATE messages SET reactions = ?2, reactions_rev = ?3 WHERE id = ?1",
         params![id, json, rev as i64],
     )?;
     Ok(())
@@ -200,6 +200,7 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             conn.execute_batch(
                 "BEGIN;
                  ALTER TABLE messages ADD COLUMN reactions TEXT NOT NULL DEFAULT '[]';
+                 ALTER TABLE messages ADD COLUMN reactions_rev INTEGER NOT NULL DEFAULT 0;
                  PRAGMA user_version = 9;
                  COMMIT;",
             )?;
@@ -1220,18 +1221,27 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             // Held already: take its state only if newer (updates may arrive out of order).
             let changed = tx.execute(
                 "UPDATE messages SET body = ?2, edited_at_ms = ?3, deleted = ?4, rev = ?5,
-                 attachments = ?6, reactions = coalesce(?7, reactions) WHERE id = ?1 AND rev < ?5",
+                 attachments = ?6 WHERE id = ?1 AND rev < ?5",
                 params![
                     id,
                     m.body,
                     m.edited_at.map(unix_ms),
                     m.deleted,
                     m.rev as i64,
-                    attachments_json(&m.attachments),
-                    reactions_json(m.reactions.as_ref())
+                    attachments_json(&m.attachments)
                 ],
             )?;
-            if changed == 1 {
+            // Reactions have their own version: a copy that says what they are is the
+            // truth as of its revision, whatever the text's version.
+            let reacted = match reactions_json(m.reactions.as_ref()) {
+                Some(json) => tx.execute(
+                    "UPDATE messages SET reactions = ?2, reactions_rev = ?3
+                     WHERE id = ?1 AND reactions_rev < ?3",
+                    params![id, json, m.rev as i64],
+                )?,
+                None => 0,
+            };
+            if changed == 1 || reacted == 1 {
                 revised.insert(m.channel_id);
             }
             continue;
@@ -1252,7 +1262,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             tx.execute(
                 "UPDATE messages SET id = ?2, seq = ?3, created_at_ms = ?4, state = 'sent', fail_reason = NULL,
                  body = ?5, edited_at_ms = ?6, deleted = ?7, rev = ?8, attachments = ?9,
-                 reactions = coalesce(?10, reactions)
+                 reactions = coalesce(?10, reactions), reactions_rev = ?8
                  WHERE local_id = ?1",
                 params![
                     local_id,
@@ -1272,9 +1282,9 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             let n = tx.execute(
                 "INSERT OR IGNORE INTO messages
                  (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state,
-                  edited_at_ms, deleted, rev, attachments, reactions)
+                  edited_at_ms, deleted, rev, attachments, reactions, reactions_rev)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9, ?10, ?11,
-                  coalesce(?12, '[]'))",
+                  coalesce(?12, '[]'), ?10)",
                 params![
                     id,
                     blob(m.channel_id.as_uuid()),

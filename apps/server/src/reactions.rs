@@ -36,8 +36,8 @@ impl Changed {
     }
 }
 
-/// Add (`on`) or remove `actor`'s `emoji` on `message`. Needs read access; deleted
-/// messages take none; in a one-to-one conversation with a block, neither may react.
+/// Add (`on`) or remove `actor`'s `emoji` on `message`. Needs the access posting needs
+/// (read access, today); deleted messages take none; in a one-to-one conversation with a block, neither may react.
 pub async fn set(
     pool: &PgPool,
     actor: UserId,
@@ -121,20 +121,18 @@ async fn add(
     Ok(inserted.rows_affected() > 0)
 }
 
-/// Fill in `messages`' reactions as `viewer` sees them. With `always`, a message with
-/// none says so (an empty list); otherwise it's left out, which reads as none too for a
-/// message the client didn't have.
+/// Fill in `messages`' reactions as `viewer` sees them, an empty list for none: an
+/// answer to one person always says, since their device may hold reactions since taken
+/// back.
 pub async fn attach(
     conn: &mut PgConnection,
     viewer: UserId,
     messages: &mut [MessageDto],
-    always: bool,
 ) -> Result<(), AppError> {
     let ids: Vec<MessageId> = messages.iter().map(|m| m.id).collect();
     let mut found = of_messages(conn, viewer, &ids).await?;
     for m in messages {
-        let reactions = found.remove(&m.id).unwrap_or_default();
-        m.reactions = (always || !reactions.is_empty()).then_some(reactions);
+        m.reactions = Some(found.remove(&m.id).unwrap_or_default());
     }
     Ok(())
 }

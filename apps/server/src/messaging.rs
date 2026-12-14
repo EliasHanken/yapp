@@ -338,7 +338,7 @@ pub async fn history(
         .into_iter()
         .map(MessageRow::into_dto)
         .collect::<Result<Vec<_>, _>>()?;
-    reactions::attach(&mut conn, viewer, &mut messages, false).await?;
+    reactions::attach(&mut conn, viewer, &mut messages).await?;
     Ok((messages, has_more))
 }
 
@@ -599,9 +599,8 @@ pub async fn changes(
         .into_iter()
         .map(MessageRow::into_dto)
         .collect::<Result<Vec<_>, _>>()?;
-    // A replayed change is the whole truth about the message's reactions, for you.
     let mut conn = pool.acquire().await?;
-    reactions::attach(&mut conn, viewer, &mut messages, true).await?;
+    reactions::attach(&mut conn, viewer, &mut messages).await?;
     Ok((messages, more))
 }
 

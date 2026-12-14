@@ -698,6 +698,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              DROP INDEX messages_author;
              ALTER TABLE messages DROP COLUMN attachments;
              ALTER TABLE messages DROP COLUMN reactions;
+             ALTER TABLE messages DROP COLUMN reactions_rev;
              ALTER TABLE users DROP COLUMN avatar_id;
              ALTER TABLE messages DROP COLUMN edited_at_ms;
              ALTER TABLE messages DROP COLUMN deleted;
@@ -837,4 +838,98 @@ async fn an_older_reaction_frame_cant_undo_a_newer_one_and_edits_keep_reactions(
         vec![(2, true)],
         "an edit that doesn't say keeps them"
     );
+}
+
+/// Reactions and text are versioned apart: frames for one can arrive late without
+/// shadowing the other (review of M1.5 slice 1).
+#[tokio::test]
+async fn reactions_and_edits_arriving_out_of_order_both_land() {
+    let f = fixture().await;
+    let m = msg(f.x, 1, &f.me, "tonihgt");
+    f.cache.apply_messages(vec![m.clone()]).await.unwrap();
+    let eyes = ReactionEmoji::parse("👀").unwrap();
+    let change = |rev| ReactionChange {
+        channel_id: f.x,
+        message_id: m.id,
+        rev,
+        reactions: vec![ReactionDto {
+            emoji: eyes.clone(),
+            count: 1,
+            me: false,
+        }],
+        user_id: UserId::new(),
+        emoji: eyes.clone(),
+        added: true,
+    };
+    let edit = |rev, body: &str| MessageDto {
+        body: body.into(),
+        rev,
+        edited_at: Some(datetime!(2026-12-14 05:00:00 UTC)),
+        reactions: None,
+        ..m.clone()
+    };
+    let shown = |cache: &Cache| {
+        let v = cache.open_channel(f.x).unwrap();
+        let row = v.rows(0..1).unwrap().remove(0);
+        (row.body, row.reactions.len())
+    };
+    // Reaction at rev 6 published before the edit at rev 5.
+    f.cache
+        .apply_reaction_change(change(6), f.me.id)
+        .await
+        .unwrap();
+    f.cache
+        .apply_messages(vec![edit(5, "tonight")])
+        .await
+        .unwrap();
+    assert_eq!(
+        shown(&f.cache),
+        ("tonight".to_string(), 1),
+        "the late edit lands"
+    );
+
+    // Edit at rev 8 before a reaction at rev 7.
+    f.cache
+        .apply_messages(vec![edit(8, "tonight!")])
+        .await
+        .unwrap();
+    let removed = ReactionChange {
+        reactions: Vec::new(),
+        added: false,
+        ..change(7)
+    };
+    f.cache
+        .apply_reaction_change(removed, f.me.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        shown(&f.cache),
+        ("tonight!".to_string(), 0),
+        "the late reaction lands"
+    );
+}
+
+#[tokio::test]
+async fn a_newer_copy_with_no_reactions_clears_held_ones() {
+    let f = fixture().await;
+    let m = msg(f.x, 1, &f.me, "hi");
+    let wave = ReactionDto {
+        emoji: ReactionEmoji::parse("👋").unwrap(),
+        count: 1,
+        me: false,
+    };
+    let held = MessageDto {
+        rev: 2,
+        reactions: Some(vec![wave]),
+        ..m.clone()
+    };
+    f.cache.apply_messages(vec![held]).await.unwrap();
+    let newer = MessageDto {
+        rev: 3,
+        reactions: Some(Vec::new()),
+        ..m.clone()
+    };
+    f.cache.apply_messages(vec![newer]).await.unwrap();
+    let v = f.cache.open_channel(f.x).unwrap();
+    assert!(v.rows(0..1).unwrap()[0].reactions.is_empty());
 }
