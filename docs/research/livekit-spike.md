@@ -196,10 +196,126 @@ without it. M2b will probably need it.
     capture ourselves, we must run the standalone `AudioProcessingModule`
     (`process_stream` / `process_reverse_stream` / `set_stream_delay_ms`) and feed it
     what we play.
-  - **The SDK has no per-person volume.** `PlatformAudio` plays all remote tracks through
-    its own mixer. The building blocks for doing it ourselves exist (`NativeAudioStream`
+  - **The SDK has no per-person volume** (but libwebrtc does; section 10). `PlatformAudio`
+    plays all remote tracks through its own mixer. The building blocks for doing it ourselves exist (`NativeAudioStream`
     per track, `AudioMixer`, `AudioResampler`, the standalone processing module). But
     then we own playout and the echo canceller's reference signal.
+
+## 8. Devices: choosing them and following changes (slice 3b)
+
+Read from libwebrtc's source at the commit our prebuilt is built from
+([webrtc-sdk/webrtc `a6e4448`](https://github.com/webrtc-sdk/webrtc/tree/a6e44487fb2a1bf9d6e741fe25cb21d21d478215),
+`modules/audio_device/`, `media/engine/webrtc_voice_engine.cc`) and the SDK's
+`webrtc-sys` 0.4.0 (`adm_proxy.cpp`, `audio_device_controller.cpp`).
+
+- **Listing doesn't open the microphone.** The first `PlatformAudio` creates the device
+  module and calls `Init()`; on macOS that allocates buffers and registers CoreAudio
+  listeners for device and default changes, nothing else. `AdmProxy` starts capture only
+  when the voice engine asks (a call sending from the device track), and turning
+  `PlatformAudio`'s recording "enabled" on does nothing until then. So listing shouldn't
+  bring up the microphone permission prompt. Listed here on the reference Mac by hand (the
+  ignored `listing_cost` test in `crates/media-livekit/src/devices.rs`); whether a prompt
+  appeared wasn't watched, as this ran without the screen.
+- **Cost:** opening the device module the first time in a process took 123 ms (as in
+  section 7); after that a listing took **5.8 ms** (median of 50, 5.6–19.7 ms; 2
+  microphones, 5 outputs). It grows with the square of the number of devices: libwebrtc
+  enumerates all of them for each name it returns.
+- **Change notification:** libwebrtc has one (`AudioDeviceObserver::OnDevicesUpdated`, on
+  macOS and Windows), but the SDK doesn't expose it. So a call lists the devices again
+  **every 2 s** and reports a change (0.3% of one core; only while a call is up).
+- **macOS** lists the system default first as a stand-in (id `default`, name
+  `default (<device>)`), then every device under its CoreAudio number. With the stand-in
+  selected, libwebrtc follows the system default by itself (it restarts capture or
+  playout when the default moves). When a selected device is unplugged, libwebrtc falls
+  back to the stand-in by itself. CoreAudio's numbers can change when a device comes back
+  or the Mac restarts, so client-core remembers a pick by id and name and finds it again
+  by name.
+- **Linux (PulseAudio)** lists a stand-in first too (`default: <name>`), and numbers the
+  rest by position (`index:N`), which shifts as devices come and go.
+- **Windows** lists no stand-in; ids are the endpoints' own and stable. Until a device is
+  picked, libwebrtc uses the default communications device; once one is picked, the SDK
+  has no call that goes back to "the default" (libwebrtc's `kDefaultCommunicationDevice`
+  isn't exposed), so "System default" after a pick only takes effect at the next start of
+  the app. Which device is the default isn't listed either. Not built or tried here.
+
+## 9. Microphone indicator: mute or unpublish (slice 3b)
+
+The question: muting keeps the microphone track published, so does the OS's "microphone
+in use" indicator stay on while muted, and should muting unpublish the track instead?
+
+**What libwebrtc does already.** LiveKit's mute disables the track; libwebrtc then mutes
+its send stream, and `WebRtcVoiceEngine::OnChannelMuteStateChange` **stops capture**
+(`StopRecording` on the device module) once every stream it sends is muted, because the
+device module's `IsStopOnMuteModeEnabled()` is true (the interface's default; the SDK's
+`AdmProxy` doesn't override it). Unmuting starts capture again. So muting already turns
+the indicator off, with two exceptions read from the macOS code: a headset that is
+microphone and speakers in one device keeps one CoreAudio callback running for playout,
+so the indicator may stay on; and joining muted starts capture for a moment before the
+mute stops it. **None of this has been seen on a real Mac yet** (tests never open a
+microphone): look at the indicator while muted, once, before 3b is called done.
+
+**What unmuting costs, measured** (`crates/media-livekit/tests/mute_cost.rs`, LiveKit
+1.14 in Docker on 127.0.0.1, two SDK participants, a 440 Hz tone through
+`NativeAudioSource`, so no device restart; time from unmute until the listener hears the
+tone; 20 rounds of each way, alternated, two runs):
+
+| Unmuting by | Median | Range |
+|---|---|---|
+| unmuting the muted track (today) | 115 ms, 117 ms | 67–127 ms |
+| publishing a new track (after unpublishing on mute) | 45 ms, 47 ms | 26–105 ms |
+
+On loopback a new track is heard sooner. Why unmuting a muted track takes ~115 ms wasn't
+investigated (a guess: the listener's jitter buffer recovering from silence). The loopback
+hides what publishing costs over a network: an add-track request, an SDP offer and answer
+with the media server, and the server's renegotiation with each listener, about 2–3 round
+trips more than unmuting, which needs none. At 50 ms round trip that alone is 100–150 ms.
+
+Not measurable without a microphone: restarting capture. Both ways pay it on unmute
+(unpublishing also stops capture, when the last sending stream goes). Expected, not
+measured: tens of milliseconds for a built-in microphone; for a Bluetooth headset much
+more, as it switches to its call profile when its microphone opens (lower playback
+quality while open).
+
+**Decision: keep mute as it is (mute the published track).** Unpublishing wouldn't turn
+the indicator off any sooner than libwebrtc's stop-on-mute does, would add round trips to
+every unmute and every push-to-talk press over a real network, and would show others a
+track leaving and coming back. Risk to watch on screen: since every push-to-talk press
+restarts capture, the first syllable may be clipped, and a Bluetooth headset would switch
+profile on each press. If that proves bad, the fix is keeping capture running while the
+seat is on push-to-talk, which needs the SDK to expose `IsStopOnMuteModeEnabled` (a small
+upstream change), not unpublishing.
+
+## 10. Per-person volume (slice 3b)
+
+**libwebrtc has it, the SDK doesn't expose it, and it keeps echo cancellation intact.**
+
+- Each remote audio track's source is a `RemoteAudioSource`; `SetVolume(0..10)` on it goes
+  `AudioRtpReceiver::OnSetVolume` → `WebRtcVoiceReceiveChannel::SetOutputVolume(ssrc)` →
+  `AudioReceiveStream::SetGain` → `ChannelReceive::output_gain_`, applied to that person's
+  decoded audio in `GetAudioFrameWithInfo`, **before** the mixer.
+- The echo canceller's reference is taken after the mixer: `AudioTransportImpl::NeedMorePlayData`
+  mixes everyone, hands the mix to `ProcessReverseStream`, then to the speakers. So the
+  reference is exactly what is played, per-person gain included: **AEC stays intact.**
+- Not exposed: `libwebrtc` 0.5 / `webrtc-sys` 0.4 have no binding for a remote track's
+  source or its volume (only device-wide `SetSpeakerVolume` on the device module).
+- **Doing it ourselves instead breaks echo cancellation.** `NativeAudioStream` per track
+  gives each person's audio, but the device module still plays (and references) the
+  unscaled mix. Playing it ourselves means turning platform playout off, and then the
+  built-in processing's reference no longer matches what is played; the SDK can't feed
+  that processing a reference from Rust. Owning playout safely means owning capture too
+  (`NativeAudioSource` plus the standalone `AudioProcessingModule`), i.e. replacing
+  `PlatformAudio`: not small.
+
+**Recommendation:** a small upstream change to `livekit/rust-sdks`: a cxx binding in
+`webrtc-sys` (`audio_track.cpp`: the track's `GetSource()->SetVolume(v)`; `webrtc-sys`
+compiles its C++ against the prebuilt's headers, so no libwebrtc rebuild), wrapped as
+`RtcAudioTrack::set_volume` in `libwebrtc` and `RemoteAudioTrack::set_volume` in
+`livekit`. Until it's released, a `[patch.crates-io]` with those three crates vendored
+would work but is heavy to carry. **Not implemented in 3b.** The seam when it lands: a
+`Call::set_volume(identity, gain)` on client-core's port (the LiveKit adapter finds the
+person's audio track among `room.remote_participants()`, and applies it to tracks
+subscribed later as deafen does), and `ClientHandle::set_person_volume(user, gain)`
+stored per device in the preferences beside the device picks.
 
 ## Recommendation for slice 3 (audio)
 
