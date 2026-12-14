@@ -720,9 +720,9 @@ impl ClientHandle {
     /// at most `limit`; not from people you've blocked.
     pub fn mentions(&self, limit: usize) -> Result<Vec<crate::cache::Mention>> {
         let sh = &self.shared;
-        let mut found = sh.cache.mentions(sh.user.id, &sh.user.username, limit)?;
-        found.retain(|m| !sh.blocks.contains(m.message.author.id));
-        Ok(found)
+        let blocked = |author| sh.blocks.contains(author);
+        sh.cache
+            .mentions(sh.user.id, &sh.user.username, limit, blocked)
     }
 
     /// The current state of one of this user's sends (pending, sent with a seq, or failed).
