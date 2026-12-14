@@ -1226,7 +1226,7 @@ impl Cache {
             let sql = format!(
                 "SELECT m.channel_id, m.local_id, m.body FROM messages m
                  WHERE m.deleted = 0 AND instr(lower(m.body), lower(?1)) > 0 AND {FILTERS}
-                 ORDER BY m.created_at_ms DESC, m.local_id DESC LIMIT ?2"
+                 ORDER BY m.created_at_ms DESC, m.id DESC, m.local_id DESC LIMIT ?2"
             );
             (query.text.to_owned(), sql)
         };
@@ -1245,7 +1245,9 @@ impl Cache {
         })
     }
 
-    /// Messages from others that mention `username`, newest first, at most `limit`,
+    /// Messages from others that mention `username`, newest first (in the same
+    /// millisecond, by the server's id, which follows the order it took them in), at most
+    /// `limit`,
     /// leaving out authors `skip` names: the text index finds `@username` anywhere, then
     /// [`yapp_domain::mentions`] keeps only whole names.
     pub fn mentions(
@@ -1273,7 +1275,7 @@ impl Cache {
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
                 "{} WHERE {filter} AND m.author_id <> ?2 AND NOT m.deleted \
-                 ORDER BY m.created_at_ms DESC, m.local_id DESC LIMIT ?3 OFFSET ?4",
+                 ORDER BY m.created_at_ms DESC, m.id DESC, m.local_id DESC LIMIT ?3 OFFSET ?4",
                 view::SELECT_ROWS
             ))?;
             let mut found = Vec::new();
