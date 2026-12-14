@@ -751,24 +751,13 @@ impl Render for SettingsPanel {
                     .flex()
                     .flex_col()
                     .gap(Theme::space(5))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(t.size.title))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(self.tab.label()),
-                            )
-                            .child(
-                                icon_button("settings-close", Icon::Close, "Close (Esc)", &t)
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Dismiss)),
-                                    ),
-                            ),
-                    )
+                    .child(crate::form::dialog_header(
+                        self.tab.label(),
+                        None,
+                        icon_button("settings-close", Icon::Close, "Close (Esc)", &t)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Dismiss))),
+                        &t,
+                    ))
                     .child(content),
             )
     }

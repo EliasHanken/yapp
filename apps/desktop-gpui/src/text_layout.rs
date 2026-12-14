@@ -106,16 +106,36 @@ pub fn runs_for(
     .collect()
 }
 
+/// The font size and line height text is laid out with. Read them where the element's
+/// own text style applies (`request_layout`, `prepaint`): a measure closure runs later,
+/// under the window's default style (16 px), and would measure the wrong text.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct TextMetrics {
+    pub font_size: Pixels,
+    pub line_height: Pixels,
+}
+
+impl TextMetrics {
+    pub fn of(window: &Window) -> TextMetrics {
+        TextMetrics {
+            font_size: window.text_style().font_size.to_pixels(window.rem_size()),
+            line_height: window.line_height(),
+        }
+    }
+}
+
 /// Shapes `text` wrapped to `width` (no wrapping when single-line) and stacks the lines.
 pub fn lay_out(
     text: SharedString,
     runs: &[TextRun],
     width: Option<Pixels>,
+    metrics: TextMetrics,
     window: &mut Window,
 ) -> (Vec<LaidLine>, Pixels) {
-    let style = window.text_style();
-    let font_size = style.font_size.to_pixels(window.rem_size());
-    let line_height = window.line_height();
+    let TextMetrics {
+        font_size,
+        line_height,
+    } = metrics;
     let starts = line_starts(&text);
     let shaped = window
         .text_system()
@@ -169,22 +189,24 @@ pub fn selection_quads(
 pub struct MeasureKey {
     text: SharedString,
     font: Font,
-    font_size: Pixels,
-    line_height: Pixels,
+    metrics: TextMetrics,
     scale: f32,
     max_rows: usize,
 }
 
 impl MeasureKey {
     pub fn new(text: SharedString, max_rows: usize, window: &Window) -> MeasureKey {
-        let style = window.text_style();
         MeasureKey {
             text,
-            font: style.font(),
-            font_size: style.font_size.to_pixels(window.rem_size()),
-            line_height: window.line_height(),
+            font: window.text_style().font(),
+            metrics: TextMetrics::of(window),
             scale: window.scale_factor(),
             max_rows,
         }
+    }
+
+    /// The metrics in force when the key was made, for the measure closure to use.
+    pub fn metrics(&self) -> TextMetrics {
+        self.metrics
     }
 }

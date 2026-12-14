@@ -211,36 +211,13 @@ impl Render for ChannelEditor {
             .bg(c.surface_base)
             .text_color(c.ink)
             .text_size(px(t.size.small))
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(Theme::space(2))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(px(t.size.title))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_color(c.ink_muted)
-                                    .child("Everyone in the channel sees the change."),
-                            ),
-                    )
-                    .child(
-                        icon_button("channel-editor-close", Icon::Close, "Close (Esc)", &t)
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(ChannelEditorEvent::Dismiss)),
-                            ),
-                    ),
-            )
+            .child(form::dialog_header(
+                title,
+                Some("Everyone in the channel sees the change.".into()),
+                icon_button("channel-editor-close", Icon::Close, "Close (Esc)", &t)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ChannelEditorEvent::Dismiss))),
+                &t,
+            ))
             .child(form::field("Name", &self.name, &t, window, cx))
             .when_some(name_problem, |d, why| {
                 d.child(div().text_color(c.danger).child(why))
