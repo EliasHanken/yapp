@@ -11,6 +11,14 @@ Follow [docs/running.md](docs/running.md): the pinned Rust toolchain, Postgres i
 then the server and the desktop app. `scripts/check.sh` must pass on your machine before
 you open a pull request.
 
+## Where work comes from
+
+Work is tracked as [GitHub issues](https://github.com/EliasHanken/yapp/issues), grouped by
+milestone, on the project board. The plans in [docs/plans/](docs/plans/) say what a milestone
+contains and why; an issue links its plan instead of repeating it. Pick an issue (start with
+**good first issue**), assign yourself, and ask in the issue when something is unclear. Found
+a bug or have an idea? Open an issue first, unless it's tiny.
+
 ## The flow
 
 1. **Start from `main`**, on a short-lived branch: `git switch -c <you>/<topic>`, such as
@@ -38,7 +46,8 @@ someone has already reviewed.
 - **Titled as a commit message** (below), because the title becomes the commit on `main`.
   CI checks the format.
 - **Described for a reader who wasn't there**: the problem, the fix, and anything you
-  decided along the way. Link the plan slice or ADR it belongs to.
+  decided along the way. Link the plan slice or ADR it belongs to, and the issue it closes
+  (`Closes #12`), so merging closes it and moves it on the board.
 
 ## Commit messages
 
