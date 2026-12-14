@@ -369,17 +369,17 @@ runner. Each scenario is removed by a guard when it ends, also when the test fai
 | `loss 20%` | 16.2–19.0% | 1 ms | 1 ms | Poor (4 of 4) | 1.00 | 0 |
 
 **Linux CI** (GitHub's `ubuntu-24.04` runner, x86-64, LiveKit 1.14.0 linux/amd64 in
-Docker, `sch_netem` loaded with `modprobe`; one run, PR #43):
+Docker, `sch_netem` loaded with `modprobe`; two runs, PR #43):
 
 | netem on LiveKit's side | Loss (mean) | Round trip (median) | Jitter (median) | Worst quality | Bob's tone | Not connected |
 |---|---|---|---|---|---|---|
 | none (loopback) | 0.0% | 0 ms | 0 ms | Good | 1.00 | 0 of 6 |
-| `loss 5%` | 3.3% | 0 ms | 0 ms | Poor | 1.00 | 0 |
-| `delay 150ms 30ms` | 0.6% | 154 ms | 18 ms | Fair | 1.00 | 0 |
-| `delay 300ms 30ms` | 0.7% | 314 ms | 16 ms | Fair | 1.00 | 0 |
-| `loss 20%` | 20.3% | 0 ms | 0 ms | Poor | 1.00 | 0 |
+| `loss 5%` | 3.3–6.3% | 0 ms | 0 ms | Poor (2 of 2) | 1.00 | 0 |
+| `delay 150ms 30ms` | 0.0–0.6% | 154–159 ms | 16–18 ms | Fair (2 of 2) | 1.00 | 0 |
+| `delay 300ms 30ms` | 0.3–0.7% | 302–314 ms | 16 ms | Fair (2 of 2) | 1.00 | 0 |
+| `loss 20%` | 20.3–20.4% | 0 ms | 0 ms | Poor (2 of 2) | 1.00 | 0 |
 
-The five-person test took 5.2 s there, the bad-network one 52 s.
+The five-person test took 5.2 s there, the bad-network one 50–52 s.
 
 The test asserts, per scenario: both still hear each other's tone, the call is
 Connected, loss at least 1% (5%) or 10% (20%), round trip at least 120 ms (150 ms) or
@@ -398,7 +398,7 @@ Connected, loss at least 1% (5%) or 10% (20%), round trip at least 120 ms (150 m
 - **Jitter adds a little "loss"**: ±30 ms reorders packets, and RTP counts a late one as
   lost until it comes; our per-second loss doesn't take that back (0–0.7% in the delay
   rows).
-- Loss measured on the Mac is below what netem drops at 20% (16–19%; CI: 20.3%). Not
+- Loss measured on the Mac is below what netem drops at 20% (16–19%; CI: 20.3–20.4%). Not
   investigated; LiveKit resending lost packets when asked (NACK) is a possible reason.
 
 **Mouth-to-ear delay, measured once** (`mouth_to_ear.rs`, ignored; run by hand). Bare SDK

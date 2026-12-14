@@ -170,9 +170,12 @@ jobs:
       - name: Calls over a bad network (prints what it measured)
         env:
           YAPP_TEST_NETEM_CONTAINER: livekit-netem
-        # `--workspace`, as above, so cargo reuses that build (`-p` resolves features
-        # differently and rebuilt 156 crates).
-        run: cargo test --workspace --test impaired -- --nocapture
+        # The binary the step above built: asking cargo for it by name rebuilt 25-156
+        # crates, as it resolves features differently.
+        run: |
+          bin="$(cargo test --workspace --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "impaired" and .profile.test) | .executable')"
+          "$bin" --nocapture
       - name: Disk left
         if: always()
         run: df -h . && du -sh target
