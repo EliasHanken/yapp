@@ -124,6 +124,9 @@ impl Shell {
         };
         let shown = edit.shown().map(|g| self.render_gif(g, local_id, cx));
         div()
+            // Keep focus in the edit box, so Enter still saves (a click on a row
+            // focuses the message list).
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col()
             .gap(px(4.0))

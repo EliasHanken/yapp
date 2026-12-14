@@ -70,6 +70,7 @@ the password changed) does the same and returns to sign-in.
 - `YAPP_SERVER` and `YAPP_DATA_DIR`: as for the CLI below.
 - `YAPP_TOKEN_STORE=file`: keep the session in a user-only file instead of the keychain.
 - `YAPP_DISPLAY=<n>`: open the window centered on display `n` (1 is the first in the system's list; the app logs them at start with `RUST_LOG=yapp_gpui=info`). Handy for keeping a test window on a spare screen.
+- On macOS, `scripts/dev-app.sh` wraps the debug build as `target/debug/YAPP Dev.app` (bundle id `dev.yapp.desktop.dev`), so accessibility and screen-capture tools can find it; run its `Contents/MacOS/yapp-gpui` with the same variables.
   Useful while developing: macOS asks for keychain permission again after each rebuild,
   because the binary's signature changes.
 - `YAPP_FIXTURE=<cache.sqlite3>`: open a fixture with no network (benchmarks).

@@ -1406,7 +1406,8 @@ impl Shell {
                                 ),
                             }),
                     )
-                    .when(editable || deletable || reactable, |d| {
+                    // The row being edited has its own controls; the bar would cover its box.
+                    .when(!being_edited && (editable || deletable || reactable), |d| {
                         let can = RowActions {
                             react: reactable,
                             reply: reactable,

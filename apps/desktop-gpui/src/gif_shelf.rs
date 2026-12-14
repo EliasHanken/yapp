@@ -326,12 +326,12 @@ impl GifShelf {
             .on_click(cx.listener(move |this, _, _, cx| this.pick(picked.clone(), cx)))
             .child(gif_face(image, ("gif-img", i), &t))
             .child(
-                star(("gif-star", i), favorite, group, &t).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                star(("gif-star", i), favorite, StarShown::Always, group, &t).on_click(
+                    cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.library.update(cx, |l, cx| l.toggle(&starred, cx));
-                    },
-                )),
+                    }),
+                ),
             )
             .into_any_element()
     }
@@ -398,11 +398,21 @@ fn gif_face(image: GifImage, id: impl Into<gpui::ElementId>, t: &Theme) -> AnyEl
     }
 }
 
-/// A GIF's favorite star, in its top corner: filled on a favorite, and on the others
-/// while the pointer is over the GIF (`group`).
+/// Where an unstarred GIF shows its star.
+#[derive(Clone, Copy)]
+enum StarShown {
+    /// Faintly, always: the picker, where starring is what the Favorites tab asks for.
+    Always,
+    /// Only while the pointer is over the GIF: in messages, so they stay clean.
+    OnHover,
+}
+
+/// A GIF's favorite star, in its top corner: filled on a favorite; on the others shown
+/// as `shown` says, and in full while the pointer is over the GIF (`group`).
 fn star(
     id: impl Into<gpui::ElementId>,
     favorite: bool,
+    shown: StarShown,
     group: SharedString,
     t: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
@@ -430,10 +440,15 @@ fn star(
         .text_color(if favorite { c.accent } else { gpui::white() })
         .cursor_pointer()
         .tooltip(crate::icons::Tooltip::builder(label, *t))
-        .when(!favorite, |d| {
-            d.invisible()
+        .when(!favorite, |d| match shown {
+            StarShown::Always => d
+                .opacity(0.6)
+                .group_hover(group, |s| s.opacity(1.0))
+                .focus_visible(|s| s.opacity(1.0)),
+            StarShown::OnHover => d
+                .invisible()
                 .group_hover(group, |s| s.visible())
-                .focus_visible(|s| s.visible())
+                .focus_visible(|s| s.visible()),
         })
         .child(if favorite { "★" } else { "☆" })
 }
@@ -639,12 +654,17 @@ impl Shell {
                         &t,
                     ))
                     .child(
-                        star(("gif-msg-star", local_id as u64), favorite, group, &t).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.gif_library.update(cx, |l, cx| l.toggle(&starred, cx));
-                            }),
-                        ),
+                        star(
+                            ("gif-msg-star", local_id as u64),
+                            favorite,
+                            StarShown::OnHover,
+                            group,
+                            &t,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.gif_library.update(cx, |l, cx| l.toggle(&starred, cx));
+                        })),
                     ),
             )
             .into_any_element()
