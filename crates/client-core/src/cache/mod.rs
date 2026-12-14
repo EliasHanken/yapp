@@ -123,8 +123,33 @@ pub(crate) struct Draft {
 pub struct SearchHit {
     pub channel_id: ChannelId,
     pub local_id: i64,
-    /// Matching excerpt with the match wrapped in `[` and `]`.
+    /// Matching excerpt with the match wrapped in `[` and `]` (for a word search), or
+    /// the message's start.
     pub snippet: String,
+}
+
+/// What [`Cache::search_filtered`] looks for.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MessageQuery<'a> {
+    pub text: &'a str,
+    /// By the person with this username (lowercase).
+    pub from: Option<&'a str>,
+    /// In channels of this name (lowercase).
+    pub channel: Option<&'a str>,
+}
+
+/// How much of a message a search hit shows when there's no word match to centre on.
+const PLAIN_SNIPPET_CHARS: usize = 80;
+
+/// The start of `body`, for a hit with no word match to show.
+fn plain_snippet(body: &str) -> String {
+    let mut chars = body.chars();
+    let start: String = chars.by_ref().take(PLAIN_SNIPPET_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{start}…")
+    } else {
+        start
+    }
 }
 
 /// A message's files as stored in its `attachments` column.
@@ -589,6 +614,20 @@ impl Cache {
     }
 
     /// A cached user, if known.
+    /// The cached person with this username (any case), if any.
+    pub fn user_id_by_username(&self, username: &str) -> Result<Option<UserId>> {
+        self.inner.reads.with(|conn| {
+            let id = conn
+                .query_row(
+                    "SELECT id FROM users WHERE lower(username) = lower(?1)",
+                    [username],
+                    |r| uuid_at(r, 0),
+                )
+                .optional()?;
+            Ok(id.map(UserId::from_uuid))
+        })
+    }
+
     pub fn user(&self, id: yapp_domain::UserId) -> Result<Option<UserDto>> {
         self.inner.reads.with(|conn| {
             Ok(conn
@@ -1118,22 +1157,57 @@ impl Cache {
 
     /// Substring search over cached message bodies. Queries under 3 characters return
     /// nothing (trigram index). The query is matched literally, never as FTS syntax.
-    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
-        if query.chars().count() < 3 {
+    pub fn search(&self, text: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        self.search_filtered(
+            &MessageQuery {
+                text,
+                ..Default::default()
+            },
+            limit,
+        )
+    }
+
+    /// Cached messages matching `query`: its text as a substring (by the text index from
+    /// three characters, best matches first), narrowed by its filters. Shorter text
+    /// matches only with a filter, newest first; no text and no filter finds nothing.
+    pub fn search_filtered(
+        &self,
+        query: &MessageQuery<'_>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        const FILTERS: &str = "(?3 IS NULL OR m.author_id IN
+                 (SELECT id FROM users WHERE lower(username) = ?3))
+             AND (?4 IS NULL OR m.channel_id IN (SELECT id FROM channels WHERE name = ?4))";
+        let filtered = query.from.is_some() || query.channel.is_some();
+        let indexed = query.text.chars().count() >= 3;
+        if !indexed && !filtered {
             return Ok(Vec::new());
         }
-        let phrase = format!("\"{}\"", query.replace('"', "\"\""));
-        self.inner.reads.with(|conn| {
-            let mut stmt = conn.prepare_cached(
+        let (matching, sql) = if indexed {
+            let phrase = format!("\"{}\"", query.text.replace('"', "\"\""));
+            let sql = format!(
                 "SELECT m.channel_id, m.local_id, snippet(messages_fts, 0, '[', ']', '…', 12)
                  FROM messages_fts JOIN messages m ON m.local_id = messages_fts.rowid
-                 WHERE messages_fts MATCH ?1 ORDER BY rank LIMIT ?2",
-            )?;
-            let rows = stmt.query_map(params![phrase, limit as i64], |r| {
+                 WHERE messages_fts MATCH ?1 AND {FILTERS} ORDER BY rank LIMIT ?2"
+            );
+            (phrase, sql)
+        } else {
+            let sql = format!(
+                "SELECT m.channel_id, m.local_id, m.body FROM messages m
+                 WHERE m.deleted = 0 AND instr(lower(m.body), lower(?1)) > 0 AND {FILTERS}
+                 ORDER BY m.created_at_ms DESC, m.local_id DESC LIMIT ?2"
+            );
+            (query.text.to_owned(), sql)
+        };
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let args = params![matching, limit as i64, query.from, query.channel];
+            let rows = stmt.query_map(args, |r| {
+                let text: String = r.get(2)?;
                 Ok(SearchHit {
                     channel_id: ChannelId::from_uuid(uuid_at(r, 0)?),
                     local_id: r.get(1)?,
-                    snippet: r.get(2)?,
+                    snippet: if indexed { text } else { plain_snippet(&text) },
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

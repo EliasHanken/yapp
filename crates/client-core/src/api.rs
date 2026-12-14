@@ -286,6 +286,9 @@ impl Api {
             if let Some(c) = scope.channel {
                 q.append_pair("channel", &c.to_string());
             }
+            if let Some(a) = scope.author {
+                q.append_pair("author", &a.to_string());
+            }
             if let Some(b) = before {
                 q.append_pair("before", &b.to_string());
             }

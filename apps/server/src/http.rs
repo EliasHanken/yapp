@@ -1239,6 +1239,7 @@ pub struct SearchQuery {
     q: String,
     workspace: Option<String>,
     channel: Option<String>,
+    author: Option<String>,
     before: Option<String>,
     limit: Option<u16>,
 }
@@ -1252,6 +1253,7 @@ pub async fn search(
     let scope = search::Scope {
         workspace: q.workspace.as_deref().map(parse_id).transpose()?,
         channel: q.channel.as_deref().map(parse_id).transpose()?,
+        author: q.author.as_deref().map(parse_id).transpose()?,
     };
     let before = q.before.as_deref().map(parse_id).transpose()?;
     state.limit(RateLimitKind::Search, session.user.id)?;

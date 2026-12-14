@@ -81,3 +81,48 @@ async fn search_can_be_narrowed_to_a_channel(pool: PgPool) {
     let page = alice.search_messages("picnic", here, None).await.unwrap();
     assert_eq!(page.messages.len(), 1);
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn from_and_in_narrow_both_searches(pool: PgPool) {
+    let env = Env::new(pool).await;
+    post(&env, env.s.alice, "release notes from alice").await;
+    post(&env, env.s.bob, "release notes from bob").await;
+    let bob = env.client("bob").await;
+    let cached = || async { bob.search("release", 10).unwrap().len() == 2 };
+    assert!(eventually(T, cached).await);
+
+    let author_of = |local: i64| {
+        let view = bob.open_channel(env.s.a_general).unwrap();
+        let ix = view.position_of(local).unwrap().unwrap();
+        view.rows(ix..ix + 1).unwrap()[0].author.id
+    };
+    let hits = bob.search("release from:@Alice", 10).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(author_of(hits[0].local_id), env.s.alice);
+    assert_eq!(bob.search("release in:#general", 10).unwrap().len(), 2);
+    assert!(bob.search("release in:nowhere", 10).unwrap().is_empty());
+    assert!(bob.search("release from:nobody", 10).unwrap().is_empty());
+    let only_filter = bob.search("from:alice", 10).unwrap();
+    assert_eq!(only_filter.len(), 1, "a filter alone lists what matches");
+    assert!(only_filter[0].snippet.contains("from alice"));
+    let short = bob.search("no from:bob", 10).unwrap();
+    assert_eq!(short.len(), 1, "short words match inside the text");
+    assert!(bob.search("no", 10).unwrap().is_empty(), "but not alone");
+
+    let page = bob
+        .search_messages("release from:alice", SearchScope::default(), None)
+        .await
+        .unwrap();
+    let bodies: Vec<_> = page.messages.iter().map(|m| m.body.as_str()).collect();
+    assert_eq!(bodies, ["release notes from alice"]);
+    let page = bob
+        .search_messages("release in:general", SearchScope::default(), None)
+        .await
+        .unwrap();
+    assert_eq!(page.messages.len(), 2);
+    let page = bob
+        .search_messages("release in:nowhere", SearchScope::default(), None)
+        .await
+        .unwrap();
+    assert!(page.messages.is_empty());
+}

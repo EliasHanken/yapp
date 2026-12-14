@@ -28,6 +28,8 @@ const STATEMENT_TIMEOUT: &str = "SET LOCAL statement_timeout = '3s'";
 pub struct Scope {
     pub workspace: Option<WorkspaceId>,
     pub channel: Option<ChannelId>,
+    /// Only messages by this person.
+    pub author: Option<UserId>,
 }
 
 /// Turn what someone typed into a Postgres `tsquery`: its words (letters and digits;
@@ -96,6 +98,7 @@ pub async fn search(
         " AND ($3::uuid IS NULL OR m.channel_id = $3) \
          AND ($4::uuid IS NULL OR c.workspace_id = $4) \
          AND ($5::uuid IS NULL OR m.id < $5) \
+         AND ($7::uuid IS NULL OR m.author_id = $7) \
          ORDER BY m.id DESC LIMIT $6"
     );
     let mut rows: Vec<MessageRow> = sqlx::query_as(SQL)
@@ -105,6 +108,7 @@ pub async fn search(
         .bind(scope.workspace.map(|w| w.as_uuid()))
         .bind(before.map(|m| m.as_uuid()))
         .bind(limit + 1)
+        .bind(scope.author.map(|u| u.as_uuid()))
         .fetch_all(&mut *conn)
         .await
         .map_err(timed_out)?;

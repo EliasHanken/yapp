@@ -243,3 +243,29 @@ async fn odd_queries_are_handled_not_parsed(pool: PgPool) {
     let r = c.search_raw(&alice, &[("q", long)]).await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST, "too long");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn narrowed_to_one_author(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    c.say(&alice, ch, "release notes from alice").await;
+    c.say(&bob, ch, "release notes from bob").await;
+    let by = |author: yapp_domain::UserId| {
+        vec![("q", "release".to_owned()), ("author", author.to_string())]
+    };
+    let r = c.search_raw(&alice, &by(c.s.bob)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let found = r.json::<SearchResponse>().await.unwrap().messages;
+    assert_eq!(bodies(&found), vec!["release notes from bob"]);
+    let r = c.search_raw(&alice, &by(c.s.carol)).await;
+    let found = r.json::<SearchResponse>().await.unwrap().messages;
+    assert!(found.is_empty(), "someone who said nothing here");
+    let r = c
+        .search_raw(
+            &alice,
+            &[("q", "release".into()), ("author", "nope".into())],
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "like any malformed id");
+}

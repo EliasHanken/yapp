@@ -2,7 +2,7 @@
 //! A hit can be brought into view by loading history back to it, so the channel shows
 //! one unbroken stretch from the hit to the newest message.
 
-use yapp_domain::{ChannelId, MessageId, Seq, WorkspaceId};
+use yapp_domain::{ChannelId, MessageId, Seq, UserId, WorkspaceId};
 use yapp_protocol::http::SearchResponse;
 
 use crate::client::ClientHandle;
@@ -28,18 +28,98 @@ pub enum Revealed {
 pub struct SearchScope {
     pub workspace: Option<WorkspaceId>,
     pub channel: Option<ChannelId>,
+    /// Only messages by this person.
+    pub author: Option<UserId>,
+}
+
+/// What someone typed into search: its words, and the `from:` / `in:` filters in it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ParsedQuery {
+    /// The words, single-spaced.
+    pub text: String,
+    /// `from:alice` or `from:@alice`: by this username (lowercased).
+    pub from: Option<String>,
+    /// `in:general` or `in:#general`: in the channel of this name (lowercased).
+    pub channel: Option<String>,
+}
+
+impl ParsedQuery {
+    pub fn parse(input: &str) -> Self {
+        let mut parsed = Self::default();
+        let mut words = Vec::new();
+        for token in input.split_whitespace() {
+            let filter = token.split_once(':').and_then(|(key, value)| {
+                let key = key.to_lowercase();
+                let value = value.trim_start_matches(['@', '#']).to_lowercase();
+                (!value.is_empty()).then_some((key, value))
+            });
+            match filter {
+                Some((key, value)) if key == "from" => parsed.from = Some(value),
+                Some((key, value)) if key == "in" => parsed.channel = Some(value),
+                _ => words.push(token),
+            }
+        }
+        parsed.text = words.join(" ");
+        parsed
+    }
+
+    /// Does it narrow anything (so it means something without words)?
+    pub fn has_filters(&self) -> bool {
+        self.from.is_some() || self.channel.is_some()
+    }
 }
 
 impl ClientHandle {
     /// Messages matching every word of `query` (each as a word or its start), newest
-    /// first; `before` pages back from a hit. Needs a connection.
+    /// first; `before` pages back from a hit. `from:` and `in:` in it narrow `scope` (a
+    /// name you don't know, or no words, finds nothing). Needs a connection.
     pub async fn search_messages(
         &self,
         query: &str,
         scope: SearchScope,
         before: Option<MessageId>,
     ) -> Result<SearchResponse, ClientError> {
-        Ok(self.shared.api.search(query, scope, before).await?)
+        let parsed = ParsedQuery::parse(query);
+        let nothing = SearchResponse {
+            messages: Vec::new(),
+            has_more: false,
+        };
+        let Some(scope) = self.narrow(&parsed, scope)? else {
+            return Ok(nothing);
+        };
+        if parsed.text.is_empty() {
+            return Ok(nothing);
+        }
+        Ok(self.shared.api.search(&parsed.text, scope, before).await?)
+    }
+
+    /// `scope` narrowed by `parsed`'s filters, or `None` if one names nobody or no
+    /// channel you have. A channel name in several workspaces means the one in
+    /// `scope.workspace` if set, else the first.
+    fn narrow(
+        &self,
+        parsed: &ParsedQuery,
+        mut scope: SearchScope,
+    ) -> Result<Option<SearchScope>, ClientError> {
+        if let Some(username) = &parsed.from {
+            let Some(id) = self.shared.cache.user_id_by_username(username)? else {
+                return Ok(None);
+            };
+            scope.author = Some(id);
+        }
+        if let Some(name) = &parsed.channel {
+            let workspaces = self.workspaces()?;
+            let mut named = workspaces
+                .iter()
+                .filter(|w| scope.workspace.is_none_or(|ws| ws == w.id))
+                .flat_map(|w| &w.channels)
+                .filter(|c| c.name == *name);
+            let Some(channel) = named.next() else {
+                return Ok(None);
+            };
+            scope.channel = Some(channel.id);
+        }
+        Ok(Some(scope))
     }
 
     /// Load `channel`'s history back to `message` (at `seq`) so it can be shown.
@@ -63,5 +143,42 @@ impl ClientHandle {
             }
         }
         Ok(Revealed::TooFarBack)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn q(text: &str, from: Option<&str>, channel: Option<&str>) -> ParsedQuery {
+        ParsedQuery {
+            text: text.into(),
+            from: from.map(Into::into),
+            channel: channel.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn filters_come_out_and_the_words_stay() {
+        assert_eq!(
+            ParsedQuery::parse("release notes"),
+            q("release notes", None, None)
+        );
+        assert_eq!(
+            ParsedQuery::parse("  release  from:Alice  in:#General notes "),
+            q("release notes", Some("alice"), Some("general"))
+        );
+        assert_eq!(ParsedQuery::parse("from:@bob"), q("", Some("bob"), None));
+        assert_eq!(
+            ParsedQuery::parse("from:a from:b"),
+            q("", Some("b"), None),
+            "the last one counts"
+        );
+        assert_eq!(
+            ParsedQuery::parse("from: in:"),
+            q("from: in:", None, None),
+            "empty filters are words"
+        );
+        assert_eq!(ParsedQuery::parse("FROM:x"), q("", Some("x"), None));
     }
 }

@@ -12,7 +12,7 @@ use gpui::{
 };
 use std::time::Duration;
 
-use yapp_client_core::{ClientHandle, ConnectionState, SearchScope};
+use yapp_client_core::{ClientHandle, ConnectionState, ParsedQuery, SearchScope};
 use yapp_domain::{ChannelId, MessageId, Seq, UserId};
 use yapp_protocol::http::UserDto;
 
@@ -234,7 +234,9 @@ impl SearchOverlay {
     fn ask_server(&mut self, query: String, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
-        let searchable = query
+        // The server needs words; `from:` and `in:` only narrow them.
+        let words = ParsedQuery::parse(&query).text;
+        let searchable = words
             .split(|ch: char| !ch.is_alphanumeric())
             .any(|w| w.chars().count() >= 2);
         if !searchable || self.client.connection() != ConnectionState::Online {
@@ -265,7 +267,7 @@ impl SearchOverlay {
                             .into_iter()
                             .filter_map(|m| {
                                 let channel = this.channel(m.channel_id)?;
-                                let (text, highlight) = excerpt(&m.body, &query);
+                                let (text, highlight) = excerpt(&m.body, &words);
                                 Some(Hit::Message {
                                     channel,
                                     target: Target::Remote {

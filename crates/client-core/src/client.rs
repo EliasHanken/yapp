@@ -783,8 +783,16 @@ impl ClientHandle {
         Ok(n)
     }
 
+    /// Cached messages matching `query`: words, with `from:` and `in:` filters (see
+    /// [`crate::ParsedQuery`]).
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
-        self.shared.cache.search(query, limit)
+        let parsed = crate::ParsedQuery::parse(query);
+        let query = crate::cache::MessageQuery {
+            text: &parsed.text,
+            from: parsed.from.as_deref(),
+            channel: parsed.channel.as_deref(),
+        };
+        self.shared.cache.search_filtered(&query, limit)
     }
 
     pub fn events(&self) -> broadcast::Receiver<ClientEvent> {
