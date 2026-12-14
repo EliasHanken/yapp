@@ -176,6 +176,8 @@ pub struct Shell {
     pub(crate) profile_images: ProfileImages,
     /// GIF files, in memory only, shared with the picker.
     pub(crate) gif_images: Entity<crate::gif_images::GifImages>,
+    /// Favorite GIFs, in memory for drawing.
+    pub(crate) gif_library: Entity<crate::gif_library::GifLibrary>,
     /// The message whose Delete was clicked once (a second click deletes it).
     pub(crate) confirm_delete: Option<i64>,
     /// The row (local id) whose quick reactions are open.
@@ -226,8 +228,11 @@ impl Shell {
                 .accepts_files()
         });
         let gif_images = cx.new(|_| crate::gif_images::GifImages::new(client.clone(), rt.clone()));
+        let gif_library =
+            cx.new(|_| crate::gif_library::GifLibrary::new(client.clone(), rt.clone()));
         let subs = vec![
             cx.observe(&gif_images, |_, _, cx| cx.notify()),
+            cx.observe(&gif_library, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.theme = Theme::for_appearance(window.appearance());
                 let colors = input_colors(&this.theme);
@@ -314,6 +319,7 @@ impl Shell {
             local_files: HashMap::new(),
             profile_images: ProfileImages::default(),
             gif_images,
+            gif_library,
             modal: None,
             inspector: true,
             focus: cx.focus_handle(),

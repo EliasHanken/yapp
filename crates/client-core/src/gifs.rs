@@ -4,6 +4,8 @@
 //! A GIF's files are loaded from the provider's addresses (https only) by a client that
 //! carries no credentials, and handed to the app as bytes: the app keeps them in memory
 //! only, since the provider's terms don't allow keeping its content.
+//!
+//! Favorites and recently sent GIFs are kept on this device, newest first.
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -16,6 +18,11 @@ use crate::error::{ClientError, Result};
 
 /// The largest GIF file loaded.
 pub const MAX_GIF_BYTES: usize = 8 * 1024 * 1024;
+/// At most this many favorites and recent GIFs are kept; the oldest go first.
+pub const MAX_FAVORITE_GIFS: usize = 200;
+pub const MAX_RECENT_GIFS: usize = 30;
+const FAVORITES_KEY: &str = "gifs.favorites";
+const RECENTS_KEY: &str = "gifs.recent";
 const FILE_TIMEOUT: Duration = Duration::from_secs(20);
 
 impl ClientHandle {
@@ -45,7 +52,61 @@ impl ClientHandle {
             reply_to: None,
         };
         let message = self.shared.api.send_gif(channel, &req).await?;
-        self.apply_sent(message).await
+        let sent = message.gif.clone();
+        self.apply_sent(message).await?;
+        // Recents are a convenience: a failed write only loses this one.
+        if let Some(sent) = sent
+            && let Err(e) = self
+                .keep_gifs(RECENTS_KEY, |list| remember(list, sent, MAX_RECENT_GIFS))
+                .await
+        {
+            tracing::debug!(error = %e, "noting a recent GIF failed");
+        }
+        Ok(())
+    }
+
+    /// Your favorite GIFs, newest first.
+    pub fn favorite_gifs(&self) -> Vec<GifDto> {
+        self.kept_gifs(FAVORITES_KEY)
+    }
+
+    /// GIFs you sent from this device, newest first.
+    pub fn recent_gifs(&self) -> Vec<GifDto> {
+        self.kept_gifs(RECENTS_KEY)
+    }
+
+    /// Whether `gif` (or the same GIF found another way) is a favorite.
+    pub fn is_gif_favorite(&self, gif: &GifDto) -> bool {
+        self.favorite_gifs().iter().any(|g| same_gif(g, gif))
+    }
+
+    /// Make `gif` a favorite (newest first; one already keeps its place), or not.
+    pub async fn set_gif_favorite(&self, gif: &GifDto, favorite: bool) -> Result<()> {
+        let gif = gif.clone();
+        self.keep_gifs(FAVORITES_KEY, |list| match favorite {
+            // Already one: it keeps its place.
+            true if list.iter().any(|g| same_gif(g, &gif)) => list,
+            true => remember(list, gif, MAX_FAVORITE_GIFS),
+            false => list.into_iter().filter(|g| !same_gif(g, &gif)).collect(),
+        })
+        .await
+    }
+
+    fn kept_gifs(&self, key: &str) -> Vec<GifDto> {
+        let stored = self.shared.cache.pref(key).ok().flatten();
+        stored
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+
+    async fn keep_gifs(
+        &self,
+        key: &str,
+        change: impl FnOnce(Vec<GifDto>) -> Vec<GifDto>,
+    ) -> Result<()> {
+        let list = change(self.kept_gifs(key));
+        let json = serde_json::to_string(&list).expect("GIFs serialize");
+        self.shared.cache.set_pref(key, &json).await
     }
 
     /// The bytes of one of a GIF's files, from its https address, at most
@@ -77,6 +138,18 @@ impl ClientHandle {
         }
         Ok(bytes.into_inner())
     }
+}
+
+/// Whether `a` and `b` are the same GIF: the same id, or the same file (a provider may
+/// give one GIF a different id in each search).
+pub fn same_gif(a: &GifDto, b: &GifDto) -> bool {
+    a.id == b.id || a.preview.url == b.preview.url
+}
+
+/// `list` with `gif` first, once, and at most `max` long.
+fn remember(list: Vec<GifDto>, gif: GifDto, max: usize) -> Vec<GifDto> {
+    let rest: Vec<GifDto> = list.into_iter().filter(|g| !same_gif(g, &gif)).collect();
+    std::iter::once(gif).chain(rest).take(max).collect()
 }
 
 /// The client GIF files are loaded with: our TLS trust, no credentials of any kind, no
@@ -128,6 +201,32 @@ impl Capped {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn gif(id: &str) -> GifDto {
+        let file = GifFileDto {
+            url: format!("https://media.example.test/{id}"),
+            width: 1,
+            height: 1,
+            size: 1,
+        };
+        GifDto {
+            id: id.into(),
+            title: String::new(),
+            preview: file.clone(),
+            full: file.clone(),
+            still: file,
+        }
+    }
+
+    #[test]
+    fn remembering_puts_a_gif_first_once_within_the_limit() {
+        let list = vec![gif("a"), gif("b"), gif("c")];
+        assert_eq!(
+            remember(list.clone(), gif("c"), 3),
+            [gif("c"), gif("a"), gif("b")]
+        );
+        assert_eq!(remember(list, gif("d"), 3), [gif("d"), gif("a"), gif("b")]);
+    }
 
     #[test]
     fn a_file_stops_at_the_limit() {

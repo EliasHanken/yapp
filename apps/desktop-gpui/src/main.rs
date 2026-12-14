@@ -22,6 +22,7 @@ mod errors;
 mod escape;
 mod form;
 mod gif_images;
+mod gif_library;
 mod gif_shelf;
 mod icons;
 mod id_set;

@@ -165,3 +165,40 @@ async fn gif_files_load_only_from_https_addresses(pool: PgPool) {
         Err(ClientError::Refused(_))
     ));
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn favorites_are_kept_newest_first_and_can_be_dropped(pool: PgPool) {
+    let env = with_gifs(pool).await;
+    let alice = env.client("alice").await;
+    assert!(alice.favorite_gifs().is_empty());
+
+    alice.set_gif_favorite(&gif("wave"), true).await.unwrap();
+    alice.set_gif_favorite(&gif("cat"), true).await.unwrap();
+    alice.set_gif_favorite(&gif("wave"), true).await.unwrap();
+    assert_eq!(
+        alice.favorite_gifs(),
+        vec![gif("cat"), gif("wave")],
+        "no twice"
+    );
+
+    // The same GIF found by another search: another id, the same files.
+    let mut again = gif("cat");
+    again.id = "cat--other-search".into();
+    assert!(alice.is_gif_favorite(&again));
+    alice.set_gif_favorite(&again, false).await.unwrap();
+    assert_eq!(alice.favorite_gifs(), vec![gif("wave")]);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn gifs_sent_become_recent_newest_first(pool: PgPool) {
+    let env = with_gifs(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let ch = env.s.a_general;
+    assert!(alice.recent_gifs().is_empty());
+
+    alice.send_gif(ch, &gif("wave"), None).await.unwrap();
+    alice.send_gif(ch, &gif("cat"), Some("cat")).await.unwrap();
+    alice.send_gif(ch, &gif("wave"), None).await.unwrap();
+    assert_eq!(alice.recent_gifs(), vec![gif("wave"), gif("cat")]);
+}
