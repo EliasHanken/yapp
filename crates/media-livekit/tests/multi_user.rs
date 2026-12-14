@@ -13,11 +13,11 @@ mod support;
 use std::time::Instant;
 
 use sqlx::PgPool;
-use support::{Person, Stack, eventually, goes_quiet, livekit};
+use support::{Person, Stack, eventually, goes_quiet, heard_eventually, livekit};
 use yapp_client_core::call::CallState;
 
 /// Who calls, and the tone each says: 110 Hz apart, far more than the 50 Hz
-/// `tone_share` needs to tell them apart.
+/// `support::tone::tone_share` needs to tell them apart.
 const PEOPLE: [(&str, f64); 5] = [
     ("alice", 440.0),
     ("bob", 550.0),
@@ -68,7 +68,7 @@ async fn five_people_hear_and_see_each_other_and_mute_and_leaving_reach_everyone
 
     // Everyone hears every other one, each at their own pitch: 20 pairs.
     assert!(
-        eventually(|| async { not_heard(&everyone).is_empty() }).await,
+        heard_eventually(|| async { not_heard(&everyone).is_empty() }).await,
         "not heard (listener, speaker): {:?}",
         not_heard(&everyone)
     );
@@ -105,10 +105,14 @@ async fn five_people_hear_and_see_each_other_and_mute_and_leaving_reach_everyone
             o.name
         );
     }
-    assert!(not_heard(&others).is_empty(), "the rest still heard");
+    assert!(
+        heard_eventually(|| async { not_heard(&others).is_empty() }).await,
+        "the rest still heard: {:?}",
+        not_heard(&others)
+    );
     dave.client.set_self_mute(false).await.unwrap();
     assert!(
-        eventually(|| async { not_heard(&everyone).is_empty() }).await,
+        heard_eventually(|| async { not_heard(&everyone).is_empty() }).await,
         "dave heard again by all: {:?}",
         not_heard(&everyone)
     );
@@ -145,8 +149,9 @@ async fn five_people_hear_and_see_each_other_and_mute_and_leaving_reach_everyone
         );
     }
     assert!(
-        not_heard(&stay).is_empty(),
-        "the four left still hear each other"
+        heard_eventually(|| async { not_heard(&stay).is_empty() }).await,
+        "the four left still hear each other: {:?}",
+        not_heard(&stay)
     );
     eprintln!("whole test {:?}", start.elapsed());
 

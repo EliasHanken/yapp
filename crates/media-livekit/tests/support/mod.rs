@@ -5,6 +5,7 @@
 #![allow(dead_code)] // Each test binary uses part of it.
 
 pub mod netem;
+pub mod tone;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -17,7 +18,7 @@ use url::Url;
 use yapp_client_core::call::CallState;
 use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelKind, ChannelMedium, UserId};
-use yapp_media_livekit::{Headless, LiveKitEngine, SAMPLE_RATE, tone_share};
+use yapp_media_livekit::{Headless, LiveKitEngine, SAMPLE_RATE};
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::auth::hash_password;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
@@ -70,7 +71,26 @@ where
 }
 
 /// Whether `check` comes true within `limit`.
-pub async fn within<F, Fut>(limit: Duration, mut check: F) -> bool
+pub async fn within<F, Fut>(limit: Duration, check: F) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    poll(limit, Duration::from_millis(25), check).await
+}
+
+/// Whether `check`, which measures tones, comes true within [`T`]. Measuring takes a
+/// few milliseconds and runs on the test's one thread, beside the tasks that must send
+/// a frame every 10 ms: so it is asked less often.
+pub async fn heard_eventually<F, Fut>(check: F) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    poll(T, Duration::from_millis(100), check).await
+}
+
+async fn poll<F, Fut>(limit: Duration, every: Duration, mut check: F) -> bool
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
@@ -80,7 +100,7 @@ where
         if check().await {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        tokio::time::sleep(every).await;
     }
     false
 }
@@ -126,11 +146,14 @@ impl Ear {
     }
 
     /// How much of the last half second from `who` is a tone at `hz` (see
-    /// [`tone_share`]); `None` before half a second of them was heard.
+    /// [`tone::tone_share`]); `None` before half a second of them was heard.
     pub fn tone_share(&self, who: UserId, hz: f64) -> Option<f64> {
-        let by = self.by.lock().unwrap();
-        let recent = &by.get(&who.to_string())?.recent;
-        (recent.len() >= KEEP).then(|| tone_share(recent, hz))
+        // Measured outside the lock: the call's audio tasks hand frames in through it.
+        let recent = {
+            let by = self.by.lock().unwrap();
+            by.get(&who.to_string())?.recent.clone()
+        };
+        (recent.len() >= KEEP).then(|| tone::tone_share(&recent, hz))
     }
 
     /// Whether `who` is heard now, saying their tone at `hz`.

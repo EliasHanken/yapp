@@ -12,7 +12,7 @@
 //!
 //! ```sh
 //! docker run -d --name yapp-livekit-netem --network container:yapp-livekit-test \
-//!   --cap-add NET_ADMIN alpine:3.22 sh -c 'apk add --no-cache -q iproute2-tc && exec sleep infinity'
+//!   --cap-add NET_ADMIN alpine:3.22 sh -c 'apk add --no-cache -q "iproute2-tc~6.15" && exec sleep infinity'
 //! YAPP_TEST_LIVEKIT_URL=ws://127.0.0.1:17890 YAPP_TEST_LIVEKIT_KEY=devkey \
 //!   YAPP_TEST_LIVEKIT_SECRET=secret YAPP_TEST_NETEM_CONTAINER=yapp-livekit-netem \
 //!   cargo test -p yapp-media-livekit --test impaired -- --nocapture
@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::netem::Netem;
-use support::{Person, Stack, eventually, livekit, within};
+use support::{Person, Stack, eventually, heard_eventually, livekit, within};
 use yapp_client_core::call::{CallQuality, CallState};
 
 /// How long a scenario runs before it's measured: stats are per second, and the
@@ -172,7 +172,7 @@ async fn calls_keep_going_over_lossy_and_slow_jittery_networks_and_stats_show_it
         || async { alice.ear.hears_tone(bob.id, bob.hz) && bob.ear.hears_tone(alice.id, alice.hz) };
     let good =
         || async { alice.client.call_stats().and_then(|s| s.quality()) == Some(CallQuality::Good) };
-    assert!(eventually(both_hear).await, "both hear each other");
+    assert!(heard_eventually(both_hear).await, "both hear each other");
     assert!(eventually(good).await, "the call starts good on loopback");
     eprintln!("{}", observe(&alice, &bob).await.row("loopback"));
 
@@ -221,7 +221,7 @@ async fn calls_keep_going_over_lossy_and_slow_jittery_networks_and_stats_show_it
         // A good network again: the call is good again, on the same connection or a new one.
         drop(impaired);
         assert!(
-            eventually(|| async { good().await && both_hear().await }).await,
+            heard_eventually(|| async { good().await && both_hear().await }).await,
             "{}: the call recovers: {:?}",
             scenario.name,
             alice.client.call_stats()

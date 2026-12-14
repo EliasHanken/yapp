@@ -342,8 +342,8 @@ Windows and Linux runs are #25 and #26 and stay theirs.
 **Five people** (`multi_user.rs`, runs in Linux CI): five people with tones 110 Hz apart
 join one voice channel. Checked: all five connect; everyone sees all five in the channel;
 each of the 20 (listener, speaker) pairs hears the speaker's own tone (more than half of
-what is heard is at that pitch, by a single-frequency DFT in 100 ms blocks:
-`yapp_media_livekit::tone_share`); everyone sees every other one speaking; one muting
+what is heard is at that pitch, by Goertzel's algorithm in 100 ms blocks:
+`tests/support/tone.rs`); everyone sees every other one speaking; one muting
 goes quiet and stops "speaking" for the four others, who still hear each other; one
 leaving drops out of the channel for everyone, and nobody hears them any more. Two runs:
 all five connected 0.28–0.32 s after the first joined, all 20 pairs heard 0.91–0.92 s
@@ -352,7 +352,7 @@ listener expecting the next person's pitch) fails all 20 pairs, so the tones are
 apart.
 
 **Bad networks** (`impaired.rs`, runs in Linux CI). Linux's `tc netem` runs in a helper
-container in LiveKit's network namespace (`alpine:3.22` with `iproute2-tc`,
+container in LiveKit's network namespace (`alpine:3.22` with `iproute2-tc` 6.15,
 `--cap-add NET_ADMIN`), so it changes only what LiveKit sends (audio, signalling, and
 answers to round-trip checks) to every participant; what they send it, and the machine's
 own network, stay as they were. No sudo needed, the same on Docker Desktop as on CI's

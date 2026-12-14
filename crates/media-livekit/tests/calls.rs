@@ -24,7 +24,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
-use support::{Stack, eventually, goes_quiet, livekit};
+use support::{Stack, eventually, goes_quiet, heard_eventually, livekit};
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::CallState;
 use yapp_domain::UserId;
@@ -46,11 +46,11 @@ async fn two_people_hear_each_other_and_mute_deafen_leave_and_drops_act_on_it(po
     let start = Instant::now();
     let hears = |ear: &support::Ear, who, hz| ear.hears_tone(who, hz);
     assert!(
-        eventually(|| async { hears(bob_hears, s.alice, 440.0) }).await,
+        heard_eventually(|| async { hears(bob_hears, s.alice, 440.0) }).await,
         "bob hears 440 Hz"
     );
     assert!(
-        eventually(|| async { hears(alice_hears, s.bob, 660.0) }).await,
+        heard_eventually(|| async { hears(alice_hears, s.bob, 660.0) }).await,
         "alice hears 660 Hz"
     );
     eprintln!("both heard each other {:?} after joining", start.elapsed());
