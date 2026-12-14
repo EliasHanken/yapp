@@ -122,6 +122,9 @@ pub struct InviteDto {
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: OffsetDateTime,
+    /// Who made it; missing for the operator's (CLI) invites or a deleted account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<UserDto>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -498,4 +501,111 @@ pub enum ErrorCode {
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+/// What a workspace's audit log records (M1 slice 9). Moderators' actions only: someone
+/// leaving, or deleting their own message, isn't moderation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditAction {
+    MemberRemoved,
+    MemberBanned,
+    MemberUnbanned,
+    /// `detail` is the new role.
+    RoleChanged,
+    /// Someone else's message; `detail` is where (`#channel`). The text is never kept.
+    MessageDeleted,
+    InviteCreated,
+    InviteRevoked,
+    /// Recorded by a newer server.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One entry of a workspace's audit log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEntryDto {
+    pub id: i64,
+    pub action: AuditAction,
+    /// Who did it; missing if their account is gone.
+    pub actor: Option<UserDto>,
+    /// Who it was done to, if anyone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<UserDto>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: OffsetDateTime,
+}
+
+/// `GET /v1/workspaces/{id}/audit[?before=<entry id>]`: newest first, owner and admins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditLogResponse {
+    pub entries: Vec<AuditEntryDto>,
+    pub has_more: bool,
+}
+
+/// `PUT /v1/workspaces/{id}/bans/{user}`: remove someone and keep them out, even with a
+/// join link, until unbanned (`DELETE` the same path).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BanRequest {
+    /// Shown to moderators, at most 200 characters.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BanDto {
+    pub user: UserDto,
+    pub banned_by: Option<UserDto>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: OffsetDateTime,
+}
+
+/// `GET /v1/workspaces/{id}/bans`: owner and admins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListBansResponse {
+    pub bans: Vec<BanDto>,
+}
+
+/// `GET /v1/account/blocks`: the people you blocked (`PUT`/`DELETE
+/// /v1/account/blocks/{user}` to change). Only you see your blocks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListBlocksResponse {
+    pub users: Vec<UserDto>,
+}
+
+/// Which per-user limit was hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RateLimitKind {
+    Messages,
+    Uploads,
+    Presence,
+    Search,
+    NewConversations,
+    /// A kind a newer server knows.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Someone hitting a limit; repeats within a minute of each other are one entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RateLimitHitDto {
+    pub user: UserDto,
+    pub limit: RateLimitKind,
+    pub count: u32,
+    #[serde(with = "time::serde::rfc3339")]
+    pub first_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub last_at: OffsetDateTime,
+}
+
+/// `GET /v1/admin/rate-limits`: recent hits since the server started, newest first.
+/// Instance admins only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RateLimitHitsResponse {
+    pub hits: Vec<RateLimitHitDto>,
 }

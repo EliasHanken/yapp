@@ -41,6 +41,9 @@ pub struct Config {
     pub login_backoff_max: Duration,
     /// Message posts per user, across all of the user's sessions.
     pub sends_per_user: (usize, Duration),
+    /// New direct conversations a user may start (reopening one doesn't count): keeps
+    /// one account from messaging everyone it can reach.
+    pub new_conversations_per_user: (usize, Duration),
     /// Frames buffered per gateway connection before it is evicted as slow.
     pub gateway_queue: usize,
     pub hello_timeout: Duration,
@@ -66,6 +69,7 @@ impl Default for Config {
             login_backoff_free: 5,
             login_backoff_max: Duration::from_secs(300),
             sends_per_user: (20, Duration::from_secs(10)),
+            new_conversations_per_user: (20, Duration::from_secs(60 * 60)),
             gateway_queue: GATEWAY_QUEUE,
             hello_timeout: Duration::from_secs(5),
             ping_interval: Duration::from_secs(20),
@@ -90,6 +94,9 @@ pub struct AppState {
     /// Per-account delay after repeated failed logins.
     pub login_backoff: Arc<LoginBackoff>,
     pub send_limiter: Arc<LoginLimiter>,
+    pub conversation_limiter: Arc<LoginLimiter>,
+    /// Who hit a per-user limit lately, for instance admins.
+    pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
     pub objects: Arc<ObjectStore>,
     pub config: Arc<Config>,
@@ -124,11 +131,36 @@ impl AppState {
                 config.sends_per_user.0,
                 config.sends_per_user.1,
             )),
+            conversation_limiter: Arc::new(LoginLimiter::new(
+                config.new_conversations_per_user.0,
+                config.new_conversations_per_user.1,
+            )),
+            rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
             config: Arc::new(config),
             shutdown: CancellationToken::new(),
             gateway_tasks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
+    }
+
+    /// Count one `kind` of action by `user` against its limit; when over, record the hit
+    /// for instance admins and refuse.
+    pub fn limit(
+        &self,
+        kind: yapp_protocol::http::RateLimitKind,
+        user: yapp_domain::UserId,
+    ) -> Result<(), crate::error::AppError> {
+        use yapp_protocol::http::RateLimitKind;
+        let limiter = match kind {
+            RateLimitKind::NewConversations => &self.conversation_limiter,
+            _ => &self.send_limiter,
+        };
+        let key = format!("{}:{user}", crate::limits::key_prefix(kind));
+        limiter.check(&key).map_err(|r| {
+            self.rate_limit_hits
+                .record(user, kind, time::OffsetDateTime::now_utc());
+            crate::error::AppError::RateLimited { retry_after_s: r.0 }
+        })
     }
 
     /// Number of live gateway socket tasks (diagnostics, tests, load benchmarks).
@@ -175,6 +207,18 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/workspaces/{id}/channels", post(http::create_channel))
         .route("/v1/dms", post(http::open_direct))
         .route("/v1/search", get(http::search))
+        .route(
+            "/v1/workspaces/{id}/bans/{user}",
+            axum::routing::put(http::ban_member).delete(http::unban_member),
+        )
+        .route("/v1/workspaces/{id}/bans", get(http::list_bans))
+        .route("/v1/workspaces/{id}/audit", get(http::audit_log))
+        .route(
+            "/v1/account/blocks/{user}",
+            axum::routing::put(http::block_user).delete(http::unblock_user),
+        )
+        .route("/v1/account/blocks", get(http::list_blocks))
+        .route("/v1/admin/rate-limits", get(http::rate_limit_hits))
         .route("/v1/people", get(http::list_people))
         .route("/v1/workspaces/{id}/members", get(http::list_members))
         .route(

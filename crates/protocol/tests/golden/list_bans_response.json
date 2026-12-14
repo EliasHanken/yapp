@@ -1,0 +1,18 @@
+{
+  "bans": [
+    {
+      "at": "2026-12-14T03:00:00Z",
+      "banned_by": {
+        "display_name": "Alice",
+        "id": "01900000-0000-7000-8000-000000000001",
+        "username": "alice"
+      },
+      "reason": "spam",
+      "user": {
+        "display_name": "Alice",
+        "id": "01900000-0000-7000-8000-000000000001",
+        "username": "alice"
+      }
+    }
+  ]
+}

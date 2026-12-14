@@ -19,14 +19,16 @@ use yapp_domain::{
 };
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
-    AccountDto, AttachmentDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
-    CreateInviteRequest, CreateInviteResponse, CreateWorkspaceInviteRequest,
-    CreateWorkspaceRequest, CreateWorkspaceResponse, EditMessageRequest, HistoryResponse,
-    JoinWorkspaceRequest, JoinWorkspaceResponse, ListChannelMembersResponse, ListInvitesResponse,
+    AccountDto, AttachmentDto, AuditLogResponse, BanRequest, ChangePasswordRequest,
+    CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
+    CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse,
+    EditMessageRequest, HistoryResponse, JoinWorkspaceRequest, JoinWorkspaceResponse,
+    ListBansResponse, ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse,
     ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
     LoginRequest, LoginResponse, MarkReadRequest, MessageDto, OpenDirectRequest,
-    OpenDirectResponse, PostMessageRequest, ProfileDto, RegisterRequest, SearchResponse,
-    SetActivityRequest, SetPresenceRequest, SetRoleRequest, UpdateProfileRequest,
+    OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse,
+    RateLimitKind, RegisterRequest, SearchResponse, SetActivityRequest, SetPresenceRequest,
+    SetRoleRequest, UpdateProfileRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -37,7 +39,9 @@ use crate::error::AppError;
 use crate::messaging::{self, Page, PostOutcome};
 use crate::presence;
 use crate::profiles::{self, ProfileImage};
-use crate::{attachments, channel_members, direct, reading, search, workspaces};
+use crate::{
+    attachments, blocks, channel_members, direct, moderation, reading, search, workspaces,
+};
 
 impl FromRequestParts<AppState> for AuthedSession {
     type Rejection = AppError;
@@ -262,7 +266,7 @@ pub async fn revoke_invite(
 ) -> Result<StatusCode, AppError> {
     require_instance_admin(&state, &session).await?;
     let id: InviteId = id.parse().map_err(|_| AppError::NotFound)?;
-    invites::revoke(&state.pool, id, None).await?;
+    invites::revoke(&state.pool, session.user.id, id, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -305,7 +309,7 @@ pub async fn revoke_workspace_invite(
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let id = parse_id::<InviteId>(&id)?;
     workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
-    invites::revoke(&state.pool, id, Some(workspace)).await?;
+    invites::revoke(&state.pool, session.user.id, id, Some(workspace)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -374,12 +378,65 @@ pub async fn open_direct(
     body: Result<Json<OpenDirectRequest>, JsonRejection>,
 ) -> Result<Json<OpenDirectResponse>, AppError> {
     let Json(req) = body.map_err(json_error)?;
-    let (direct, created) = direct::open(&state.pool, session.user.id, &req.user_ids).await?;
+    let may_start = || state.limit(RateLimitKind::NewConversations, session.user.id);
+    let (direct, created) =
+        direct::open(&state.pool, session.user.id, &req.user_ids, may_start).await?;
     if created {
         let members: Vec<UserId> = direct.members.iter().map(|m| m.id).collect();
         state.hub.access_changed(&members);
     }
     Ok(Json(OpenDirectResponse { direct }))
+}
+
+pub async fn block_user(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(user): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let target = parse_id::<UserId>(&user)?;
+    blocks::set(&state.pool, session.user.id, target, true).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn unblock_user(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(user): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let target = parse_id::<UserId>(&user)?;
+    blocks::set(&state.pool, session.user.id, target, false).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_blocks(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<ListBlocksResponse>, AppError> {
+    let users = blocks::list(&state.pool, session.user.id).await?;
+    Ok(Json(ListBlocksResponse { users }))
+}
+
+pub async fn rate_limit_hits(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<RateLimitHitsResponse>, AppError> {
+    require_instance_admin(&state, &session).await?;
+    let hits = state.rate_limit_hits.recent();
+    let ids: Vec<UserId> = hits.iter().map(|h| h.user).collect();
+    let users = profiles::users_by_id(&state.pool, &ids).await?;
+    let hits = hits
+        .into_iter()
+        .filter_map(|h| {
+            Some(RateLimitHitDto {
+                user: users.get(&h.user)?.clone(),
+                limit: h.kind,
+                count: h.count,
+                first_at: h.first_at,
+                last_at: h.last_at,
+            })
+        })
+        .collect();
+    Ok(Json(RateLimitHitsResponse { hits }))
 }
 
 pub async fn list_people(
@@ -464,6 +521,67 @@ pub async fn remove_member(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn ban_member(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((workspace, user)): Path<(String, String)>,
+    body: Result<Json<BanRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let target = parse_id::<UserId>(&user)?;
+    let Json(req) = body.map_err(json_error)?;
+    let changed =
+        moderation::ban(&state.pool, session.user.id, workspace, target, &req.reason).await?;
+    state.hub.access_changed(&[changed]);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn unban_member(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((workspace, user)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let target = parse_id::<UserId>(&user)?;
+    moderation::unban(&state.pool, session.user.id, workspace, target).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_bans(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(workspace): Path<String>,
+) -> Result<Json<ListBansResponse>, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let bans = moderation::bans(&state.pool, session.user.id, workspace).await?;
+    Ok(Json(ListBansResponse { bans }))
+}
+
+#[derive(Deserialize)]
+pub struct AuditQuery {
+    before: Option<i64>,
+    limit: Option<u16>,
+}
+
+pub async fn audit_log(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(workspace): Path<String>,
+    query: Result<Query<AuditQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<AuditLogResponse>, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
+    let (entries, has_more) = moderation::audit_log(
+        &state.pool,
+        session.user.id,
+        workspace,
+        q.before,
+        q.limit.unwrap_or(50),
+    )
+    .await?;
+    Ok(Json(AuditLogResponse { entries, has_more }))
+}
+
 pub async fn list_channel_members(
     State(state): State<AppState>,
     session: AuthedSession,
@@ -535,10 +653,7 @@ pub async fn edit_message(
     if req.remove_attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
         return Err(AppError::InvalidRequest("too many files to remove".into()));
     }
-    state
-        .send_limiter
-        .check(&format!("user:{}", session.user.id))
-        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+    state.limit(RateLimitKind::Messages, session.user.id)?;
     let edited = messaging::edit_message(
         &state.pool,
         session.user.id,
@@ -600,10 +715,7 @@ pub async fn upload_attachment(
     if declared.is_some_and(|n| n > state.config.max_attachment_bytes) {
         return Err(AppError::PayloadTooLarge);
     }
-    state
-        .send_limiter
-        .check(&format!("upload:{}", session.user.id))
-        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+    state.limit(RateLimitKind::Uploads, session.user.id)?;
     let file = attachments::upload(&state, session.user.id, channel, &params.name, body).await?;
     Ok((StatusCode::CREATED, Json(file)))
 }
@@ -635,10 +747,7 @@ pub async fn set_presence(
     body: Result<Json<SetPresenceRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
     let Json(req) = body.map_err(json_error)?;
-    state
-        .send_limiter
-        .check(&format!("presence:{}", session.user.id))
-        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+    state.limit(RateLimitKind::Presence, session.user.id)?;
     presence::set(&state, session.user.id, req.presence).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -649,10 +758,7 @@ pub async fn set_activity(
     body: Result<Json<SetActivityRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
     let Json(req) = body.map_err(json_error)?;
-    state
-        .send_limiter
-        .check(&format!("presence:{}", session.user.id))
-        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+    state.limit(RateLimitKind::Presence, session.user.id)?;
     presence::set_idle(&state, session.user.id, session.session_id, req.idle).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -688,10 +794,7 @@ async fn set_profile_image(
     which: ProfileImage,
     body: Body,
 ) -> Result<Json<ProfileDto>, AppError> {
-    state
-        .send_limiter
-        .check(&format!("upload:{}", session.user.id))
-        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+    state.limit(RateLimitKind::Uploads, session.user.id)?;
     Ok(Json(
         profiles::set_image(&state, session.user.id, which, body).await?,
     ))
@@ -786,10 +889,7 @@ pub async fn search(
         channel: q.channel.as_deref().map(parse_id).transpose()?,
     };
     let before = q.before.as_deref().map(parse_id).transpose()?;
-    state
-        .send_limiter
-        .check(&format!("search:{}", session.user.id))
-        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+    state.limit(RateLimitKind::Search, session.user.id)?;
     let (messages, has_more) = search::search(
         &state.pool,
         session.user.id,
@@ -811,10 +911,7 @@ pub async fn post_message(
     let channel = parse_channel(&id)?;
     let Json(req) = body.map_err(json_error)?;
     let content = messaging::Content::new(&req.body, req.attachment_ids)?;
-    state
-        .send_limiter
-        .check(&format!("user:{}", session.user.id))
-        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+    state.limit(RateLimitKind::Messages, session.user.id)?;
     let outcome = messaging::post_message(
         &state.pool,
         session.user.id,

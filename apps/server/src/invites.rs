@@ -9,10 +9,12 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{DisplayName, InviteId, NewPassword, UserId, Username, WorkspaceId};
-use yapp_protocol::http::{InviteDto, UserDto};
+use yapp_protocol::http::{AuditAction, InviteDto, UserDto};
 
 use crate::auth::{self, SessionMeta, SessionRow};
 use crate::error::AppError;
+use crate::moderation;
+use crate::profiles::user_dto;
 
 use yapp_protocol::invite::CODE_PREFIX;
 
@@ -32,7 +34,9 @@ macro_rules! usable {
 macro_rules! select_invite {
     () => {
         "SELECT i.id, i.workspace_id, w.name, i.max_uses, i.uses, i.creates_accounts, \
-         i.created_at, i.expires_at FROM invites i LEFT JOIN workspaces w ON w.id = i.workspace_id"
+         i.created_at, i.expires_at, u.id, u.username, u.display_name, u.avatar_id \
+         FROM invites i LEFT JOIN workspaces w ON w.id = i.workspace_id \
+         LEFT JOIN users u ON u.id = i.created_by"
     };
 }
 
@@ -45,6 +49,10 @@ type InviteRow = (
     bool,
     OffsetDateTime,
     OffsetDateTime,
+    Option<Uuid>,
+    Option<String>,
+    Option<String>,
+    Option<Uuid>,
 );
 
 fn dto(r: InviteRow) -> InviteDto {
@@ -57,6 +65,10 @@ fn dto(r: InviteRow) -> InviteDto {
         creates_accounts: r.5,
         created_at: r.6,
         expires_at: r.7,
+        created_by: match (r.8, r.9, r.10) {
+            (Some(id), Some(username), Some(name)) => Some(user_dto(id, username, name, r.11)),
+            _ => None,
+        },
     }
 }
 
@@ -93,11 +105,12 @@ pub async fn create(
             "expires_in_hours must be 1 to {MAX_HOURS}"
         )));
     }
+    let mut tx = pool.begin().await?;
     if let Some(ws) = req.workspace {
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = $1)")
                 .bind(ws.as_uuid())
-                .fetch_one(pool)
+                .fetch_one(&mut *tx)
                 .await?;
         if !exists {
             return Err(AppError::NotFound);
@@ -117,8 +130,12 @@ pub async fn create(
     .bind(max_uses as i32)
     .bind(hours as i32)
     .bind(req.creates_accounts)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    if let (Some(ws), Some(by)) = (req.workspace, created_by) {
+        moderation::record(&mut tx, ws, by, AuditAction::InviteCreated, None, "").await?;
+    }
+    tx.commit().await?;
     const SQL: &str = concat!(select_invite!(), " WHERE i.id = $1");
     let row: InviteRow = sqlx::query_as(SQL)
         .bind(id.as_uuid())
@@ -157,23 +174,31 @@ pub async fn list_for_workspace(
     Ok(rows.into_iter().map(dto).collect())
 }
 
-/// Revoke an invite; with `workspace`, only one into that workspace.
+/// Revoke an invite as `actor`; with `workspace`, only one into that workspace (and the
+/// workspace's audit log records it).
 pub async fn revoke(
     pool: &PgPool,
+    actor: UserId,
     id: InviteId,
     workspace: Option<WorkspaceId>,
 ) -> Result<(), AppError> {
-    let done = sqlx::query(
+    let mut tx = pool.begin().await?;
+    let made_by: Option<Option<Uuid>> = sqlx::query_scalar(
         "UPDATE invites SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL \
-         AND ($2::uuid IS NULL OR workspace_id = $2)",
+         AND ($2::uuid IS NULL OR workspace_id = $2) RETURNING created_by",
     )
     .bind(id.as_uuid())
     .bind(workspace.map(|w| w.as_uuid()))
-    .execute(pool)
+    .fetch_optional(&mut *tx)
     .await?;
-    if done.rows_affected() == 0 {
+    let Some(made_by) = made_by else {
         return Err(AppError::NotFound);
+    };
+    if let Some(ws) = workspace {
+        let target = made_by.map(UserId::from_uuid);
+        moderation::record(&mut tx, ws, actor, AuditAction::InviteRevoked, target, "").await?;
     }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -286,6 +311,10 @@ pub async fn join(pool: &PgPool, user: UserId, code: &str) -> Result<WorkspaceId
     else {
         return Err(AppError::InvalidInvite);
     };
+    if moderation::is_banned(&mut tx, workspace, user).await? {
+        // Like any other unusable code: a link doesn't say who is kept out.
+        return Err(AppError::InvalidInvite);
+    }
     let joined = sqlx::query(
         "INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, 'member') \
          ON CONFLICT DO NOTHING",

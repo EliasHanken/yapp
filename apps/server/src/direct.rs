@@ -10,15 +10,19 @@ use uuid::Uuid;
 use yapp_domain::{ChannelId, MAX_DIRECT_MEMBERS, Seq, UserId};
 use yapp_protocol::http::{DirectDto, UserDto};
 
+use crate::blocks;
 use crate::error::AppError;
 use crate::profiles::user_dto;
 
 /// The conversation between `me` and `others`, created if needed. Also returns whether it
-/// was created (its members' devices then need to resync).
+/// was created (its members' devices then need to resync). Nobody with a block between
+/// them and `me` can be in it. `may_start` is asked before creating one (a limit on new
+/// conversations); opening an existing one never counts.
 pub async fn open(
     pool: &PgPool,
     me: UserId,
     others: &[UserId],
+    may_start: impl FnOnce() -> Result<(), AppError>,
 ) -> Result<(DirectDto, bool), AppError> {
     let others: BTreeSet<Uuid> = others
         .iter()
@@ -48,6 +52,11 @@ pub async fn open(
     if reachable != others.len() as i64 {
         return Err(AppError::NotFound);
     }
+    let mut conn = pool.acquire().await?;
+    if blocks::any_between(&mut conn, me, &others).await? {
+        return Err(AppError::Forbidden);
+    }
+    drop(conn);
 
     let mut members = others;
     members.push(me.as_uuid());
@@ -58,6 +67,14 @@ pub async fn open(
         .collect::<Vec<_>>()
         .join(",");
     let mut tx = pool.begin().await?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM channels WHERE direct_key = $1)")
+            .bind(&key)
+            .fetch_one(&mut *tx)
+            .await?;
+    if !exists {
+        may_start()?;
+    }
     let new_id = ChannelId::new();
     let created = sqlx::query(
         "INSERT INTO channels (id, workspace_id, name, kind, direct_key) \

@@ -15,9 +15,10 @@ use uuid::Uuid;
 use yapp_domain::{
     ChannelId, ChannelKind, ChannelName, Role, Seq, UserId, WorkspaceId, WorkspaceName,
 };
-use yapp_protocol::http::{ChannelDto, MemberDto};
+use yapp_protocol::http::{AuditAction, ChannelDto, MemberDto};
 
 use crate::error::AppError;
+use crate::moderation;
 use crate::profiles::user_dto;
 
 /// Workspaces one user may own.
@@ -244,26 +245,50 @@ pub async fn set_role(
     if done.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
+    moderation::record(
+        &mut conn,
+        workspace,
+        actor,
+        AuditAction::RoleChanged,
+        Some(target),
+        role.as_str(),
+    )
+    .await?;
     if !role.manages_channels() {
-        revoke_links_by(&mut conn, workspace, target).await?;
+        revoke_links_by(&mut conn, workspace, target, actor, "demoted").await?;
     }
     Ok(target)
 }
 
-/// Revoke the join links `user` made for `workspace` (they may no longer invite).
+/// Revoke the join links `user` made for `workspace` (they may no longer invite), and
+/// record it as `actor`'s doing, `why`, unless they did it to themselves.
 async fn revoke_links_by(
     db: &mut PgConnection,
     workspace: WorkspaceId,
     user: UserId,
+    actor: UserId,
+    why: &str,
 ) -> Result<(), AppError> {
-    sqlx::query(
+    let revoked = sqlx::query(
         "UPDATE invites SET revoked_at = now() WHERE workspace_id = $1 AND created_by = $2 \
          AND NOT creates_accounts AND revoked_at IS NULL",
     )
     .bind(workspace.as_uuid())
     .bind(user.as_uuid())
-    .execute(db)
-    .await?;
+    .execute(&mut *db)
+    .await?
+    .rows_affected();
+    if revoked > 0 && actor != user {
+        moderation::record(
+            db,
+            workspace,
+            actor,
+            AuditAction::InviteRevoked,
+            Some(user),
+            why,
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -299,6 +324,31 @@ pub async fn remove_member(
             return Err(AppError::Forbidden);
         }
     }
+    remove_in(&mut tx, actor, workspace, target).await?;
+    if target != actor {
+        moderation::record(
+            &mut tx,
+            workspace,
+            actor,
+            AuditAction::MemberRemoved,
+            Some(target),
+            "",
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(target)
+}
+
+/// Take `target` out of `workspace` and its private channels, revoking links they made
+/// (as `actor`'s doing): the part of removing, leaving and banning that changes rows.
+/// The caller has checked permission. Nothing happens if they're not in it.
+pub(crate) async fn remove_in(
+    tx: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+    target: UserId,
+) -> Result<(), AppError> {
     // Lock the membership first: a concurrent add to a private channel holds it shared
     // until it commits, so the delete below then sees (and removes) what it added.
     sqlx::query("SELECT 1 FROM memberships WHERE workspace_id = $1 AND user_id = $2 FOR UPDATE")
@@ -319,7 +369,5 @@ pub async fn remove_member(
         .bind(target.as_uuid())
         .execute(&mut *tx)
         .await?;
-    revoke_links_by(&mut tx, workspace, target).await?;
-    tx.commit().await?;
-    Ok(target)
+    revoke_links_by(tx, workspace, target, actor, "removed").await
 }

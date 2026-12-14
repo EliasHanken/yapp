@@ -289,7 +289,16 @@ fn golden_invites_and_registration() {
         creates_accounts: true,
         created_at: datetime!(2026-12-13 10:00:00 UTC),
         expires_at: datetime!(2026-12-20 10:00:00 UTC),
+        created_by: None,
     };
+    check(
+        "invite_with_maker",
+        &InviteDto {
+            created_by: Some(user()),
+            creates_accounts: false,
+            ..invite.clone()
+        },
+    );
     check(
         "create_invite_request",
         &CreateInviteRequest {
@@ -383,6 +392,7 @@ fn secrets_never_appear_in_debug_output() {
             creates_accounts: true,
             created_at: datetime!(2026-12-13 10:00:00 UTC),
             expires_at: datetime!(2026-12-20 10:00:00 UTC),
+            created_by: None,
         },
         code: "yapp_i_created-secret".into(),
     };
@@ -661,5 +671,64 @@ fn read_state_types() {
             channel_id: ChannelId::from_uuid(uid(3)),
             seq: Seq::try_from(41).unwrap(),
         },
+    );
+}
+
+#[test]
+fn moderation_types() {
+    check(
+        "audit_log_response",
+        &AuditLogResponse {
+            entries: vec![AuditEntryDto {
+                id: 7,
+                action: AuditAction::MessageDeleted,
+                actor: Some(user()),
+                target: Some(user()),
+                detail: "#general".into(),
+                at: datetime!(2026-12-14 03:00:00 UTC),
+            }],
+            has_more: false,
+        },
+    );
+    check(
+        "ban_request",
+        &BanRequest {
+            reason: "spam".into(),
+        },
+    );
+    check(
+        "list_bans_response",
+        &ListBansResponse {
+            bans: vec![BanDto {
+                user: user(),
+                banned_by: Some(user()),
+                reason: "spam".into(),
+                at: datetime!(2026-12-14 03:00:00 UTC),
+            }],
+        },
+    );
+    check(
+        "list_blocks_response",
+        &ListBlocksResponse {
+            users: vec![user()],
+        },
+    );
+    check(
+        "rate_limit_hits_response",
+        &RateLimitHitsResponse {
+            hits: vec![RateLimitHitDto {
+                user: user(),
+                limit: RateLimitKind::Messages,
+                count: 3,
+                first_at: datetime!(2026-12-14 03:00:00 UTC),
+                last_at: datetime!(2026-12-14 03:00:40 UTC),
+            }],
+        },
+    );
+    let unknown: AuditAction = serde_json::from_str("\"something_new\"").unwrap();
+    assert_eq!(
+        unknown,
+        AuditAction::Unknown,
+        "newer servers' actions still decode"
     );
 }

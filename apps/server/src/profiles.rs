@@ -42,6 +42,24 @@ pub fn user_dto(id: Uuid, username: String, display_name: String, avatar: Option
     }
 }
 
+/// The accounts with these ids that still exist.
+pub async fn users_by_id(
+    pool: &PgPool,
+    ids: &[UserId],
+) -> Result<std::collections::HashMap<UserId, UserDto>, AppError> {
+    let ids: Vec<Uuid> = ids.iter().map(|u| u.as_uuid()).collect();
+    let rows: Vec<(Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT id, username, display_name, avatar_id FROM users WHERE id = ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, un, dn, av)| (UserId::from_uuid(id), user_dto(id, un, dn, av)))
+        .collect())
+}
+
 /// `user`'s profile as `viewer` sees it, if they may.
 pub async fn profile(pool: &PgPool, viewer: UserId, user: UserId) -> Result<ProfileDto, AppError> {
     let mut conn = pool.acquire().await?;

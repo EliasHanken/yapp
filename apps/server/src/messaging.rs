@@ -8,11 +8,13 @@ use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ClientMessageId, MAX_ATTACHMENTS_PER_MESSAGE,
     MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
 };
-use yapp_protocol::http::{AttachmentDto, ChannelDto, MessageDto, WorkspaceDto};
+use yapp_protocol::http::{AttachmentDto, AuditAction, ChannelDto, MessageDto, WorkspaceDto};
 
 use crate::authz;
+use crate::blocks;
 use crate::db::is_unique_violation;
 use crate::error::AppError;
+use crate::moderation;
 use crate::profiles::user_dto;
 use crate::workspaces;
 
@@ -207,6 +209,12 @@ async fn try_post(
         return Ok(PostOutcome::Replayed(
             row.into_dto().map_err(PostError::App)?,
         ));
+    }
+    if blocks::blocks_direct(&mut tx, author, channel)
+        .await
+        .map_err(PostError::App)?
+    {
+        return Err(PostError::App(AppError::Forbidden));
     }
 
     let seq = last_seq + 1;
@@ -471,6 +479,21 @@ pub async fn delete_message(
         };
         if !moderates {
             return Err(AppError::Forbidden);
+        }
+        if let (Some(ws), false) = (found.workspace, found.deleted) {
+            let name: String = sqlx::query_scalar("SELECT name FROM channels WHERE id = $1")
+                .bind(channel.as_uuid())
+                .fetch_one(&mut *tx)
+                .await?;
+            moderation::record(
+                &mut tx,
+                ws,
+                actor,
+                AuditAction::MessageDeleted,
+                Some(found.author),
+                &format!("#{name}"),
+            )
+            .await?;
         }
     }
     if found.deleted {

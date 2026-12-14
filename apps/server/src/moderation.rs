@@ -1,0 +1,312 @@
+//! Moderation (M1 slice 9): workspace bans and the audit log.
+//!
+//! A ban removes someone and keeps them out, even with a join link, until unbanned. The
+//! audit log records what moderators did (removals, bans, role changes, deleting others'
+//! messages, join links), readable by the workspace's owner and admins. It never holds
+//! message text.
+
+use sqlx::{PgConnection, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
+use yapp_domain::{Role, UserId, WorkspaceId};
+use yapp_protocol::http::{AuditAction, AuditEntryDto, BanDto, UserDto};
+
+use crate::error::AppError;
+use crate::profiles::user_dto;
+use crate::workspaces::{self, role_of};
+
+/// Longest ban reason, in characters.
+pub const MAX_REASON_CHARS: usize = 200;
+/// Most audit entries in a page.
+pub const MAX_AUDIT_PAGE: u16 = 100;
+
+fn action_name(action: AuditAction) -> &'static str {
+    match action {
+        AuditAction::MemberRemoved => "member_removed",
+        AuditAction::MemberBanned => "member_banned",
+        AuditAction::MemberUnbanned => "member_unbanned",
+        AuditAction::RoleChanged => "role_changed",
+        AuditAction::MessageDeleted => "message_deleted",
+        AuditAction::InviteCreated => "invite_created",
+        AuditAction::InviteRevoked => "invite_revoked",
+        AuditAction::Unknown => "unknown",
+    }
+}
+
+fn parse_action(stored: &str) -> AuditAction {
+    serde_json::from_value(serde_json::Value::String(stored.to_owned()))
+        .unwrap_or(AuditAction::Unknown)
+}
+
+/// Record a moderator's action, in the transaction that made it.
+pub(crate) async fn record(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    actor: UserId,
+    action: AuditAction,
+    target: Option<UserId>,
+    detail: &str,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO audit_log (workspace_id, actor_id, action, target_user_id, detail) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(workspace.as_uuid())
+    .bind(actor.as_uuid())
+    .bind(action_name(action))
+    .bind(target.map(|t| t.as_uuid()))
+    .bind(detail)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Is `user` banned from `workspace`?
+pub(crate) async fn is_banned(
+    db: &mut PgConnection,
+    workspace: Uuid,
+    user: UserId,
+) -> Result<bool, AppError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM workspace_bans WHERE workspace_id = $1 AND user_id = $2)",
+    )
+    .bind(workspace)
+    .bind(user.as_uuid())
+    .fetch_one(db)
+    .await?)
+}
+
+/// Ban `target` from `workspace`: remove them if they're in it, and keep them out. The
+/// owner may ban anyone else, an admin only members (and people not in it). Returns the
+/// user whose view changed.
+pub async fn ban(
+    pool: &PgPool,
+    actor: UserId,
+    workspace: WorkspaceId,
+    target: UserId,
+    reason: &str,
+) -> Result<UserId, AppError> {
+    let reason = reason.trim();
+    if reason.chars().count() > MAX_REASON_CHARS {
+        return Err(AppError::InvalidRequest(format!(
+            "a reason is at most {MAX_REASON_CHARS} characters"
+        )));
+    }
+    let mut tx = pool.begin().await?;
+    let actor_role = role_of(&mut tx, actor, workspace)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if target == actor {
+        return Err(AppError::InvalidRequest("you can't ban yourself".into()));
+    }
+    let allowed = match (actor_role, role_of(&mut tx, target, workspace).await?) {
+        (Role::Member, _) => false,
+        (Role::Owner, _) => true,
+        (Role::Admin, target_role) => matches!(target_role, None | Some(Role::Member)),
+    };
+    if !allowed {
+        return Err(AppError::Forbidden);
+    }
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)")
+        .bind(target.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
+    if !exists {
+        return Err(AppError::NotFound);
+    }
+    workspaces::remove_in(&mut tx, actor, workspace, target).await?;
+    sqlx::query(
+        "INSERT INTO workspace_bans (workspace_id, user_id, banned_by, reason) \
+         VALUES ($1, $2, $3, $4) ON CONFLICT (workspace_id, user_id) \
+         DO UPDATE SET banned_by = $3, reason = $4, created_at = now()",
+    )
+    .bind(workspace.as_uuid())
+    .bind(target.as_uuid())
+    .bind(actor.as_uuid())
+    .bind(reason)
+    .execute(&mut *tx)
+    .await?;
+    record(
+        &mut tx,
+        workspace,
+        actor,
+        AuditAction::MemberBanned,
+        Some(target),
+        reason,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(target)
+}
+
+/// Lift a ban. Owner and admins.
+pub async fn unban(
+    pool: &PgPool,
+    actor: UserId,
+    workspace: WorkspaceId,
+    target: UserId,
+) -> Result<(), AppError> {
+    let mut tx = pool.begin().await?;
+    ensure_manager(&mut tx, actor, workspace).await?;
+    let lifted = sqlx::query("DELETE FROM workspace_bans WHERE workspace_id = $1 AND user_id = $2")
+        .bind(workspace.as_uuid())
+        .bind(target.as_uuid())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if lifted == 0 {
+        return Err(AppError::NotFound);
+    }
+    record(
+        &mut tx,
+        workspace,
+        actor,
+        AuditAction::MemberUnbanned,
+        Some(target),
+        "",
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Who is banned from `workspace`, newest first. Owner and admins.
+pub async fn bans(
+    pool: &PgPool,
+    actor: UserId,
+    workspace: WorkspaceId,
+) -> Result<Vec<BanDto>, AppError> {
+    let mut conn = pool.acquire().await?;
+    ensure_manager(&mut conn, actor, workspace).await?;
+    type Row = (
+        Uuid,
+        String,
+        String,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<String>,
+        Option<String>,
+        Option<Uuid>,
+        String,
+        OffsetDateTime,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT u.id, u.username, u.display_name, u.avatar_id, \
+         m.id, m.username, m.display_name, m.avatar_id, b.reason, b.created_at \
+         FROM workspace_bans b JOIN users u ON u.id = b.user_id \
+         LEFT JOIN users m ON m.id = b.banned_by \
+         WHERE b.workspace_id = $1 ORDER BY b.created_at DESC",
+    )
+    .bind(workspace.as_uuid())
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, un, dn, av, mid, mun, mdn, mav, reason, at)| BanDto {
+            user: user_dto(id, un, dn, av),
+            banned_by: maybe_user(mid, mun, mdn, mav),
+            reason,
+            at,
+        })
+        .collect())
+}
+
+/// `workspace`'s audit log, newest first, older than entry `before` if given. Owner and
+/// admins.
+pub async fn audit_log(
+    pool: &PgPool,
+    actor: UserId,
+    workspace: WorkspaceId,
+    before: Option<i64>,
+    limit: u16,
+) -> Result<(Vec<AuditEntryDto>, bool), AppError> {
+    let limit = i64::from(limit.clamp(1, MAX_AUDIT_PAGE));
+    let mut conn = pool.acquire().await?;
+    ensure_manager(&mut conn, actor, workspace).await?;
+    type Row = (
+        i64,
+        String,
+        Option<Uuid>,
+        Option<String>,
+        Option<String>,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<String>,
+        Option<String>,
+        Option<Uuid>,
+        String,
+        OffsetDateTime,
+    );
+    let mut rows: Vec<Row> = sqlx::query_as(
+        "SELECT l.id, l.action, a.id, a.username, a.display_name, a.avatar_id, \
+         t.id, t.username, t.display_name, t.avatar_id, l.detail, l.created_at \
+         FROM audit_log l LEFT JOIN users a ON a.id = l.actor_id \
+         LEFT JOIN users t ON t.id = l.target_user_id \
+         WHERE l.workspace_id = $1 AND ($2::bigint IS NULL OR l.id < $2) \
+         ORDER BY l.id DESC LIMIT $3",
+    )
+    .bind(workspace.as_uuid())
+    .bind(before)
+    .bind(limit + 1)
+    .fetch_all(&mut *conn)
+    .await?;
+    let has_more = rows.len() as i64 > limit;
+    rows.truncate(limit as usize);
+    let entries = rows
+        .into_iter()
+        .map(
+            |(id, action, aid, aun, adn, aav, tid, tun, tdn, tav, detail, at)| AuditEntryDto {
+                id,
+                action: parse_action(&action),
+                actor: maybe_user(aid, aun, adn, aav),
+                target: maybe_user(tid, tun, tdn, tav),
+                detail,
+                at,
+            },
+        )
+        .collect();
+    Ok((entries, has_more))
+}
+
+fn maybe_user(
+    id: Option<Uuid>,
+    username: Option<String>,
+    display_name: Option<String>,
+    avatar: Option<Uuid>,
+) -> Option<UserDto> {
+    Some(user_dto(id?, username?, display_name?, avatar))
+}
+
+/// `NotFound` to outsiders, `Forbidden` to members.
+async fn ensure_manager(
+    db: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+) -> Result<(), AppError> {
+    match role_of(db, actor, workspace).await? {
+        None => Err(AppError::NotFound),
+        Some(r) if r.manages_channels() => Ok(()),
+        Some(_) => Err(AppError::Forbidden),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_actions_round_trip_and_unknown_ones_are_tolerated() {
+        for a in [
+            AuditAction::MemberRemoved,
+            AuditAction::MemberBanned,
+            AuditAction::MemberUnbanned,
+            AuditAction::RoleChanged,
+            AuditAction::MessageDeleted,
+            AuditAction::InviteCreated,
+            AuditAction::InviteRevoked,
+        ] {
+            assert_eq!(parse_action(action_name(a)), a);
+        }
+        assert_eq!(parse_action("something_new"), AuditAction::Unknown);
+    }
+}

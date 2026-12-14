@@ -1,0 +1,21 @@
+{
+  "entries": [
+    {
+      "action": "message_deleted",
+      "actor": {
+        "display_name": "Alice",
+        "id": "01900000-0000-7000-8000-000000000001",
+        "username": "alice"
+      },
+      "at": "2026-12-14T03:00:00Z",
+      "detail": "#general",
+      "id": 7,
+      "target": {
+        "display_name": "Alice",
+        "id": "01900000-0000-7000-8000-000000000001",
+        "username": "alice"
+      }
+    }
+  ],
+  "has_more": false
+}
