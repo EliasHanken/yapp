@@ -39,10 +39,19 @@ fn glow(level: f32) -> f32 {
     GLOW_MIN + (GLOW_MAX - GLOW_MIN) * level
 }
 
+/// How far outside the picture the speaking ring sits.
+const RING_GAP: f32 = 3.0;
+
+/// The speaking ring's corner radius around an avatar `size` across: parallel to the
+/// picture's own corners, so the ring keeps the avatar's shape.
+fn ring_corner(size: f32) -> f32 {
+    crate::avatar::corner(size) + RING_GAP
+}
+
 /// `picture` (an avatar `size` across), ringed in the accent colour with a glow that
 /// follows the voice while its person speaks (`level`, from 0 to 1). The ring sits
 /// outside the picture, so nothing moves when it lights: one look wherever a face is
-/// shown in voice.
+/// shown in voice. The glow is drawn behind the picture, so the face keeps its colours.
 pub(crate) fn speaking_ring(
     picture: AnyElement,
     size: f32,
@@ -50,28 +59,31 @@ pub(crate) fn speaking_ring(
     t: &Theme,
 ) -> AnyElement {
     let accent = t.colors.accent;
+    let outline = || {
+        div()
+            .absolute()
+            .top(px(-RING_GAP))
+            .left(px(-RING_GAP))
+            .size(px(size + 2.0 * RING_GAP))
+            .rounded(px(ring_corner(size)))
+    };
+    let glow = level.map(|level| {
+        outline().shadow(vec![gpui::BoxShadow {
+            color: accent.opacity(0.5),
+            offset: gpui::point(px(0.0), px(0.0)),
+            blur_radius: px(glow(level)),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
+    });
+    let ring = level.map(|_| outline().border_2().border_color(accent));
     div()
         .flex_none()
         .relative()
         .size(px(size))
+        .children(glow)
         .child(picture)
-        .children(level.map(|level| {
-            div()
-                .absolute()
-                .top(px(-3.0))
-                .left(px(-3.0))
-                .size(px(size + 6.0))
-                .rounded_full()
-                .border_2()
-                .border_color(accent)
-                .shadow(vec![gpui::BoxShadow {
-                    color: accent.opacity(0.5),
-                    offset: gpui::point(px(0.0), px(0.0)),
-                    blur_radius: px(glow(level)),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-        }))
+        .children(ring)
         .into_any_element()
 }
 
@@ -473,6 +485,14 @@ mod tests {
     fn a_text_channel_is_named_with_a_hash_and_a_voice_channel_without() {
         assert_eq!(prose_name(&channel(ChannelMedium::Text)), "#lounge");
         assert_eq!(prose_name(&channel(ChannelMedium::Voice)), "lounge");
+    }
+
+    #[test]
+    fn the_ring_keeps_the_avatars_shape() {
+        // Its corners run parallel to the picture's, RING_GAP out: a rounded square
+        // around a rounded square, never a circle.
+        assert_eq!(ring_corner(32.0), crate::avatar::corner(32.0) + RING_GAP);
+        assert_eq!(ring_corner(20.0), crate::avatar::corner(20.0) + RING_GAP);
     }
 
     #[test]
