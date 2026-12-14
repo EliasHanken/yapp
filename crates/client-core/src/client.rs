@@ -700,6 +700,13 @@ impl ClientHandle {
         Ok(self.shared.api.saved().await?)
     }
 
+    /// Mute (`on`) or unmute a channel or conversation, on all your devices. In
+    /// [`workspaces`](Self::workspaces) and [`directs`](Self::directs) when this returns.
+    pub async fn set_muted(&self, channel: ChannelId, on: bool) -> Result<()> {
+        self.shared.api.set_muted(channel, on).await?;
+        self.refresh_workspaces().await
+    }
+
     /// Set a workspace channel's topic (owners and admins; '' clears it). In
     /// [`workspaces`](Self::workspaces) when this returns; others see it live.
     pub async fn set_topic(&self, channel: ChannelId, topic: &str) -> Result<()> {

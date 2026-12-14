@@ -710,10 +710,37 @@ pub async fn set_topic(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let Json(req) = body.map_err(json_error)?;
-    // Taken before the change: the hub won't let it undo a loss of access after it.
-    let as_of = std::time::Instant::now();
     let can_see = crate::topics::set(&state.pool, session.user.id, channel, &req.topic).await?;
-    state.access_grew(&can_see, &[], as_of);
+    state.directory_changed(&can_see);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn mute_channel(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+) -> Result<StatusCode, AppError> {
+    set_muted(state, session, channel, true).await
+}
+
+pub async fn unmute_channel(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+) -> Result<StatusCode, AppError> {
+    set_muted(state, session, channel, false).await
+}
+
+async fn set_muted(
+    state: AppState,
+    session: AuthedSession,
+    channel: String,
+    on: bool,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let me = session.user.id;
+    crate::mutes::set(&state.pool, me, channel, on).await?;
+    state.directory_changed(&[me]);
     Ok(StatusCode::NO_CONTENT)
 }
 

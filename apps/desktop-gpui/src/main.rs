@@ -26,6 +26,7 @@ mod message_actions;
 mod message_list;
 mod message_panel;
 mod motion;
+mod muting;
 mod new_direct;
 mod new_item;
 mod palette;

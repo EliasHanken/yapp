@@ -655,6 +655,7 @@ struct ChannelRow {
     last_seq: i64,
     last_read: i64,
     topic: String,
+    muted: bool,
 }
 
 /// Workspaces `viewer` belongs to, each with only the channels `viewer` may read.
@@ -668,7 +669,9 @@ pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<Worksp
     .await?;
     let channels: Vec<ChannelRow> = sqlx::query_as(concat!(
         "SELECT c.id, c.workspace_id, c.name, c.kind, c.medium, c.last_seq, \
-         coalesce(rs.seq, 0) AS last_read, c.topic \
+         coalesce(rs.seq, 0) AS last_read, c.topic, \
+         EXISTS (SELECT 1 FROM channel_mutes cm WHERE cm.channel_id = c.id \
+             AND cm.user_id = $1) AS muted \
          FROM channels c \
          LEFT JOIN read_states rs ON rs.channel_id = c.id AND rs.user_id = $1 \
          WHERE c.kind <> 'direct' AND ",
@@ -704,6 +707,7 @@ pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<Worksp
                         last_read_seq: Seq::try_from(c.last_read)
                             .map_err(|e| AppError::Internal(e.into()))?,
                         topic: c.topic.clone(),
+                        muted: c.muted,
                     })
                 })
                 .collect::<Result<Vec<_>, AppError>>()?;

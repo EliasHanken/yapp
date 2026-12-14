@@ -55,6 +55,8 @@ icons! {
     Save => "bookmark",
     Saved => "bookmark-check",
     Pin => "pin",
+    ChannelMuted => "bell-off",
+    ChannelUnmuted => "bell",
     Unpin => "pin-off",
     Channel => "hash",
     Check => "check",

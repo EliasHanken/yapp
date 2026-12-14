@@ -23,6 +23,7 @@ pub mod limits;
 pub mod media;
 pub mod messaging;
 pub mod moderation;
+pub mod mutes;
 pub mod pins;
 pub mod presence;
 pub mod profiles;

@@ -18,13 +18,14 @@ pub enum Command {
     Saved,
     Pins,
     SetTopic,
+    ToggleMuted,
     ToggleMute,
     ToggleDeafen,
     LeaveVoice,
 }
 
 impl Command {
-    const ALL: [Command; 13] = [
+    const ALL: [Command; 14] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -35,6 +36,7 @@ impl Command {
         Command::Saved,
         Command::Pins,
         Command::SetTopic,
+        Command::ToggleMuted,
         Command::ToggleMute,
         Command::ToggleDeafen,
         Command::LeaveVoice,
@@ -52,6 +54,7 @@ impl Command {
             Command::Saved => "Show saved messages",
             Command::Pins => "Show pinned messages",
             Command::SetTopic => "Set the channel topic",
+            Command::ToggleMuted => "Mute or unmute this channel or conversation",
             Command::ToggleMute => "Mute or unmute your microphone",
             Command::ToggleDeafen => "Deafen or undeafen",
             Command::LeaveVoice => "Leave voice",
@@ -131,8 +134,17 @@ mod tests {
 
     #[test]
     fn voice_commands_only_in_voice() {
-        assert!(commands("mute", false).is_empty());
-        assert_eq!(commands("mute", true), [Command::ToggleMute]);
+        assert!(commands("microphone", false).is_empty());
+        assert_eq!(commands("microphone", true), [Command::ToggleMute]);
+        assert_eq!(
+            commands("mute", false),
+            [Command::ToggleMuted],
+            "the channel's"
+        );
+        assert_eq!(
+            commands("mute", true),
+            [Command::ToggleMuted, Command::ToggleMute]
+        );
         assert_eq!(commands("leave", true), [Command::LeaveVoice]);
     }
 

@@ -31,7 +31,7 @@ pub use view::{ChannelView, DeliveryState, MessageView, Quote, Quoted};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -69,6 +69,8 @@ pub struct ChannelSummary {
     pub mentions: u32,
     /// One line under the name ('' for none).
     pub topic: String,
+    /// You muted it.
+    pub muted: bool,
 }
 
 /// A direct-message conversation, named by its other members.
@@ -78,6 +80,8 @@ pub struct DirectView {
     pub others: Vec<UserDto>,
     pub latest_seq: Seq,
     pub unread: u32,
+    /// You muted it.
+    pub muted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,6 +218,16 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        12 => {
+            // v13: muted channels and conversations.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE channels ADD COLUMN muted INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 13;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         11 => {
@@ -808,7 +822,7 @@ impl Cache {
                 .collect::<rusqlite::Result<_>>()?;
             let mut ch_stmt = conn.prepare_cached(
                 "SELECT id, workspace_id, name, kind, latest_seq, contiguous_seq, last_read_seq,
-                 base_seq, medium, topic FROM channels WHERE workspace_id IS NOT NULL
+                 base_seq, medium, topic, muted FROM channels WHERE workspace_id IS NOT NULL
                  ORDER BY position",
             )?;
             let rows = ch_stmt.query_map([], |r| {
@@ -823,10 +837,12 @@ impl Cache {
                     r.get::<_, i64>(7)?,
                     r.get::<_, String>(8)?,
                     r.get::<_, String>(9)?,
+                    r.get::<_, bool>(10)?,
                 ))
             })?;
             for row in rows {
-                let (id, ws, name, kind, latest, contiguous, mark, base, medium, topic) = row?;
+                let (id, ws, name, kind, latest, contiguous, mark, base, medium, topic, muted) =
+                    row?;
                 let unread = read_state::unread_count(conn, &blob(id), &me, mark, base)?;
                 let mentions = match unread {
                     0 => 0,
@@ -843,6 +859,7 @@ impl Cache {
                     unread,
                     mentions,
                     topic,
+                    muted,
                 };
                 if let Some(w) = out.iter_mut().find(|w| w.id == summary.workspace_id) {
                     w.channels.push(summary);
@@ -856,7 +873,7 @@ impl Cache {
     pub fn directs(&self, me: UserId) -> Result<Vec<DirectView>> {
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT id, latest_seq, last_read_seq, base_seq FROM channels
+                "SELECT id, latest_seq, last_read_seq, base_seq, muted FROM channels
                  WHERE kind = 'direct' ORDER BY position",
             )?;
             let me_blob = blob(me.as_uuid());
@@ -867,15 +884,17 @@ impl Cache {
                         r.get::<_, i64>(1)?,
                         r.get::<_, i64>(2)?,
                         r.get::<_, i64>(3)?,
+                        r.get::<_, bool>(4)?,
                     ))
                 })?
                 .map(|row| {
-                    let (id, latest, mark, base) = row?;
+                    let (id, latest, mark, base, muted) = row?;
                     Ok(DirectView {
                         id: ChannelId::from_uuid(id),
                         others: Vec::new(),
                         latest_seq: seq(latest)?,
                         unread: read_state::unread_count(conn, &blob(id), &me_blob, mark, base)?,
+                        muted,
                     })
                 })
                 .collect::<Result<_>>()?;
@@ -1235,11 +1254,11 @@ fn upsert_workspaces_in_tx(
             keep_ch.insert(blob(ch.id.as_uuid()));
             tx.execute(
                 "INSERT INTO channels (id, workspace_id, name, kind, position, latest_seq,
-                 last_read_seq, medium, topic)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 last_read_seq, medium, topic, muted)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT (id) DO UPDATE SET workspace_id = excluded.workspace_id,
                  name = excluded.name, kind = excluded.kind, position = excluded.position,
-                 medium = excluded.medium, topic = excluded.topic,
+                 medium = excluded.medium, topic = excluded.topic, muted = excluded.muted,
                  latest_seq = max(latest_seq, excluded.latest_seq),
                  last_read_seq = max(last_read_seq, excluded.last_read_seq)",
                 params![
@@ -1251,7 +1270,8 @@ fn upsert_workspaces_in_tx(
                     ch.latest_seq.get(),
                     ch.last_read_seq.get(),
                     ch.medium.as_str(),
-                    ch.topic
+                    ch.topic,
+                    ch.muted
                 ],
             )?;
             note_read_ahead(tx, ch.id, ch.last_read_seq, &mut ahead)?;
@@ -1261,16 +1281,17 @@ fn upsert_workspaces_in_tx(
         keep_ch.insert(blob(d.id.as_uuid()));
         tx.execute(
             "INSERT INTO channels (id, workspace_id, name, kind, position, latest_seq,
-             last_read_seq)
-             VALUES (?1, NULL, '', 'direct', ?2, ?3, ?4)
-             ON CONFLICT (id) DO UPDATE SET position = excluded.position,
+             last_read_seq, muted)
+             VALUES (?1, NULL, '', 'direct', ?2, ?3, ?4, ?5)
+             ON CONFLICT (id) DO UPDATE SET position = excluded.position, muted = excluded.muted,
              latest_seq = max(latest_seq, excluded.latest_seq),
              last_read_seq = max(last_read_seq, excluded.last_read_seq)",
             params![
                 blob(d.id.as_uuid()),
                 dpos as i64,
                 d.latest_seq.get(),
-                d.last_read_seq.get()
+                d.last_read_seq.get(),
+                d.muted
             ],
         )?;
         note_read_ahead(tx, d.id, d.last_read_seq, &mut ahead)?;

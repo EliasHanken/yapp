@@ -170,6 +170,11 @@ impl AppState {
     /// What `users` can read only grew, by `gained`, or only their role changed, as of
     /// `as_of` (taken before the change): no connection needs closing (see
     /// [`crate::hub::Hub::access_grew`]).
+    /// See [`crate::hub::Hub::directory_changed`].
+    pub fn directory_changed(&self, users: &[yapp_domain::UserId]) {
+        self.hub.directory_changed(users);
+    }
+
     pub fn access_grew(
         &self,
         users: &[yapp_domain::UserId],
@@ -313,6 +318,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::save_message).delete(http::unsave_message),
         )
         .route("/v1/account/saved", get(http::list_saved))
+        .route(
+            "/v1/channels/{id}/mute",
+            axum::routing::put(http::mute_channel).delete(http::unmute_channel),
+        )
         .route(
             "/v1/channels/{id}/messages/{message_id}/pin",
             axum::routing::put(http::pin_message).delete(http::unpin_message),

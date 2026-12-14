@@ -535,6 +535,26 @@ impl Hub {
         }
     }
 
+    /// Something in `users`' channel lists changed that isn't access (a topic, a mute):
+    /// their connections that negotiated `directory.v1` are told to refetch. Others
+    /// stay open and see it on their next resync.
+    pub fn directory_changed(&self, users: &[UserId]) {
+        let Some(frame) = encode(&ServerFrame::DirectoryChanged) else {
+            return;
+        };
+        let inner = self.read();
+        let told = users
+            .iter()
+            .filter_map(|user| inner.by_user.get(user))
+            .flatten()
+            .filter(|(_, conn)| conn.directory);
+        let (_, dead) = deliver(told, &frame);
+        drop(inner);
+        for id in dead {
+            self.unregister(id);
+        }
+    }
+
     /// Number of registered connections (diagnostics and tests).
     pub fn connection_count(&self) -> usize {
         self.read().conns.len()

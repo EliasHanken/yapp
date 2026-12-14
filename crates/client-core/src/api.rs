@@ -733,6 +733,16 @@ impl Api {
         .await
     }
 
+    pub(crate) async fn set_muted(&self, channel: ChannelId, on: bool) -> Result<(), ApiError> {
+        let method = if on {
+            reqwest::Method::PUT
+        } else {
+            reqwest::Method::DELETE
+        };
+        self.send(method, &format!("/v1/channels/{channel}/mute"))
+            .await
+    }
+
     pub(crate) async fn set_topic(&self, channel: ChannelId, topic: &str) -> Result<(), ApiError> {
         let body = yapp_protocol::http::SetTopicRequest {
             topic: topic.to_owned(),

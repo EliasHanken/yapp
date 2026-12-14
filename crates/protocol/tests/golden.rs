@@ -105,6 +105,7 @@ fn golden_workspaces() {
                     latest_seq: Seq::try_from(42).unwrap(),
                     last_read_seq: Seq::try_from(40).unwrap(),
                     topic: String::new(),
+                    muted: false,
                 }],
             }],
             direct: vec![DirectDto {
@@ -112,6 +113,7 @@ fn golden_workspaces() {
                 members: vec![user()],
                 latest_seq: Seq::try_from(3).unwrap(),
                 last_read_seq: Seq::ZERO,
+                muted: true,
             }],
         },
     );
@@ -484,6 +486,7 @@ fn workspace_management_types() {
         latest_seq: Seq::ZERO,
         last_read_seq: Seq::ZERO,
         topic: String::new(),
+        muted: false,
     };
     check(
         "create_workspace_request",
@@ -542,6 +545,7 @@ fn direct_message_types() {
         members: vec![user()],
         latest_seq: Seq::try_from(3).unwrap(),
         last_read_seq: Seq::ZERO,
+        muted: false,
     };
     check(
         "open_direct_request",
@@ -818,6 +822,7 @@ fn voice_types() {
             latest_seq: Seq::ZERO,
             last_read_seq: Seq::ZERO,
             topic: String::new(),
+            muted: false,
         },
     );
     check(

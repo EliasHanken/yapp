@@ -904,6 +904,7 @@ impl Shell {
             Command::Saved => self.open_saved(window, cx),
             Command::Pins => self.open_pins(window, cx),
             Command::SetTopic => self.open_topic_editor(window, cx),
+            Command::ToggleMuted => self.toggle_muted(cx),
             Command::ToggleMute => {
                 let mute = !client.voice_choice().self_mute;
                 self.voice_job(async move { client.set_self_mute(mute).await }, cx)
@@ -1605,6 +1606,7 @@ impl Shell {
                                         label: ch.name.clone(),
                                         unread: ch.unread,
                                         mentions: ch.mentions,
+                                        muted: ch.muted,
                                     },
                                     cx,
                                 );
@@ -1658,6 +1660,7 @@ impl Shell {
                                     unread: d.unread,
                                     // Everything in a conversation is to you already.
                                     mentions: 0,
+                                    muted: d.muted,
                                 },
                                 cx,
                             )
@@ -1696,20 +1699,26 @@ impl Shell {
             label,
             unread,
             mentions,
+            muted,
         } = item;
         let t = self.theme;
         let c = t.colors;
         let active = self.channel == Some(channel);
-        let badge = unread::badge(unread);
-        let aria = match (&badge, unread::badge(mentions)) {
+        let aria = match (unread::badge(unread), unread::badge(mentions)) {
             (Some(n), Some(m)) => format!("{aria}, {n} unread, {m} mentioning you"),
             (Some(n), None) => format!("{aria}, {n} unread"),
             _ => aria,
         };
+        let aria = if muted {
+            format!("{aria}, muted")
+        } else {
+            aria
+        };
         // Mentions of you show instead of the plain count, in the warning colour.
-        let (badge, badge_bg) = match unread::mention_badge(mentions) {
-            Some(m) => (Some(m), c.danger),
-            None => (badge, c.accent),
+        let (badge, badge_bg) = match unread::row_badge(unread, mentions, muted) {
+            Some(unread::RowBadge::Mentions(m)) => (Some(m), c.danger),
+            Some(unread::RowBadge::Unread(n)) => (Some(n), c.accent),
+            None => (None, c.accent),
         };
         div()
             .id(id)
@@ -1751,8 +1760,12 @@ impl Shell {
                         }
                         Lead::Avatar(avatar) => avatar,
                     })
-                    .child(div().min_w_0().truncate().child(label)),
+                    .child(div().min_w_0().truncate().child(label))
+                    .when(muted, |d| {
+                        d.child(icon(Icon::ChannelMuted, 12.0, c.ink_muted).flex_none())
+                    }),
             )
+            .when(muted && !active, |d| d.opacity(0.6))
             .when_some(badge, |d, n| {
                 d.child(
                     div()
@@ -1847,6 +1860,17 @@ impl Shell {
             .child(self.render_topic(cx))
             .children(self.render_voice_join(cx))
             .children(self.render_block_toggle(cx))
+            .when_some(self.channel.filter(|_| !self.fixture), |d, channel| {
+                let (glyph, label) = if self.is_muted(channel) {
+                    (Icon::ChannelMuted, "Unmute")
+                } else {
+                    (Icon::ChannelUnmuted, "Mute")
+                };
+                d.child(
+                    icon_button("toggle-muted", glyph, label, &t)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_muted(cx))),
+                )
+            })
             .when(!self.fixture && self.channel.is_some(), |d| {
                 d.child(
                     icon_button("open-pins", Icon::Pin, "Pinned messages", &t)
@@ -2179,6 +2203,8 @@ struct SidebarItem {
     unread: u32,
     /// Unread messages that mention you.
     mentions: u32,
+    /// You muted it: dimmed, and only mentions show.
+    muted: bool,
 }
 
 /// What starts a sidebar row.

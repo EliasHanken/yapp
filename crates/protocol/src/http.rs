@@ -285,6 +285,9 @@ pub struct ChannelDto {
     /// One line under the channel's name; left out when there is none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub topic: String,
+    /// You muted it (your own setting); left out when not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
 }
 
 /// A direct-message conversation: its members (you included) name it.
@@ -296,6 +299,9 @@ pub struct DirectDto {
     /// Where you have read up to; left out while nothing is read.
     #[serde(default, skip_serializing_if = "Seq::is_zero")]
     pub last_read_seq: Seq,
+    /// You muted it; left out when not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
 }
 
 /// `POST /v1/dms`: the conversation with exactly these people (and you), created if

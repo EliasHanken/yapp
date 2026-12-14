@@ -22,6 +22,23 @@ pub fn mention_badge(n: u32) -> Option<String> {
     badge(n).map(|n| format!("@{n}"))
 }
 
+/// What a sidebar row's badge shows.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RowBadge {
+    /// Unread messages that mention you, in the warning colour.
+    Mentions(String),
+    Unread(String),
+}
+
+/// A row's badge: mentions of you first; the plain count only if it isn't muted.
+pub fn row_badge(unread: u32, mentions: u32, muted: bool) -> Option<RowBadge> {
+    match (mention_badge(mentions), muted) {
+        (Some(m), _) => Some(RowBadge::Mentions(m)),
+        (None, true) => None,
+        (None, false) => badge(unread).map(RowBadge::Unread),
+    }
+}
+
 /// Does the "New messages" line go above `row`? Above the first message from someone
 /// else after `new_after`, where you had read up to when you opened the channel.
 pub fn starts_new(
@@ -140,6 +157,22 @@ mod tests {
         assert_eq!(mention_badge(0).as_deref(), None);
         assert_eq!(mention_badge(2).as_deref(), Some("@2"));
         assert_eq!(mention_badge(120).as_deref(), Some("@99+"));
+    }
+
+    #[test]
+    fn muted_rows_show_only_mentions() {
+        assert_eq!(row_badge(3, 0, false), Some(RowBadge::Unread("3".into())));
+        assert_eq!(
+            row_badge(3, 1, false),
+            Some(RowBadge::Mentions("@1".into()))
+        );
+        assert_eq!(row_badge(3, 0, true), None, "muted");
+        assert_eq!(
+            row_badge(3, 2, true),
+            Some(RowBadge::Mentions("@2".into())),
+            "still"
+        );
+        assert_eq!(row_badge(0, 0, false), None);
     }
 
     #[test]
