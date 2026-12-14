@@ -1,4 +1,4 @@
-//! YAPP desktop prototype on GPUI (M0 UI comparison; ADR-0008).
+//! The YAPP desktop app, on GPUI (ADR-0008).
 //!
 //! `YAPP_FIXTURE=<cache>` opens a fixture with no network (benchmarks); otherwise the
 //! saved session is restored, or the sign-in screen shown. `--bench-scroll` / `--bench-switch`

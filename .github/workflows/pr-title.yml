@@ -1,0 +1,28 @@
+# A pull request lands on main as one squashed commit titled by the pull request, so the
+# title is checked against the commit format in CONTRIBUTING.md.
+name: pr-title
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  title:
+    name: PR title
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          # Through the environment, never spliced into the script: a title is user input.
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          types='feat|fix|perf|refactor|test|docs|build|ci|chore|revert'
+          if printf '%s' "$TITLE" | grep -qE "^($types)(\([a-z0-9.-]+\))?!?: [^ ].{1,70}$"; then
+            echo "OK: $TITLE"
+          else
+            echo "::error::PR title \"$TITLE\" doesn't follow the format: type(scope): summary"
+            echo "Types: ${types//|/, }. Example: fix(desktop): jumping to an older message stays there"
+            echo "See CONTRIBUTING.md, Commit messages."
+            exit 1
+          fi

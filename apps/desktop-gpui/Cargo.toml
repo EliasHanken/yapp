@@ -1,7 +1,7 @@
 [package]
 name = "yapp-gpui"
 version = "0.0.1"
-description = "YAPP desktop prototype on GPUI (M0 UI comparison, ADR-0008)."
+description = "The YAPP desktop app, on GPUI (ADR-0008)."
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

@@ -1,10 +1,9 @@
-# Running YAPP locally (M0)
+# Running YAPP locally
 
 To run a server for other people, see [self-hosting.md](self-hosting.md).
 
-M0 is a development build. Its server binds to loopback only and speaks plain HTTP/WS,
-and its clients refuse any server that is not `http://` on a loopback address. Do not
-expose it on a network.
+This is a development setup: the server binds to loopback and speaks plain HTTP and
+WebSocket. Don't expose it on a network; self-hosting.md covers TLS.
 
 ## Prerequisites
 

@@ -23,7 +23,7 @@ Known gaps carried into M1, first in line before other UI work:
   access were not checked by hand. The founder skipped them; GPUI's input handler is the
   path Zed uses for IME, so they are expected to work. Windows and Linux builds are not run.
 
-The Tauri prototype is removed from the tree; its code stays at tag `m0-ui-tauri`. The
+The Tauri prototype is removed from the tree; its code stays at tag `m0` (the end of M0). The
 rest of this record is the evaluation as it stood when the decision was made.
 
 ## Context

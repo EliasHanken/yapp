@@ -2,16 +2,20 @@
 # macOS stays local because its runner minutes cost 10x). macOS is covered by
 # scripts/check.sh on the dev Mac.
 #
-# Minutes: private-repo Actions minutes are counted with Windows at 2x. Runs are skipped
-# for docs-only pushes and a newer push to the same branch cancels the running one.
+# Minutes: private-repo Actions minutes are counted with Windows at 2x, so Windows runs
+# only once a pull request is ready for review (drafts get Linux). Docs-only changes
+# skip the build (a pull request's jobs then report "skipped", which branch protection
+# counts as passing), and a newer push to the same branch cancels the running one.
 name: ci
 
 on:
   push:
-    branches: [main, m1]
+    branches: [main]
     paths-ignore: ["docs/**", "**/*.md"]
+  # No paths filter here: required checks must report on every pull request, so the
+  # `changes` job decides instead. `ready_for_review` runs Windows when a draft is done.
   pull_request:
-    paths-ignore: ["docs/**", "**/*.md"]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -32,8 +36,31 @@ env:
   DATABASE_URL: postgres://yapp:yapp-dev-only@127.0.0.1:5432/yapp
 
 jobs:
+  changes:
+    name: What changed
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: read
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          # Pushes are filtered by `paths-ignore` above; a pull request builds unless it
+          # only touches docs.
+          if [ -z "$PR" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          files=$(gh api "repos/$GH_REPO/pulls/$PR/files" --paginate --jq '.[].filename')
+          if printf '%s\n' "$files" | grep -qvE '^docs/|\.md$'; then code=true; else code=false; fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   linux:
     name: Linux (fmt, clippy, deny, test)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
@@ -78,6 +105,10 @@ jobs:
 
   windows:
     name: Windows (clippy, test)
+    needs: changes
+    # A draft's Windows job is skipped; GitHub won't merge a draft, and marking it ready
+    # runs this.
+    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
