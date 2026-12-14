@@ -1,6 +1,7 @@
-//! The emoji picker (M1.5 slice 2), for reactions and the composer: search by name or
+//! The picker (M1.5 slices 2 and 5), for reactions and the composer: search by name or
 //! shortcode, browse by category, your recent emoji first, and a skin tone that sticks.
-//! Enter picks the first match; Escape closes.
+//! From the composer it has stickers too: one search box across emoji and stickers, and
+//! tabs (All, Emoji, Stickers) to narrow it. Enter picks the first emoji; Escape closes.
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -14,8 +15,10 @@ use std::path::PathBuf;
 use yapp_client_core::ClientHandle;
 use yapp_client_core::emoji::{self, Emoji, Group, SkinTone, TONES};
 use yapp_domain::{ChannelId, MessageId, ReactionEmoji};
+use yapp_protocol::http::StickerDto;
 
 use crate::shell::{ModalKind, Shell};
+use crate::sticker_shelves::{StickerEvent, StickerShelves};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 
@@ -26,7 +29,18 @@ const CELL: f32 = 36.0;
 pub enum EmojiEvent {
     /// An emoji was picked (in your skin tone, where it has tones).
     Picked(String),
+    /// A sticker was picked, to send.
+    Sticker(StickerDto),
     Dismiss,
+}
+
+/// What the picker shows, when it has stickers: everything, or one kind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Emoji to browse; while searching, matching stickers under the emoji.
+    All,
+    Emoji,
+    Stickers,
 }
 
 /// What the grid shows when the search is empty.
@@ -68,6 +82,9 @@ pub struct EmojiPicker {
     custom: Vec<CustomChoice>,
     shelf: Shelf,
     results: Vec<Cell>,
+    /// Stickers, when picking for the composer.
+    stickers: Option<Entity<StickerShelves>>,
+    kind: Kind,
     _subs: Vec<Subscription>,
 }
 
@@ -94,23 +111,43 @@ pub fn group_name(group: Group) -> &'static str {
     }
 }
 
+/// What a picker offers besides the standard emoji, and which kind it opens on.
+pub(crate) struct Offer {
+    /// The open workspace's custom emoji.
+    pub custom: Vec<CustomChoice>,
+    /// Stickers, when picking for the composer.
+    pub stickers: Option<Entity<StickerShelves>>,
+    pub kind: Kind,
+}
+
 impl EmojiPicker {
     pub fn new(
         client: ClientHandle,
         rt: tokio::runtime::Handle,
         theme: Theme,
-        custom: Vec<CustomChoice>,
+        offer: Offer,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let Offer {
+            custom,
+            stickers,
+            kind,
+        } = offer;
+        let placeholder = match stickers {
+            Some(_) => "Search emoji and stickers",
+            None => "Search emoji",
+        };
         let input =
-            cx.new(|cx| TextInput::new("Search emoji", crate::shell::input_colors(&theme), cx));
-        let subs = vec![
+            cx.new(|cx| TextInput::new(placeholder, crate::shell::input_colors(&theme), cx));
+        let mut subs = vec![
             cx.subscribe_in(&input, window, |this, _, _: &Changed, _, cx| {
                 this.update_query(cx)
             }),
             cx.subscribe_in(&input, window, |this, _, _: &Submit, _, cx| {
-                if let Some(first) = this.results.first().cloned() {
+                if this.kind != Kind::Stickers
+                    && let Some(first) = this.results.first().cloned()
+                {
                     this.pick(first, cx)
                 }
             }),
@@ -118,6 +155,12 @@ impl EmojiPicker {
                 cx.emit(EmojiEvent::Dismiss)
             }),
         ];
+        if let Some(stickers) = &stickers {
+            subs.push(cx.subscribe(stickers, |_, _, ev: &StickerEvent, cx| {
+                let StickerEvent::Picked(sticker) = ev;
+                cx.emit(EmojiEvent::Sticker(sticker.clone()));
+            }));
+        }
         let recent = client.recent_emoji();
         let shelf = match (recent.is_empty(), custom.is_empty()) {
             (false, _) => Shelf::Recent,
@@ -134,6 +177,12 @@ impl EmojiPicker {
             custom,
             shelf,
             results: Vec::new(),
+            kind: if stickers.is_some() {
+                kind
+            } else {
+                Kind::Emoji
+            },
+            stickers,
             _subs: subs,
         }
     }
@@ -150,6 +199,9 @@ impl EmojiPicker {
             .into_iter()
             .map(Cell::Standard);
         self.results = custom.chain(standard).take(MAX_RESULTS).collect();
+        if let Some(stickers) = &self.stickers {
+            stickers.update(cx, |s, cx| s.set_query(&query, cx));
+        }
         cx.notify();
     }
 
@@ -247,6 +299,53 @@ impl EmojiPicker {
             .children(tabs)
     }
 
+    /// The All, Emoji and Stickers tabs.
+    fn render_kinds(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let tabs = [
+            (Kind::All, "All"),
+            (Kind::Emoji, "Emoji"),
+            (Kind::Stickers, "Stickers"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (kind, name))| {
+            let active = self.kind == kind;
+            div()
+                .id(("picker-kind", i))
+                .role(Role::Tab)
+                .aria_selected(active)
+                .tab_stop(true)
+                .px(Theme::space(2))
+                .py(px(2.0))
+                .rounded(px(t.radius.sm))
+                .text_size(px(t.size.caption))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if active { c.ink } else { c.ink_muted })
+                .when(active, |d| d.bg(c.surface_hover))
+                .cursor_pointer()
+                .hover(|s| s.bg(c.surface_hover))
+                .focus_visible(|s| s.border_1().border_color(c.focus_ring))
+                .child(name)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.kind = kind;
+                    cx.notify();
+                }))
+        });
+        div()
+            .id("picker-kinds")
+            .role(Role::TabList)
+            .aria_label("Kind")
+            .flex()
+            .gap(px(2.0))
+            .px(Theme::space(2))
+            .py(Theme::space(1))
+            .border_b_1()
+            .border_color(c.line)
+            .children(tabs)
+    }
+
     fn render_tones(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
@@ -303,7 +402,19 @@ impl Render for EmojiPicker {
         let t = self.theme;
         let c = t.colors;
         let searching = !self.input.read(cx).text().trim().is_empty();
-        let shown = self.shown(searching);
+        let kinds = self.stickers.is_some().then(|| self.render_kinds(cx));
+        // Stickers under the emoji: on their own tab, or while searching everything.
+        let stickers = self.stickers.clone().filter(|s| match self.kind {
+            Kind::Stickers => true,
+            Kind::All => searching && s.read(cx).any_match(),
+            Kind::Emoji => false,
+        });
+        let emoji = self.kind != Kind::Stickers;
+        let shown = if emoji {
+            self.shown(searching)
+        } else {
+            Vec::new()
+        };
         let heading = match (searching, self.shelf) {
             (true, _) if shown.is_empty() => "No matching emoji".to_owned(),
             (true, _) => "Matches".to_owned(),
@@ -311,8 +422,8 @@ impl Render for EmojiPicker {
             (false, Shelf::Workspace) => "This workspace".to_owned(),
             (false, Shelf::Group(g)) => group_name(g).to_owned(),
         };
-        let tabs = (!searching).then(|| self.render_tabs(cx));
-        let tones = self.render_tones(cx);
+        let tabs = (emoji && !searching).then(|| self.render_tabs(cx));
+        let tones = emoji.then(|| self.render_tones(cx));
         let tone = self.tone;
         let cells = shown.into_iter().enumerate().map(|(i, cell)| {
             let face = match &cell {
@@ -365,32 +476,46 @@ impl Render for EmojiPicker {
                     .text_size(px(t.size.body))
                     .child(self.input.clone()),
             )
+            .children(kinds)
             .children(tabs)
+            .when(emoji, |d| {
+                d.child(
+                    div()
+                        .px(Theme::space(3))
+                        .pt(Theme::space(2))
+                        .text_size(px(t.size.caption))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c.ink_muted)
+                        .child(heading),
+                )
+            })
             .child(
                 div()
-                    .px(Theme::space(3))
-                    .pt(Theme::space(2))
-                    .text_size(px(t.size.caption))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.ink_muted)
-                    .child(heading),
-            )
-            .child(
-                div()
-                    .id("emoji-grid")
-                    .role(Role::Grid)
-                    .aria_label("Emoji")
+                    .id("picker-body")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(Theme::space(2))
-                    .py(Theme::space(1))
                     .flex()
-                    .flex_wrap()
-                    .content_start()
-                    .children(cells),
+                    .flex_col()
+                    .when(emoji, |d| {
+                        d.child(
+                            div()
+                                .id("emoji-grid")
+                                .role(Role::Grid)
+                                .aria_label("Emoji")
+                                .px(Theme::space(2))
+                                .py(Theme::space(1))
+                                .flex()
+                                .flex_wrap()
+                                .content_start()
+                                .children(cells),
+                        )
+                    })
+                    .children(
+                        stickers.map(|s| div().px(Theme::space(3)).py(Theme::space(2)).child(s)),
+                    ),
             )
-            .child(tones)
+            .children(tones)
     }
 }
 
@@ -431,9 +556,29 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_picker(target, Kind::All, window, cx);
+    }
+
+    /// The picker on its Stickers tab, from the composer's sticker button.
+    pub(crate) fn open_sticker_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picker(EmojiTarget::Composer, Kind::Stickers, window, cx);
+    }
+
+    fn open_picker(
+        &mut self,
+        target: EmojiTarget,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.fixture {
             return;
         }
+        // Stickers are sent, so only from the composer (a reaction is an emoji).
+        let stickers = match target {
+            EmojiTarget::Composer => self.sticker_shelves(cx),
+            EmojiTarget::Reaction { .. } => None,
+        };
         let (client, rt, theme) = (self.client.clone(), self.rt.clone(), self.theme);
         // The open channel's workspace's custom emoji (a reaction's message is there too).
         let custom: Vec<CustomChoice> = self
@@ -445,13 +590,20 @@ impl Shell {
                     .collect()
             })
             .unwrap_or_default();
-        let picker = cx.new(|cx| EmojiPicker::new(client, rt, theme, custom, window, cx));
+        let offer = Offer {
+            custom,
+            stickers,
+            kind,
+        };
+        let picker = cx.new(|cx| EmojiPicker::new(client, rt, theme, offer, window, cx));
         let sub = cx.subscribe_in(
             &picker,
             window,
             move |this, _, ev: &EmojiEvent, window, cx| {
-                if let EmojiEvent::Picked(picked) = ev {
-                    this.emoji_picked(target, picked, cx);
+                match ev {
+                    EmojiEvent::Picked(picked) => this.emoji_picked(target, picked, cx),
+                    EmojiEvent::Sticker(sticker) => this.send_sticker(sticker.clone(), cx),
+                    EmojiEvent::Dismiss => {}
                 }
                 this.close_modal(window, cx);
             },

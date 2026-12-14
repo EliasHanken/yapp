@@ -37,7 +37,7 @@ mod settings;
 mod shell;
 mod sign_in;
 mod status;
-mod sticker_picker;
+mod sticker_shelves;
 mod text_input;
 mod text_layout;
 mod text_model;

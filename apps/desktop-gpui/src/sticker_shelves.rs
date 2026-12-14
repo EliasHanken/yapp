@@ -8,19 +8,19 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PathPromptOptions,
-    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    img, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, img,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle, Stickers};
-use yapp_domain::{ChannelId, StickerId, WorkspaceId};
+use yapp_domain::{StickerId, WorkspaceId};
 use yapp_protocol::http::StickerDto;
 
 use crate::errors;
 use crate::icons::{Icon, icon_button};
 use crate::remote::Remote;
-use crate::shell::{ModalKind, Shell};
+use crate::shell::Shell;
 use crate::theme::Theme;
 
 const CELL: f32 = 76.0;
@@ -32,8 +32,7 @@ pub enum StickerEvent {
 /// `name` matches what's typed in the search box (`query`, already trimmed and
 /// lowercased): it contains it, ignoring case; everything matches an empty query.
 pub(crate) fn matches(name: &str, query: &str) -> bool {
-    let _ = (name, query);
-    todo!()
+    name.to_lowercase().contains(query)
 }
 
 /// A sticker, with its image once here.
@@ -253,10 +252,16 @@ impl StickerShelves {
                 .text_color(c.ink_muted)
                 .child(empty)
                 .into_any_element(),
-            Remote::Loaded(list) if !list.iter().any(|(st, _)| matches(st.name.as_str(), &self.query)) => div()
-                .text_color(c.ink_muted)
-                .child("No matching stickers.")
-                .into_any_element(),
+            Remote::Loaded(list)
+                if !list
+                    .iter()
+                    .any(|(st, _)| matches(st.name.as_str(), &self.query)) =>
+            {
+                div()
+                    .text_color(c.ink_muted)
+                    .child("No matching stickers.")
+                    .into_any_element()
+            }
             Remote::Loaded(list) => {
                 let shown = list
                     .iter()
@@ -335,7 +340,7 @@ impl StickerShelves {
     }
 }
 
-impl Render for StickerPicker {
+impl Render for StickerShelves {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
@@ -344,39 +349,21 @@ impl Render for StickerPicker {
             .collect();
         let edit_label = if self.editing { "Done" } else { "Edit" };
         div()
-            .id("sticker-picker")
-            .role(Role::Dialog)
-            .aria_label("Stickers")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|_, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" {
-                    cx.emit(StickerEvent::Dismiss)
-                }
-            }))
-            .w(px(CELL * 5.0 + 34.0))
-            .h(px(420.0))
             .flex()
             .flex_col()
-            .bg(c.surface_base)
-            .border_1()
-            .border_color(c.line)
-            .rounded(px(t.radius.md))
-            .shadow_lg()
-            .overflow_hidden()
+            .gap(Theme::space(3))
+            .text_size(px(t.size.body))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(Theme::space(2))
-                    .px(Theme::space(3))
-                    .py(Theme::space(2))
-                    .border_b_1()
-                    .border_color(c.line)
+                    .gap(Theme::space(3))
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(t.size.body))
+                            .text_size(px(t.size.caption))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c.ink_muted)
                             .child("Stickers"),
                     )
                     .child(
@@ -394,37 +381,19 @@ impl Render for StickerPicker {
             )
             .children(self.error.clone().map(|e| {
                 div()
-                    .px(Theme::space(3))
-                    .pt(Theme::space(2))
                     .text_size(px(t.size.caption))
                     .text_color(c.danger)
                     .child(e)
             }))
-            .child(
-                div()
-                    .id("sticker-shelves")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(Theme::space(3))
-                    .py(Theme::space(2))
-                    .flex()
-                    .flex_col()
-                    .gap(Theme::space(3))
-                    .text_size(px(t.size.body))
-                    .children(shelves),
-            )
+            .children(shelves)
     }
 }
 
 impl Shell {
-    pub(crate) fn open_sticker_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(channel) = self.channel else {
-            return;
-        };
-        if self.fixture {
-            return;
-        }
+    /// The stickers the composer can send in the open channel: its workspace's (if it
+    /// has one) and yours. `None` with no channel open.
+    pub(crate) fn sticker_shelves(&self, cx: &mut Context<Self>) -> Option<Entity<StickerShelves>> {
+        let channel = self.channel?;
         let workspace = self.workspace_of(channel).map(|ws| {
             let keeps = self
                 .workspaces
@@ -434,22 +403,14 @@ impl Shell {
             (ws, keeps)
         });
         let (client, rt, theme) = (self.client.clone(), self.rt.clone(), self.theme);
-        let picker = cx.new(|cx| StickerPicker::new(client, rt, theme, workspace, cx));
-        let sub = cx.subscribe_in(
-            &picker,
-            window,
-            move |this, _, ev: &StickerEvent, window, cx| {
-                if let StickerEvent::Picked(sticker) = ev {
-                    this.send_sticker(channel, sticker.clone(), cx);
-                }
-                this.close_modal(window, cx);
-                this.focus_composer(window, cx);
-            },
-        );
-        self.open_modal(ModalKind::Stickers, picker, sub, window, cx);
+        Some(cx.new(|cx| StickerShelves::new(client, rt, theme, workspace, cx)))
     }
 
-    fn send_sticker(&mut self, channel: ChannelId, sticker: StickerDto, cx: &mut Context<Self>) {
+    /// Send `sticker` in the open channel; a failure shows under the composer.
+    pub(crate) fn send_sticker(&mut self, sticker: StickerDto, cx: &mut Context<Self>) {
+        let Some(channel) = self.channel else {
+            return;
+        };
         let client = self.client.clone();
         let job = self
             .rt
@@ -472,6 +433,15 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_search_box_narrows_stickers_by_name() {
+        assert!(matches("Thumbs Up", ""), "all of them before typing");
+        assert!(matches("Thumbs Up", "thumb"));
+        assert!(matches("Thumbs Up", "s up"));
+        assert!(matches("Ünïcode", "ünï"));
+        assert!(!matches("Thumbs Up", "down"));
+    }
 
     #[test]
     fn a_sticker_is_named_after_its_file() {

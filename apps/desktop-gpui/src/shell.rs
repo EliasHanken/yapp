@@ -61,7 +61,6 @@ actions!(
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum ModalKind {
     Emoji,
-    Stickers,
     Search,
     Settings,
     NewItem,
