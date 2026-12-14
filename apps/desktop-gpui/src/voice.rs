@@ -202,13 +202,14 @@ impl Shell {
         });
         let level = self.speaking_level(state.user_id);
         let speaking = level.is_some();
-        let picture = speaking_ring(
+        // Room for the ring outside the picture, so a lit ring keeps to its own row.
+        let picture = div().m(px(3.0)).child(speaking_ring(
             self.render_avatar(&person, ROSTER_AVATAR, cx)
                 .into_any_element(),
             ROSTER_AVATAR,
             level,
             &t,
-        );
+        ));
         let label = match speaking {
             true => format!("{}, speaking", describe(&person.display_name, state)),
             false => describe(&person.display_name, state),
@@ -264,7 +265,6 @@ impl Shell {
         )
     }
 
-    /// Above your card while you're in voice: where, and mute, deafen and leave.
     /// How loud `user` is speaking in your call now, if they are.
     pub(crate) fn speaking_level(&self, user: yapp_domain::UserId) -> Option<f32> {
         self.client
@@ -274,6 +274,7 @@ impl Shell {
             .map(|s| s.level)
     }
 
+    /// Above your card while you're in voice: where, and mute, deafen and leave.
     pub(crate) fn render_voice_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let channel = self.client.my_voice_channel()?;
         let t = self.theme;
