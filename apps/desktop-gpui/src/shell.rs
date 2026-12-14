@@ -1138,6 +1138,10 @@ impl Shell {
         let Some(row) = list.row(ix) else {
             return div().h(px(t.size.body * 1.45)).into_any_element();
         };
+        if let Some(call) = row.call {
+            let time = time_label(row.created_at_ms, &self.tz);
+            return self.render_call_record(&row, &call, time.into());
+        }
         let prev = ix.checked_sub(1).and_then(|p| list.row(p));
         let layout = layout_for(prev.as_ref(), &row, &self.tz);
         let me = self.client.user_id();
@@ -2032,6 +2036,7 @@ impl Shell {
             )
             .child(self.render_topic(cx))
             .children(self.render_voice_join(cx))
+            .children(self.render_call_button(cx))
             .children(self.render_block_toggle(cx))
             .when_some(self.channel.filter(|_| !self.fixture), |d, channel| {
                 let (glyph, label) = if self.is_muted(channel) {
@@ -2242,6 +2247,7 @@ impl Render for Shell {
                     .when(self.inspector && wide, |d| d.child(self.render_details(cx)))
             }
         };
+        let root = root.children(self.render_incoming_calls(cx));
         root.when_some(self.modal.as_ref(), |d, modal| {
             d.child(
                 div()

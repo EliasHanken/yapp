@@ -69,6 +69,7 @@ icons! {
     Failed => "circle-alert",
     File => "file",
     Invites => "ticket",
+    Call => "phone",
     LeaveVoice => "phone-off",
     Listening => "headphones",
     Members => "users",

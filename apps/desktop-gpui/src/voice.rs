@@ -228,6 +228,8 @@ impl Shell {
             .flat_map(|w| w.channels.iter())
             .find(|ch| ch.id == channel)
             .map(|ch| ch.name.clone())
+            // A call in a direct or group conversation goes by its people.
+            .or_else(|| self.direct_name(channel))
             .unwrap_or_default();
         let choice = self.client.voice_choice();
         let here = self.client.voice_here() == Some(channel);
@@ -360,7 +362,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn join_voice(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+    pub(crate) fn join_voice(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         let client = self.client.clone();
         self.voice_job(async move { client.join_voice(channel).await }, cx);
     }

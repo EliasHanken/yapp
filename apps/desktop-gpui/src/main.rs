@@ -13,6 +13,7 @@ mod avatar;
 mod bench;
 mod blocking;
 mod bridge;
+mod calls;
 mod channel_editor;
 mod composer;
 mod custom_emoji;
