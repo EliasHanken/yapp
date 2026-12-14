@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually};
-use yapp_client_core::{ConnectionState, SearchScope};
+use yapp_client_core::{ConnectionState, Revealed, SearchScope};
 use yapp_domain::{ClientMessageId, MessageBody, UserId};
 
 const T: Duration = Duration::from_secs(5);
@@ -46,8 +46,9 @@ async fn an_old_message_is_found_and_brought_into_view(pool: PgPool) {
     let hit = &page.messages[0];
     assert_eq!(hit.body, "the treasure map is under the stairs");
 
-    let local = bob.reveal(ch, hit.id, hit.seq).await.unwrap();
-    let local = local.expect("loaded back to it");
+    let Revealed::Here(local) = bob.reveal(ch, hit.id, hit.seq).await.unwrap() else {
+        panic!("loaded back to it");
+    };
     let view = bob.open_channel(ch).unwrap();
     let ix = view
         .position_of(local)

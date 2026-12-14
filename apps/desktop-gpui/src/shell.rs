@@ -17,7 +17,7 @@ use tokio::sync::broadcast::error::RecvError;
 use yapp_client_core::cache::{
     ChannelSummary, ChannelView, DeliveryState, DirectView, MessageView, WorkspaceView,
 };
-use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
+use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed};
 use yapp_domain::{AttachmentId, ChannelId, ChannelKind, MessageId, Seq};
 
 use crate::attachments::{LocalFile, PendingFile};
@@ -729,13 +729,18 @@ impl Shell {
                     return;
                 }
                 match result {
-                    Ok(Ok(Some(local_id))) => {
+                    Ok(Ok(Revealed::Here(local_id))) => {
                         s.refresh_list();
                         s.reveal_row(local_id);
                     }
-                    Ok(Ok(None)) => {
+                    Ok(Ok(Revealed::TooFarBack)) => {
                         s.composer_error =
                             Some("That message is too far back to show here yet.".into())
+                    }
+                    Ok(Ok(Revealed::NotHereYet)) => {
+                        s.composer_error = Some(
+                            "That message hasn't arrived here yet. Try again in a moment.".into(),
+                        )
                     }
                     Ok(Err(e)) => {
                         s.composer_error = Some(format!(

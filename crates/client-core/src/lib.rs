@@ -21,5 +21,5 @@ pub use client::{
 };
 pub use error::ClientError;
 pub use profiles::ProfileImage;
-pub use search::{MAX_REVEAL_PAGES, SearchScope};
+pub use search::{MAX_REVEAL_PAGES, Revealed, SearchScope};
 pub use session::TokenStore;

@@ -19,6 +19,9 @@ pub const MAX_QUERY_CHARS: usize = 200;
 pub const MAX_TERMS: usize = 8;
 /// Most results in a page.
 pub const MAX_LIMIT: u16 = 50;
+/// The longest one search may run in the database; a very common word on a large server
+/// stops here instead of tying up a connection.
+const STATEMENT_TIMEOUT: &str = "SET LOCAL statement_timeout = '3s'";
 
 /// Where to search: everywhere you can read, or narrowed.
 #[derive(Debug, Clone, Copy, Default)]
@@ -71,7 +74,8 @@ pub async fn search(
 ) -> Result<(Vec<MessageDto>, bool), AppError> {
     let tsquery = to_tsquery(query)?;
     let limit = i64::from(limit.clamp(1, MAX_LIMIT));
-    let mut conn = pool.acquire().await?;
+    let mut conn = pool.begin().await?;
+    sqlx::query(STATEMENT_TIMEOUT).execute(&mut *conn).await?;
     if let Some(channel) = scope.channel
         && !authz::can_read(&mut conn, viewer, channel).await?
     {
@@ -102,13 +106,24 @@ pub async fn search(
         .bind(before.map(|m| m.as_uuid()))
         .bind(limit + 1)
         .fetch_all(&mut *conn)
-        .await?;
+        .await
+        .map_err(timed_out)?;
     let has_more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);
     rows.into_iter()
         .map(MessageRow::into_dto)
         .collect::<Result<_, _>>()
         .map(|v| (v, has_more))
+}
+
+/// A search cancelled by [`STATEMENT_TIMEOUT`] is the searcher's to narrow, not a fault.
+fn timed_out(e: sqlx::Error) -> AppError {
+    match &e {
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("57014") => {
+            AppError::InvalidRequest("that search matches too much: add more of the words".into())
+        }
+        _ => e.into(),
+    }
 }
 
 #[cfg(test)]
