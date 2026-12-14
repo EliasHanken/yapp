@@ -178,7 +178,13 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
         .max_message_size(Some(MAX_FRAME_BYTES))
         .max_frame_size(Some(MAX_FRAME_BYTES));
     let url = sh.api.gateway_url();
-    let connect = tokio_tungstenite::connect_async_with_config(url.as_str(), Some(config), false);
+    let tls = tokio_tungstenite::Connector::Rustls(sh.api.tls());
+    let connect = tokio_tungstenite::connect_async_tls_with_config(
+        url.as_str(),
+        Some(config),
+        false,
+        Some(tls),
+    );
     let mut ws = match tokio::time::timeout(sh.request_timeout, connect).await {
         Ok(Ok((ws, _))) => ws,
         Ok(Err(e)) => {

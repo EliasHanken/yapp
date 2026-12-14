@@ -15,6 +15,8 @@ pub enum ClientError {
     Corrupt(String),
     #[error("unsupported server address: {0}")]
     UnsupportedOrigin(String),
+    #[error("TLS couldn't be set up: {0}")]
+    Tls(String),
     #[error("wrong username or password")]
     InvalidCredentials,
     #[error("the current password is wrong")]

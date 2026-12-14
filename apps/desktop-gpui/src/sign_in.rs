@@ -64,8 +64,9 @@ impl SignIn {
             .as_str()
             .trim_end_matches('/')
             .to_owned();
-        let server =
-            cx.new(|cx| TextInput::new("http://127.0.0.1:7171", colors, cx).with_text(server_text));
+        let server = cx.new(|cx| {
+            TextInput::new("https://chat.example.org", colors, cx).with_text(server_text)
+        });
         let invite = cx.new(|cx| TextInput::new("Paste the invite link", colors, cx));
         let username_known = username.is_some();
         let username = cx.new(|cx| {

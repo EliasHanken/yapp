@@ -1,8 +1,10 @@
 //! Typed HTTP calls to a YAPP server.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::error::ClientError;
 use crate::search::SearchScope;
 use reqwest::{Response, StatusCode};
 use serde::Serialize;
@@ -109,8 +111,21 @@ pub(crate) fn user_agent(client_name: &str) -> String {
     format!("{client_name} ({})", std::env::consts::OS)
 }
 
-pub(crate) fn http_client(timeout: Duration, user_agent: &str) -> reqwest::Client {
-    reqwest::Client::builder()
+/// HTTP to the server, and the TLS configuration it uses (the gateway uses it too).
+#[derive(Clone)]
+pub(crate) struct Http {
+    pub(crate) client: reqwest::Client,
+    pub(crate) tls: Arc<rustls::ClientConfig>,
+}
+
+pub(crate) fn http_client(
+    timeout: Duration,
+    user_agent: &str,
+    extra_roots: &[Vec<u8>],
+) -> Result<Http, ClientError> {
+    let tls = crate::tls::client_config(extra_roots)?;
+    let client = reqwest::Client::builder()
+        .tls_backend_preconfigured(rustls::ClientConfig::clone(&tls))
         .user_agent(user_agent)
         .timeout(timeout)
         .connect_timeout(timeout)
@@ -118,9 +133,10 @@ pub(crate) fn http_client(timeout: Duration, user_agent: &str) -> reqwest::Clien
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        // Fails only if the TLS backend cannot start. Never fall back to a default
-        // client: it would drop the no-proxy and no-redirect guarantees above.
-        .expect("the HTTP client could not be created")
+        // Never fall back to a default client: it would drop the TLS configuration and
+        // the no-proxy and no-redirect guarantees above.
+        .map_err(|e| ClientError::Tls(e.to_string()))?;
+    Ok(Http { client, tls })
 }
 
 /// Uploads and downloads move up to the server's file limit, so they may take longer
@@ -194,13 +210,24 @@ fn join(base: &Url, path: &str) -> Url {
 /// An authenticated API client.
 pub(crate) struct Api {
     http: reqwest::Client,
+    tls: Arc<rustls::ClientConfig>,
     base: Url,
     token: Token,
 }
 
 impl Api {
-    pub(crate) fn new(http: reqwest::Client, base: Url, token: Token) -> Self {
-        Self { http, base, token }
+    pub(crate) fn new(http: Http, base: Url, token: Token) -> Self {
+        Self {
+            http: http.client,
+            tls: http.tls,
+            base,
+            token,
+        }
+    }
+
+    /// For the gateway's WebSocket: the same trust as requests.
+    pub(crate) fn tls(&self) -> Arc<rustls::ClientConfig> {
+        self.tls.clone()
     }
 
     pub(crate) fn token(&self) -> &Token {
@@ -209,8 +236,13 @@ impl Api {
 
     pub(crate) fn gateway_url(&self) -> Url {
         let mut u = join(&self.base, "/v1/gateway");
-        // http → ws is a permitted special-scheme change.
-        let _ = u.set_scheme("ws");
+        // http → ws and https → wss are permitted special-scheme changes.
+        let scheme = if self.base.scheme() == "https" {
+            "wss"
+        } else {
+            "ws"
+        };
+        let _ = u.set_scheme(scheme);
         u
     }
 
@@ -814,7 +846,9 @@ mod tests {
     #[tokio::test]
     async fn a_failed_connection_says_why() {
         // Nothing listens on port 1 of the loopback address.
-        let http = http_client(Duration::from_secs(5), "YAPP test");
+        let http = http_client(Duration::from_secs(5), "YAPP test", &[])
+            .unwrap()
+            .client;
         let e = http.get("http://127.0.0.1:1/").send().await.unwrap_err();
         let ApiError::Transport(why) = transport(e) else {
             panic!("not a transport error")

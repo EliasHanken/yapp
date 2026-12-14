@@ -31,7 +31,7 @@ use crate::session::{SavedSession, SessionStorage, TokenStore};
 /// How to reach a server and where to keep local data.
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
-    /// e.g. `http://127.0.0.1:7171`. M0 accepts only plain-HTTP loopback origins.
+    /// e.g. `https://chat.example.org`; plain `http://` only for a server on this computer.
     pub server_origin: Url,
     pub data_dir: PathBuf,
     pub request_timeout: Duration,
@@ -40,6 +40,9 @@ pub struct ClientConfig {
     /// Names this client in the User-Agent, which labels its sessions in the session
     /// list, e.g. `YAPP desktop`. The OS is appended.
     pub client_name: String,
+    /// Certificates (DER) to trust besides the system's, e.g. a private certificate
+    /// authority. Usually empty.
+    pub extra_root_certs: Vec<Vec<u8>>,
 }
 
 impl ClientConfig {
@@ -50,6 +53,7 @@ impl ClientConfig {
             request_timeout: Duration::from_secs(10),
             token_store: TokenStore::File,
             client_name: "YAPP".into(),
+            extra_root_certs: Vec::new(),
         }
     }
 }
@@ -118,8 +122,8 @@ pub struct ClientHandle {
     tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
-/// M0 has no TLS, so it refuses anything but plain HTTP to this machine: a bearer
-/// token must never cross a network in cleartext.
+/// HTTPS to any server; plain HTTP only to this computer, since a bearer token must
+/// never cross a network in cleartext.
 fn check_origin(origin: &Url) -> Result<()> {
     let loopback = match origin.host() {
         Some(Host::Ipv4(a)) => IpAddr::V4(a).is_loopback(),
@@ -127,12 +131,16 @@ fn check_origin(origin: &Url) -> Result<()> {
         Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
         None => false,
     };
-    if origin.scheme() != "http" || !loopback {
-        return Err(ClientError::UnsupportedOrigin(
-            "this M0 build only connects to http:// loopback servers (no TLS yet)".into(),
-        ));
+    match origin.scheme() {
+        "https" if origin.host().is_some() => Ok(()),
+        "http" if loopback => Ok(()),
+        "http" => Err(ClientError::UnsupportedOrigin(
+            "use https:// (plain http:// works only for a server on this computer)".into(),
+        )),
+        _ => Err(ClientError::UnsupportedOrigin(
+            "a server address starts with https://".into(),
+        )),
     }
-    Ok(())
 }
 
 fn session_storage(config: &ClientConfig) -> SessionStorage {
@@ -159,10 +167,11 @@ fn remove_cache_files(cache_path: &Path) -> Result<()> {
     }
 }
 
-fn http_client(config: &ClientConfig) -> reqwest::Client {
+fn http_client(config: &ClientConfig) -> Result<api::Http> {
     api::http_client(
         config.request_timeout,
         &api::user_agent(&config.client_name),
+        &config.extra_root_certs,
     )
 }
 
@@ -181,8 +190,8 @@ impl ClientHandle {
         password: &str,
     ) -> Result<ClientHandle> {
         check_origin(&config.server_origin)?;
-        let http = http_client(&config);
-        let resp = api::login(&http, &config.server_origin, username, password)
+        let http = http_client(&config)?;
+        let resp = api::login(&http.client, &config.server_origin, username, password)
             .await
             .map_err(login_error)?;
         Self::signed_in(config, http, resp).await
@@ -200,14 +209,14 @@ impl ClientHandle {
         let display_name = DisplayName::parse(account.display_name).map_err(|e| invalid(&e))?;
         let password = NewPassword::parse(account.password)
             .map_err(|e| ClientError::InvalidPassword(e.to_string()))?;
-        let http = http_client(&config);
+        let http = http_client(&config)?;
         let req = RegisterRequest {
             invite: invite.code,
             username: username.as_str().to_owned(),
             display_name: display_name.as_str().to_owned(),
             password: password.as_str().to_owned(),
         };
-        let resp = api::register(&http, &config.server_origin, &req)
+        let resp = api::register(&http.client, &config.server_origin, &req)
             .await
             .map_err(|e| match e {
                 ApiError::Status {
@@ -231,7 +240,7 @@ impl ClientHandle {
     /// Save a new session and start syncing with it.
     async fn signed_in(
         config: ClientConfig,
-        http: reqwest::Client,
+        http: api::Http,
         resp: LoginResponse,
     ) -> Result<ClientHandle> {
         let saved = SavedSession {
@@ -249,7 +258,7 @@ impl ClientHandle {
     /// that was another account, deletes that account's cache (threat model T9).
     async fn retire_previous_session(
         config: &ClientConfig,
-        http: &reqwest::Client,
+        http: &api::Http,
         new_user: UserId,
     ) -> Result<()> {
         let Ok(Some(prev)) = session_storage(config).load() else {
@@ -283,15 +292,11 @@ impl ClientHandle {
         if saved.expires_at <= OffsetDateTime::now_utc() {
             return Ok(None);
         }
-        let http = http_client(&config);
+        let http = http_client(&config)?;
         Self::start(&config, http, &saved).map(Some)
     }
 
-    fn start(
-        config: &ClientConfig,
-        http: reqwest::Client,
-        saved: &SavedSession,
-    ) -> Result<ClientHandle> {
+    fn start(config: &ClientConfig, http: api::Http, saved: &SavedSession) -> Result<ClientHandle> {
         let cache_file = cache_path(&config.data_dir, &config.server_origin, saved.user.id);
         let cache = Cache::open(&cache_file)?;
         let api = Api::new(
@@ -366,7 +371,7 @@ impl ClientHandle {
         let nowhere = Url::parse("http://offline.invalid")
             .map_err(|e| ClientError::Corrupt(e.to_string()))?;
         let api = Api::new(
-            api::http_client(Duration::from_secs(1), &api::user_agent("YAPP")),
+            api::http_client(Duration::from_secs(1), &api::user_agent("YAPP"), &[])?,
             nowhere,
             Token::new(String::new()),
         );

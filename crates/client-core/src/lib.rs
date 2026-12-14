@@ -16,6 +16,7 @@ mod profiles;
 mod reads;
 mod search;
 mod session;
+mod tls;
 
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, NewAccount,

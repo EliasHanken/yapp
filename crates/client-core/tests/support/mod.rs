@@ -60,6 +60,7 @@ impl Env {
             request_timeout: Duration::from_secs(10),
             token_store: yapp_client_core::TokenStore::File,
             client_name: "YAPP test".into(),
+            extra_root_certs: Vec::new(),
         }
     }
 

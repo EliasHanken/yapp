@@ -10,8 +10,14 @@ pub fn user_message(e: &ClientError, server: &str) -> String {
         ClientError::RateLimited { retry_after_s } => {
             format!("Too many attempts. Try again in {retry_after_s} s.")
         }
+        ClientError::Network(why) if why.contains("certificate") => format!(
+            "Couldn't verify the certificate of {server}, so YAPP didn't connect. If you run \
+             this server, check its certificate is valid for this address."
+        ),
         ClientError::Network(_) => format!("Can't reach {server}. Is the server running?"),
-        ClientError::UnsupportedOrigin(why) => format!("This server can't be used yet: {why}"),
+        ClientError::UnsupportedOrigin(why) => {
+            sentence(&format!("This server address can't be used: {why}"))
+        }
         ClientError::InvalidInvite => {
             "This invite can't be used. It may be used up, revoked or expired.".into()
         }
@@ -56,6 +62,18 @@ mod tests {
             (
                 ClientError::Network("error sending request".into()),
                 "Can't reach http://127.0.0.1:7171. Is the server running?",
+            ),
+            (
+                ClientError::Network(
+                    "error sending request: invalid peer certificate: UnknownIssuer".into(),
+                ),
+                "Couldn't verify the certificate of http://127.0.0.1:7171, so YAPP didn't \
+                 connect. If you run this server, check its certificate is valid for this \
+                 address.",
+            ),
+            (
+                ClientError::UnsupportedOrigin("a server address starts with https://".into()),
+                "This server address can't be used: a server address starts with https://.",
             ),
             (ClientError::WrongPassword, "The current password is wrong."),
             (ClientError::UsernameTaken, "That username is taken."),
