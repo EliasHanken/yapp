@@ -625,12 +625,9 @@ impl Shell {
     }
 
     /// After each change in the composer: a just-closed `:shortcode:` becomes its emoji,
-    /// and one being typed shows its matches.
+    /// and the name or shortcode being typed shows its matches.
     pub(crate) fn composer_typed(&mut self, cx: &mut Context<Self>) {
-        let (text, cursor) = {
-            let input = self.composer.read(cx);
-            (input.text().to_owned(), input.cursor())
-        };
+        let (text, cursor) = self.composer_text(cx);
         if let Some((range, found)) = emoji::closed_shortcode_at(&text, cursor) {
             let typed = emoji::in_tone(found, self.client.skin_tone()).as_str();
             self.shortcode = None;
@@ -638,9 +635,25 @@ impl Shell {
                 .update(cx, |c, cx| c.replace(range, typed, cx));
             return;
         }
-        self.update_mention(&text, cursor, cx);
         self.tell_typing(&text);
-        let shortcode = emoji::shortcode_at(&text, cursor).and_then(|(range, code)| {
+        self.suggest(&text, cursor, cx);
+    }
+
+    /// The caret moved: show matches for the name or shortcode it is now in, if any.
+    pub(crate) fn refresh_suggestions(&mut self, cx: &mut Context<Self>) {
+        let (text, cursor) = self.composer_text(cx);
+        self.suggest(&text, cursor, cx);
+    }
+
+    fn composer_text(&self, cx: &Context<Self>) -> (String, usize) {
+        let input = self.composer.read(cx);
+        (input.text().to_owned(), input.cursor())
+    }
+
+    /// Matches for the `@name` or `:shortcode` around `cursor`.
+    fn suggest(&mut self, text: &str, cursor: usize, cx: &mut Context<Self>) {
+        self.update_mention(text, cursor, cx);
+        let shortcode = emoji::shortcode_at(text, cursor).and_then(|(range, code)| {
             let custom: Vec<Cell> = self
                 .emoji_here()
                 .map(|set| {

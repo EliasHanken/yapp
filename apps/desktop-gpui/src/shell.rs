@@ -41,7 +41,7 @@ use crate::selection::{TextPoint, TextSelection};
 use crate::settings::{SettingsEvent, SettingsPanel};
 use crate::status;
 use crate::text_input::{
-    Cancel, Changed, EmptyUp, InputColors, PastedFiles, Submit, TabPressed, TextInput,
+    Cancel, CaretMoved, Changed, EmptyUp, InputColors, PastedFiles, Submit, TabPressed, TextInput,
 };
 use crate::theme::Theme;
 use crate::unread;
@@ -240,6 +240,9 @@ impl Shell {
             }),
             cx.subscribe(&composer, |this, _, _: &Changed, cx| {
                 this.composer_typed(cx)
+            }),
+            cx.subscribe(&composer, |this, _, _: &CaretMoved, cx| {
+                this.refresh_suggestions(cx)
             }),
             cx.subscribe(&composer, |this, _, _: &TabPressed, cx| {
                 this.accept_first_match(cx)
@@ -749,9 +752,7 @@ impl Shell {
         let channels = self.channel_entries();
         let theme = self.theme;
         let rt = self.rt.clone();
-        let in_voice = self.client.my_voice_channel().is_some();
-        let overlay =
-            cx.new(|cx| SearchOverlay::new(client, rt, channels, in_voice, theme, window, cx));
+        let overlay = cx.new(|cx| SearchOverlay::new(client, rt, channels, theme, window, cx));
         let sub = cx.subscribe_in(&overlay, window, |this, _, ev: &SearchEvent, window, cx| {
             this.close_modal(window, cx);
             match ev {

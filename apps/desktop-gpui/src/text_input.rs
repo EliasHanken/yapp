@@ -5,7 +5,8 @@
 //! - optional multi-line mode ([`TextInput::multiline`]): text wraps to the width,
 //!   Shift+Enter inserts a line break, Up/Down move between rows, pasted line breaks
 //!   are kept, and the input grows up to a row limit and then scrolls to the cursor;
-//! - Enter emits [`Submit`], Escape emits [`Cancel`], edits emit [`Changed`];
+//! - Enter emits [`Submit`], Escape emits [`Cancel`], edits emit [`Changed`], moving the
+//!   caret or selection without editing emits [`CaretMoved`];
 //! - colors come from the YAPP theme;
 //! - a public API ([`TextInput::new`], [`TextInput::text`], [`TextInput::clear`]);
 //! - the demo wrapper and its `main` are removed.
@@ -61,6 +62,8 @@ pub struct Submit;
 pub struct Cancel;
 /// The text changed.
 pub struct Changed;
+/// The caret or selection moved without the text changing.
+pub struct CaretMoved;
 /// Tab was pressed in a multi-line input (single-line ones leave Tab to their form).
 pub struct TabPressed;
 /// Images or files were pasted into an input that [accepts files](TextInput::accepts_files).
@@ -139,6 +142,7 @@ impl EventEmitter<Submit> for TextInput {}
 impl EventEmitter<TabPressed> for TextInput {}
 impl EventEmitter<Cancel> for TextInput {}
 impl EventEmitter<Changed> for TextInput {}
+impl EventEmitter<CaretMoved> for TextInput {}
 impl EventEmitter<EmptyUp> for TextInput {}
 impl EventEmitter<PastedFiles> for TextInput {}
 
@@ -367,6 +371,7 @@ impl TextInput {
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         window.notify_text_selection_changed(&self.focus_handle);
+        cx.emit(CaretMoved);
         cx.notify()
     }
 
@@ -414,6 +419,7 @@ impl TextInput {
             self.selected_range = self.selected_range.end..self.selected_range.start;
         }
         window.notify_text_selection_changed(&self.focus_handle);
+        cx.emit(CaretMoved);
         cx.notify()
     }
 

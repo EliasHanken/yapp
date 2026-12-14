@@ -95,7 +95,6 @@ pub struct SearchOverlay {
     channels: Vec<ChannelEntry>,
     /// People you could message, once fetched.
     people: Vec<UserDto>,
-    in_voice: bool,
     hits: Vec<Hit>,
     selected: usize,
     error: Option<String>,
@@ -117,7 +116,6 @@ impl SearchOverlay {
         client: ClientHandle,
         rt: tokio::runtime::Handle,
         channels: Vec<ChannelEntry>,
-        in_voice: bool,
         theme: Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -150,7 +148,6 @@ impl SearchOverlay {
             _people_task: None,
             channels,
             people: Vec::new(),
-            in_voice,
             hits: Vec::new(),
             selected: 0,
             error: None,
@@ -193,8 +190,10 @@ impl SearchOverlay {
             .map(Hit::Channel)
             .collect();
         let me = self.client.user_id();
+        // Asked each time: you may join or leave voice while the palette is open.
+        let in_voice = self.client.my_voice_channel().is_some();
         hits.extend(
-            palette::commands(&query, self.in_voice)
+            palette::commands(&query, in_voice)
                 .into_iter()
                 .map(Hit::Command),
         );
