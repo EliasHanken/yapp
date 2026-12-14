@@ -920,7 +920,7 @@ impl Shell {
             .flat_map(|w| {
                 w.channels.iter().map(|c| ChannelEntry {
                     id: c.id,
-                    label: format!("# {}", c.name),
+                    label: voice::prose_name(c),
                     context: w.name.clone(),
                 })
             })
