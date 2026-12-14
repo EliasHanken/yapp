@@ -9,6 +9,7 @@ use yapp_client_core::ClientHandle;
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Status};
 use yapp_protocol::http::UserDto;
 
+use crate::people::conversation_name;
 use crate::remote::Remote;
 use crate::shell::Shell;
 use crate::status;
@@ -74,6 +75,19 @@ fn describe(kind: ChannelKind, medium: ChannelMedium) -> &'static str {
         (ChannelKind::Private, ChannelMedium::Text) => "Private text channel",
         (ChannelKind::Public, ChannelMedium::Voice) => "Public voice channel",
         (ChannelKind::Private, ChannelMedium::Voice) => "Private voice channel",
+    }
+}
+
+/// Who can read a direct conversation, besides you.
+fn readers(others: &[UserDto]) -> String {
+    let names: Vec<&str> = others.iter().map(|u| u.display_name.as_str()).collect();
+    match names.as_slice() {
+        [] => "Only you can read it".into(),
+        [rest @ .., last] => {
+            let mut all = vec!["you"];
+            all.extend(rest);
+            format!("Only {} and {last} can read it", all.join(", "))
+        }
     }
 }
 
@@ -155,46 +169,36 @@ impl Shell {
                     .child(heading("Members".into()))
                     .child(div().text_color(c.danger).child(why))
                     .into_any_element(),
-                Remote::Loaded(mut list) => {
-                    present_first(&mut list, |u| self.client.status_of(u.id));
-                    let rows: Vec<AnyElement> = list
-                        .iter()
-                        .map(|u| {
-                            let picture = self.render_avatar(u, 24.0, cx);
-                            let shown = self.client.status_of(u.id);
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(Theme::space(2))
-                                .when(shown == Status::Offline, |d| d.opacity(0.6))
-                                .child(status::with_status(
-                                    picture,
-                                    24.0,
-                                    shown,
-                                    c.surface_side,
-                                    &t,
-                                ))
-                                .child(div().min_w_0().truncate().child(u.display_name.clone()))
-                                .into_any_element()
-                        })
-                        .collect();
+                Remote::Loaded(list) => self.render_people(list, cx),
+            });
+        } else if let Some(direct) = self
+            .channel
+            .and_then(|id| self.directs.iter().find(|d| d.id == id))
+            .cloned()
+        {
+            body = body
+                .child(
                     div()
-                        .id("details-members")
-                        .role(Role::List)
-                        .aria_label("Members")
                         .flex()
                         .flex_col()
-                        .gap(Theme::space(2))
-                        .child(heading(format!("Members · {}", list.len())))
-                        .children(rows)
-                        .into_any_element()
-                }
-            });
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(conversation_name(&direct.others)),
+                        )
+                        .child(div().text_color(c.ink_muted).child(readers(&direct.others))),
+                )
+                .child({
+                    let mut people = direct.others.clone();
+                    people.push(self.client.user());
+                    self.render_people(people, cx)
+                });
         }
         div()
             .id("inspector")
             .role(Role::Complementary)
-            .aria_label("Channel details")
+            .aria_label("Details")
             .flex_none()
             .w(px(t.layout.inspector_width))
             .h_full()
@@ -221,6 +225,53 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// "Members · N": everyone who can read the open channel or conversation, people
+    /// who are here first, with their status on their picture.
+    fn render_people(&mut self, mut list: Vec<UserDto>, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        present_first(&mut list, |u| self.client.status_of(u.id));
+        let rows: Vec<AnyElement> = list
+            .iter()
+            .map(|u| {
+                let picture = self.render_avatar(u, 24.0, cx);
+                let shown = self.client.status_of(u.id);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .when(shown == Status::Offline, |d| d.opacity(0.6))
+                    .child(status::with_status(
+                        picture,
+                        24.0,
+                        shown,
+                        c.surface_side,
+                        &t,
+                    ))
+                    .child(div().min_w_0().truncate().child(u.display_name.clone()))
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .id("details-members")
+            .role(Role::List)
+            .aria_label("Members")
+            .flex()
+            .flex_col()
+            .gap(Theme::space(2))
+            .child(
+                div()
+                    .text_size(px(t.size.caption))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.ink_muted)
+                    .child(format!("Members · {}", list.len())),
+            )
+            .children(rows)
+            .into_any_element()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +284,16 @@ mod tests {
             display_name: name.to_owned(),
             avatar: None,
         }
+    }
+
+    #[test]
+    fn a_conversation_says_who_can_read_it() {
+        assert_eq!(readers(&[user("Bob")]), "Only you and Bob can read it");
+        assert_eq!(
+            readers(&[user("Bob"), user("Carol")]),
+            "Only you, Bob and Carol can read it"
+        );
+        assert_eq!(readers(&[]), "Only you can read it");
     }
 
     #[test]
