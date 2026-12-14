@@ -176,6 +176,7 @@ async fn main() -> Result<()> {
         );
     }
     let http = reqwest::Client::builder()
+        .tls_backend_preconfigured(no_tls_trusted())
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .pool_max_idle_per_host(256)
@@ -403,6 +404,18 @@ async fn main() -> Result<()> {
         bail!("lost {lost}, duplicates {duplicates}");
     }
     Ok(())
+}
+
+/// A TLS configuration that trusts nothing: this tool only speaks plain HTTP to this
+/// computer, but reqwest (built with rustls and no default provider) needs one.
+#[allow(deprecated)] // ring's provider; see threat model T17.
+fn no_tls_trusted() -> rustls::ClientConfig {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default TLS versions")
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth()
 }
 
 async fn setup_users(http: &reqwest::Client, base: &str, tokens: Vec<String>) -> Result<Vec<User>> {

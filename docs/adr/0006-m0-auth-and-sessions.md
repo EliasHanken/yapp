@@ -51,7 +51,10 @@ account lifecycle (signup, reset, MFA, device management) is M1+.
 - **Network exposure:** the server binds `127.0.0.1:7171` by default. A non-loopback bind
   without TLS fails at startup unless `--insecure-dev-allow-nonlocal` is passed, which
   logs a prominent warning. This is how the founder's own LAN machines can test against
-  the Mac. TLS termination arrives in M1.
+  the Mac. TLS termination arrives in M1. *Update, M1 slice 10:* the server serves TLS
+  itself (`--tls-cert`/`--tls-key`, rustls on `ring`) and a non-loopback bind needs it;
+  clients verify with `rustls-platform-verifier` and accept `https://` origins (threat
+  model T17).
 - **Client token storage:** in M0, a file next to the cache with user-only permissions.
   From M1 the desktop app keeps it in the OS credential store (macOS Keychain, Windows
   Credential Manager, Linux Secret Service, via `keyring-core` and its native store

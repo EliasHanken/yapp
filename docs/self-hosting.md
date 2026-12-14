@@ -1,0 +1,141 @@
+# Self-hosting a YAPP server
+
+One machine runs the server and Postgres. People connect with the desktop app over
+HTTPS. This guide is for Linux with systemd. It hasn't yet been followed end to end on
+a fresh host; that run is part of the M1 wrap-up. Report anything that doesn't match.
+
+## What you need
+
+- A Linux server with a public address, and a domain name pointing at it
+  (`chat.example.org` below).
+- Postgres 16 or newer on the same machine (development and tests use 18).
+- A TLS certificate for the domain. Let's Encrypt works; see below.
+- Rust 1.100 or newer to build the server. There are no prebuilt releases yet.
+
+## 1. Build
+
+```sh
+git clone <the YAPP repository> && cd yapp
+cargo build --release -p yapp-server
+sudo install -m 0755 target/release/yapp-server /usr/local/bin/
+```
+
+## 2. Database
+
+```sh
+sudo -u postgres createuser --pwprompt yapp      # choose a long password
+sudo -u postgres createdb --owner yapp yapp
+```
+
+Keep Postgres listening on localhost only. That is the default.
+
+## 3. A user and directories for the server
+
+```sh
+sudo useradd --system --home /var/lib/yapp --create-home yapp
+sudo install -d -o yapp -m 0700 /var/lib/yapp/data /etc/yapp /etc/yapp/tls
+```
+
+`/var/lib/yapp/data` holds uploaded files and profile pictures, so back it up with the
+database. Put the settings in `/etc/yapp/yapp.env` (mode 0600, owned by root):
+
+```sh
+DATABASE_URL=postgres://yapp:<password>@127.0.0.1/yapp
+YAPP_DATA_DIR=/var/lib/yapp/data
+YAPP_TLS_CERT=/etc/yapp/tls/fullchain.pem
+YAPP_TLS_KEY=/etc/yapp/tls/privkey.pem
+YAPP_PUBLIC_ORIGIN=https://chat.example.org
+```
+
+## 4. Certificate
+
+The server does TLS itself and reads the certificate chain and key as PEM files. With
+[certbot](https://certbot.eff.org):
+
+```sh
+sudo certbot certonly --standalone -d chat.example.org \
+  --deploy-hook 'install -o yapp -m 0600 "$RENEWED_LINEAGE/fullchain.pem" "$RENEWED_LINEAGE/privkey.pem" /etc/yapp/tls/'
+```
+
+`--standalone` needs port 80 free while it runs. The deploy hook copies each renewed
+certificate to where the server reads it. The server checks the files every 10 minutes
+and uses a renewed certificate for new connections without a restart. If the new files
+are broken, it logs an error and keeps the old certificate.
+
+## 5. Run it
+
+`/etc/systemd/system/yapp.service`:
+
+```ini
+[Unit]
+Description=YAPP server
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=yapp
+EnvironmentFile=/etc/yapp/yapp.env
+ExecStart=/usr/local/bin/yapp-server serve --bind 0.0.0.0:443 --migrate
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/yapp
+PrivateTmp=true
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+sudo systemctl daemon-reload && sudo systemctl enable --now yapp
+curl https://chat.example.org/healthz      # prints "ok"
+```
+
+The server refuses plain HTTP on a public address. Without `YAPP_TLS_CERT` and
+`YAPP_TLS_KEY` it only binds to this machine (127.0.0.1).
+
+### Behind a reverse proxy instead
+
+If a proxy (Caddy, nginx) on the same machine already does TLS, drop the two `YAPP_TLS_*`
+lines and run `serve --bind 127.0.0.1:7171`. The proxy must pass WebSocket upgrades on
+`/v1/gateway`. One known limit: the server then sees every client as the proxy's address,
+so the per-address login limit applies to everyone at once. It doesn't read forwarded
+headers yet. The per-account limits still work.
+
+## 6. The first account
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin create-user --username you --admin'
+```
+
+It reads the password from the first line you type. The password shows on screen as you
+type it, so clear the terminal afterwards. Then sign in from the desktop app with
+`https://chat.example.org`. As an instance admin you invite people under
+Settings → Invites, or from the command line with `yapp-server admin invite`.
+
+## 7. Backups
+
+`scripts/backup.sh` writes the database (a `pg_dump`) and the data directory, with
+checksums, into a new directory. It's safe to run while the server runs. It needs
+`pg_dump` of your Postgres version. Nightly, from root's crontab:
+
+```sh
+0 3 * * * set -a; . /etc/yapp/yapp.env; /path/to/yapp/scripts/backup.sh /var/backups/yapp/$(date +\%F)
+```
+
+Copy the backups off the machine, and delete old ones.
+
+To restore, stop the server, then restore into an empty database and an empty data
+directory with `scripts/restore.sh BACKUP_DIR` (same environment variables), and start
+the server again.
+
+`scripts/restore-test.sh` proves the whole round trip on a scratch Postgres: it seeds a
+server, backs it up, restores it, checks every table and file, and signs in on the copy.
+Run it after changing anything about backups.
+
+## 8. Upgrading
+
+Back up, install the new binary, then `sudo systemctl restart yapp`. `--migrate` in the
+unit applies database changes on start. Desktop apps reconnect by themselves.

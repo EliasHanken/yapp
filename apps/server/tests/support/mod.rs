@@ -12,6 +12,22 @@ use yapp_server::testing::{Seeded, seed_basic_with_hash};
 
 pub const PW: &str = "pw-test-123";
 
+/// An HTTP client for tests. reqwest is built with rustls and no default crypto provider
+/// (slice 10), so every client is given its TLS configuration explicitly.
+pub fn http() -> reqwest::Client {
+    let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        yapp_server::tls::crypto_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(rustls::RootCertStore::empty())
+    .with_no_client_auth();
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(config)
+        .build()
+        .unwrap()
+}
+
 pub struct Ctx {
     pub srv: RunningServer,
     pub http: reqwest::Client,
@@ -36,7 +52,7 @@ impl Ctx {
         .unwrap();
         Ctx {
             srv,
-            http: reqwest::Client::new(),
+            http: http(),
             s,
             pool,
         }

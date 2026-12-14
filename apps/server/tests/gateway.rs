@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod support;
+
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -108,7 +110,7 @@ impl Ctx {
     }
     /// Post through the HTTP API so the hub publishes.
     async fn post_http(&self, token: &str, ch: ChannelId, text: &str) -> reqwest::StatusCode {
-        reqwest::Client::new()
+        support::http()
             .post(format!(
                 "http://{}/v1/channels/{ch}/messages",
                 self.srv().addr
@@ -431,7 +433,7 @@ async fn logout_closes_gateway_with_4004(pool: PgPool) {
         next_frame(&mut ws, Duration::from_secs(2)).await,
         Some(ServerFrame::Ready(_))
     ));
-    let r = reqwest::Client::new()
+    let r = support::http()
         .delete(format!("http://{}/v1/sessions/current", c.srv().addr))
         .bearer_auth(&token)
         .send()
@@ -478,7 +480,7 @@ async fn logout_closes_gateway_even_without_channels(pool: PgPool) {
         next_frame(&mut ws, Duration::from_secs(2)).await,
         Some(ServerFrame::Ready(_))
     ));
-    let r = reqwest::Client::new()
+    let r = support::http()
         .delete(format!("http://{}/v1/sessions/current", c.srv().addr))
         .bearer_auth(&token)
         .send()
@@ -679,7 +681,7 @@ async fn replayed_post_is_still_delivered_live(pool: PgPool) {
     .await
     .unwrap();
     let token = c.token(c.s.alice).await;
-    let status = reqwest::Client::new()
+    let status = support::http()
         .post(format!(
             "http://{}/v1/channels/{}/messages",
             c.srv().addr,
@@ -748,7 +750,7 @@ async fn password_change_closes_the_other_sessions_gateways_with_4004(pool: PgPo
         .unwrap();
     let mut elsewhere = c.connect(c.s.bob, BTreeMap::new()).await;
     let here = c.token(c.s.bob).await;
-    let r = reqwest::Client::new()
+    let r = support::http()
         .post(format!("http://{}/v1/account/password", c.srv().addr))
         .bearer_auth(&here)
         .json(&json!({"current_password": "old password 1", "new_password": "new password 22"}))
@@ -769,7 +771,7 @@ async fn a_new_channel_makes_members_devices_resync_and_no_one_elses(pool: PgPoo
     let mut carol = c.connect(c.s.carol, BTreeMap::new()).await;
     let alice = c.token(c.s.alice).await;
     let addr = c.srv.as_ref().unwrap().addr;
-    let r = reqwest::Client::new()
+    let r = support::http()
         .post(format!("http://{addr}/v1/workspaces/{}/channels", c.s.ws_a))
         .bearer_auth(&alice)
         .json(&serde_json::json!({"name": "news", "kind": "public"}))
@@ -806,7 +808,7 @@ async fn an_edit_reaches_connected_members_live(pool: PgPool) {
     .unwrap()
     .0;
     let token = c.token(c.s.alice).await;
-    let r = reqwest::Client::new()
+    let r = support::http()
         .patch(format!(
             "http://{}/v1/channels/{}/messages/{}",
             c.srv().addr,
@@ -896,7 +898,7 @@ async fn a_read_reaches_your_other_devices_and_no_one_else(pool: PgPool) {
     let mut phone = c.connect(bob, BTreeMap::new()).await;
     let mut other = c.connect(alice, BTreeMap::new()).await;
 
-    let status = reqwest::Client::new()
+    let status = support::http()
         .put(format!("http://{}/v1/channels/{ch}/read", c.srv().addr))
         .bearer_auth(c.token(bob).await)
         .json(&json!({ "seq": 1 }))
@@ -929,7 +931,7 @@ async fn a_profile_change_reaches_people_who_share_something_and_no_one_else(poo
     let mut colleague = c.connect(bob, BTreeMap::new()).await;
     let mut stranger = c.connect(carol, BTreeMap::new()).await;
 
-    let status = reqwest::Client::new()
+    let status = support::http()
         .patch(format!("http://{}/v1/account/profile", c.srv().addr))
         .bearer_auth(c.token(alice).await)
         .json(&json!({ "display_name": "Alice L." }))

@@ -96,7 +96,11 @@ enum AdminCommand {
         #[arg(long, default_value_t = invites::DEFAULT_HOURS)]
         hours: u32,
         /// The server address people will use, for the link.
-        #[arg(long, default_value = "http://127.0.0.1:7171")]
+        #[arg(
+            long,
+            env = "YAPP_PUBLIC_ORIGIN",
+            default_value = "http://127.0.0.1:7171"
+        )]
         origin: String,
     },
 }

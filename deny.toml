@@ -18,6 +18,11 @@ allow = [
   # Our own product crates.
   "AGPL-3.0-only",
 ]
+# Mozilla's root certificates as data. rustls-platform-verifier depends on it only for
+# wasm32, which we never build, so it is in no binary we ship; not a general allowance.
+exceptions = [
+  { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+]
 
 [bans]
 multiple-versions = "warn"
