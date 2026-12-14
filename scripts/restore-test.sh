@@ -20,10 +20,11 @@ if [ -n "${YAPP_PG_CONTAINER:-}" ]; then
 else
     tool_base=$host_base
 fi
-pg() {
-    if [ -n "${YAPP_PG_CONTAINER:-}" ]; then docker exec -i "$YAPP_PG_CONTAINER" "$@"; else "$@"; fi
-}
-sql() { pg psql --dbname="$tool_base/$1" --tuples-only --no-align -v ON_ERROR_STOP=1 -c "$2"; }
+# shellcheck source=lib/pg.sh
+. scripts/lib/pg.sh
+pg_use_url "$tool_base/postgres"
+tool_base_nopw=${PG_URL%/*}
+sql() { pg psql --dbname="$tool_base_nopw/$1" --tuples-only --no-align -v ON_ERROR_STOP=1 -c "$2"; }
 
 src="yapp_restore_src_$$"
 dst="yapp_restore_dst_$$"

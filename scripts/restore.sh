@@ -12,9 +12,9 @@ from=${1:?usage: scripts/restore.sh BACKUP_DIR}
 : "${DATABASE_URL:?set DATABASE_URL}"
 : "${YAPP_DATA_DIR:?set YAPP_DATA_DIR}"
 
-pg() {
-    if [ -n "${YAPP_PG_CONTAINER:-}" ]; then docker exec -i "$YAPP_PG_CONTAINER" "$@"; else "$@"; fi
-}
+# shellcheck source=lib/pg.sh
+. "$(dirname "$0")/lib/pg.sh"
+pg_use_url "$DATABASE_URL"
 
 (cd "$from" && shasum -a 256 -c SHA256SUMS >/dev/null) || {
     echo "the backup in $from is damaged (checksums don't match)" >&2
@@ -24,14 +24,14 @@ if [ -d "$YAPP_DATA_DIR" ] && [ -n "$(ls -A "$YAPP_DATA_DIR")" ]; then
     echo "$YAPP_DATA_DIR isn't empty; restore into an empty directory" >&2
     exit 1
 fi
-tables=$(pg psql --dbname="$DATABASE_URL" --tuples-only --no-align \
+tables=$(pg psql --dbname="$PG_URL" --tuples-only --no-align \
     -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
 [ "$tables" = "0" ] || {
     echo "the database already has tables; restore into an empty one" >&2
     exit 1
 }
 
-pg pg_restore --no-owner --no-privileges --exit-on-error --dbname="$DATABASE_URL" < "$from/db.dump"
+pg pg_restore --no-owner --no-privileges --exit-on-error --dbname="$PG_URL" < "$from/db.dump"
 mkdir -p "$YAPP_DATA_DIR"
 tar -C "$YAPP_DATA_DIR" -xzf "$from/files.tar.gz"
 echo "restored $from"

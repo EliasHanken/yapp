@@ -18,13 +18,13 @@ out=${1:?usage: scripts/backup.sh OUT_DIR}
 [ -d "$YAPP_DATA_DIR" ] || { echo "no data directory at $YAPP_DATA_DIR" >&2; exit 1; }
 [ ! -e "$out" ] || { echo "$out already exists" >&2; exit 1; }
 
-pg() {
-    if [ -n "${YAPP_PG_CONTAINER:-}" ]; then docker exec -i "$YAPP_PG_CONTAINER" "$@"; else "$@"; fi
-}
+# shellcheck source=lib/pg.sh
+. "$(dirname "$0")/lib/pg.sh"
+pg_use_url "$DATABASE_URL"
 
 mkdir -p "$out"
 umask 077
-pg pg_dump --format=custom --no-owner --no-privileges --dbname="$DATABASE_URL" > "$out/db.dump"
+pg pg_dump --format=custom --no-owner --no-privileges --dbname="$PG_URL" > "$out/db.dump"
 tar -C "$YAPP_DATA_DIR" -czf "$out/files.tar.gz" .
 (cd "$out" && shasum -a 256 db.dump files.tar.gz > SHA256SUMS)
 echo "backed up to $out ($(du -sh "$out" | cut -f1))"
