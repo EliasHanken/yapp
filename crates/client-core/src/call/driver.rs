@@ -1,0 +1,299 @@
+//! Makes the call follow the seat: connected while this device holds a seat, to that
+//! seat's room, sending and hearing as your mute, deafen and push-to-talk say.
+//!
+//! One task per client, started with it when the app gave a [`CallEngine`]. It wakes
+//! when voice state changes, when the call reports something, or when a retry is due.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::{broadcast, mpsc};
+use tokio::time::Instant;
+use yapp_domain::{ChannelId, UserId};
+
+use super::{
+    Call, CallControls, CallEngine, CallEvent, CallEvents, CallState, HeardSpeaker, MediaPass,
+    Speaker,
+};
+use crate::client::ClientEvent;
+use crate::engine::Shared;
+use crate::voice;
+
+/// Connecting takes a few round trips; past this the media server isn't answering.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Waits between attempts to connect, doubling up to the cap, with jitter so that a
+/// room full of people dropped at once don't all come back in the same instant.
+const RETRY_FIRST: Duration = Duration::from_millis(500);
+const RETRY_CAP: Duration = Duration::from_secs(15);
+/// Without a media service the answer won't change soon: ask again rarely.
+const UNAVAILABLE_RETRY: Duration = Duration::from_secs(30);
+
+/// A call that is up, and what it was last told.
+struct Live {
+    room: ChannelId,
+    call: Box<dyn Call>,
+    events: mpsc::UnboundedReceiver<CallEvent>,
+    controls: CallControls,
+}
+
+/// Why no call came up this time.
+enum NoCall {
+    /// Nothing to connect with now (no media service, or none this engine speaks).
+    Unavailable,
+    /// The seat moved while we fetched the pass.
+    Moved,
+    /// Worth trying again soon.
+    Failed,
+}
+
+pub(crate) async fn run(sh: Arc<Shared>, engine: Arc<dyn CallEngine>) {
+    let mut wake = sh.events.subscribe();
+    let mut live: Option<Live> = None;
+    let mut retry = Retry::default();
+    loop {
+        let want = sh.voice.here();
+        if live.as_ref().is_some_and(|l| Some(l.room) != want) {
+            hang_up(&sh, live.take()).await;
+            retry.reset();
+        }
+        match (live.as_mut(), want) {
+            (Some(l), Some(_)) => {
+                let controls = controls(&sh);
+                if controls != l.controls {
+                    l.call.apply(controls);
+                    l.controls = controls;
+                }
+            }
+            (None, Some(room)) if retry.due() => {
+                let reconnecting = retry.attempts > 0;
+                set_state(
+                    &sh,
+                    if reconnecting {
+                        CallState::Reconnecting
+                    } else {
+                        CallState::Connecting
+                    },
+                );
+                let attempt = tokio::select! {
+                    _ = sh.cancel.cancelled() => return,
+                    attempt = connect(&sh, engine.as_ref(), room) => attempt,
+                };
+                match attempt {
+                    Ok(l) => {
+                        live = Some(l);
+                        retry.reset();
+                        set_state(&sh, CallState::Connected);
+                    }
+                    // The frame saying where the seat went is on its way; it wakes us.
+                    Err(NoCall::Moved) => retry.back_off(),
+                    Err(NoCall::Unavailable) => {
+                        set_state(&sh, CallState::Unavailable);
+                        retry.wait(UNAVAILABLE_RETRY);
+                    }
+                    Err(NoCall::Failed) => {
+                        set_state(&sh, CallState::Reconnecting);
+                        retry.back_off();
+                    }
+                }
+                // Look again: the seat or the controls may have changed meanwhile.
+                continue;
+            }
+            (None, None) => {
+                retry.reset();
+                set_state(&sh, CallState::Idle);
+            }
+            _ => {}
+        }
+
+        tokio::select! {
+            _ = sh.cancel.cancelled() => {
+                hang_up(&sh, live.take()).await;
+                return;
+            }
+            woke = wake.recv() => match woke {
+                Ok(ClientEvent::VoiceChanged | ClientEvent::Connection(_))
+                | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Ok(_) => continue,
+                Err(broadcast::error::RecvError::Closed) => {
+                    hang_up(&sh, live.take()).await;
+                    return;
+                }
+            },
+            event = next_event(live.as_mut()) => match event {
+                Some(CallEvent::Speakers(heard)) => set_speakers(&sh, &heard),
+                Some(CallEvent::Reconnecting) => set_state(&sh, CallState::Reconnecting),
+                Some(CallEvent::Reconnected) => set_state(&sh, CallState::Connected),
+                Some(CallEvent::Ended(why)) => {
+                    tracing::info!(?why, "the call ended; connecting again if still seated");
+                    call_ended(&sh, &mut live, &mut retry).await;
+                }
+                // The engine dropped its sender without saying why: the same.
+                None => call_ended(&sh, &mut live, &mut retry).await,
+            },
+            _ = retry.sleep() => {}
+        }
+    }
+}
+
+/// Fetch a pass for `room` and connect with it.
+async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Result<Live, NoCall> {
+    let pass = match voice::media_grant(sh).await {
+        Ok(Some(pass)) => pass,
+        // No seat here any more (the frame saying so is on its way), or no media service.
+        Ok(None) if sh.voice.here() != Some(room) => return Err(NoCall::Moved),
+        Ok(None) => return Err(NoCall::Unavailable),
+        Err(e) => {
+            tracing::warn!(error = %e, "couldn't get a pass into the voice room");
+            return Err(NoCall::Failed);
+        }
+    };
+    if pass.room != room.to_string() {
+        return Err(NoCall::Moved);
+    }
+    if pass.engine != engine.kind() {
+        tracing::warn!(engine = ?pass.engine, "the server's media service isn't one this app speaks");
+        return Err(NoCall::Unavailable);
+    }
+    let controls = controls(sh);
+    let (events, receiver) = CallEvents::channel();
+    let pass = MediaPass {
+        url: pass.url,
+        token: pass.token,
+    };
+    match tokio::time::timeout(CONNECT_TIMEOUT, engine.connect(pass, controls, events)).await {
+        Ok(Ok(call)) => Ok(Live {
+            room,
+            call,
+            events: receiver,
+            controls,
+        }),
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "couldn't connect the call");
+            Err(NoCall::Failed)
+        }
+        Err(_) => {
+            tracing::warn!("connecting the call timed out");
+            Err(NoCall::Failed)
+        }
+    }
+}
+
+/// The engine ended the call: forget it, and come back soon if still seated here.
+async fn call_ended(sh: &Shared, live: &mut Option<Live>, retry: &mut Retry) {
+    hang_up(sh, live.take()).await;
+    set_state(sh, CallState::Reconnecting);
+    retry.back_off();
+}
+
+async fn hang_up(sh: &Shared, live: Option<Live>) {
+    if let Some(live) = live {
+        live.call.hang_up().await;
+    }
+    set_speakers(sh, &[]);
+}
+
+async fn next_event(live: Option<&mut Live>) -> Option<CallEvent> {
+    match live {
+        Some(live) => live.events.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+fn controls(sh: &Shared) -> CallControls {
+    CallControls {
+        send: voice::mic_open_now(sh),
+        deafened: sh.voice.choice().self_deaf,
+    }
+}
+
+fn set_state(sh: &Shared, state: CallState) {
+    if sh.calls.set_state(state) {
+        let _ = sh.events.send(ClientEvent::CallChanged);
+    }
+}
+
+/// Our rooms name people by user id; anyone else isn't someone we can show.
+fn set_speakers(sh: &Shared, heard: &[HeardSpeaker]) {
+    let mut speakers: Vec<Speaker> = heard
+        .iter()
+        .filter_map(|h| {
+            let user = h.identity.parse::<UserId>().ok()?;
+            Some(Speaker {
+                user,
+                level: h.level,
+            })
+        })
+        .collect();
+    speakers.sort_by(|a, b| b.level.total_cmp(&a.level));
+    if sh.calls.set_speakers(speakers) {
+        let _ = sh.events.send(ClientEvent::SpeakingChanged);
+    }
+}
+
+/// When to try connecting again.
+#[derive(Default)]
+struct Retry {
+    at: Option<Instant>,
+    /// Failed attempts in a row.
+    attempts: u32,
+}
+
+impl Retry {
+    fn due(&self) -> bool {
+        self.at.is_none_or(|at| at <= Instant::now())
+    }
+
+    fn reset(&mut self) {
+        *self = Retry::default();
+    }
+
+    fn back_off(&mut self) {
+        let doubled = RETRY_FIRST.saturating_mul(1 << self.attempts.min(5));
+        let wait = doubled.min(RETRY_CAP);
+        // Up to a quarter more, so that retries spread out.
+        let jitter = wait.mul_f64(fastrand::f64() / 4.0);
+        self.attempts += 1;
+        self.at = Some(Instant::now() + wait + jitter);
+    }
+
+    fn wait(&mut self, wait: Duration) {
+        self.attempts += 1;
+        self.at = Some(Instant::now() + wait);
+    }
+
+    async fn sleep(&self) {
+        match self.at {
+            Some(at) => tokio::time::sleep_until(at).await,
+            None => std::future::pending().await,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retries_wait_longer_each_time_up_to_a_cap() {
+        let mut retry = Retry::default();
+        assert!(retry.due(), "the first attempt doesn't wait");
+        let mut waits = Vec::new();
+        for _ in 0..8 {
+            let before = Instant::now();
+            retry.back_off();
+            waits.push(retry.at.unwrap() - before);
+        }
+        assert!(
+            waits[0] >= RETRY_FIRST && waits[0] <= RETRY_FIRST * 5 / 4 + Duration::from_millis(5)
+        );
+        assert!(waits[1] > waits[0]);
+        assert!(
+            waits
+                .iter()
+                .all(|w| *w <= RETRY_CAP * 5 / 4 + Duration::from_millis(5))
+        );
+        assert!(!retry.due());
+        retry.reset();
+        assert!(retry.due());
+    }
+}

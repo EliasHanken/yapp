@@ -90,11 +90,7 @@ impl ClientHandle {
 
     /// When the microphone sends, as chosen on this device.
     pub fn voice_input(&self) -> VoiceInput {
-        let stored = self.shared.cache.pref(INPUT_KEY).ok().flatten();
-        match stored.as_deref() {
-            Some(name) if name == VoiceInput::PushToTalk.name() => VoiceInput::PushToTalk,
-            _ => VoiceInput::Open,
-        }
+        voice_input(&self.shared)
     }
 
     /// Also lets go of the push-to-talk key: its key-up may now be ignored.
@@ -130,9 +126,7 @@ impl ClientHandle {
 
     /// Whether the microphone should send now: the audio connection follows this.
     pub fn mic_open(&self) -> bool {
-        let here = self.voice_here().is_some();
-        let held = self.shared.voice.talking();
-        mic_open(here, self.voice_choice(), self.voice_input(), held)
+        mic_open_now(&self.shared)
     }
 
     pub fn voice_choice(&self) -> VoiceChoice {
@@ -162,26 +156,11 @@ impl ClientHandle {
     /// connection only: never log or show it. `None` without a seat here or a media
     /// service. The pass from joining is used once, right after; later ones come from
     /// the server, which checks the seat is still this device's (a pass for a seat that
-    /// moved to another device would knock that device out of the room).
+    /// moved to another device would knock that device out of the room). With a call
+    /// engine ([`crate::ClientConfig::call_engine`]) client-core connects with these
+    /// itself; apps don't need to ask.
     pub async fn media_grant(&self) -> Result<Option<MediaGrantDto>, ClientError> {
-        let Some(channel) = self.voice_here() else {
-            return Ok(None);
-        };
-        let soon = time::OffsetDateTime::now_utc() + PASS_MARGIN;
-        if let Some(pass) = self.shared.voice.take_pass()
-            && pass.room == channel.to_string()
-            && pass.expires_at > soon
-        {
-            return Ok(Some(pass));
-        }
-        match self.shared.api.voice_media_token().await {
-            Ok(pass) => Ok(Some(pass)),
-            // The seat is on another device, or there's no media service.
-            Err(e) => match ClientError::from(e) {
-                ClientError::NotFound => Ok(None),
-                e => Err(e),
-            },
-        }
+        media_grant(&self.shared).await
     }
 
     pub async fn leave_voice(&self) -> Result<(), ClientError> {
@@ -226,6 +205,43 @@ impl ClientHandle {
 
     fn voice_changed(&self) {
         let _ = self.shared.events.send(ClientEvent::VoiceChanged);
+    }
+}
+
+/// When the microphone sends, as chosen on this device.
+fn voice_input(sh: &Shared) -> VoiceInput {
+    let stored = sh.cache.pref(INPUT_KEY).ok().flatten();
+    match stored.as_deref() {
+        Some(name) if name == VoiceInput::PushToTalk.name() => VoiceInput::PushToTalk,
+        _ => VoiceInput::Open,
+    }
+}
+
+/// Whether the microphone should send now ([`mic_open`] with this device's state).
+pub(crate) fn mic_open_now(sh: &Shared) -> bool {
+    let here = sh.voice.here().is_some();
+    mic_open(here, sh.voice.choice(), voice_input(sh), sh.voice.talking())
+}
+
+/// See [`ClientHandle::media_grant`].
+pub(crate) async fn media_grant(sh: &Shared) -> Result<Option<MediaGrantDto>, ClientError> {
+    let Some(channel) = sh.voice.here() else {
+        return Ok(None);
+    };
+    let soon = time::OffsetDateTime::now_utc() + PASS_MARGIN;
+    if let Some(pass) = sh.voice.take_pass()
+        && pass.room == channel.to_string()
+        && pass.expires_at > soon
+    {
+        return Ok(Some(pass));
+    }
+    match sh.api.voice_media_token().await {
+        Ok(pass) => Ok(Some(pass)),
+        // The seat is on another device, or there's no media service.
+        Err(e) => match ClientError::from(e) {
+            ClientError::NotFound => Ok(None),
+            e => Err(e),
+        },
     }
 }
 

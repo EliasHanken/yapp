@@ -1,0 +1,219 @@
+//! Audio calls (M2a slice 3a): the voice seat this device holds becomes a connection to
+//! its media room, with the microphone published and others heard.
+//!
+//! The media server sits behind a port, [`CallEngine`], so client-core never links a
+//! WebRTC stack: an app hands one in ([`crate::ClientConfig::call_engine`]); without
+//! one, voice works as before, silently. The adapter for LiveKit (ADR-0009) is the
+//! `yapp-media-livekit` crate. [`driver`] makes the call follow the seat, your mute and
+//! deafen choice, and push-to-talk.
+
+mod driver;
+
+use std::fmt;
+use std::pin::Pin;
+use std::sync::Mutex;
+
+use tokio::sync::mpsc;
+use yapp_domain::UserId;
+use yapp_protocol::http::MediaEngine;
+
+pub(crate) use driver::run;
+
+use crate::client::ClientHandle;
+
+/// A future an adapter returns; boxed so that adapters can sit behind `dyn`.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Connects calls on one kind of media server. Apps hand one to client-core, which
+/// decides when to connect, to what, and what to send.
+pub trait CallEngine: Send + Sync + fmt::Debug {
+    /// The media server this engine speaks to; passes for any other kind aren't tried.
+    fn kind(&self) -> MediaEngine;
+
+    /// Join the room `pass` lets you into, publish the microphone, and play what others
+    /// send. `controls` hold from the first moment: a muted join never sends a sound.
+    /// What happens to the call afterwards arrives on `events` until it ends.
+    fn connect(
+        &self,
+        pass: MediaPass,
+        controls: CallControls,
+        events: CallEvents,
+    ) -> BoxFuture<'_, Result<Box<dyn Call>, CallError>>;
+}
+
+/// A connected call. Dropping it without [`Call::hang_up`] may leave the media server
+/// thinking you're there until it notices you've gone.
+pub trait Call: Send {
+    /// Start or stop sending and hearing. Takes effect at once, without reconnecting.
+    fn apply(&self, controls: CallControls);
+
+    /// Leave the room and release the microphone and speakers.
+    fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()>;
+}
+
+/// Where a call connects: a media server and a short-lived pass into one room.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MediaPass {
+    pub url: String,
+    /// A credential: never logged or shown.
+    pub token: String,
+}
+
+impl fmt::Debug for MediaPass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MediaPass")
+            .field("url", &self.url)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+/// What a call does with your microphone and speakers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallControls {
+    /// Send the microphone. Off is a muted track, not a torn-down one, so it comes
+    /// back at once (push-to-talk depends on that).
+    pub send: bool,
+    /// Hear nobody: others' audio is neither played nor fetched.
+    pub deafened: bool,
+}
+
+/// Why a call ended without us hanging up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallEnd {
+    /// The media server took us out (our server asked it to, or the room closed).
+    Removed,
+    /// The same account connected to the room from somewhere else.
+    Replaced,
+    /// The connection dropped and the engine's own attempts to get it back failed.
+    Lost,
+}
+
+/// Something that happened to a call, from its engine.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallEvent {
+    /// The connection dropped; the engine is getting it back by itself.
+    Reconnecting,
+    Reconnected,
+    /// The call is over. Client-core connects again with a fresh pass if the seat is
+    /// still this device's.
+    Ended(CallEnd),
+    /// Everyone speaking now (yourself included), by the media server's name for them.
+    Speakers(Vec<HeardSpeaker>),
+}
+
+/// Someone speaking, as the engine names them: for our rooms the identity is a user id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeardSpeaker {
+    pub identity: String,
+    /// How loud, from 0 (silent) to 1 (loudest).
+    pub level: f32,
+}
+
+/// Where an engine reports a call's events. Cheap to clone; sending after the call is
+/// over goes nowhere.
+#[derive(Debug, Clone)]
+pub struct CallEvents(mpsc::UnboundedSender<CallEvent>);
+
+impl CallEvents {
+    /// A sender and the receiver its events arrive on (for tests of an engine).
+    pub fn channel() -> (CallEvents, mpsc::UnboundedReceiver<CallEvent>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (CallEvents(tx), rx)
+    }
+
+    pub fn send(&self, event: CallEvent) {
+        let _ = self.0.send(event);
+    }
+}
+
+/// An engine couldn't connect a call. Client-core tries again with a fresh pass.
+#[derive(Debug, thiserror::Error)]
+pub enum CallError {
+    /// The media server couldn't be reached, turned the pass down, or the connection
+    /// failed partway.
+    #[error("couldn't connect to the media server: {0}")]
+    Connect(String),
+    /// The microphone or speakers couldn't be opened.
+    #[error("couldn't open the microphone or speakers: {0}")]
+    Devices(String),
+}
+
+/// The audio connection for the voice seat this device holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CallState {
+    /// No seat here, or this app has no call engine.
+    #[default]
+    Idle,
+    Connecting,
+    /// Connected: sending (unless muted) and hearing (unless deafened).
+    Connected,
+    /// The connection dropped or failed; trying again.
+    Reconnecting,
+    /// You hold a seat but there's no audio for it: the server has no media service,
+    /// or one this app can't speak to. Checked again now and then.
+    Unavailable,
+}
+
+/// Someone speaking in your call now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Speaker {
+    pub user: UserId,
+    /// How loud, from 0 (silent) to 1 (loudest).
+    pub level: f32,
+}
+
+/// The call's state and who is speaking, for the UI.
+#[derive(Debug, Default)]
+pub(crate) struct Calls {
+    inner: Mutex<CallsInner>,
+}
+
+#[derive(Debug, Default)]
+struct CallsInner {
+    state: CallState,
+    speakers: Vec<Speaker>,
+}
+
+impl Calls {
+    /// Returns whether it changed.
+    pub(crate) fn set_state(&self, state: CallState) -> bool {
+        std::mem::replace(&mut self.lock().state, state) != state
+    }
+
+    /// Returns whether it changed.
+    pub(crate) fn set_speakers(&self, speakers: Vec<Speaker>) -> bool {
+        let mut inner = self.lock();
+        let changed = inner.speakers != speakers;
+        inner.speakers = speakers;
+        changed
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, CallsInner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+impl ClientHandle {
+    /// The audio connection for your seat on this device. Changes come with
+    /// [`crate::ClientEvent::CallChanged`].
+    pub fn call_state(&self) -> CallState {
+        self.shared.calls.lock().state
+    }
+
+    /// Who is speaking in your call now, loudest first; empty outside a call. Changes
+    /// come with [`crate::ClientEvent::SpeakingChanged`].
+    pub fn speakers(&self) -> Vec<Speaker> {
+        self.shared.calls.lock().speakers.clone()
+    }
+
+    /// Whether `user` is speaking in your call now.
+    pub fn is_speaking(&self, user: UserId) -> bool {
+        self.shared
+            .calls
+            .lock()
+            .speakers
+            .iter()
+            .any(|s| s.user == user)
+    }
+}

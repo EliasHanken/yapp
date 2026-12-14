@@ -10,11 +10,13 @@
 //!   which macOS asks keychain permission for again after every rebuild).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use url::Url;
 use uuid::Uuid;
 use yapp_client_core::{ClientConfig, ClientHandle, TokenStore};
 use yapp_domain::UserId;
+use yapp_media_livekit::LiveKitEngine;
 
 pub enum Source {
     Fixture { path: PathBuf, user: UserId },
@@ -49,6 +51,9 @@ pub fn source_from_env() -> Result<Source, String> {
     let mut config = ClientConfig::new(server, data_dir);
     config.client_name = "YAPP desktop".into();
     config.token_store = token_store();
+    // Voice audio through the microphone and speakers (M2a slice 3a): client-core
+    // connects it while this device holds a voice seat.
+    config.call_engine = Some(Arc::new(LiveKitEngine::devices()));
     Ok(Source::Live { config })
 }
 

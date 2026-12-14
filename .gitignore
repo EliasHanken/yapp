@@ -14,3 +14,5 @@ docs/benchmarks/raw/**/*.log.zip
 /yapp-data/
 # Claude Code agent worktrees (local only)
 /.claude/worktrees/
+# libwebrtc, unpacked by scripts/libwebrtc.sh (about 1 GB)
+/.libwebrtc/

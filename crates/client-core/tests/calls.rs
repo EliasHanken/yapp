@@ -1,0 +1,442 @@
+//! Audio calls follow your voice seat (M2a slice 3a): joining connects with a pass from
+//! the server, leaving or the seat moving away hangs up, mute and deafen act on the
+//! call without reconnecting, and a dropped call comes back with a fresh pass.
+//!
+//! The media server is outside our control, so both ends of it are fakes behind their
+//! ports: [`FakeMediaServer`] on the server (it mints passes), [`FakeEngine`] in the app
+//! (it records what client-core asks of the call). crates/media-livekit's tests run the
+//! same flow against a real LiveKit.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use sqlx::PgPool;
+use support::{Env, PW, eventually};
+use yapp_client_core::call::{
+    BoxFuture, Call, CallControls, CallEnd, CallEngine, CallError, CallEvent, CallEvents,
+    CallState, HeardSpeaker, MediaPass, Speaker,
+};
+use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState, VoiceInput};
+use yapp_domain::{ChannelId, ChannelKind, ChannelMedium};
+use yapp_protocol::http::MediaEngine;
+use yapp_server::media::{Credential, MediaBackend, Occupant, Pass};
+
+const T: Duration = Duration::from_secs(5);
+const MEDIA_URL: &str = "wss://media.example.test";
+
+/// The server's side: mints numbered passes, so a fresh one can be told from the last.
+#[derive(Debug, Default)]
+struct FakeMediaServer {
+    minted: AtomicU32,
+}
+
+impl MediaBackend for FakeMediaServer {
+    fn engine(&self) -> MediaEngine {
+        MediaEngine::LiveKit
+    }
+
+    fn admit(&self, _: &Pass) -> Credential {
+        let n = self.minted.fetch_add(1, Ordering::SeqCst) + 1;
+        Credential {
+            url: MEDIA_URL.into(),
+            token: format!("pass-{n}"),
+        }
+    }
+
+    fn occupants(&self) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<Occupant>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn evict<'a>(
+        &'a self,
+        _: &'a Occupant,
+    ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// One call the app asked the fake engine for.
+#[derive(Debug)]
+struct Placed {
+    pass: MediaPass,
+    /// The controls it started with, then each change.
+    controls: Vec<CallControls>,
+    hung_up: bool,
+    events: CallEvents,
+}
+
+/// The app's side: connects every call at once (or refuses the next few), and records it.
+#[derive(Debug, Default)]
+struct FakeEngine {
+    calls: Arc<Mutex<Vec<Placed>>>,
+    refuse: AtomicU32,
+}
+
+impl CallEngine for FakeEngine {
+    fn kind(&self) -> MediaEngine {
+        MediaEngine::LiveKit
+    }
+
+    fn connect(
+        &self,
+        pass: MediaPass,
+        controls: CallControls,
+        events: CallEvents,
+    ) -> BoxFuture<'_, Result<Box<dyn Call>, CallError>> {
+        Box::pin(async move {
+            let refused = self
+                .refuse
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+            if refused {
+                return Err(CallError::Connect("the fake refuses this one".into()));
+            }
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(Placed {
+                pass,
+                controls: vec![controls],
+                hung_up: false,
+                events,
+            });
+            let call: Box<dyn Call> = Box::new(FakeCall {
+                calls: self.calls.clone(),
+                index: calls.len() - 1,
+            });
+            Ok(call)
+        })
+    }
+}
+
+struct FakeCall {
+    calls: Arc<Mutex<Vec<Placed>>>,
+    index: usize,
+}
+
+impl Call for FakeCall {
+    fn apply(&self, controls: CallControls) {
+        self.calls.lock().unwrap()[self.index]
+            .controls
+            .push(controls);
+    }
+
+    fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()> {
+        self.calls.lock().unwrap()[self.index].hung_up = true;
+        Box::pin(async {})
+    }
+}
+
+impl FakeEngine {
+    fn placed(&self) -> usize {
+        self.calls.lock().unwrap().len()
+    }
+
+    /// The pass, current controls and hang-up of call `i`.
+    fn call(&self, i: usize) -> Option<(String, CallControls, bool)> {
+        let calls = self.calls.lock().unwrap();
+        let c = calls.get(i)?;
+        Some((c.pass.token.clone(), *c.controls.last()?, c.hung_up))
+    }
+
+    fn controls_applied(&self, i: usize) -> usize {
+        self.calls.lock().unwrap()[i].controls.len()
+    }
+
+    fn report(&self, i: usize, event: CallEvent) {
+        self.calls.lock().unwrap()[i].events.send(event);
+    }
+}
+
+const OPEN: CallControls = CallControls {
+    send: true,
+    deafened: false,
+};
+const MUTED: CallControls = CallControls {
+    send: false,
+    deafened: false,
+};
+
+async fn env_with_media(pool: PgPool) -> (Env, Arc<FakeMediaServer>) {
+    let media = Arc::new(FakeMediaServer::default());
+    let config = yapp_server::app::Config {
+        media: Some(media.clone()),
+        ..support::server_config()
+    };
+    (Env::with_config(pool, config).await, media)
+}
+
+/// `user` signed in on a device called `device`, whose calls go to `engine`.
+async fn device(env: &Env, user: &str, device: &str, engine: &Arc<FakeEngine>) -> ClientHandle {
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), device)
+    };
+    let c = ClientHandle::login(config, user, PW).await.unwrap();
+    let up = || async { c.connection() == ConnectionState::Online };
+    assert!(eventually(T, up).await);
+    c
+}
+
+async fn voice_channel(env: &Env, c: &ClientHandle) -> ChannelId {
+    c.create_channel(
+        env.s.ws_a,
+        "lounge",
+        ChannelKind::Public,
+        ChannelMedium::Voice,
+    )
+    .await
+    .unwrap()
+}
+
+async fn state_becomes(c: &ClientHandle, state: CallState) -> bool {
+    eventually(T, || async { c.call_state() == state }).await
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn joining_connects_with_the_servers_pass_and_leaving_hangs_up(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    assert_eq!(alice.call_state(), CallState::Idle);
+    let lounge = voice_channel(&env, &alice).await;
+
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(engine.placed(), 1, "one call");
+    {
+        let calls = engine.calls.lock().unwrap();
+        assert_eq!(calls[0].pass.url, MEDIA_URL);
+        assert_eq!(
+            calls[0].pass.token, "pass-1",
+            "the pass that came with joining"
+        );
+        assert_eq!(
+            calls[0].controls,
+            vec![OPEN],
+            "sending and hearing from the start"
+        );
+    }
+
+    alice.leave_voice().await.unwrap();
+    assert!(state_becomes(&alice, CallState::Idle).await);
+    assert!(engine.call(0).unwrap().2, "hung up");
+    assert_eq!(engine.placed(), 1);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn mute_deafen_and_push_to_talk_act_on_the_call_without_reconnecting(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let now = |want: CallControls| {
+        let engine = engine.clone();
+        move || {
+            let engine = engine.clone();
+            async move { engine.call(0).is_some_and(|(_, c, _)| c == want) }
+        }
+    };
+
+    alice.set_self_mute(true).await.unwrap();
+    assert!(eventually(T, now(MUTED)).await, "muted: not sending");
+    alice.set_self_deaf(true).await.unwrap();
+    let deaf = CallControls {
+        send: false,
+        deafened: true,
+    };
+    assert!(
+        eventually(T, now(deaf)).await,
+        "deafened: hearing nobody, and muted"
+    );
+    alice.set_self_deaf(false).await.unwrap();
+    assert!(eventually(T, now(MUTED)).await, "still muted by choice");
+    alice.set_self_mute(false).await.unwrap();
+    assert!(eventually(T, now(OPEN)).await);
+
+    alice.set_voice_input(VoiceInput::PushToTalk).await.unwrap();
+    assert!(
+        eventually(T, now(MUTED)).await,
+        "push-to-talk: silent until held"
+    );
+    alice.set_talking(true);
+    assert!(eventually(T, now(OPEN)).await, "held: sending");
+    alice.set_talking(false);
+    assert!(eventually(T, now(MUTED)).await);
+
+    assert_eq!(engine.placed(), 1, "all on the same call");
+    assert_eq!(alice.call_state(), CallState::Connected);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_muted_join_never_sends(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.set_self_mute(true).await.unwrap();
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(
+        engine.calls.lock().unwrap()[0].controls,
+        vec![MUTED],
+        "muted from the first moment, not unmuted then muted"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_call_follows_the_seat_to_another_device(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let (on_laptop, on_desktop) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let laptop = device(&env, "alice", "laptop", &on_laptop).await;
+    let desktop = device(&env, "alice", "desktop", &on_desktop).await;
+    let lounge = voice_channel(&env, &laptop).await;
+    // The desktop reconnects for the new channel: join once it's back.
+    let join = |c: &ClientHandle| {
+        let c = c.clone();
+        move || {
+            let c = c.clone();
+            async move { c.join_voice(lounge).await.is_ok() }
+        }
+    };
+
+    assert!(eventually(T, join(&laptop)).await);
+    assert!(state_becomes(&laptop, CallState::Connected).await);
+    assert_eq!(desktop.call_state(), CallState::Idle, "the seat isn't here");
+    assert_eq!(on_desktop.placed(), 0);
+
+    assert!(eventually(T, join(&desktop)).await);
+    assert!(state_becomes(&desktop, CallState::Connected).await);
+    assert!(
+        state_becomes(&laptop, CallState::Idle).await,
+        "the laptop hangs up"
+    );
+    assert!(on_laptop.call(0).unwrap().2);
+    assert_eq!(on_laptop.placed(), 1, "and doesn't come back");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_dropped_call_comes_back_with_a_fresh_pass(pool: PgPool) {
+    let (env, media) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    alice.set_self_mute(true).await.unwrap();
+    let muted = || async { engine.call(0).is_some_and(|(_, c, _)| c == MUTED) };
+    assert!(eventually(T, muted).await);
+
+    let mut events = alice.events();
+    engine.report(0, CallEvent::Reconnecting);
+    assert!(
+        state_becomes(&alice, CallState::Reconnecting).await,
+        "the engine is on it"
+    );
+    engine.report(0, CallEvent::Reconnected);
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let told = tokio::time::timeout(T, async {
+        while events.recv().await.unwrap() != ClientEvent::CallChanged {}
+    });
+    told.await.expect("changes are announced");
+
+    engine.report(0, CallEvent::Ended(CallEnd::Lost));
+    let again = || async { engine.placed() == 2 && alice.call_state() == CallState::Connected };
+    assert!(eventually(T, again).await, "connected again");
+    let (token, controls, _) = engine.call(1).unwrap();
+    assert_eq!(token, "pass-2", "with a fresh pass from the server");
+    assert_eq!(media.minted.load(Ordering::SeqCst), 2);
+    assert_eq!(controls, MUTED, "still muted");
+    assert!(engine.call(0).unwrap().2, "the old call was let go");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_call_that_fails_to_connect_is_tried_again(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.refuse.store(2, Ordering::SeqCst);
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(engine.call(0).unwrap().0, "pass-3", "a fresh pass each try");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn who_is_speaking_is_named_by_user(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let (a, b) = (env.s.alice, env.s.bob);
+    let heard = |identity: String, level| HeardSpeaker { identity, level };
+
+    let mut events = alice.events();
+    engine.report(
+        0,
+        CallEvent::Speakers(vec![
+            heard(b.to_string(), 0.25),
+            heard("a-bot-not-ours".into(), 0.9),
+            heard(a.to_string(), 0.5),
+        ]),
+    );
+    let told = tokio::time::timeout(T, async {
+        while events.recv().await.unwrap() != ClientEvent::SpeakingChanged {}
+    });
+    told.await.expect("announced");
+    assert_eq!(
+        alice.speakers(),
+        vec![
+            Speaker {
+                user: a,
+                level: 0.5
+            },
+            Speaker {
+                user: b,
+                level: 0.25
+            }
+        ],
+        "ours only, loudest first"
+    );
+    assert!(alice.is_speaking(b));
+
+    alice.leave_voice().await.unwrap();
+    assert!(state_becomes(&alice, CallState::Idle).await);
+    assert!(alice.speakers().is_empty(), "nobody, outside a call");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn without_a_media_service_you_are_in_voice_without_a_call(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Unavailable).await);
+    assert_eq!(engine.placed(), 0);
+    alice.leave_voice().await.unwrap();
+    assert!(state_becomes(&alice, CallState::Idle).await);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn shutting_the_client_down_hangs_up(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let applied = engine.controls_applied(0);
+    alice.shutdown().await;
+    assert!(engine.call(0).unwrap().2, "hung up before shutdown returns");
+    assert_eq!(engine.controls_applied(0), applied);
+}
