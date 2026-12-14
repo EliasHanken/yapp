@@ -187,9 +187,14 @@ async fn a_device_knows_when_your_seat_moves_to_another(pool: PgPool) {
     // Same room, other device: nobody left, but the seat moved.
     assert!(eventually(T, join(&desktop)).await);
     assert_eq!(desktop.voice_here(), Some(lounge));
-    let moved = || async { laptop.voice_here().is_none() };
-    assert!(eventually(T, moved).await, "the laptop hears it moved");
-    assert_eq!(laptop.my_voice_channel(), Some(lounge), "still in voice");
+    // The seat frame and the roster can land a moment apart (a device's snapshot on
+    // reconnect is read separately from its seat), so wait for both.
+    let moved =
+        || async { laptop.voice_here().is_none() && laptop.my_voice_channel() == Some(lounge) };
+    assert!(
+        eventually(T, moved).await,
+        "the laptop hears the seat moved, and you're still in voice"
+    );
 
     desktop.leave_voice().await.unwrap();
     assert_eq!(desktop.voice_here(), None);

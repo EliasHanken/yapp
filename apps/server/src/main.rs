@@ -21,6 +21,9 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+// Parsed once at start, so the size of `Serve`'s options doesn't matter (clippy's
+// large_enum_variant fires on Windows, where paths are bigger).
+#[allow(clippy::large_enum_variant)]
 enum Command {
     /// Run the HTTP API and realtime gateway.
     Serve {
