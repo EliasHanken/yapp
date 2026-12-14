@@ -51,6 +51,7 @@ actions!(
         Down,
         SelectUp,
         SelectDown,
+        Tab,
     ]
 );
 
@@ -60,6 +61,8 @@ pub struct Submit;
 pub struct Cancel;
 /// The text changed.
 pub struct Changed;
+/// Tab was pressed in a multi-line input (single-line ones leave Tab to their form).
+pub struct TabPressed;
 /// Images or files were pasted into an input that [accepts files](TextInput::accepts_files).
 pub struct PastedFiles(pub Vec<PastedFile>);
 
@@ -126,12 +129,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", Down, Some(MULTILINE)),
         KeyBinding::new("shift-up", SelectUp, Some(MULTILINE)),
         KeyBinding::new("shift-down", SelectDown, Some(MULTILINE)),
+        KeyBinding::new("tab", Tab, Some(MULTILINE)),
     ]);
 }
 
 const MULTILINE: &str = "TextInput && multiline";
 
 impl EventEmitter<Submit> for TextInput {}
+impl EventEmitter<TabPressed> for TextInput {}
 impl EventEmitter<Cancel> for TextInput {}
 impl EventEmitter<Changed> for TextInput {}
 impl EventEmitter<EmptyUp> for TextInput {}
@@ -587,6 +592,10 @@ impl TextInput {
         cx.notify();
     }
 
+    fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TabPressed);
+    }
+
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
         if self.marked_range.is_none() {
             cx.emit(Submit);
@@ -999,6 +1008,7 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_action(cx.listener(Self::enter))
+            .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::up))

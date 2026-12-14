@@ -38,9 +38,9 @@ enum Shelf {
     Group(Group),
 }
 
-/// One emoji in the grid.
+/// One emoji in the grid, or suggested above the composer.
 #[derive(Clone)]
-enum Cell {
+pub(crate) enum Cell {
     Standard(&'static Emoji),
     /// A workspace custom emoji: its name, and its image if here.
     Custom(String, Option<PathBuf>),
@@ -407,7 +407,18 @@ pub(crate) enum EmojiTarget {
 /// Emoji matching the `:shortcode` being typed, and where it is in the composer.
 pub(crate) struct ShortcodeMatches {
     range: Range<usize>,
-    found: Vec<&'static Emoji>,
+    found: Vec<Cell>,
+}
+
+impl Cell {
+    /// What goes into the composer for it: the emoji (in `tone`), or a custom one's
+    /// `:name:` with a space, so typing goes on after it.
+    fn typed(&self, tone: SkinTone) -> String {
+        match self {
+            Cell::Standard(e) => emoji::in_tone(e, tone).as_str().to_owned(),
+            Cell::Custom(name, _) => format!(":{name}: "),
+        }
+    }
 }
 
 /// How many matches show above the composer.
@@ -476,7 +487,23 @@ impl Shell {
             return;
         }
         let shortcode = emoji::shortcode_at(&text, cursor).and_then(|(range, code)| {
-            let found = emoji::search(code, SHORTCODE_MATCHES);
+            let custom: Vec<Cell> = self
+                .emoji_here()
+                .map(|set| {
+                    crate::custom_emoji::matching(code, set.by_name.keys(), SHORTCODE_MATCHES)
+                        .into_iter()
+                        .map(|name| Cell::Custom(name.clone(), set.image(name)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let standard = emoji::search(code, SHORTCODE_MATCHES)
+                .into_iter()
+                .map(Cell::Standard);
+            let found: Vec<Cell> = custom
+                .into_iter()
+                .chain(standard)
+                .take(SHORTCODE_MATCHES)
+                .collect();
             (!found.is_empty()).then_some(ShortcodeMatches { range, found })
         });
         if shortcode.is_some() || self.shortcode.is_some() {
@@ -485,20 +512,50 @@ impl Shell {
         }
     }
 
-    /// The matches for the `:shortcode` being typed, above the composer; click one to use it.
+    /// Tab in the composer: use the first match for the `:shortcode` being typed.
+    pub(crate) fn accept_first_match(&mut self, cx: &mut Context<Self>) {
+        let Some(matches) = self.shortcode.take() else {
+            return;
+        };
+        if let Some(first) = matches.found.first() {
+            let typed = first.typed(self.client.skin_tone());
+            self.composer
+                .update(cx, |c, cx| c.replace(matches.range, &typed, cx));
+        }
+        cx.notify();
+    }
+
+    /// The matches for the `:shortcode` being typed, above the composer; click one (or
+    /// press Tab for the first) to use it.
     pub(crate) fn render_shortcode_matches(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let matches = self.shortcode.as_ref()?;
         let t = self.theme;
         let c = t.colors;
         let tone = self.client.skin_tone();
-        let choices = matches.found.iter().enumerate().map(|(i, e)| {
-            let face = emoji::in_tone(e, tone).as_str();
-            let code = e.shortcode().unwrap_or_else(|| e.name());
+        let choices = matches.found.iter().enumerate().map(|(i, cell)| {
+            let (face, code) = match cell {
+                Cell::Standard(e) => (
+                    div()
+                        .child(emoji::in_tone(e, tone).as_str())
+                        .into_any_element(),
+                    e.shortcode().unwrap_or_else(|| e.name()).to_owned(),
+                ),
+                Cell::Custom(name, image) => (
+                    match image {
+                        Some(path) => img(path.clone())
+                            .size(px(t.size.body * 1.3))
+                            .into_any_element(),
+                        None => div().into_any_element(),
+                    },
+                    name.clone(),
+                ),
+            };
+            let typed = cell.typed(tone);
             let range = matches.range.clone();
             div()
                 .id(("shortcode-match", i))
                 .role(Role::ListBoxOption)
-                .aria_label(SharedString::from(e.name().to_owned()))
+                .aria_label(cell.label())
                 .tab_stop(true)
                 .flex()
                 .items_center()
@@ -519,7 +576,7 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.shortcode = None;
                     this.composer
-                        .update(cx, |c, cx| c.replace(range.clone(), face, cx));
+                        .update(cx, |c, cx| c.replace(range.clone(), &typed, cx));
                     this.focus_composer(window, cx);
                 }))
         });

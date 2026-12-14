@@ -38,7 +38,9 @@ use crate::selectable_text::{SelectEvent, SelectableText};
 use crate::selection::{TextPoint, TextSelection};
 use crate::settings::{SettingsEvent, SettingsPanel};
 use crate::status;
-use crate::text_input::{Changed, EmptyUp, InputColors, PastedFiles, Submit, TextInput};
+use crate::text_input::{
+    Changed, EmptyUp, InputColors, PastedFiles, Submit, TabPressed, TextInput,
+};
 use crate::theme::Theme;
 use crate::unread;
 use crate::voice;
@@ -220,6 +222,9 @@ impl Shell {
             }),
             cx.subscribe(&composer, |this, _, _: &Changed, cx| {
                 this.composer_typed(cx)
+            }),
+            cx.subscribe(&composer, |this, _, _: &TabPressed, cx| {
+                this.accept_first_match(cx)
             }),
         ];
         let mut shell = Shell {

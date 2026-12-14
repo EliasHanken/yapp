@@ -93,6 +93,18 @@ pub(crate) fn pieces<'a>(line: &'a str, known: impl Fn(&str) -> bool) -> Vec<Pie
     out
 }
 
+/// The names in `names` matching the `code` being typed: those starting with it first,
+/// then those containing it, each in order; at most `limit`.
+pub(crate) fn matching<'a>(
+    code: &str,
+    names: impl Iterator<Item = &'a String> + Clone,
+    limit: usize,
+) -> Vec<&'a String> {
+    let starts = names.clone().filter(|n| n.starts_with(code));
+    let contains = names.filter(|n| !n.starts_with(code) && n.contains(code));
+    starts.chain(contains).take(limit).collect()
+}
+
 impl Shell {
     /// The workspace `channel` is in; `None` for a conversation.
     pub(crate) fn workspace_of(&self, channel: ChannelId) -> Option<WorkspaceId> {
@@ -236,6 +248,17 @@ mod tests {
         assert!(store.finished(ws, Some(EmojiSet::default())));
         assert!(store.sets.contains_key(&ws));
         assert!(store.changed(ws), "in use: reload");
+    }
+
+    #[test]
+    fn names_starting_with_the_code_come_first() {
+        let names: Vec<String> = ["cat_jam", "jam", "jammy", "party"]
+            .map(String::from)
+            .to_vec();
+        let found = matching("jam", names.iter(), 8);
+        assert_eq!(found, vec!["jam", "jammy", "cat_jam"]);
+        assert_eq!(matching("jam", names.iter(), 1), vec!["jam"]);
+        assert!(matching("zzz", names.iter(), 8).is_empty());
     }
 
     #[test]
