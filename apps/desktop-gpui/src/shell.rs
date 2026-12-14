@@ -1008,7 +1008,7 @@ impl Shell {
         if let Some(list) = &self.list
             && let Ok(Some(ix)) = list.view.position_of(local_id)
         {
-            list.state.scroll_to_reveal_item(ix);
+            crate::list_scroll::reveal(&list.state, ix);
             self.highlighted = Some(local_id);
         }
     }

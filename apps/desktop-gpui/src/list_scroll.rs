@@ -1,6 +1,14 @@
-//! Reacting to a list being scrolled.
+//! Reacting to a list being scrolled, and scrolling one to a row.
 
-use gpui::{App, Context, ListScrollEvent, WeakEntity, Window};
+use gpui::{App, Context, ListScrollEvent, ListState, WeakEntity, Window};
+
+/// Scroll `state` so row `ix` is in view. A list following its newest row would snap
+/// back to it on the next frame, so it stops following (it follows again once you
+/// scroll back to the bottom).
+pub(crate) fn reveal(state: &ListState, ix: usize) {
+    state.pause_following_tail();
+    state.scroll_to_reveal_item(ix);
+}
 
 /// A scroll handler for a `ListState` that runs `react` once the list has finished
 /// scrolling. GPUI calls scroll handlers while it holds the list's state, so reading
@@ -26,10 +34,10 @@ pub(crate) fn after_scroll<T: 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::after_scroll;
+    use super::{after_scroll, reveal};
     use gpui::{
-        Context, IntoElement, ListAlignment, ListState, Render, ScrollDelta, ScrollEvent,
-        TestAppContext, Window, div, list, point, prelude::*, px, size,
+        Context, FollowMode, IntoElement, ListAlignment, ListState, Render, ScrollDelta,
+        ScrollEvent, TestAppContext, Window, div, list, point, prelude::*, px, size,
     };
 
     struct Feed {
@@ -76,5 +84,33 @@ mod tests {
             feed.read_with(cx, |f, _| f.saw_tail.is_some()),
             "the reaction ran"
         );
+    }
+
+    #[gpui::test]
+    fn a_list_following_its_newest_row_stays_on_a_revealed_older_one(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let state = ListState::new(20, ListAlignment::Bottom, px(10.));
+        state.set_follow_mode(FollowMode::Tail);
+        let feed = cx.new(|_| Feed {
+            state: state.clone(),
+            saw_tail: None,
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            let view = feed.clone();
+            cx.draw(
+                point(px(0.), px(0.)),
+                size(px(100.), px(100.)),
+                move |_, _| view.into_any_element(),
+            );
+        };
+        draw(cx);
+        assert!(state.is_following_tail(), "starts at the newest");
+
+        reveal(&state, 2);
+        draw(cx);
+        draw(cx);
+
+        assert_eq!(state.logical_scroll_top().item_ix, 2, "row 2 is in view");
+        assert!(!state.is_following_tail());
     }
 }
