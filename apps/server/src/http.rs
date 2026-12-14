@@ -387,7 +387,7 @@ pub async fn open_direct(
         direct::open(&state.pool, session.user.id, &req.user_ids, may_start).await?;
     if created {
         let members: Vec<UserId> = direct.members.iter().map(|m| m.id).collect();
-        state.access_changed(&members).await;
+        state.access_grew(&members, &[direct.id]);
     }
     Ok(Json(OpenDirectResponse { direct }))
 }
@@ -489,7 +489,7 @@ pub async fn create_channel(
         req.medium,
     )
     .await?;
-    state.access_changed(&can_see).await;
+    state.access_grew(&can_see, &[channel.id]);
     Ok(Json(CreateChannelResponse { channel }))
 }
 
@@ -514,7 +514,8 @@ pub async fn set_role(
     let Json(req) = body.map_err(json_error)?;
     let changed =
         workspaces::set_role(&state.pool, session.user.id, workspace, target, req.role).await?;
-    state.access_changed(&[changed]).await;
+    // Roles don't change what anyone can read: only the channel list's roles refresh.
+    state.access_grew(&[changed], &[]);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -610,7 +611,7 @@ pub async fn add_channel_member(
     let channel = parse_id::<ChannelId>(&channel)?;
     let target = parse_id::<UserId>(&user)?;
     let changed = channel_members::add(&state.pool, session.user.id, channel, target).await?;
-    state.access_changed(&[changed]).await;
+    state.access_grew(&[changed], &[channel]);
     Ok(StatusCode::NO_CONTENT)
 }
 

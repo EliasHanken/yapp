@@ -18,26 +18,12 @@ async fn online(c: &ClientHandle) {
     assert!(eventually(T, up).await);
 }
 
-/// Create a public voice channel in ws_a as `c`, and wait out the reconnect that
-/// follows (new channels change what the creator's devices subscribe to).
+/// Create a public voice channel in ws_a as `c`. Open connections are subscribed to it
+/// before this returns (`directory.v1`), so there is no reconnect to wait for.
 async fn voice_channel(env: &Env, c: &ClientHandle, name: &str) -> ChannelId {
-    let mut events = c.events();
-    let id = c
-        .create_channel(env.s.ws_a, name, ChannelKind::Public, ChannelMedium::Voice)
+    c.create_channel(env.s.ws_a, name, ChannelKind::Public, ChannelMedium::Voice)
         .await
-        .unwrap();
-    let back = async {
-        let mut dropped = false;
-        loop {
-            match events.recv().await.unwrap() {
-                ClientEvent::Connection(ConnectionState::Offline { .. }) => dropped = true,
-                ClientEvent::Connection(ConnectionState::Online) if dropped => return,
-                _ => {}
-            }
-        }
-    };
-    tokio::time::timeout(T, back).await.expect("reconnected");
-    id
+        .unwrap()
 }
 
 fn people_in(c: &ClientHandle, channel: ChannelId) -> Vec<(UserId, bool, bool)> {

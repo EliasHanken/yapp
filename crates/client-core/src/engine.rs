@@ -411,6 +411,20 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::EmojiChanged { workspace_id } => {
             crate::custom_emoji::changed(sh, workspace_id);
         }
+        // What we can read grew: fetch the channel list again. This connection already
+        // gets the new channels' messages, and they come after this frame.
+        ServerFrame::DirectoryChanged => match sh.api.workspaces().await {
+            Ok(ws) => {
+                if let Err(e) = sh.store_directory(ws).await {
+                    tracing::warn!(error = %e, "storing workspaces failed");
+                    return Some(Outcome::Retry);
+                }
+            }
+            Err(e) => {
+                tracing::debug!(error = %e, "workspace refresh after a change failed");
+                return Some(Outcome::Retry);
+            }
+        },
         ServerFrame::TypingStarted {
             channel_id,
             user_id,

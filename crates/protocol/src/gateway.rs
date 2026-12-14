@@ -112,6 +112,11 @@ pub enum ServerFrame {
     /// audio only while it holds the seat.
     /// Someone started or kept typing in a channel you can read (`typing.v1`). Show it
     /// for a few seconds, or until their next message there arrives. Never about you.
+    /// What you can read grew (a new channel or conversation, or you were added to one)
+    /// or your role changed (`directory.v1`): fetch your workspaces and channels again.
+    /// This connection already receives the new channels' messages.
+    #[serde(rename = "directory.changed")]
+    DirectoryChanged,
     #[serde(rename = "typing.started")]
     TypingStarted {
         channel_id: ChannelId,
@@ -203,6 +208,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.left",
     "voice.seat",
     "typing.started",
+    "directory.changed",
     "reaction.changed",
     "emoji.changed",
     "stickers.changed",

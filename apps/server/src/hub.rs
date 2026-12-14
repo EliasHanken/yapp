@@ -87,6 +87,8 @@ struct Conn {
     voice: bool,
     /// Negotiated `typing.v1`.
     typing: bool,
+    /// Negotiated `directory.v1`.
+    directory: bool,
 }
 
 /// A gateway connection joining the hub.
@@ -107,6 +109,7 @@ pub struct Registration {
     /// The client negotiated `voice.v1`.
     pub wants_voice: bool,
     pub wants_typing: bool,
+    pub wants_directory: bool,
 }
 
 struct ConnEntry {
@@ -232,6 +235,7 @@ impl Hub {
             wants_presence,
             wants_voice,
             wants_typing,
+            wants_directory,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -239,6 +243,7 @@ impl Hub {
             presence: wants_presence,
             voice: wants_voice,
             typing: wants_typing,
+            directory: wants_directory,
         };
         let mut inner = self.write();
         if inner.recently_revoked.contains_key(&session) {
@@ -462,6 +467,61 @@ impl Hub {
             if users.contains(&entry.user) {
                 entry.kill.kill(KillReason::AccessChanged);
             }
+        }
+    }
+
+    /// What `users` can read grew by `gained` (or only their role changed, with nothing
+    /// gained): their connections that negotiated `directory.v1` are subscribed to the
+    /// gained channels and told to refetch their channel list; others are closed to
+    /// resync, as for any change. A connection that read its channel list before this
+    /// but registers after it resyncs too.
+    pub fn access_grew(&self, users: &[UserId], gained: &[ChannelId]) {
+        let now = Instant::now();
+        let Some(frame) = encode(&ServerFrame::DirectoryChanged) else {
+            return self.access_changed(users);
+        };
+        let mut inner = self.write();
+        inner
+            .access_changed
+            .retain(|_, at| now.duration_since(*at) < REVOCATION_MEMORY);
+        for user in users {
+            inner.access_changed.insert(*user, now);
+        }
+        let mut told = Vec::new();
+        for user in users {
+            let Some(conns) = inner.by_user.get(user) else {
+                continue;
+            };
+            for (id, conn) in conns {
+                if conn.directory {
+                    told.push((*id, conn.clone()));
+                } else {
+                    conn.kill.kill(KillReason::AccessChanged);
+                }
+            }
+        }
+        for (id, conn) in &told {
+            let Some(entry) = inner.conns.get_mut(id) else {
+                continue;
+            };
+            let new: Vec<ChannelId> = gained
+                .iter()
+                .filter(|ch| !entry.channels.contains(ch))
+                .copied()
+                .collect();
+            entry.channels.extend(&new);
+            for ch in new {
+                inner
+                    .by_channel
+                    .entry(ch)
+                    .or_default()
+                    .insert(*id, conn.clone());
+            }
+        }
+        let (_, dead) = deliver(told.iter().map(|(id, conn)| (id, conn)), &frame);
+        drop(inner);
+        for id in dead {
+            self.unregister(id);
         }
     }
 

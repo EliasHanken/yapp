@@ -894,6 +894,7 @@ fn voice_types() {
             user_id: alice,
         },
     );
+    check("frame_directory_changed", &ServerFrame::DirectoryChanged);
     check(
         "frame_voice_seat_here",
         &ServerFrame::VoiceSeat {

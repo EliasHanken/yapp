@@ -206,6 +206,7 @@ fn an_older_status_never_replaces_a_newer_one() {
             wants_presence: true,
             wants_voice: false,
             wants_typing: false,
+            wants_directory: false,
         });
         rx
     };

@@ -12,9 +12,12 @@ pub const VOICE: &str = "voice.v1";
 
 /// Typing frames: `typing.started`.
 pub const TYPING: &str = "typing.v1";
+/// `directory.changed`: told to refetch the channel list when access grows, instead of
+/// having the connection closed.
+pub const DIRECTORY: &str = "directory.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
-pub const FEATURES: &[&str] = &["resume.v1", PRESENCE, VOICE, TYPING];
+pub const FEATURES: &[&str] = &["resume.v1", PRESENCE, VOICE, TYPING, DIRECTORY];
 
 /// The version to speak with a peer requesting `client`, if supported.
 pub fn negotiate(client: u32) -> Option<u32> {
