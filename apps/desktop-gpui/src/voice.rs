@@ -25,6 +25,56 @@ use crate::theme::Theme;
 
 const ROSTER_AVATAR: f32 = 18.0;
 
+/// How far the speaking glow reaches past the ring, quiet to loud, in pixels.
+const GLOW_MIN: f32 = 2.0;
+const GLOW_MAX: f32 = 8.0;
+
+/// How far the speaking glow reaches at `level` (0 silent to 1 loudest).
+fn glow(level: f32) -> f32 {
+    let level = if level.is_nan() {
+        0.0
+    } else {
+        level.clamp(0.0, 1.0)
+    };
+    GLOW_MIN + (GLOW_MAX - GLOW_MIN) * level
+}
+
+/// `picture` (an avatar `size` across), ringed in the accent colour with a glow that
+/// follows the voice while its person speaks (`level`, from 0 to 1). The ring sits
+/// outside the picture, so nothing moves when it lights: one look wherever a face is
+/// shown in voice.
+pub(crate) fn speaking_ring(
+    picture: AnyElement,
+    size: f32,
+    level: Option<f32>,
+    t: &Theme,
+) -> AnyElement {
+    let accent = t.colors.accent;
+    div()
+        .flex_none()
+        .relative()
+        .size(px(size))
+        .child(picture)
+        .children(level.map(|level| {
+            div()
+                .absolute()
+                .top(px(-3.0))
+                .left(px(-3.0))
+                .size(px(size + 6.0))
+                .rounded_full()
+                .border_2()
+                .border_color(accent)
+                .shadow(vec![gpui::BoxShadow {
+                    color: accent.opacity(0.5),
+                    offset: gpui::point(px(0.0), px(0.0)),
+                    blur_radius: px(glow(level)),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }])
+        }))
+        .into_any_element()
+}
+
 /// How someone in voice is read out: their name, and muted or deafened.
 pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
     match (state.self_deaf, state.self_mute) {
@@ -150,18 +200,15 @@ impl Shell {
             display_name: "…".into(),
             avatar: None,
         });
-        let speaking = self.client.is_speaking(state.user_id);
-        // A ring that's always there, coloured while speaking: nothing moves when it lights.
-        let picture = div()
-            .p(px(1.0))
-            .rounded_full()
-            .border_2()
-            .border_color(if speaking {
-                c.accent
-            } else {
-                gpui::transparent_black()
-            })
-            .child(self.render_avatar(&person, ROSTER_AVATAR, cx));
+        let level = self.speaking_level(state.user_id);
+        let speaking = level.is_some();
+        let picture = speaking_ring(
+            self.render_avatar(&person, ROSTER_AVATAR, cx)
+                .into_any_element(),
+            ROSTER_AVATAR,
+            level,
+            &t,
+        );
         let label = match speaking {
             true => format!("{}, speaking", describe(&person.display_name, state)),
             false => describe(&person.display_name, state),
@@ -218,6 +265,15 @@ impl Shell {
     }
 
     /// Above your card while you're in voice: where, and mute, deafen and leave.
+    /// How loud `user` is speaking in your call now, if they are.
+    pub(crate) fn speaking_level(&self, user: yapp_domain::UserId) -> Option<f32> {
+        self.client
+            .speakers()
+            .into_iter()
+            .find(|s| s.user == user)
+            .map(|s| s.level)
+    }
+
     pub(crate) fn render_voice_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let channel = self.client.my_voice_channel()?;
         let t = self.theme;
@@ -416,6 +472,20 @@ mod tests {
     fn a_text_channel_is_named_with_a_hash_and_a_voice_channel_without() {
         assert_eq!(prose_name(&channel(ChannelMedium::Text)), "#lounge");
         assert_eq!(prose_name(&channel(ChannelMedium::Voice)), "lounge");
+    }
+
+    #[test]
+    fn the_glow_follows_the_voice_level() {
+        assert_eq!(glow(0.0), GLOW_MIN);
+        assert_eq!(glow(1.0), GLOW_MAX);
+        assert!(glow(0.2) < glow(0.6), "louder glows more");
+        assert_eq!(glow(3.0), GLOW_MAX, "levels past full are full");
+        assert_eq!(
+            glow(f32::NAN),
+            GLOW_MIN,
+            "a level that isn't a number glows least"
+        );
+        assert_eq!(glow(-1.0), GLOW_MIN);
     }
 
     #[test]

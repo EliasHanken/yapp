@@ -238,10 +238,19 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         present_first(&mut list, |u| self.client.status_of(u.id));
+        // Who is speaking shows here while this is the voice channel your call is in.
+        let my_call_here = self.client.my_voice_channel().is_some()
+            && self.current_channel().map(|ch| ch.id) == self.client.my_voice_channel();
         let rows: Vec<AnyElement> = list
             .iter()
             .map(|u| {
-                let picture = self.render_avatar(u, 24.0, cx);
+                let level = my_call_here.then(|| self.speaking_level(u.id)).flatten();
+                let picture = crate::voice::speaking_ring(
+                    self.render_avatar(u, 24.0, cx).into_any_element(),
+                    24.0,
+                    level,
+                    &t,
+                );
                 let shown = self.client.status_of(u.id);
                 div()
                     .flex()
