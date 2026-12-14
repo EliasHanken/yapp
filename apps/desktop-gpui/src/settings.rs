@@ -620,6 +620,9 @@ impl SettingsPanel {
             .focus_visible(|s| s.bg(c.surface_hover))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.tab = tab;
+                if tab == SettingsTab::Voice {
+                    this.refresh_devices(cx);
+                }
                 cx.notify();
             }))
             .flex()
