@@ -50,7 +50,7 @@ pub async fn join(
     let media = state
         .media
         .as_ref()
-        .map(|m| m.grant(user, channel, OffsetDateTime::now_utc()));
+        .map(|m| crate::media::grant(m.as_ref(), user, channel, OffsetDateTime::now_utc()));
     Ok(JoinVoiceResponse { states, media })
 }
 
@@ -63,9 +63,12 @@ pub fn media_grant(
 ) -> Result<MediaGrantDto, AppError> {
     let media = state.media.as_ref().ok_or(AppError::NotFound)?;
     match state.hub.voice_seat_of(user) {
-        Some((channel, seat)) if seat == session => {
-            Ok(media.grant(user, channel, OffsetDateTime::now_utc()))
-        }
+        Some((channel, seat)) if seat == session => Ok(crate::media::grant(
+            media.as_ref(),
+            user,
+            channel,
+            OffsetDateTime::now_utc(),
+        )),
         _ => Err(AppError::NotFound),
     }
 }

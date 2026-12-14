@@ -1,0 +1,199 @@
+//! The LiveKit adapter of the media port: passes are LiveKit access tokens (HS256 JWTs
+//! with a `video` grant) and rooms are managed through its Twirp `RoomService`, called
+//! with a short admin token. The media server here is a fake that records what it is
+//! asked. The rules (who gets a pass, when people are taken out) are tested in
+//! `media.rs`, against any backend.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use axum::Json;
+use axum::http::{HeaderMap, StatusCode};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{KeyInit, Mac};
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::http::MediaEngine;
+use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
+use yapp_server::media::{MediaBackend, Occupant, Pass};
+
+const KEY: &str = "test-key";
+const SECRET: &str = "test-secret-that-is-long-enough-for-hs256";
+
+/// The fake LiveKit's rooms (room → identities connected), and each removal it was
+/// asked for: (room, identity, bearer token).
+#[derive(Clone, Default)]
+struct Fake {
+    rooms: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    removals: Arc<Mutex<Vec<(String, String, String)>>>,
+}
+
+async fn fake_livekit() -> (String, Fake) {
+    let fake = Fake::default();
+    let (listed, in_room, removing) = (fake.clone(), fake.clone(), fake.clone());
+    let app = axum::Router::new()
+        .route(
+            "/twirp/livekit.RoomService/ListRooms",
+            axum::routing::post(move || {
+                let fake = listed.clone();
+                async move {
+                    let rooms = fake.rooms.lock().unwrap();
+                    let names: Vec<Value> = rooms.keys().map(|n| json!({ "name": n })).collect();
+                    Json(json!({ "rooms": names }))
+                }
+            }),
+        )
+        .route(
+            "/twirp/livekit.RoomService/ListParticipants",
+            axum::routing::post(move |Json(body): Json<Value>| {
+                let fake = in_room.clone();
+                async move {
+                    let room = body["room"].as_str().unwrap_or_default();
+                    let rooms = fake.rooms.lock().unwrap();
+                    let people: Vec<Value> = rooms
+                        .get(room)
+                        .into_iter()
+                        .flatten()
+                        .map(|i| json!({ "identity": i }))
+                        .collect();
+                    Json(json!({ "participants": people }))
+                }
+            }),
+        )
+        .route(
+            "/twirp/livekit.RoomService/RemoveParticipant",
+            axum::routing::post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let fake = removing.clone();
+                async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned();
+                    let room = body["room"].as_str().unwrap_or_default().to_owned();
+                    let identity = body["identity"].as_str().unwrap_or_default().to_owned();
+                    let mut rooms = fake.rooms.lock().unwrap();
+                    let people = rooms.entry(room.clone()).or_default();
+                    let was_there = people.contains(&identity);
+                    people.retain(|p| *p != identity);
+                    fake.removals.lock().unwrap().push((room, identity, auth));
+                    if was_there {
+                        (StatusCode::OK, Json(json!({})))
+                    } else {
+                        // What LiveKit answers for someone not in the room.
+                        (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found" })))
+                    }
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (format!("http://{addr}"), fake)
+}
+
+fn livekit(api_url: &str) -> LiveKit {
+    LiveKit::new(LiveKitConfig {
+        public_url: "wss://media.example.test".into(),
+        api_url: api_url.into(),
+        api_key: KEY.into(),
+        api_secret: ApiSecret::new(SECRET.into()),
+    })
+    .unwrap()
+}
+
+/// The claims of an HS256 JWT signed with [`SECRET`]; panics if the signature is wrong.
+fn verified_claims(token: &str) -> Value {
+    let parts: Vec<&str> = token.split('.').collect();
+    assert_eq!(parts.len(), 3, "a JWT");
+    let header: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
+    assert_eq!(header["alg"], "HS256");
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(SECRET.as_bytes()).unwrap();
+    mac.update(format!("{}.{}", parts[0], parts[1]).as_bytes());
+    mac.verify_slice(&URL_SAFE_NO_PAD.decode(parts[2]).unwrap())
+        .expect("signed with the API secret");
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn a_pass_is_a_signed_token_for_one_room_and_the_microphone() {
+    let lk = livekit("http://127.0.0.1:9");
+    assert_eq!(lk.engine(), MediaEngine::LiveKit);
+    let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let pass = Pass {
+        user: UserId::new(),
+        channel: ChannelId::new(),
+        not_before: now,
+        expires_at: now + time::Duration::seconds(60),
+    };
+
+    let cred = lk.admit(&pass);
+    assert_eq!(cred.url, "wss://media.example.test");
+    assert!(
+        !format!("{cred:?}").contains(&cred.token),
+        "never in debug output"
+    );
+    let claims = verified_claims(&cred.token);
+    assert_eq!(claims["iss"], KEY);
+    assert_eq!(claims["sub"], pass.user.to_string());
+    assert_eq!(claims["nbf"], now.unix_timestamp());
+    assert_eq!(claims["exp"], pass.expires_at.unix_timestamp());
+    let video = &claims["video"];
+    assert_eq!(video["room"], Occupant::of(pass.user, pass.channel).room);
+    assert_eq!(video["roomJoin"], true);
+    assert_eq!(video["canSubscribe"], true);
+    assert_eq!(video["canPublish"], true);
+    assert_eq!(video["canPublishSources"], json!(["microphone"]));
+    assert!(video.get("roomAdmin").is_none(), "no admin powers");
+}
+
+#[tokio::test]
+async fn occupants_are_everyone_in_every_room() {
+    let (api, fake) = fake_livekit().await;
+    fake.rooms.lock().unwrap().extend([
+        ("r1".to_owned(), vec!["a".to_owned(), "b".to_owned()]),
+        ("r2".to_owned(), vec!["c".to_owned()]),
+    ]);
+    let mut seen = livekit(&api).occupants().await.unwrap();
+    seen.sort_by(|x, y| (&x.room, &x.identity).cmp(&(&y.room, &y.identity)));
+    let who = |room: &str, identity: &str| Occupant {
+        room: room.into(),
+        identity: identity.into(),
+    };
+    assert_eq!(seen, vec![who("r1", "a"), who("r1", "b"), who("r2", "c")]);
+}
+
+#[tokio::test]
+async fn evicting_asks_the_room_service_as_admin_of_that_room() {
+    let (api, fake) = fake_livekit().await;
+    fake.rooms
+        .lock()
+        .unwrap()
+        .insert("r1".into(), vec!["a".into()]);
+    let lk = livekit(&api);
+    let a = Occupant {
+        room: "r1".into(),
+        identity: "a".into(),
+    };
+
+    lk.evict(&a).await.unwrap();
+    lk.evict(&a)
+        .await
+        .expect("someone already out is not an error");
+
+    let removals = fake.removals.lock().unwrap().clone();
+    assert_eq!(removals.len(), 2);
+    assert_eq!(
+        (removals[0].0.as_str(), removals[0].1.as_str()),
+        ("r1", "a")
+    );
+    let claims = verified_claims(removals[0].2.strip_prefix("Bearer ").unwrap());
+    assert_eq!(claims["iss"], KEY);
+    assert_eq!(claims["video"]["roomAdmin"], true);
+    assert_eq!(claims["video"]["room"], "r1");
+    let lasts = claims["exp"].as_i64().unwrap() - claims["nbf"].as_i64().unwrap();
+    assert!(lasts > 0 && lasts <= 60, "a short admin token");
+}

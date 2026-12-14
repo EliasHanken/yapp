@@ -794,6 +794,8 @@ pub struct JoinVoiceResponse {
 /// removes you from the room whatever the pass says.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaGrantDto {
+    /// Which kind of media server this is, so the app connects with the matching engine.
+    pub engine: MediaEngine,
     /// The media server to connect to.
     pub url: String,
     pub room: String,
@@ -807,12 +809,25 @@ pub struct MediaGrantDto {
 impl std::fmt::Debug for MediaGrantDto {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MediaGrantDto")
+            .field("engine", &self.engine)
             .field("url", &self.url)
             .field("room", &self.room)
             .field("token", &Redacted)
             .field("expires_at", &self.expires_at)
             .finish()
     }
+}
+
+/// The kinds of media server a voice pass can be for. An app that doesn't know a
+/// server's kind reads it as `Unsupported` and says it needs updating, rather than
+/// failing to read the pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaEngine {
+    /// A LiveKit server (ADR-0009).
+    LiveKit,
+    #[serde(other)]
+    Unsupported,
 }
 
 /// `PATCH /v1/voice`: change your mute or deafen while in voice; missing fields stay.

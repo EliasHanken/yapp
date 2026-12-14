@@ -850,6 +850,7 @@ fn voice_types() {
         &JoinVoiceResponse {
             states: vec![muted],
             media: Some(MediaGrantDto {
+                engine: MediaEngine::LiveKit,
                 url: "wss://media.example.org".into(),
                 room: "01900000-0000-7000-8000-000000000003".into(),
                 token: "header.claims.signature".into(),
@@ -1005,4 +1006,17 @@ fn sticker_types() {
             sticker: true,
         },
     );
+}
+
+#[test]
+fn a_media_engine_this_app_does_not_know_reads_as_unsupported() {
+    let grant: MediaGrantDto = serde_json::from_value(serde_json::json!({
+        "engine": "some-future-engine",
+        "url": "wss://media.example.org",
+        "room": "r",
+        "token": "t",
+        "expires_at": "2026-12-14T12:10:00Z",
+    }))
+    .expect("still a pass");
+    assert_eq!(grant.engine, MediaEngine::Unsupported);
 }

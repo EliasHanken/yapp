@@ -1,5 +1,6 @@
 {
   "media": {
+    "engine": "livekit",
     "expires_at": "2026-12-14T12:10:00Z",
     "room": "01900000-0000-7000-8000-000000000003",
     "token": "header.claims.signature",

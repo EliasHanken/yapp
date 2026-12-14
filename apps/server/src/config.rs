@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
 
-use crate::media::{MediaConfig, MediaSecret};
+use crate::media::livekit::{ApiSecret, LiveKitConfig};
 
 /// Refuse to serve plain HTTP on a non-loopback address unless explicitly allowed
 /// (ADR-0006): beyond this machine the server speaks TLS, either its own (`tls`) or a
@@ -24,15 +24,15 @@ pub fn media_config(
     api_url: Option<String>,
     api_key: Option<String>,
     api_secret: Option<String>,
-) -> anyhow::Result<Option<MediaConfig>> {
+) -> anyhow::Result<Option<LiveKitConfig>> {
     match (public_url, api_url, api_key, api_secret) {
         (None, None, None, None) => Ok(None),
         (Some(public_url), Some(api_url), Some(api_key), Some(secret)) if !secret.is_empty() => {
-            Ok(Some(MediaConfig {
+            Ok(Some(LiveKitConfig {
                 public_url,
                 api_url,
                 api_key,
-                api_secret: MediaSecret::new(secret),
+                api_secret: ApiSecret::new(secret),
             }))
         }
         _ => anyhow::bail!(

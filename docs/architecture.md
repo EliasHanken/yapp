@@ -72,6 +72,34 @@ Rules:
   modules inside `apps/server` until a second consumer or a process boundary justifies a
   separate crate.
 
+## Ports and adapters
+
+Anything we might swap (a media server, a storage service, a GIF provider, an OS
+facility) sits behind a small interface that we own: a **port**. The code that speaks
+to one particular product is an **adapter** behind it. YAPP's rules live on our side of
+the port, never in an adapter, so swapping a product means writing one adapter, not
+changing the app.
+
+- **When:** a port goes in once a second implementation is real or planned, or the
+  product behind it is a third party we may want to leave. Not "just in case": Postgres,
+  for example, is used directly, on purpose.
+- **Contracts stay neutral to vendors.** The wire protocol, the domain types and the
+  client's API never name a vendor. Where an app must know which kind it talks to, a
+  plain field says so (`MediaGrantDto.engine`), and an unknown kind reads as
+  "unsupported", not as an error.
+- **Rules are tested through the port.** A recording stand-in tests the rules; each
+  adapter is tested only for its own formats, against a fake of its product.
+- **Secrets stay in adapters.** API keys and tokens never cross a port in debug output or
+  logs.
+
+Ports today:
+
+| Port | Where | Adapters |
+|---|---|---|
+| `MediaBackend` (voice and video rooms) | `apps/server/src/media/` | LiveKit; our own SFU later ([research](research/own-sfu.md)) |
+| `ObjectStore` (attachment bytes) | `apps/server/src/storage.rs` | local disk; S3-compatible when needed |
+| Token store (session tokens on a device) | `crates/client-core` | OS keychain, file |
+
 ## Messaging and sync model (M0)
 
 Full detail is in [ADR-0004](adr/0004-sync-and-ordering.md).

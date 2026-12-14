@@ -147,9 +147,11 @@ async fn main() -> anyhow::Result<()> {
                 media_api_key,
                 std::env::var("YAPP_MEDIA_API_SECRET").ok(),
             )?
-            .map(yapp_server::app::Media::new)
+            .map(yapp_server::media::livekit::LiveKit::new)
             .transpose()?
-            .map(std::sync::Arc::new);
+            .map(|lk| {
+                std::sync::Arc::new(lk) as std::sync::Arc<dyn yapp_server::app::MediaBackend>
+            });
             let tls = match (tls_cert, tls_key) {
                 (Some(cert), Some(key)) => Some(yapp_server::tls::ServerTls::load(&cert, &key)?),
                 _ => None,

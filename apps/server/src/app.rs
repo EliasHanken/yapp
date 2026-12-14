@@ -16,7 +16,7 @@ use crate::auth::{LoginBackoff, LoginLimiter};
 use crate::error::AppError;
 use crate::http;
 use crate::hub::Hub;
-pub use crate::media::{Media, MediaConfig, MediaSecret};
+pub use crate::media::MediaBackend;
 use crate::storage::ObjectStore;
 
 /// Maximum request body size.
@@ -64,7 +64,7 @@ pub struct Config {
     pub voice_grace: Duration,
     /// The media server carrying voice audio (M2a slice 2); without one, voice seats
     /// come without a way to connect audio.
-    pub media: Option<Arc<Media>>,
+    pub media: Option<Arc<dyn MediaBackend>>,
     /// How often the media server's rooms are checked against the seats.
     pub media_reconcile: Duration,
 }
@@ -111,7 +111,7 @@ pub struct AppState {
     /// Stored files (attachments).
     pub objects: Arc<ObjectStore>,
     /// The media service, when configured.
-    pub media: Option<Arc<Media>>,
+    pub media: Option<Arc<dyn MediaBackend>>,
     pub config: Arc<Config>,
     /// Cancelled when the server begins shutting down.
     pub shutdown: CancellationToken,

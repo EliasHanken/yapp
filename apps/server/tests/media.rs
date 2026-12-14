@@ -1,7 +1,8 @@
-//! Media tokens and revocation (M2a slice 2). With a media service configured, taking a
-//! voice seat hands out a short-lived pass into that channel's room only; ending the
-//! seat for any reason (leaving, losing access) asks the media server to remove you.
-//! The media server here is a fake that records what it is asked.
+//! Voice seats and the media server (M2a slice 2), through the media port: whichever
+//! backend carries the audio, taking a seat hands out a short-lived pass into that
+//! channel's room only, and ending the seat for any reason (leaving, losing access)
+//! takes you out of the room. A backend that records what it's asked stands in here;
+//! `media_livekit.rs` tests the LiveKit adapter's formats.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;
@@ -9,138 +10,66 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::Json;
-use axum::http::HeaderMap;
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::SinkExt;
-use hmac::{KeyInit, Mac};
 use reqwest::StatusCode;
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::PgPool;
 use support::Ctx;
 use tokio_tungstenite::tungstenite::Message;
 use yapp_domain::{ChannelId, WorkspaceId};
 use yapp_protocol::gateway::{ClientFrame, Hello};
-use yapp_protocol::http::{CreateChannelResponse, JoinVoiceResponse, MediaGrantDto};
-use yapp_server::app::{Config, Media, MediaConfig, MediaSecret};
+use yapp_protocol::http::{CreateChannelResponse, JoinVoiceResponse, MediaEngine, MediaGrantDto};
+use yapp_server::app::Config;
+use yapp_server::media::{BoxFuture, Credential, MediaBackend, Occupant, Pass};
 
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-const KEY: &str = "test-key";
-const SECRET: &str = "test-secret-that-is-long-enough-for-hs256";
+/// A media backend that records what it's asked, with rooms the test fills in.
+#[derive(Debug, Default)]
+struct Recording {
+    passes: Mutex<Vec<Pass>>,
+    evicted: Mutex<Vec<Occupant>>,
+    present: Mutex<Vec<Occupant>>,
+}
 
-/// What the fake media server was asked to do: (room, identity) removals, with the
-/// bearer token each came with; and who it says is in which room.
-#[derive(Clone, Default)]
-struct Asked(Arc<Mutex<Vec<(String, String, String)>>>, Rooms);
-
-/// The fake media server's rooms: room name → identities connected.
-type Rooms = Arc<Mutex<std::collections::HashMap<String, Vec<String>>>>;
-
-impl Asked {
-    fn removals(&self) -> Vec<(String, String)> {
-        let asked = self.0.lock().unwrap();
-        asked
-            .iter()
-            .map(|(r, i, _)| (r.clone(), i.clone()))
-            .collect()
+impl Recording {
+    fn evicted(&self) -> Vec<Occupant> {
+        self.evicted.lock().unwrap().clone()
     }
 }
 
-async fn fake_media_server() -> (String, Asked) {
-    let asked = Asked::default();
-    let recorded = asked.clone();
-    let (listed, in_room) = (asked.1.clone(), asked.1.clone());
-    let app = axum::Router::new()
-        .route(
-            "/twirp/livekit.RoomService/ListRooms",
-            axum::routing::post(move || {
-                let rooms = listed.clone();
-                async move {
-                    let names: Vec<Value> = rooms
-                        .lock()
-                        .unwrap()
-                        .keys()
-                        .map(|n| json!({ "name": n }))
-                        .collect();
-                    Json(json!({ "rooms": names }))
-                }
-            }),
-        )
-        .route(
-            "/twirp/livekit.RoomService/ListParticipants",
-            axum::routing::post(move |Json(body): Json<Value>| {
-                let rooms = in_room.clone();
-                async move {
-                    let room = body["room"].as_str().unwrap_or_default();
-                    let people: Vec<Value> = rooms
-                        .lock()
-                        .unwrap()
-                        .get(room)
-                        .into_iter()
-                        .flatten()
-                        .map(|i| json!({ "identity": i }))
-                        .collect();
-                    Json(json!({ "participants": people }))
-                }
-            }),
-        )
-        .route(
-            "/twirp/livekit.RoomService/RemoveParticipant",
-            axum::routing::post(move |headers: HeaderMap, Json(body): Json<Value>| {
-                let recorded = recorded.clone();
-                async move {
-                    let auth = headers
-                        .get("authorization")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or_default()
-                        .to_owned();
-                    let (room, identity) = (
-                        body["room"].as_str().unwrap_or_default().to_owned(),
-                        body["identity"].as_str().unwrap_or_default().to_owned(),
-                    );
-                    if let Some(people) = recorded.1.lock().unwrap().get_mut(&room) {
-                        people.retain(|p| *p != identity);
-                    }
-                    recorded.0.lock().unwrap().push((room, identity, auth));
-                    Json(json!({}))
-                }
-            }),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await });
-    (format!("http://{addr}"), asked)
+impl MediaBackend for Recording {
+    fn engine(&self) -> MediaEngine {
+        MediaEngine::LiveKit
+    }
+
+    fn admit(&self, pass: &Pass) -> Credential {
+        self.passes.lock().unwrap().push(pass.clone());
+        Credential {
+            url: "media://test".into(),
+            token: format!("token-for-{}", pass.user),
+        }
+    }
+
+    fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Occupant>>> {
+        Box::pin(async move { Ok(self.present.lock().unwrap().clone()) })
+    }
+
+    fn evict<'a>(&'a self, who: &'a Occupant) -> BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(async move {
+            self.present.lock().unwrap().retain(|p| p != who);
+            self.evicted.lock().unwrap().push(who.clone());
+            Ok(())
+        })
+    }
 }
 
-fn media_config(api_url: &str) -> Config {
+fn with_backend(backend: &Arc<Recording>) -> Config {
     Config {
-        media: Some(Arc::new(
-            Media::new(MediaConfig {
-                public_url: "wss://media.example.test".into(),
-                api_url: api_url.into(),
-                api_key: KEY.into(),
-                api_secret: MediaSecret::new(SECRET.into()),
-            })
-            .unwrap(),
-        )),
+        media: Some(backend.clone()),
         ..Config::default()
     }
-}
-
-/// The claims of an HS256 JWT signed with [`SECRET`]; panics if the signature is wrong.
-fn verified_claims(token: &str) -> Value {
-    let parts: Vec<&str> = token.split('.').collect();
-    assert_eq!(parts.len(), 3, "a JWT");
-    let header: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
-    assert_eq!(header["alg"], "HS256");
-    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(SECRET.as_bytes()).unwrap();
-    mac.update(format!("{}.{}", parts[0], parts[1]).as_bytes());
-    mac.verify_slice(&URL_SAFE_NO_PAD.decode(parts[2]).unwrap())
-        .expect("signed with the media secret");
-    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap()
 }
 
 /// Keep a gateway connection open (a voice seat needs one).
@@ -208,8 +137,8 @@ async fn eventually(mut check: impl FnMut() -> bool) -> bool {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_seat_comes_with_a_pass_into_that_room_only(pool: PgPool) {
-    let (api, _) = fake_media_server().await;
-    let c = Ctx::with_config(pool, media_config(&api)).await;
+    let backend = Arc::new(Recording::default());
+    let c = Ctx::with_config(pool, with_backend(&backend)).await;
     let alice = c.login("alice").await;
     let room = c.voice_room(&alice, c.s.ws_a, "public").await;
     assert_eq!(
@@ -220,31 +149,22 @@ async fn a_seat_comes_with_a_pass_into_that_room_only(pool: PgPool) {
     let _ws = connect(&c, &alice).await;
 
     let grant: MediaGrantDto = c.join(&alice, room).await.media.expect("a media pass");
-    assert_eq!(grant.url, "wss://media.example.test");
+    assert_eq!(grant.engine, MediaEngine::LiveKit);
+    assert_eq!(grant.url, "media://test");
     assert_eq!(grant.room, room.to_string());
+    assert_eq!(grant.token, format!("token-for-{}", c.s.alice));
     assert!(
         !format!("{grant:?}").contains(&grant.token),
         "never in debug output"
     );
-    let claims = verified_claims(&grant.token);
-    assert_eq!(claims["iss"], KEY);
-    assert_eq!(claims["sub"], c.s.alice.to_string());
-    let video = &claims["video"];
-    assert_eq!(video["room"], room.to_string());
-    assert_eq!(video["roomJoin"], true);
-    assert_eq!(video["canSubscribe"], true);
-    assert_eq!(video["canPublish"], true);
-    assert_eq!(video["canPublishSources"], json!(["microphone"]));
-    assert!(video.get("roomAdmin").is_none(), "no admin powers");
-    let (nbf, exp) = (
-        claims["nbf"].as_i64().unwrap(),
-        claims["exp"].as_i64().unwrap(),
-    );
+    let pass = backend.passes.lock().unwrap()[0].clone();
+    assert_eq!((pass.user, pass.channel), (c.s.alice, room));
+    let lasts = pass.expires_at - pass.not_before;
     assert!(
-        exp > nbf && exp - nbf <= 60,
+        lasts > time::Duration::ZERO && lasts <= time::Duration::seconds(60),
         "only for connecting: once the seat ends, an unused pass must not get anyone back in"
     );
-    assert_eq!(exp, grant.expires_at.unix_timestamp());
+    assert_eq!(grant.expires_at, pass.expires_at);
 
     let other_device = c.login("alice").await;
     assert_eq!(
@@ -269,9 +189,9 @@ async fn without_a_media_service_there_is_no_pass(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn leaving_or_losing_access_removes_you_from_the_room(pool: PgPool) {
-    let (api, asked) = fake_media_server().await;
-    let c = Ctx::with_config(pool, media_config(&api)).await;
+async fn leaving_or_losing_access_takes_you_out_of_the_room(pool: PgPool) {
+    let backend = Arc::new(Recording::default());
+    let c = Ctx::with_config(pool, with_backend(&backend)).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let room = c.voice_room(&alice, c.s.ws_a, "private").await;
     let add = c
@@ -285,7 +205,7 @@ async fn leaving_or_losing_access_removes_you_from_the_room(pool: PgPool) {
     let (_a, _b) = (connect(&c, &alice).await, connect(&c, &bob).await);
     c.join(&alice, room).await;
     c.join(&bob, room).await;
-    assert!(asked.removals().is_empty(), "joining removes no one");
+    assert!(backend.evicted().is_empty(), "joining takes no one out");
 
     let left = c
         .http
@@ -295,8 +215,8 @@ async fn leaving_or_losing_access_removes_you_from_the_room(pool: PgPool) {
         .await
         .unwrap();
     assert!(left.status().is_success());
-    let alice_out = (room.to_string(), c.s.alice.to_string());
-    assert!(eventually(|| asked.removals() == vec![alice_out.clone()]).await);
+    let alice_out = Occupant::of(c.s.alice, room);
+    assert!(eventually(|| backend.evicted() == vec![alice_out.clone()]).await);
 
     let removed = c
         .http
@@ -306,22 +226,16 @@ async fn leaving_or_losing_access_removes_you_from_the_room(pool: PgPool) {
         .await
         .unwrap();
     assert!(removed.status().is_success());
-    let bob_out = (room.to_string(), c.s.bob.to_string());
-    assert!(eventually(|| asked.removals() == vec![alice_out.clone(), bob_out.clone()]).await);
-
-    // The media server is asked with an admin pass for that room, signed with the secret.
-    let auth = asked.0.lock().unwrap()[1].2.clone();
-    let claims = verified_claims(auth.strip_prefix("Bearer ").unwrap());
-    assert_eq!(claims["video"]["roomAdmin"], true);
-    assert_eq!(claims["video"]["room"], room.to_string());
+    let bob_out = Occupant::of(c.s.bob, room);
+    assert!(eventually(|| backend.evicted() == vec![alice_out.clone(), bob_out.clone()]).await);
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn anyone_in_a_room_without_a_seat_there_is_removed(pool: PgPool) {
-    let (api, asked) = fake_media_server().await;
+async fn anyone_in_a_room_without_a_seat_there_is_taken_out(pool: PgPool) {
+    let backend = Arc::new(Recording::default());
     let config = Config {
         media_reconcile: Duration::from_millis(100),
-        ..media_config(&api)
+        ..with_backend(&backend)
     };
     let c = Ctx::with_config(pool, config).await;
     let alice = c.login("alice").await;
@@ -330,32 +244,25 @@ async fn anyone_in_a_room_without_a_seat_there_is_removed(pool: PgPool) {
     c.join(&alice, room).await;
     // Alice is seated; bob got in with a pass from an earlier seat (or a removal was
     // lost), and someone else is in a room for no channel at all.
-    let stranger = "not-a-user".to_owned();
-    asked.1.lock().unwrap().insert(
-        room.to_string(),
-        vec![c.s.alice.to_string(), c.s.bob.to_string()],
-    );
-    asked
-        .1
-        .lock()
-        .unwrap()
-        .insert("not-a-channel".into(), vec![stranger.clone()]);
+    let stranger = Occupant {
+        room: "not-a-channel".into(),
+        identity: "not-a-user".into(),
+    };
+    let bob = Occupant::of(c.s.bob, room);
+    *backend.present.lock().unwrap() =
+        vec![Occupant::of(c.s.alice, room), bob.clone(), stranger.clone()];
 
-    let out = |room: &str, who: &str| (room.to_owned(), who.to_owned());
     assert!(
         eventually(|| {
-            let removed = asked.removals();
-            removed.contains(&out(&room.to_string(), &c.s.bob.to_string()))
-                && removed.contains(&out("not-a-channel", &stranger))
+            let out = backend.evicted();
+            out.contains(&bob) && out.contains(&stranger)
         })
         .await,
-        "removed: {:?}",
-        asked.removals()
+        "taken out: {:?}",
+        backend.evicted()
     );
     assert!(
-        !asked
-            .removals()
-            .contains(&out(&room.to_string(), &c.s.alice.to_string())),
+        !backend.evicted().contains(&Occupant::of(c.s.alice, room)),
         "the seated stay"
     );
 }
