@@ -79,10 +79,13 @@ impl Ctx {
         resume: BTreeMap<ChannelId, Seq>,
         revisions: BTreeMap<ChannelId, u64>,
     ) -> Ws {
+        // The session first: the server allows only `hello_timeout` between connecting
+        // and saying hello, which a slow database write could otherwise eat.
+        let token = self.token(user).await;
         let mut ws = self.connect_raw().await;
         let hello = ClientFrame::Hello(Hello {
             protocol: 1,
-            token: self.token(user).await,
+            token,
             features: vec!["resume.v1".into()],
             resume,
             revisions,
@@ -90,7 +93,7 @@ impl Ctx {
         ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
             .await
             .unwrap();
-        match next_frame(&mut ws, Duration::from_secs(2)).await {
+        match next_frame(&mut ws, Duration::from_secs(10)).await {
             Some(ServerFrame::Ready(r)) => assert_eq!(r.features, vec!["resume.v1".to_string()]),
             other => panic!("expected ready, got {other:?}"),
         }
@@ -192,8 +195,10 @@ async fn bad_token_closes_4000(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn unsupported_protocol_closes_4001(pool: PgPool) {
     let c = Ctx::new(pool).await;
+    let token = c.token(c.s.alice).await;
     let mut ws = c.connect_raw().await;
-    let hello = json!({"t": "hello", "d": {"protocol": 99, "token": c.token(c.s.alice).await, "features": [], "resume": {}}});
+    let hello =
+        json!({"t": "hello", "d": {"protocol": 99, "token": token, "features": [], "resume": {}}});
     ws.send(Message::text(hello.to_string())).await.unwrap();
     assert_eq!(
         close_code(&mut ws, Duration::from_secs(3)).await,
