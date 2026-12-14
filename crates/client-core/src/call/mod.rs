@@ -6,9 +6,13 @@
 //! one, voice works as before, silently. The adapter for LiveKit (ADR-0009) is the
 //! `yapp-media-livekit` crate. [`driver`] makes the call follow the seat, your mute and
 //! deafen choice, push-to-talk, and the microphone and speakers you pick ([`devices`]).
+//! While a call is up it is sampled for how it's doing ([`stats`]), which a person can
+//! copy as a report for a bug ([`ClientHandle::call_report`]).
 
 mod devices;
 mod driver;
+mod report;
+mod stats;
 
 use std::fmt;
 use std::pin::Pin;
@@ -23,6 +27,7 @@ pub use devices::{
     DeviceKind, DeviceSelection, find_device,
 };
 pub(crate) use driver::run;
+pub use stats::{CallQuality, CallStats, MeasuredPerson, MeasuredStats, PersonStats, Reception};
 
 use crate::client::ClientHandle;
 
@@ -78,6 +83,11 @@ pub trait Call: Send {
         kind: DeviceKind,
         device: Option<ChosenDevice>,
     ) -> BoxFuture<'static, Result<(), CallError>>;
+
+    /// The call's numbers now. Asked about once a second while the call is up, so it
+    /// must be cheap and never block; what it can't measure is `None`, not zero. Rates
+    /// cover the time since it was last asked.
+    fn stats(&self) -> BoxFuture<'static, Result<MeasuredStats, CallError>>;
 
     /// Leave the room and release the microphone and speakers.
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()>;
@@ -178,6 +188,9 @@ pub enum CallError {
     /// Windows can't go back to the system default once a device was picked).
     #[error("this takes effect after restarting YAPP")]
     RestartNeeded,
+    /// The call's numbers couldn't be read.
+    #[error("couldn't measure the call: {0}")]
+    Stats(String),
 }
 
 /// The audio connection for the voice seat this device holds.
@@ -227,6 +240,8 @@ struct CallsInner {
     devices: Option<AudioDeviceLists>,
     /// Why the call couldn't switch the microphone, and the speakers.
     switch_failed: [Option<String>; 2],
+    /// How the call is doing; `None` without one.
+    stats: Option<CallStats>,
 }
 
 impl Calls {
@@ -264,6 +279,18 @@ impl Calls {
 
     pub(crate) fn switch_failed(&self, kind: DeviceKind) -> Option<String> {
         self.lock().switch_failed[kind as usize].clone()
+    }
+
+    /// Returns whether they changed.
+    pub(crate) fn set_stats(&self, stats: Option<CallStats>) -> bool {
+        let mut inner = self.lock();
+        let changed = inner.stats != stats;
+        inner.stats = stats;
+        changed
+    }
+
+    pub(crate) fn stats(&self) -> Option<CallStats> {
+        self.lock().stats.clone()
     }
 
     pub(crate) fn set_engine(&self, engine: Arc<dyn CallEngine>) {

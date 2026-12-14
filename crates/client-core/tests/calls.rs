@@ -3,7 +3,8 @@
 //! call without reconnecting, and a dropped call comes back with a fresh pass. The
 //! microphone and speakers you pick (slice 3b) are remembered, used from the start and
 //! switched live, and a picked device that goes away is stood in for by the system
-//! default until it's back.
+//! default until it's back. How a call is doing (slice 5) is sampled while it is up,
+//! announced only when it changes, and can be copied as a report that names no one.
 //!
 //! The media server is outside our control, so both ends of it are fakes behind their
 //! ports: [`FakeMediaServer`] on the server (it mints passes), [`FakeEngine`] in the app
@@ -24,8 +25,9 @@ use tokio::sync::Notify;
 use url::Url;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
-    CallEngine, CallError, CallEvent, CallEvents, CallState, ChosenDevice, Connected, DeviceKind,
-    DeviceSelection, HeardSpeaker, MediaPass, Speaker,
+    CallEngine, CallError, CallEvent, CallEvents, CallQuality, CallState, CallStats, ChosenDevice,
+    Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass,
+    PersonStats, Reception, Speaker,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, VoiceInput,
@@ -41,6 +43,8 @@ const MEDIA_URL: &str = "wss://media.example.test";
 #[derive(Debug, Default)]
 struct FakeMediaServer {
     minted: AtomicU32,
+    /// Where the passes point; [`MEDIA_URL`] unless set.
+    url: Option<&'static str>,
 }
 
 impl MediaBackend for FakeMediaServer {
@@ -51,7 +55,7 @@ impl MediaBackend for FakeMediaServer {
     fn admit(&self, _: &Pass) -> Credential {
         let n = self.minted.fetch_add(1, Ordering::SeqCst) + 1;
         Credential {
-            url: MEDIA_URL.into(),
+            url: self.url.unwrap_or(MEDIA_URL).into(),
             token: format!("pass-{n}"),
         }
     }
@@ -109,6 +113,19 @@ struct FakeEngine {
     /// While set, switches wait for [`FakeEngine::finish_switches`].
     slow_switches: Arc<AtomicBool>,
     switches_finish: Arc<Notify>,
+    /// What calls measure; see [`Stats`].
+    stats: Arc<Stats>,
+}
+
+/// What the fake's calls measure, and how often they were asked.
+#[derive(Debug, Default)]
+struct Stats {
+    now: Mutex<MeasuredStats>,
+    /// While set, each sample sends one more bit per second than the last, so every
+    /// sample differs.
+    climbing: AtomicBool,
+    /// Times any call was asked.
+    samples: AtomicU32,
 }
 
 /// The microphone's and the speakers' ids, `None` for the system default.
@@ -191,6 +208,7 @@ impl CallEngine for FakeEngine {
                 stuck_microphone: self.stuck_microphone.clone(),
                 slow_switches: self.slow_switches.clone(),
                 switches_finish: self.switches_finish.clone(),
+                stats: self.stats.clone(),
             });
             Ok(Connected {
                 call,
@@ -208,6 +226,7 @@ struct FakeCall {
     stuck_microphone: Arc<AtomicBool>,
     slow_switches: Arc<AtomicBool>,
     switches_finish: Arc<Notify>,
+    stats: Arc<Stats>,
 }
 
 impl Call for FakeCall {
@@ -250,6 +269,15 @@ impl Call for FakeCall {
             devices.push(now);
             Ok(())
         })
+    }
+
+    fn stats(&self) -> BoxFuture<'static, Result<MeasuredStats, CallError>> {
+        let n = self.stats.samples.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut now = self.stats.now.lock().unwrap().clone();
+        if self.stats.climbing.load(Ordering::SeqCst) {
+            now.sent_bitrate = Some(n);
+        }
+        Box::pin(async move { Ok(now) })
     }
 
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()> {
@@ -361,7 +389,11 @@ const MUTED: CallControls = CallControls {
 };
 
 async fn env_with_media(pool: PgPool) -> (Env, Arc<FakeMediaServer>) {
-    let media = Arc::new(FakeMediaServer::default());
+    env_with(pool, FakeMediaServer::default()).await
+}
+
+async fn env_with(pool: PgPool, media: FakeMediaServer) -> (Env, Arc<FakeMediaServer>) {
+    let media = Arc::new(media);
     let config = yapp_server::app::Config {
         media: Some(media.clone()),
         ..support::server_config()
@@ -1148,4 +1180,238 @@ async fn a_listing_that_fails_keeps_the_last_list(pool: PgPool) {
     alice.join_voice(lounge).await.unwrap();
     assert!(state_becomes(&alice, CallState::Connected).await);
     assert_eq!(engine.devices_of(0), Some(selection(Some("usb-1"), None)));
+}
+
+fn ms(ms: u64) -> Duration {
+    Duration::from_millis(ms)
+}
+
+/// What the fake measures: a call going well, hearing bob and a bot that isn't ours.
+fn going_well(bob: yapp_domain::UserId) -> MeasuredStats {
+    let reception = Reception {
+        jitter: Some(ms(4)),
+        loss: Some(0.002),
+        bitrate: Some(32_000),
+    };
+    MeasuredStats {
+        round_trip: Some(ms(40)),
+        sent_bitrate: Some(31_000),
+        received: Reception {
+            bitrate: Some(40_000),
+            ..reception
+        },
+        codec: Some("opus".into()),
+        people: vec![
+            MeasuredPerson {
+                identity: bob.to_string(),
+                reception,
+            },
+            MeasuredPerson {
+                identity: "a-bot-not-ours".into(),
+                reception: Reception {
+                    bitrate: Some(8_000),
+                    ..reception
+                },
+            },
+        ],
+    }
+}
+
+/// When each [`ClientEvent::CallStatsChanged`] came, over `window`.
+async fn stats_announced(
+    events: &mut tokio::sync::broadcast::Receiver<ClientEvent>,
+    window: Duration,
+) -> Vec<tokio::time::Instant> {
+    let mut at = Vec::new();
+    let until = tokio::time::Instant::now() + window;
+    while let Ok(event) = tokio::time::timeout_at(until, events.recv()).await {
+        if event.unwrap() == ClientEvent::CallStatsChanged {
+            at.push(tokio::time::Instant::now());
+        }
+    }
+    at
+}
+
+async fn announced(events: &mut tokio::sync::broadcast::Receiver<ClientEvent>) -> bool {
+    tokio::time::timeout(T, async {
+        while events.recv().await.unwrap() != ClientEvent::CallStatsChanged {}
+    })
+    .await
+    .is_ok()
+}
+
+async fn measured(c: &ClientHandle) -> bool {
+    eventually(T, || async {
+        c.call_stats().is_some_and(|s| s.round_trip.is_some())
+    })
+    .await
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn how_a_call_is_doing_is_sampled_and_announced_when_it_changes(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    *engine.stats.now.lock().unwrap() = going_well(env.s.bob);
+    let alice = device(&env, "alice", "alice", &engine).await;
+    assert_eq!(alice.call_stats(), None, "no call, no stats");
+    let lounge = voice_channel(&env, &alice).await;
+    let mut events = alice.events();
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert!(alice.call_stats().is_some(), "a call is up");
+
+    assert!(measured(&alice).await, "sampled while the call is up");
+    assert!(announced(&mut events).await);
+    let stats = alice.call_stats().unwrap();
+    let mine = going_well(env.s.bob);
+    assert_eq!(
+        stats,
+        CallStats {
+            round_trip: Some(ms(40)),
+            sent_bitrate: Some(31_000),
+            received: mine.received,
+            codec: Some("opus".into()),
+            people: vec![PersonStats {
+                user: env.s.bob,
+                reception: mine.people[0].reception,
+            }],
+        },
+        "people are ours only, by user"
+    );
+    assert_eq!(stats.quality(), Some(CallQuality::Good));
+
+    // Sampled again and again, but the same: nothing to announce.
+    let mut events = alice.events();
+    let before = engine.stats.samples.load(Ordering::SeqCst);
+    assert!(stats_announced(&mut events, ms(2_500)).await.is_empty());
+    assert!(
+        engine.stats.samples.load(Ordering::SeqCst) >= before + 2,
+        "still sampled"
+    );
+
+    engine.stats.now.lock().unwrap().round_trip = Some(ms(500));
+    assert!(announced(&mut events).await, "a change is announced");
+    let stats = alice.call_stats().unwrap();
+    assert_eq!(stats.round_trip, Some(ms(500)));
+    assert_eq!(stats.quality(), Some(CallQuality::Poor));
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_calls_stats_are_announced_at_most_once_a_second(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.stats.climbing.store(true, Ordering::SeqCst);
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+
+    let mut events = alice.events();
+    let at = stats_announced(&mut events, ms(3_500)).await;
+    assert!(at.len() >= 2, "every sample differs: {}", at.len());
+    assert!(at.len() <= 4, "but no more than one a second: {}", at.len());
+    for pair in at.windows(2) {
+        assert!(
+            pair[1] - pair[0] >= ms(900),
+            "{:?} apart",
+            pair[1] - pair[0]
+        );
+    }
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn sampling_stops_when_the_call_ends(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    *engine.stats.now.lock().unwrap() = going_well(env.s.bob);
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    let samples = || engine.stats.samples.load(Ordering::SeqCst);
+
+    alice.join_voice(lounge).await.unwrap();
+    assert!(measured(&alice).await);
+    let mut events = alice.events();
+    alice.leave_voice().await.unwrap();
+    assert!(state_becomes(&alice, CallState::Idle).await);
+    assert_eq!(alice.call_stats(), None, "no call, no stats");
+    assert!(announced(&mut events).await, "and that's announced");
+    let after = samples();
+    tokio::time::sleep(ms(1_500)).await;
+    assert_eq!(samples(), after, "not sampled after hanging up");
+
+    // Nor after shutting down.
+    alice.join_voice(lounge).await.unwrap();
+    assert!(eventually(T, || async { samples() > after }).await);
+    alice.shutdown().await;
+    let after = samples();
+    tokio::time::sleep(ms(1_500)).await;
+    assert_eq!(samples(), after, "not sampled after shutting down");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_call_report_says_how_it_goes_and_names_no_one(pool: PgPool) {
+    // A media server's address can carry an IP address, the room and the pass.
+    const SECRET_URL: &str = "wss://203.0.113.7:7880/rtc?room=lounge-room&access_token=tok-in-url";
+    let media = FakeMediaServer {
+        url: Some(SECRET_URL),
+        ..FakeMediaServer::default()
+    };
+    let (env, _) = env_with(pool, media).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.plug_quietly(laptop(Some("usb-1"), true));
+    *engine.stats.now.lock().unwrap() = going_well(env.s.bob);
+    let alice = device(&env, "alice", "alice", &engine).await;
+    alice.refresh_audio_devices().await;
+    alice
+        .set_input_device(Some(&AudioDeviceId::new("usb-1")))
+        .await
+        .unwrap();
+    let idle = alice.call_report();
+    assert!(idle.contains("Call: Idle"), "{idle}");
+
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert!(measured(&alice).await);
+    let report = alice.call_report();
+    eprintln!("{report}");
+
+    for said in [
+        "Call: Connected",
+        "Quality: Good",
+        "Round trip: 40 ms",
+        "Jitter: 4 ms",
+        "Packet loss: 0.2%",
+        "Sending: 31 kbps",
+        "Receiving: 40 kbps",
+        "Codec: opus",
+        "People heard: 1",
+        "Microphone: USB Microphone",
+        "Built-in Speakers",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    ] {
+        assert!(report.contains(said), "says {said:?}:\n{report}");
+    }
+    let token = engine.call(0).unwrap().0;
+    let lowercase = report.to_lowercase();
+    for never in [
+        token.as_str(),
+        SECRET_URL,
+        "203.0.113.7",
+        "access_token",
+        "tok-in-url",
+        "lounge",
+        &lounge.to_string(),
+        &env.s.alice.to_string(),
+        &env.s.bob.to_string(),
+        "alice",
+        "bob",
+        "a-bot-not-ours",
+    ] {
+        assert!(
+            !lowercase.contains(&never.to_lowercase()),
+            "never {never:?}:\n{report}"
+        );
+    }
 }

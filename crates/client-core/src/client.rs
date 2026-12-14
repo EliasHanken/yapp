@@ -138,6 +138,9 @@ pub enum ClientEvent {
     CallChanged,
     /// Who is speaking in your call changed (see [`ClientHandle::speakers`]).
     SpeakingChanged,
+    /// How your call is doing changed (see [`ClientHandle::call_stats`]): at most about
+    /// once a second while a call is up, and once when it ends.
+    CallStatsChanged,
     /// The microphones and speakers there are changed, or your pick, or whether your
     /// pick is missing (see [`ClientHandle::audio_devices`]).
     AudioDevicesChanged,

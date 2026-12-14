@@ -3,8 +3,8 @@
 //! microphone and speakers you picked (or the stand-ins while they're gone).
 //!
 //! One task per client, started with it when the app gave a [`CallEngine`]. It wakes
-//! when voice state or your device pick changes, when the call reports something, or
-//! when a retry is due.
+//! when voice state or your device pick changes, when the call reports something, when
+//! a retry is due, or when the call is due to be sampled ([`stats`]).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +15,7 @@ use yapp_domain::{ChannelId, UserId};
 
 use super::{
     BoxFuture, Call, CallControls, CallEngine, CallError, CallEvent, CallEvents, CallState,
-    DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, Speaker, devices,
+    DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, Speaker, devices, stats,
 };
 use crate::client::ClientEvent;
 use crate::engine::Shared;
@@ -49,6 +49,8 @@ struct Live {
     asked: DeviceSelection,
     /// A device switch under way. One at a time; mute and the like don't wait for it.
     switching: Option<Switching>,
+    /// Samples how the call is doing; goes with it.
+    sampler: stats::Sampler,
 }
 
 struct Switching {
@@ -61,6 +63,7 @@ struct Switching {
 enum FromCall {
     Event(Option<CallEvent>),
     Switched(DeviceKind, Result<(), String>),
+    Sample(stats::Sampling),
 }
 
 /// Why no call came up this time.
@@ -160,6 +163,7 @@ impl Driver {
                             self.live = Some(live);
                             self.retry.reset();
                             set_state(sh, CallState::Connected);
+                            stats::began(sh);
                         }
                         // The frame saying where the seat went is on its way; it wakes us.
                         Err(NoCall::Moved) => self.retry.back_off(),
@@ -210,6 +214,16 @@ impl Driver {
                 from_call = from_call(self.live.as_mut()) => {
                     let event = match from_call {
                         FromCall::Event(event) => event,
+                        FromCall::Sample(stats::Sampling::Due) => {
+                            if let Some(live) = self.live.as_mut() {
+                                live.sampler.start(live.call.as_ref());
+                            }
+                            continue;
+                        }
+                        FromCall::Sample(stats::Sampling::Done(sample)) => {
+                            stats::sampled(&self.sh, sample);
+                            continue;
+                        }
                         FromCall::Switched(kind, result) => {
                             if let Some(live) = self.live.as_mut() {
                                 live.switching = None;
@@ -299,6 +313,7 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
                 controls,
                 asked: devices,
                 switching: None,
+                sampler: stats::Sampler::new(),
             })
         }
         Ok(Err(e @ CallError::Devices(_))) => {
@@ -358,6 +373,7 @@ async fn hang_up(sh: &Shared, live: Option<Live>) {
         tracing::warn!("hanging up took too long; left to the media server");
     }
     set_speakers(sh, &[]);
+    stats::ended(sh);
     for kind in [DeviceKind::Input, DeviceKind::Output] {
         switch_failed(sh, kind, None);
     }
@@ -381,15 +397,28 @@ async fn seat_leaves(wake: &mut broadcast::Receiver<ClientEvent>, sh: &Shared, r
 }
 
 async fn from_call(live: Option<&mut Live>) -> FromCall {
-    let Some(live) = live else {
+    let Some(Live {
+        events,
+        switching,
+        sampler,
+        ..
+    }) = live
+    else {
         return std::future::pending().await;
     };
-    match &mut live.switching {
-        Some(switching) => tokio::select! {
-            event = live.events.recv() => FromCall::Event(event),
-            result = &mut switching.done => FromCall::Switched(switching.kind, result),
-        },
-        None => FromCall::Event(live.events.recv().await),
+    let switched = async {
+        match switching {
+            Some(switching) => {
+                let result = (&mut switching.done).await;
+                FromCall::Switched(switching.kind, result)
+            }
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        event = events.recv() => FromCall::Event(event),
+        switched = switched => switched,
+        sampling = sampler.next() => FromCall::Sample(sampling),
     }
 }
 

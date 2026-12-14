@@ -22,6 +22,9 @@
 //! none there), the connect fails with [`CallError::Devices`] and the call waits in
 //! `CallState::NoDevices` instead of reopening them every few seconds.
 //!
+//! How a call is doing ([`stats`]) comes from libwebrtc's own stats, read when
+//! client-core asks (about once a second during a call).
+//!
 //! Muting keeps the track published. libwebrtc (LiveKit's fork) then also stops capturing
 //! once every track it sends is muted, which should turn the OS's "microphone in use"
 //! indicator off while muted, at the cost of restarting capture on unmute. Not yet seen on
@@ -31,6 +34,7 @@
 mod call;
 mod devices;
 mod headless;
+mod stats;
 
 use std::fmt;
 
