@@ -126,7 +126,7 @@ pub struct Shell {
     pub(crate) fixture: bool,
     signing_out: bool,
     /// The status menu above the user card is open.
-    pub(crate) status_menu: bool,
+    pub(crate) status_menu: crate::popover::PopoverToggle,
     /// Why the last status change failed, shown in the menu.
     pub(crate) presence_error: Option<String>,
     /// Decides when this device has been left alone.
@@ -287,7 +287,7 @@ impl Shell {
             client,
             fixture,
             signing_out: false,
-            status_menu: false,
+            status_menu: Default::default(),
             presence_error: None,
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
@@ -681,7 +681,7 @@ impl Shell {
         use crate::escape::Layer;
         match layer {
             Layer::Panel => self.modal.is_some(),
-            Layer::StatusMenu => self.status_menu,
+            Layer::StatusMenu => self.status_menu.is_open(),
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.reacting.is_some(),
             Layer::PendingDelete => self.confirm_delete.is_some(),
