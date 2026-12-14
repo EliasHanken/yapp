@@ -7477,6 +7477,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tracing-subscriber",
  "unicode-segmentation",
  "url",
  "uuid",

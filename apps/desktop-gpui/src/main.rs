@@ -64,6 +64,14 @@ use crate::shell::{
 };
 
 fn main() {
+    // Warnings and errors to stderr; `RUST_LOG=yapp_gpui=info` adds startup and window
+    // visibility changes. Nothing logged carries a token.
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+        )
+        .init();
     yapp_marks::init();
     yapp_marks::mark("process_start");
 

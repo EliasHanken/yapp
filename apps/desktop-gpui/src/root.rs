@@ -39,6 +39,7 @@ pub struct Root {
     probe: Rc<Cell<Option<Instant>>>,
     screen: Screen,
     _appearance: Subscription,
+    _visibility: Subscription,
     _open: Task<()>,
 }
 
@@ -73,6 +74,10 @@ impl Root {
             probe,
             screen: Screen::Opening,
             _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+            // macOS draws only windows it reports visible; this shows when that changes.
+            _visibility: window.observe_window_visibility(|visibility, _, _| {
+                log::info!("window visibility: {visibility:?}")
+            }),
             _open: open,
         }
     }
@@ -83,6 +88,11 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        log::info!(
+            "startup finished (window visibility {:?}, active {})",
+            window.visibility(),
+            window.is_window_active()
+        );
         match result {
             Err(e) => {
                 self.screen = Screen::Failed(e);
