@@ -126,10 +126,18 @@ impl ClientHandle {
         Ok(())
     }
 
-    /// Your change shows here at once, without waiting for the gateway's echo.
+    /// Your change shows here at once, without waiting for the gateway's echo. The echo
+    /// may land while this fetch is out and set it aside as out of date, so fetch again
+    /// (a few times at most) until a list is held.
     async fn refetch(&self, workspace: WorkspaceId) {
         changed(&self.shared, workspace);
-        let _ = self.custom_emoji(workspace).await;
+        for _ in 0..3 {
+            if self.custom_emoji(workspace).await.is_err()
+                || self.shared.custom_emoji.get(workspace).is_some()
+            {
+                return;
+            }
+        }
     }
 
     /// A local copy of a custom emoji's image, downloaded the first time and kept (an
