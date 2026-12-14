@@ -159,6 +159,8 @@ pub struct Shell {
     motion_checked: Option<Instant>,
     /// Workspaces' custom emoji, as loaded.
     pub(crate) custom_emoji: crate::custom_emoji::CustomEmoji,
+    /// Sticker lists fetched for suggestions.
+    pub(crate) known_stickers: crate::sticker_suggestions::KnownStickers,
     /// Emoji matching the `:shortcode` being typed in the composer.
     pub(crate) shortcode: Option<crate::emoji_picker::ShortcodeMatches>,
     modal: Option<Modal>,
@@ -254,6 +256,7 @@ impl Shell {
             reacting: None,
             shortcode: None,
             custom_emoji: Default::default(),
+            known_stickers: Default::default(),
             new_after: None,
             window_active: window.is_window_active(),
             motion_checked: None,
@@ -436,6 +439,7 @@ impl Shell {
         if let Some(ws) = self.workspace_of(channel) {
             self.ensure_custom_emoji(ws, cx);
         }
+        self.ensure_stickers_for(channel, cx);
         let client = &self.client;
         if let Some(ws) = self
             .workspaces
