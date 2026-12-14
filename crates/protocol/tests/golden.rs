@@ -870,6 +870,13 @@ fn voice_types() {
         &ServerFrame::StickersChanged { workspace_id: None },
     );
     check(
+        "frame_typing_started",
+        &ServerFrame::TypingStarted {
+            channel_id: lounge,
+            user_id: alice,
+        },
+    );
+    check(
         "frame_voice_seat_here",
         &ServerFrame::VoiceSeat {
             channel_id: Some(lounge),

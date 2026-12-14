@@ -124,6 +124,10 @@ pub enum ClientEvent {
     /// Someone joined or left a voice channel you can see, or changed their mute or
     /// deafen; or you did; or we lost track (offline).
     VoiceChanged,
+    /// Who else is typing in a channel changed (see [`ClientHandle::typing_in`]).
+    TypingChanged {
+        channel_id: ChannelId,
+    },
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
@@ -369,6 +373,7 @@ impl ClientHandle {
             voice: Default::default(),
             custom_emoji: Default::default(),
             upload_limit: Default::default(),
+            typists: Default::default(),
         })
     }
 

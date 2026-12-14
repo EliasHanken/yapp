@@ -118,6 +118,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
     let features = version::intersect_features(&hello.features);
     let wants_presence = features.iter().any(|f| f == version::PRESENCE);
     let wants_voice = features.iter().any(|f| f == version::VOICE);
+    let wants_typing = features.iter().any(|f| f == version::TYPING);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
         .await
@@ -140,6 +141,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         presence_rev: chosen_rev,
         wants_presence,
         wants_voice,
+        wants_typing,
     });
     let result = async {
         // Read the choice again now that a change would reach this connection: one made

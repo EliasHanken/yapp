@@ -83,9 +83,10 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let focused = self.composer.focus_handle(cx).is_focused(window);
-        let hint = match &self.composer_error {
-            Some(e) => div().text_color(c.danger).child(e.clone()),
-            None => div().text_color(c.ink_muted).child(HINT),
+        let hint = match (&self.composer_error, self.typing_line()) {
+            (Some(e), _) => div().text_color(c.danger).child(e.clone()),
+            (None, Some(typing)) => div().text_color(c.ink).child(typing),
+            (None, None) => div().text_color(c.ink_muted).child(HINT),
         };
         div()
             .flex_none()

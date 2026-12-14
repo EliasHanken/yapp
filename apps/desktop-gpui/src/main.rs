@@ -46,6 +46,7 @@ mod text_input;
 mod text_layout;
 mod text_model;
 mod theme;
+mod typing;
 mod unread;
 mod user_card;
 mod views;

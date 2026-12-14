@@ -552,6 +552,7 @@ fn revoke_during_registration_window_is_honoured() {
         presence_rev: 0,
         wants_presence: false,
         wants_voice: false,
+        wants_typing: false,
     });
     assert!(kill.is_killed());
 }
@@ -578,6 +579,7 @@ fn access_changed_after_reading_channels_resyncs_on_register() {
             presence_rev: 0,
             wants_presence: false,
             wants_voice: false,
+            wants_typing: false,
         });
         kill.is_killed()
     };

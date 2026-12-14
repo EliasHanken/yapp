@@ -117,6 +117,8 @@ pub struct AppState {
     pub shutdown: CancellationToken,
     /// Gateway socket tasks currently alive (registered or not).
     pub gateway_tasks: Arc<std::sync::atomic::AtomicUsize>,
+    /// Who was last announced typing where (`typing.v1`).
+    pub typing: Arc<crate::typing::Throttle>,
 }
 
 impl AppState {
@@ -154,6 +156,7 @@ impl AppState {
             config: Arc::new(config),
             shutdown: CancellationToken::new(),
             gateway_tasks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            typing: Arc::default(),
         }
     }
 
@@ -292,6 +295,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/attachments/{id}", get(http::download_attachment))
         .route("/v1/channels/{id}/members", get(http::list_channel_members))
+        .route("/v1/channels/{id}/typing", post(http::typing))
         .route("/v1/invites/join", post(http::join_workspace))
         .route(
             "/v1/workspaces/{id}/invites",

@@ -137,6 +137,8 @@ pub struct Shell {
     text_selection: Option<TextSelection>,
     pub(crate) composer: Entity<TextInput>,
     pub(crate) composer_error: Option<String>,
+    /// Redraws while someone in the open channel is typing, so they drop off in time.
+    pub(crate) typing_ticker: Option<Task<()>>,
     /// The message being edited in place.
     pub(crate) editing: Option<Editing>,
     /// Where you had read the open channel up to when you opened it (the "New
@@ -258,6 +260,7 @@ impl Shell {
             text_selection: None,
             composer,
             composer_error: None,
+            typing_ticker: None,
             editing: None,
             confirm_delete: None,
             reacting: None,
@@ -375,6 +378,7 @@ impl Shell {
             Some(ClientEvent::BlocksChanged) => {}
             // Who is in voice is read while rendering.
             Some(ClientEvent::VoiceChanged) => {}
+            Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
             Some(ClientEvent::CustomEmojiChanged { workspace_id }) => {
                 self.custom_emoji_changed(workspace_id, cx)
             }
@@ -505,6 +509,7 @@ impl Shell {
                 self.list_error = Some(format!("Could not open this channel: {e}"));
             }
         }
+        self.typing_changed(channel, cx);
         cx.notify();
     }
 

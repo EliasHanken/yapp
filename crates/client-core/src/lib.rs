@@ -20,6 +20,7 @@ mod search;
 mod session;
 mod stickers;
 mod tls;
+mod typing;
 mod voice;
 
 pub use client::{

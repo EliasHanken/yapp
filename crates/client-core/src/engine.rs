@@ -60,6 +60,8 @@ pub(crate) struct Shared {
     pub(crate) custom_emoji: crate::custom_emoji::CustomEmojis,
     /// The server's largest upload in bytes, from `ready`; 0 until known.
     pub(crate) upload_limit: std::sync::atomic::AtomicU64,
+    /// Who is typing where, and when you last said you were.
+    pub(crate) typists: crate::typing::Typists,
 }
 
 impl Shared {
@@ -72,6 +74,11 @@ impl Shared {
             }
             if s != ConnectionState::Online && self.voice.forget() {
                 let _ = self.events.send(ClientEvent::VoiceChanged);
+            }
+            if s != ConnectionState::Online {
+                for channel in self.typists.forget() {
+                    crate::typing::changed(&self.events, channel);
+                }
             }
             // Custom emoji may have changed while we weren't listening: fetch them again.
             if s == ConnectionState::Online {
@@ -270,6 +277,12 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
 }
 
 async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -> Option<Outcome> {
+    // Someone's new message ends their typing there.
+    if let ServerFrame::MessageCreated { message } = &frame
+        && sh.typists.stopped(message.channel_id, message.author.id)
+    {
+        crate::typing::changed(&sh.events, message.channel_id);
+    }
     match frame {
         ServerFrame::Ready(ready) => {
             if ready.user.id != sh.user.id {
@@ -397,6 +410,14 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::ResyncRequired {} => {}
         ServerFrame::EmojiChanged { workspace_id } => {
             crate::custom_emoji::changed(sh, workspace_id);
+        }
+        ServerFrame::TypingStarted {
+            channel_id,
+            user_id,
+        } => {
+            sh.typists
+                .started(channel_id, user_id, std::time::Instant::now());
+            crate::typing::changed(&sh.events, channel_id);
         }
         ServerFrame::StickersChanged { workspace_id } => {
             let which = workspace_id.map_or(crate::stickers::Stickers::Mine, |ws| {

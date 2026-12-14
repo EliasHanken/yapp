@@ -10,6 +10,7 @@
 //!
 //! And it knows who is in which voice channel ([`voice`]).
 
+mod typing;
 mod voice;
 
 use std::collections::{HashMap, HashSet};
@@ -84,6 +85,8 @@ struct Conn {
     presence: bool,
     /// Negotiated `voice.v1`.
     voice: bool,
+    /// Negotiated `typing.v1`.
+    typing: bool,
 }
 
 /// A gateway connection joining the hub.
@@ -103,6 +106,7 @@ pub struct Registration {
     pub wants_presence: bool,
     /// The client negotiated `voice.v1`.
     pub wants_voice: bool,
+    pub wants_typing: bool,
 }
 
 struct ConnEntry {
@@ -227,12 +231,14 @@ impl Hub {
             presence_rev,
             wants_presence,
             wants_voice,
+            wants_typing,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
             kill: kill.clone(),
             presence: wants_presence,
             voice: wants_voice,
+            typing: wants_typing,
         };
         let mut inner = self.write();
         if inner.recently_revoked.contains_key(&session) {

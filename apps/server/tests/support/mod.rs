@@ -123,12 +123,17 @@ impl Ctx {
     /// A gateway connection for `token`, once `ready` came: from then on, frames for
     /// its user are sent to it.
     pub async fn gateway(&self, token: &str) -> Ws {
+        self.gateway_with(token, &["resume.v1"]).await
+    }
+
+    /// [`Self::gateway`], asking for `features`.
+    pub async fn gateway_with(&self, token: &str, features: &[&str]) -> Ws {
         let url = format!("ws://{}/v1/gateway", self.srv.addr);
         let mut ws = tokio_tungstenite::connect_async(url).await.unwrap().0;
         let hello = ClientFrame::Hello(Hello {
             protocol: 1,
             token: token.into(),
-            features: vec!["resume.v1".into()],
+            features: features.iter().map(|f| (*f).to_owned()).collect(),
             resume: Default::default(),
             revisions: Default::default(),
         });

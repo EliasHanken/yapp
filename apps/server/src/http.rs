@@ -648,6 +648,16 @@ pub async fn mark_read(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn typing(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    crate::typing::started(&state, session.user.id, channel).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn edit_message(
     State(state): State<AppState>,
     session: AuthedSession,

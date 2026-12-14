@@ -324,7 +324,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::BlocksChanged
                         | ClientEvent::VoiceChanged
                         | ClientEvent::CustomEmojiChanged { .. }
-                        | ClientEvent::StickersChanged(_),
+                        | ClientEvent::StickersChanged(_)
+                        | ClientEvent::TypingChanged { .. },
                     ) => false,
                     Err(RecvError::Lagged(_)) => true,
                     Err(RecvError::Closed) => break,

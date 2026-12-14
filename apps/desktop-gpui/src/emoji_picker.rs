@@ -639,6 +639,7 @@ impl Shell {
             return;
         }
         self.update_mention(&text, cursor, cx);
+        self.tell_typing(&text);
         let shortcode = emoji::shortcode_at(&text, cursor).and_then(|(range, code)| {
             let custom: Vec<Cell> = self
                 .emoji_here()

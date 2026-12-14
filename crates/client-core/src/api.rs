@@ -713,6 +713,14 @@ impl Api {
         Ok(bytes.to_vec())
     }
 
+    pub(crate) async fn typing(&self, channel: ChannelId) -> Result<(), ApiError> {
+        self.send(
+            reqwest::Method::POST,
+            &format!("/v1/channels/{channel}/typing"),
+        )
+        .await
+    }
+
     pub(crate) async fn mark_read(&self, channel: ChannelId, seq: Seq) -> Result<(), ApiError> {
         let path = format!("/v1/channels/{channel}/read");
         self.send_json(reqwest::Method::PUT, &path, &MarkReadRequest { seq })

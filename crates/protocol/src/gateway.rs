@@ -110,6 +110,13 @@ pub enum ServerFrame {
     /// device holds, or none. After the voice snapshot, and whenever your seat is taken,
     /// moves (to another channel or another of your devices) or ends. A device connects
     /// audio only while it holds the seat.
+    /// Someone started or kept typing in a channel you can read (`typing.v1`). Show it
+    /// for a few seconds, or until their next message there arrives. Never about you.
+    #[serde(rename = "typing.started")]
+    TypingStarted {
+        channel_id: ChannelId,
+        user_id: UserId,
+    },
     #[serde(rename = "voice.seat")]
     VoiceSeat {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -195,6 +202,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.joined",
     "voice.left",
     "voice.seat",
+    "typing.started",
     "reaction.changed",
     "emoji.changed",
     "stickers.changed",
