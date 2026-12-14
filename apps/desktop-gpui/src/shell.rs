@@ -439,13 +439,12 @@ impl Shell {
             // Who is in voice is read while rendering.
             Some(ClientEvent::VoiceChanged) => {}
             // The call's state (voice bar) and who is speaking (rings) are read while
-            // rendering.
+            // rendering; a call that ends closes its details (below).
             Some(ClientEvent::CallChanged | ClientEvent::SpeakingChanged) => {
                 if self.connection_quality().is_none() {
                     self.call_details.close();
                 }
             }
-            // How the call is doing isn't shown yet (slice 5, the UI half).
             // The call details go with the connection bars: a call that ends or loses its
             // numbers closes them, so they don't come back by themselves next call.
             Some(ClientEvent::CallStatsChanged) => {
@@ -453,7 +452,6 @@ impl Shell {
                     self.call_details.close();
                 }
             }
-            // Device choice isn't shown yet (slice 3b, the UI half).
             // Settings' Voice page reads the devices while rendering: redraw it if open.
             Some(ClientEvent::AudioDevicesChanged) => {
                 if let Some(modal) = &self.modal {
