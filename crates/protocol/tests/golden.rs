@@ -860,6 +860,16 @@ fn voice_types() {
         },
     );
     check(
+        "frame_stickers_changed_workspace",
+        &ServerFrame::StickersChanged {
+            workspace_id: Some(WorkspaceId::from_uuid(uid(9))),
+        },
+    );
+    check(
+        "frame_stickers_changed_mine",
+        &ServerFrame::StickersChanged { workspace_id: None },
+    );
+    check(
         "frame_voice_seat_here",
         &ServerFrame::VoiceSeat {
             channel_id: Some(lounge),

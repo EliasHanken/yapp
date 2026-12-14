@@ -398,6 +398,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::EmojiChanged { workspace_id } => {
             crate::custom_emoji::changed(sh, workspace_id);
         }
+        ServerFrame::StickersChanged { workspace_id } => {
+            let which = workspace_id.map_or(crate::stickers::Stickers::Mine, |ws| {
+                crate::stickers::Stickers::Workspace(ws)
+            });
+            let _ = sh.events.send(ClientEvent::StickersChanged(which));
+        }
         ServerFrame::ReactionChanged(change) => {
             let channel = change.channel_id;
             match sh.cache.apply_reaction_change(change, sh.user.id).await {

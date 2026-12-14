@@ -5,26 +5,17 @@
 
 mod support;
 
-use std::collections::BTreeMap;
-use std::time::Duration;
-
-use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
-use support::{Ctx, error_code};
-use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use support::{Ctx, Ws, error_code};
 use yapp_domain::{
     ChannelId, CustomEmojiId, MAX_CUSTOM_EMOJI_PER_WORKSPACE, MessageId, WorkspaceId,
 };
-use yapp_protocol::gateway::{ClientFrame, Hello, ServerFrame};
+use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
     AuditAction, AuditLogResponse, CustomEmojiDto, CustomEmojiListResponse, MessageDto,
 };
-
-type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// A valid 1×1 PNG.
 const PNG: &[u8] = &[
@@ -112,45 +103,13 @@ async fn names(resp: reqwest::Response) -> Vec<String> {
     list.emoji.into_iter().map(|e| e.name.to_string()).collect()
 }
 
-async fn connect(c: &Ctx, token: &str) -> Ws {
-    let url = format!("ws://{}/v1/gateway", c.srv.addr);
-    let mut ws = tokio_tungstenite::connect_async(url).await.unwrap().0;
-    let hello = ClientFrame::Hello(Hello {
-        protocol: 1,
-        token: token.into(),
-        features: vec!["resume.v1".into()],
-        resume: BTreeMap::new(),
-        revisions: BTreeMap::new(),
-    });
-    ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
-        .await
-        .unwrap();
-    // Connected once `ready` comes: from then on, frames for us are sent.
-    loop {
-        let frame = tokio::time::timeout(Duration::from_secs(2), ws.next())
-            .await
-            .expect("ready in time");
-        if let Some(Ok(Message::Text(t))) = frame
-            && let Ok(Some(ServerFrame::Ready(_))) = ServerFrame::decode(&t)
-        {
-            return ws;
-        }
-    }
-}
-
 /// Wait for `emoji.changed`, skipping anything else.
 async fn emoji_changed(ws: &mut Ws) -> WorkspaceId {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    loop {
-        let frame = tokio::time::timeout_at(deadline, ws.next())
-            .await
-            .expect("emoji.changed in time");
-        if let Some(Ok(Message::Text(t))) = frame
-            && let Ok(Some(ServerFrame::EmojiChanged { workspace_id })) = ServerFrame::decode(&t)
-        {
-            return workspace_id;
-        }
-    }
+    support::next_matching(ws, "emoji.changed", |f| match f {
+        ServerFrame::EmojiChanged { workspace_id } => Some(workspace_id),
+        _ => None,
+    })
+    .await
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -162,7 +121,7 @@ async fn owners_add_emoji_members_see_them_and_others_dont(pool: PgPool) {
         c.login("carol").await,
     );
     let ws = c.s.ws_a;
-    let mut bobs = connect(&c, &bob).await;
+    let mut bobs = c.gateway(&bob).await;
 
     let parrot = added(c.add_emoji(&alice, ws, "party_parrot", PNG).await).await;
     assert_eq!(parrot.created_by, Some(c.s.alice));
@@ -296,7 +255,7 @@ async fn removing_one_tells_members_and_its_image_goes(pool: PgPool) {
     let parrot = added(c.add_emoji(&alice, ws, "blob_wave", PNG).await).await;
     let m = c.say(&alice, c.s.a_general, "before").await;
     c.react(&alice, c.s.a_general, m.id, ":blob_wave:").await;
-    let mut bobs = connect(&c, &bob).await;
+    let mut bobs = c.gateway(&bob).await;
 
     assert_eq!(
         c.remove_emoji(&bob, ws, parrot.id).await.status(),

@@ -124,6 +124,13 @@ pub enum ServerFrame {
     /// A workspace you're in gained or lost a custom emoji (M1.5): fetch its list again.
     #[serde(rename = "emoji.changed")]
     EmojiChanged { workspace_id: WorkspaceId },
+    /// Stickers were added or removed (M1.5): a workspace's (sent to its members), or
+    /// without a workspace your own (sent to your devices). Fetch that list again.
+    #[serde(rename = "stickers.changed")]
+    StickersChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace_id: Option<WorkspaceId>,
+    },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -190,6 +197,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.seat",
     "reaction.changed",
     "emoji.changed",
+    "stickers.changed",
     "channel.reset",
     "channel.unavailable",
     "resync_required",

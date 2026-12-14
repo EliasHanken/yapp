@@ -1,9 +1,16 @@
 //! Shared helpers for HTTP integration tests: a seeded server on a random port.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use yapp_protocol::gateway::{ClientFrame, Hello, ServerFrame};
 use yapp_protocol::http::LoginResponse;
 use yapp_server::app::Config;
 use yapp_server::app::{AppState, RunningServer, spawn};
@@ -108,4 +115,50 @@ impl Ctx {
 pub async fn error_code(r: reqwest::Response) -> String {
     let v: Value = r.json().await.unwrap();
     v["error"]["code"].as_str().unwrap().to_owned()
+}
+
+pub type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+impl Ctx {
+    /// A gateway connection for `token`, once `ready` came: from then on, frames for
+    /// its user are sent to it.
+    pub async fn gateway(&self, token: &str) -> Ws {
+        let url = format!("ws://{}/v1/gateway", self.srv.addr);
+        let mut ws = tokio_tungstenite::connect_async(url).await.unwrap().0;
+        let hello = ClientFrame::Hello(Hello {
+            protocol: 1,
+            token: token.into(),
+            features: vec!["resume.v1".into()],
+            resume: Default::default(),
+            revisions: Default::default(),
+        });
+        ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
+            .await
+            .unwrap();
+        next_matching(&mut ws, "ready", |f| {
+            matches!(f, ServerFrame::Ready(_)).then_some(())
+        })
+        .await;
+        ws
+    }
+}
+
+/// The first frame `pick` takes within two seconds, skipping the others.
+pub async fn next_matching<T>(
+    ws: &mut Ws,
+    what: &str,
+    pick: impl Fn(ServerFrame) -> Option<T>,
+) -> T {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, ws.next())
+            .await
+            .unwrap_or_else(|_| panic!("{what} in time"));
+        if let Some(Ok(Message::Text(t))) = frame
+            && let Ok(Some(frame)) = ServerFrame::decode(&t)
+            && let Some(picked) = pick(frame)
+        {
+            return picked;
+        }
+    }
 }

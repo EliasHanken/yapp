@@ -605,10 +605,6 @@ impl Shell {
                     EmojiEvent::Sticker(sticker) => this.send_sticker(sticker.clone(), cx),
                     EmojiEvent::Dismiss => {}
                 }
-                // Stickers may have been added or removed there.
-                if matches!(target, EmojiTarget::Composer) {
-                    this.stickers_changed(cx);
-                }
                 this.close_modal(window, cx);
             },
         );

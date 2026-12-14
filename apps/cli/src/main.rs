@@ -323,7 +323,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::PresenceChanged
                         | ClientEvent::BlocksChanged
                         | ClientEvent::VoiceChanged
-                        | ClientEvent::CustomEmojiChanged { .. },
+                        | ClientEvent::CustomEmojiChanged { .. }
+                        | ClientEvent::StickersChanged(_),
                     ) => false,
                     Err(RecvError::Lagged(_)) => true,
                     Err(RecvError::Closed) => break,

@@ -15,6 +15,7 @@ use yapp_domain::{
     AttachmentId, ChannelId, MAX_PERSONAL_STICKERS, MAX_STICKER_BYTES, MAX_STICKERS_PER_WORKSPACE,
     StickerId, StickerName, UserId, WorkspaceId, clean_file_name,
 };
+use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AttachmentDto, AuditAction, ImageInfo, StickerDto};
 
 use crate::app::AppState;
@@ -147,8 +148,11 @@ pub async fn add(
             image,
         )
         .await;
-        if recorded.is_err() {
-            let _ = state.objects.delete(&key).await;
+        match &recorded {
+            Ok(_) => announce(&state, user, collection).await,
+            Err(_) => {
+                let _ = state.objects.delete(&key).await;
+            }
         }
         recorded
     })
@@ -272,10 +276,37 @@ pub async fn remove(
         moderation::record(&mut tx, ws, user, AuditAction::StickerRemoved, None, &name).await?;
     }
     tx.commit().await?;
+    announce(state, user, collection).await;
     if let Err(e) = state.objects.delete(&id.to_string()).await {
         tracing::warn!(error = %e, sticker = %id, "deleting a removed sticker's image failed");
     }
     Ok(())
+}
+
+/// Tell whoever sees `collection` that it changed: a workspace's members, or `user`'s
+/// own devices. Best effort: the change is made, and clients fetch again after
+/// reconnecting anyway.
+async fn announce(state: &AppState, user: UserId, collection: Collection) {
+    let (workspace_id, users) = match collection {
+        Collection::Mine => (None, vec![user]),
+        Collection::Workspace(ws) => {
+            let members = match state.pool.acquire().await {
+                Ok(mut conn) => workspaces::member_ids(&mut conn, ws).await,
+                Err(e) => Err(e.into()),
+            };
+            match members {
+                Ok(members) => (Some(ws), members),
+                Err(e) => {
+                    tracing::warn!(error = %e, workspace = %ws, "announcing a sticker change failed");
+                    return;
+                }
+            }
+        }
+    };
+    let frame = ServerFrame::StickersChanged { workspace_id };
+    for user in users {
+        state.hub.send_to_user(user, &frame);
+    }
 }
 
 /// A sticker's stored details.

@@ -46,8 +46,43 @@ pub(crate) fn suggest<'a>(
 /// The sticker lists this device has fetched, by collection.
 #[derive(Default)]
 pub(crate) struct KnownStickers {
-    pub(crate) lists: HashMap<Stickers, Vec<Listed>>,
-    pub(crate) loading: HashSet<Stickers>,
+    lists: HashMap<Stickers, Vec<Listed>>,
+    loading: HashSet<Stickers>,
+    /// Bumped by every change: a fetch that started before one is out of date.
+    generation: u64,
+}
+
+impl KnownStickers {
+    /// Whether to fetch `collection` (not held, not on its way); the number to hand
+    /// back to [`Self::finish`].
+    fn start(&mut self, collection: Stickers) -> Option<u64> {
+        let wanted = !self.lists.contains_key(&collection) && self.loading.insert(collection);
+        wanted.then_some(self.generation)
+    }
+
+    /// A fetch started at `generation` ended; its list is kept only if nothing changed
+    /// since it started.
+    fn finish(&mut self, collection: Stickers, generation: u64, list: Option<Vec<Listed>>) {
+        if generation != self.generation {
+            return;
+        }
+        self.loading.remove(&collection);
+        if let Some(list) = list {
+            self.lists.insert(collection, list);
+        }
+    }
+
+    /// `which` changed (any, with `None`): forget it, and any fetch on its way.
+    fn changed(&mut self, which: Option<Stickers>) {
+        self.generation += 1;
+        self.loading.clear();
+        match which {
+            Some(collection) => {
+                self.lists.remove(&collection);
+            }
+            None => self.lists.clear(),
+        }
+    }
 }
 
 impl Shell {
@@ -63,11 +98,9 @@ impl Shell {
             return;
         }
         for collection in self.sticker_collections(channel) {
-            if self.known_stickers.lists.contains_key(&collection)
-                || !self.known_stickers.loading.insert(collection)
-            {
+            let Some(generation) = self.known_stickers.start(collection) else {
                 continue;
-            }
+            };
             let client = self.client.clone();
             let job = self.rt.spawn(async move {
                 let mut listed = Vec::new();
@@ -80,15 +113,19 @@ impl Shell {
             cx.spawn(async move |this, cx| {
                 let result = job.await;
                 let _ = this.update(cx, |this, cx| {
-                    this.known_stickers.loading.remove(&collection);
-                    match result {
-                        Ok(Ok(listed)) => {
-                            this.known_stickers.lists.insert(collection, listed);
+                    // Suggestions are a convenience: without the list there are none.
+                    let listed = match result {
+                        Ok(Ok(listed)) => Some(listed),
+                        Ok(Err(e)) => {
+                            log::warn!("loading stickers: {e}");
+                            None
                         }
-                        // Suggestions are a convenience: without the list there are none.
-                        Ok(Err(e)) => log::warn!("loading stickers: {e}"),
-                        Err(e) => log::warn!("loading stickers: {e}"),
-                    }
+                        Err(e) => {
+                            log::warn!("loading stickers: {e}");
+                            None
+                        }
+                    };
+                    this.known_stickers.finish(collection, generation, listed);
                     cx.notify();
                 });
             })
@@ -96,9 +133,10 @@ impl Shell {
         }
     }
 
-    /// Stickers may have been added or removed: fetch the lists again.
-    pub(crate) fn stickers_changed(&mut self, cx: &mut Context<Self>) {
-        self.known_stickers.lists.clear();
+    /// Stickers in `which` (any, with `None`) may have been added or removed: fetch
+    /// again what the open channel uses.
+    pub(crate) fn stickers_changed(&mut self, which: Option<Stickers>, cx: &mut Context<Self>) {
+        self.known_stickers.changed(which);
         if let Some(channel) = self.channel {
             self.ensure_stickers_for(channel, cx);
         }
@@ -198,6 +236,25 @@ mod tests {
 
     fn names(found: Vec<&Listed>) -> Vec<String> {
         found.into_iter().map(|(s, _)| s.name.to_string()).collect()
+    }
+
+    #[test]
+    fn a_list_fetched_before_a_change_is_dropped() {
+        let mut known = KnownStickers::default();
+        let started = known.start(Stickers::Mine).expect("fetch");
+        assert_eq!(known.start(Stickers::Mine), None, "already on its way");
+        known.changed(Some(Stickers::Mine));
+        let again = known.start(Stickers::Mine).expect("fetch again");
+        known.finish(Stickers::Mine, started, Some(vec![sticker("old")]));
+        assert!(!known.lists.contains_key(&Stickers::Mine), "out of date");
+        known.finish(Stickers::Mine, again, Some(vec![sticker("new")]));
+        assert_eq!(known.lists[&Stickers::Mine].len(), 1);
+        assert_eq!(known.start(Stickers::Mine), None, "held");
+        known.changed(None);
+        assert!(
+            known.start(Stickers::Mine).is_some(),
+            "everything forgotten"
+        );
     }
 
     #[test]

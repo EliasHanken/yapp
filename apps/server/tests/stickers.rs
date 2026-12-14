@@ -10,6 +10,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use support::Ctx;
 use yapp_domain::{ChannelId, StickerId, WorkspaceId};
+use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
     AttachmentDto, AuditAction, AuditLogResponse, HistoryResponse, StickerDto, StickerListResponse,
 };
@@ -279,4 +280,47 @@ async fn a_sent_sticker_is_an_attachment_readers_see(pool: PgPool) {
         c.use_sticker(&bob, c.s.a_general, team.id).await.status(),
         StatusCode::OK
     );
+}
+
+/// Wait for `stickers.changed`, skipping anything else.
+async fn stickers_changed(ws: &mut support::Ws) -> Option<WorkspaceId> {
+    support::next_matching(ws, "stickers.changed", |f| match f {
+        ServerFrame::StickersChanged { workspace_id } => Some(workspace_id),
+        _ => None,
+    })
+    .await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn changes_are_told_live_to_whoever_sees_the_stickers(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let mut bobs = c.gateway(&bob).await;
+    let mut alices = c.gateway(&alice).await;
+
+    let wave = added(
+        c.add_sticker(&alice, Home::Workspace(ws), "wave", PNG)
+            .await,
+    )
+    .await;
+    assert_eq!(stickers_changed(&mut bobs).await, Some(ws), "a member");
+    assert_eq!(stickers_changed(&mut alices).await, Some(ws));
+    let removed = c.remove_sticker(&alice, Home::Workspace(ws), wave.id).await;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    assert_eq!(stickers_changed(&mut bobs).await, Some(ws), "removed too");
+    assert_eq!(stickers_changed(&mut alices).await, Some(ws));
+
+    // Your own stickers concern only your devices.
+    let mine = added(c.add_sticker(&alice, Home::Mine, "me", PNG).await).await;
+    assert_eq!(stickers_changed(&mut alices).await, None, "yours");
+    let removed = c.remove_sticker(&alice, Home::Mine, mine.id).await;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    assert_eq!(stickers_changed(&mut alices).await, None);
+    let quiet = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        stickers_changed(&mut bobs),
+    )
+    .await;
+    assert!(quiet.is_err(), "nothing of alice's own reaches bob");
 }

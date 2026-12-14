@@ -102,6 +102,9 @@ pub enum ClientEvent {
     CustomEmojiChanged {
         workspace_id: WorkspaceId,
     },
+    /// Stickers were added to or removed from a collection: ask for it again with
+    /// [`ClientHandle::stickers`]. After a reconnect any may have changed unnoticed.
+    StickersChanged(crate::stickers::Stickers),
     MessagesChanged {
         channel_id: ChannelId,
     },

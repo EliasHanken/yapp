@@ -369,12 +369,19 @@ impl Shell {
             Some(ClientEvent::CustomEmojiChanged { workspace_id }) => {
                 self.custom_emoji_changed(workspace_id, cx)
             }
+            Some(ClientEvent::StickersChanged(which)) => self.stickers_changed(Some(which), cx),
             Some(ClientEvent::Connection(ConnectionState::AuthExpired)) => {
                 self.connection = ConnectionState::AuthExpired;
                 let notice = "You were signed out: your session ended or was signed out from another device.";
                 self.end_session(Some(notice.into()), cx);
             }
-            Some(ClientEvent::Connection(state)) => self.connection = state,
+            Some(ClientEvent::Connection(state)) => {
+                // Stickers may have changed while we weren't listening.
+                if state == ConnectionState::Online && self.connection != ConnectionState::Online {
+                    self.stickers_changed(None, cx);
+                }
+                self.connection = state;
+            }
             Some(ClientEvent::ChannelsChanged) | None => self.channels_changed(cx),
         }
         cx.notify();

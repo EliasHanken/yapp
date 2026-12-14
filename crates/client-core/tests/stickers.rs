@@ -77,3 +77,26 @@ async fn a_sticker_added_and_sent_arrives_as_a_sticker(pool: PgPool) {
     bob.remove_sticker(Stickers::Mine, mine.id).await.unwrap();
     assert!(bob.stickers(Stickers::Mine).await.unwrap().is_empty());
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_changed_collection_is_announced(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let file = env.dir.path().join("wave.png");
+    std::fs::write(&file, PNG).unwrap();
+    let mut events = bob.events();
+    let ws = Stickers::Workspace(env.s.ws_a);
+    alice.add_sticker(ws, "Wave", &file).await.unwrap();
+    let told = async {
+        loop {
+            if let yapp_client_core::ClientEvent::StickersChanged(which) =
+                events.recv().await.unwrap()
+            {
+                return which;
+            }
+        }
+    };
+    assert_eq!(tokio::time::timeout(T, told).await.expect("told"), ws);
+}
