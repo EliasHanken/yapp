@@ -53,6 +53,8 @@ actions!(
         ToggleSearch,
         NextChannel,
         PrevChannel,
+        NextUnread,
+        PrevUnread,
         ToggleInspector,
         CopyMessage,
         OpenSettings,
@@ -615,6 +617,25 @@ impl Shell {
         let n = chans.len() as isize;
         let next = chans[((cur as isize + delta).rem_euclid(n)) as usize].id;
         self.select_channel(next, cx);
+    }
+
+    /// Open the next (or previous) row in the sidebar with something for you: the open
+    /// workspace's channels, then conversations, as listed.
+    fn step_unread(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let channels = self.channels_in_workspace().iter().map(|c| {
+            (
+                c.id,
+                unread::row_badge(c.unread, c.mentions, c.muted).is_some(),
+            )
+        });
+        let directs = self
+            .directs
+            .iter()
+            .map(|d| (d.id, d.unread > 0 && !d.muted));
+        let rows: Vec<_> = channels.chain(directs).collect();
+        if let Some(next) = unread::next_unread(&rows, self.channel, forward) {
+            self.select_channel(next, cx);
+        }
     }
 
     fn switch_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -2139,6 +2160,8 @@ impl Render for Shell {
             )
             .on_action(cx.listener(|this, _: &NextChannel, _, cx| this.step_channel(1, cx)))
             .on_action(cx.listener(|this, _: &PrevChannel, _, cx| this.step_channel(-1, cx)))
+            .on_action(cx.listener(|this, _: &NextUnread, _, cx| this.step_unread(true, cx)))
+            .on_action(cx.listener(|this, _: &PrevUnread, _, cx| this.step_unread(false, cx)))
             .on_action(
                 cx.listener(|this, a: &SwitchWorkspace, _, cx| this.switch_workspace(a.index, cx)),
             )

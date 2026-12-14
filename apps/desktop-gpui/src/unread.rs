@@ -60,6 +60,25 @@ pub fn workspace_attention(channels: &[ChannelSummary]) -> Attention {
     }
 }
 
+/// From `current`, the next (or, not `forward`, previous) of the sidebar's `rows` that
+/// wants attention, wrapping around; never `current` itself.
+pub fn next_unread(
+    rows: &[(ChannelId, bool)],
+    current: Option<ChannelId>,
+    forward: bool,
+) -> Option<ChannelId> {
+    let n = rows.len() as isize;
+    let step = if forward { 1 } else { -1 };
+    // Without an open row, start just outside the list so the first step lands on an end.
+    let start = current
+        .and_then(|id| rows.iter().position(|(r, _)| *r == id))
+        .map_or(if forward { -1 } else { n }, |i| i as isize);
+    (1..=n)
+        .map(|k| &rows[(start + k * step).rem_euclid(n) as usize])
+        .find(|(id, wants)| *wants && Some(*id) != current)
+        .map(|(id, _)| *id)
+}
+
 /// Does the "New messages" line go above `row`? Above the first message from someone
 /// else after `new_after`, where you had read up to when you opened the channel.
 pub fn starts_new(
@@ -249,6 +268,27 @@ mod tests {
             Attention::Mentions("@3".into()),
             "mentions count everywhere"
         );
+    }
+
+    #[test]
+    fn the_next_unread_row_wraps_around_and_skips_the_open_one() {
+        let ids: Vec<ChannelId> = (0..4).map(|_| ChannelId::new()).collect();
+        let rows = |unread: [bool; 4]| -> Vec<(ChannelId, bool)> {
+            ids.iter().copied().zip(unread).collect()
+        };
+        let r = rows([false, true, false, true]);
+        assert_eq!(next_unread(&r, Some(ids[0]), true), Some(ids[1]));
+        assert_eq!(next_unread(&r, Some(ids[1]), true), Some(ids[3]));
+        assert_eq!(next_unread(&r, Some(ids[3]), true), Some(ids[1]), "wraps");
+        assert_eq!(
+            next_unread(&r, Some(ids[0]), false),
+            Some(ids[3]),
+            "backwards"
+        );
+        assert_eq!(next_unread(&r, None, true), Some(ids[1]), "from the top");
+        let only_open = rows([false, true, false, false]);
+        assert_eq!(next_unread(&only_open, Some(ids[1]), true), None);
+        assert_eq!(next_unread(&rows([false; 4]), Some(ids[0]), true), None);
     }
 
     #[test]

@@ -45,7 +45,7 @@ as text.
 ## Interaction rules
 
 - Every interactive element is reachable by keyboard and has a visible focus ring.
-- `⌘K` / `Ctrl+K` opens the search overlay. `⌥↑/⌥↓` (`Alt+↑/↓`) moves between channels.
+- `⌘K` / `Ctrl+K` opens the search overlay. `⌥↑/⌥↓` (`Alt+↑/↓`) moves between channels. `⌥⇧↑/⌥⇧↓` (`Alt+Shift+↑/↓`) jumps to the previous or next channel or conversation with something unread (muted ones only for mentions).
   `⌘1…9` / `Ctrl+1…9` switches workspace. `Esc` closes the overlay and returns focus.
 - Messages are grouped by author when consecutive and less than 5 minutes apart, with day
   separators.
