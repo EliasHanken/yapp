@@ -177,6 +177,18 @@ fn golden_gateway_frames() {
             user: user(),
             session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
             presence: Presence::Online,
+            max_attachment_bytes: None,
+        }),
+    );
+    check(
+        "frame_ready_with_limits",
+        &ServerFrame::Ready(Ready {
+            protocol: 1,
+            features: vec!["resume.v1".into()],
+            user: user(),
+            session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
+            presence: Presence::Online,
+            max_attachment_bytes: Some(25 * 1024 * 1024),
         }),
     );
     check(
@@ -606,6 +618,7 @@ fn presence_types() {
             user: user(),
             session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
             presence: Presence::Invisible,
+            max_attachment_bytes: None,
         }),
     );
     check(

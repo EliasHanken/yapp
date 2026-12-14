@@ -136,6 +136,10 @@ pub struct Ready {
     /// The status you chose (missing means online).
     #[serde(default, skip_serializing_if = "is_online")]
     pub presence: Presence,
+    /// The largest file one upload may be, so a client can refuse a bigger one before
+    /// sending it. Missing from older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_attachment_bytes: Option<u64>,
 }
 
 fn is_online(p: &Presence) -> bool {

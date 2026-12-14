@@ -38,10 +38,12 @@ impl TestCa {
     /// Write a `localhost` certificate and its key as PEM files.
     fn issue_into(&self, cert: &Path, key: &Path) {
         let leaf_key = KeyPair::generate().unwrap();
-        let leaf = CertificateParams::new(vec!["localhost".to_owned()])
-            .unwrap()
-            .signed_by(&leaf_key, &self.issuer)
-            .unwrap();
+        let mut params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+        // Its own name: one equal to the CA's would read as self-signed on Windows.
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "localhost");
+        let leaf = params.signed_by(&leaf_key, &self.issuer).unwrap();
         std::fs::write(cert, leaf.pem()).unwrap();
         std::fs::write(key, leaf_key.serialize_pem()).unwrap();
     }

@@ -376,20 +376,26 @@ async fn slow_consumer_is_disconnected_without_blocking_others(pool: PgPool) {
 
     let token = c.token(c.s.alice).await;
     let big = "x".repeat(3900);
-    for i in 0..400 {
+    // Post until the server gives up on the slow client. How much that takes depends on
+    // the kernel: Linux grows a socket's send buffer to a few MB before it pushes back.
+    assert_eq!(c.srv().state().hub.connection_count(), 2);
+    let mut posted = 0;
+    while c.srv().state().hub.connection_count() > 1 {
+        assert!(posted < 4000, "the slow client was never let go");
+        posted += 1;
         let started = Instant::now();
         assert_eq!(
-            c.post_http(&token, c.s.a_general, &format!("{i} {big}"))
+            c.post_http(&token, c.s.a_general, &format!("{posted} {big}"))
                 .await,
             reqwest::StatusCode::CREATED
         );
         assert!(
             started.elapsed() < Duration::from_secs(1),
-            "post {i} took {:?}",
+            "post {posted} took {:?}",
             started.elapsed()
         );
     }
-    assert_eq!(reader.await.unwrap(), (1..=400).collect::<Vec<_>>());
+    assert_eq!(reader.await.unwrap(), (1..=posted).collect::<Vec<_>>());
     // The slow client, once it reads, finds resync_required and close 4003 after its backlog.
     let mut saw_resync = false;
     let code = loop {

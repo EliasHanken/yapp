@@ -58,6 +58,8 @@ pub(crate) struct Shared {
     pub(crate) voice: crate::voice::Voices,
     /// Workspaces' custom emoji, as fetched.
     pub(crate) custom_emoji: crate::custom_emoji::CustomEmojis,
+    /// The server's largest upload in bytes, from `ready`; 0 until known.
+    pub(crate) upload_limit: std::sync::atomic::AtomicU64,
 }
 
 impl Shared {
@@ -275,6 +277,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 return Some(Outcome::AuthExpired);
             }
             *attempt = 0;
+            if let Some(limit) = ready.max_attachment_bytes {
+                sh.upload_limit
+                    .store(limit, std::sync::atomic::Ordering::Relaxed);
+            }
             sh.presence.set_mine(ready.presence);
             sh.presence_changed();
             // The server registered this connection before Ready, so changes from now on

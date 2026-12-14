@@ -11,22 +11,35 @@
 //!   `/proc/uptime`.
 //! - Elsewhere: time since the first call into this crate, which is later than the true
 //!   start. Reports must say so.
+//!
+//! The OS start is read once, at the first call, and pinned to the monotonic clock:
+//! later readings are that offset plus monotonic time, so they never go backwards or
+//! come out as zero (the Linux clock ticks are coarser than the gap between two marks).
 
 use std::io::Write as _;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-static FALLBACK_START: OnceLock<Instant> = OnceLock::new();
+/// When the process started, on the monotonic clock.
+static START: OnceLock<Instant> = OnceLock::new();
+
+fn start() -> Instant {
+    *START.get_or_init(|| {
+        let now = Instant::now();
+        os::since_start()
+            .and_then(|since| now.checked_sub(since))
+            .unwrap_or(now)
+    })
+}
 
 /// Call first thing in `main` so the fallback clock starts as early as possible.
 pub fn init() {
-    FALLBACK_START.get_or_init(Instant::now);
+    start();
 }
 
 /// Time since the process started.
 pub fn since_process_start() -> Duration {
-    let fallback = *FALLBACK_START.get_or_init(Instant::now);
-    os::since_start().unwrap_or_else(|| fallback.elapsed())
+    start().elapsed()
 }
 
 pub fn format_mark(name: &str, since_start: Duration) -> String {
@@ -89,7 +102,9 @@ mod os {
             .next()?
             .parse()
             .ok()?;
-        let secs = uptime - start_ticks / TICKS_PER_SEC;
+        // Both readings are cut to whole ticks, so the difference may be up to a tick
+        // short; one tick more never reads earlier than the true start.
+        let secs = uptime - start_ticks / TICKS_PER_SEC + 1.0 / TICKS_PER_SEC;
         (secs >= 0.0).then(|| Duration::from_secs_f64(secs))
     }
 }

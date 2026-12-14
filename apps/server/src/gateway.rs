@@ -160,6 +160,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
             user: session.user.clone(),
             session_expires_at: session.expires_at,
             presence: chosen,
+            max_attachment_bytes: Some(state.config.max_attachment_bytes),
         });
         send_frame(socket, &ready, state.config.send_timeout)
             .await

@@ -365,6 +365,7 @@ impl ClientHandle {
             blocks: Default::default(),
             voice: Default::default(),
             custom_emoji: Default::default(),
+            upload_limit: Default::default(),
         })
     }
 
@@ -462,6 +463,15 @@ impl ClientHandle {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        // Refused here when the server said it would refuse it: sending it anyway can
+        // end in a reset connection instead of the server's answer (seen on Windows).
+        let limit = self
+            .shared
+            .upload_limit
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if limit > 0 && tokio::fs::metadata(path).await?.len() > limit {
+            return Err(ClientError::FileTooLarge);
+        }
         let bytes = tokio::fs::read(path).await?;
         let uploaded = self
             .shared

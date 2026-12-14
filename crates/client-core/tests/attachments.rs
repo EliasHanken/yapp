@@ -132,6 +132,20 @@ async fn a_file_over_the_limit_is_refused_with_a_reason(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_file_over_the_servers_limit_is_refused_before_sending(pool: PgPool) {
+    let mut env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let big = file(&env, "big.bin", &vec![0u8; 26 * 1024 * 1024]);
+    // The server said its limit on connecting; with it gone, only the client can refuse.
+    env.stop_server().await;
+    assert!(matches!(
+        alice.upload_attachment(env.s.a_general, &big).await,
+        Err(ClientError::FileTooLarge)
+    ));
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn editing_adds_text_to_files_and_removes_files(pool: PgPool) {
     let env = Env::new(pool).await;
     let alice = env.client("alice").await;
