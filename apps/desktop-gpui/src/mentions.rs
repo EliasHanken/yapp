@@ -69,18 +69,14 @@ impl Shell {
 
     /// After a change in the composer: suggest people for an `@name` being typed.
     pub(crate) fn update_mention(&mut self, text: &str, cursor: usize, cx: &mut Context<Self>) {
-        let found = text
-            .get(..cursor)
-            .and_then(yapp_domain::mention_being_typed)
-            .and_then(|query| {
-                let people = self.channel_people.get(&self.channel?)?;
-                let found: Vec<UserDto> = matching_people(query, people, self.client.user().id)
-                    .into_iter()
-                    .cloned()
-                    .collect();
-                let range = cursor - query.len() - 1..cursor;
-                (!found.is_empty()).then_some(MentionMatches { range, found })
-            });
+        let found = yapp_domain::mention_at(text, cursor).and_then(|(range, query)| {
+            let people = self.channel_people.get(&self.channel?)?;
+            let found: Vec<UserDto> = matching_people(query, people, self.client.user_id())
+                .into_iter()
+                .cloned()
+                .collect();
+            (!found.is_empty()).then_some(MentionMatches { range, found })
+        });
         if found.is_some() || self.mention.is_some() {
             self.mention = found;
             cx.notify();

@@ -35,9 +35,34 @@ pub fn mention_being_typed(before: &str) -> Option<&str> {
     (starts_word && typed.chars().all(name_char)).then_some(typed)
 }
 
+/// The `@name` the cursor (a byte offset in `text`) is in or just after: the byte range
+/// of all of it, `@` included and running on past the cursor to the name's end, and the
+/// part typed before the cursor.
+pub fn mention_at(text: &str, cursor: usize) -> Option<(std::ops::Range<usize>, &str)> {
+    let typed = mention_being_typed(text.get(..cursor)?)?;
+    let rest = text[cursor..].chars().take_while(|c| name_char(*c));
+    let end = cursor + rest.map(char::len_utf8).sum::<usize>();
+    Some((cursor - typed.len() - 1..end, typed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_whole_name_around_the_cursor_is_replaced() {
+        assert_eq!(mention_at("hi @al", 6), Some((3..6, "al")));
+        assert_eq!(
+            mention_at("hi @alice ok", 6),
+            Some((3..9, "al")),
+            "past the cursor"
+        );
+        assert_eq!(mention_at("@", 1), Some((0..1, "")));
+        assert_eq!(mention_at("é @bø", 6), None, "not a name character");
+        assert_eq!(mention_at("hi @al", 2), None);
+        assert_eq!(mention_at("hi @al", 99), None, "a cursor off the end");
+        assert_eq!(mention_at("é", 1), None, "a cursor inside a character");
+    }
 
     #[test]
     fn a_mention_is_at_and_the_whole_name() {

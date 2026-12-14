@@ -278,13 +278,7 @@ impl SearchOverlay {
                                 })
                             })
                             .collect();
-                        let keep_selection =
-                            matches!(this.hits.get(this.selected), Some(Hit::Channel(_)));
-                        this.hits.retain(|h| matches!(h, Hit::Channel(_)));
-                        this.hits.extend(found);
-                        if !keep_selection {
-                            this.selected = 0;
-                        }
+                        take_server_messages(&mut this.hits, &mut this.selected, found);
                     }
                     Ok(Err(e)) => {
                         this.server = ServerSearch::Failed(errors::user_message(&e, "the server"))
@@ -327,6 +321,17 @@ impl SearchOverlay {
             cx.notify();
         }
     }
+}
+
+/// Put the server's message hits in place of the cached ones, keeping every other hit,
+/// and the selection unless it was on a message.
+fn take_server_messages(hits: &mut Vec<Hit>, selected: &mut usize, found: Vec<Hit>) {
+    let is_message = |h: &Hit| matches!(h, Hit::Message { .. });
+    if hits.get(*selected).is_none_or(is_message) {
+        *selected = 0;
+    }
+    hits.retain(|h| !is_message(h));
+    hits.extend(found);
 }
 
 /// Split an FTS snippet (match wrapped in `[` `]`) into display text and the highlighted
@@ -540,6 +545,44 @@ fn prefix_len(text: &str, term: &[char]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn message(text: &str) -> Hit {
+        Hit::Message {
+            channel: ChannelEntry {
+                id: ChannelId::new(),
+                label: "# general".into(),
+                context: "Acme".into(),
+            },
+            target: Target::Local(1),
+            text: text.into(),
+            highlight: None,
+        }
+    }
+
+    fn kinds(hits: &[Hit]) -> Vec<String> {
+        hits.iter()
+            .map(|h| match h {
+                Hit::Channel(c) => c.label.clone(),
+                Hit::Command(c) => c.label().to_owned(),
+                Hit::Person(p) => p.username.clone(),
+                Hit::Message { text, .. } => text.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_servers_messages_replace_only_messages() {
+        let mut hits = vec![Hit::Command(Command::Settings), message("cached")];
+        let mut selected = 0;
+        take_server_messages(&mut hits, &mut selected, vec![message("from server")]);
+        assert_eq!(kinds(&hits), ["Open settings", "from server"]);
+        assert_eq!(selected, 0, "still on the action");
+
+        let mut selected = 1;
+        take_server_messages(&mut hits, &mut selected, vec![]);
+        assert_eq!(kinds(&hits), ["Open settings"]);
+        assert_eq!(selected, 0, "the message it was on is gone");
+    }
 
     #[test]
     fn an_excerpt_highlights_where_a_word_starts_matching() {
