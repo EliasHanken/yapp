@@ -16,6 +16,7 @@ use crate::auth::{LoginBackoff, LoginLimiter};
 use crate::error::AppError;
 use crate::http;
 use crate::hub::Hub;
+pub use crate::media::{Media, MediaConfig, MediaSecret};
 use crate::storage::ObjectStore;
 
 /// Maximum request body size.
@@ -61,6 +62,9 @@ pub struct Config {
     pub max_attachment_bytes: u64,
     /// How long a voice seat outlives its device's dropped connection.
     pub voice_grace: Duration,
+    /// The media server carrying voice audio (M2a slice 2); without one, voice seats
+    /// come without a way to connect audio.
+    pub media: Option<Arc<Media>>,
 }
 
 impl Default for Config {
@@ -81,6 +85,7 @@ impl Default for Config {
             objects_dir: std::env::temp_dir().join("yapp-objects"),
             max_attachment_bytes: 25 * 1024 * 1024,
             voice_grace: crate::voice::DEFAULT_GRACE,
+            media: None,
         }
     }
 }
@@ -102,6 +107,8 @@ pub struct AppState {
     pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
     pub objects: Arc<ObjectStore>,
+    /// The media service, when configured.
+    pub media: Option<Arc<Media>>,
     pub config: Arc<Config>,
     /// Cancelled when the server begins shutting down.
     pub shutdown: CancellationToken,
@@ -140,6 +147,7 @@ impl AppState {
             )),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
+            media: config.media.clone(),
             config: Arc::new(config),
             shutdown: CancellationToken::new(),
             gateway_tasks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -298,6 +306,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/voice",
             axum::routing::patch(http::update_voice).delete(http::leave_voice),
         )
+        .route("/v1/voice/media-token", post(http::voice_media_token))
         .route(
             "/v1/channels/{id}/members/{user_id}",
             axum::routing::put(http::add_channel_member).delete(http::remove_channel_member),
@@ -400,6 +409,7 @@ async fn spawn_inner(
     let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     let token = state.shutdown.clone();
     crate::attachments::spawn_sweeper(state.clone());
+    crate::media::spawn_revoker(state.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
         None => tokio::spawn(async move {

@@ -20,6 +20,7 @@ pub mod http;
 pub mod hub;
 pub mod invites;
 pub mod limits;
+pub mod media;
 pub mod messaging;
 pub mod moderation;
 pub mod presence;

@@ -190,6 +190,8 @@ pub struct Hub {
     queue_capacity: usize,
     next_id: AtomicU64,
     inner: RwLock<Inner>,
+    /// Told of every voice seat that ends, (who, where), when someone listens.
+    seat_ends: std::sync::Mutex<Option<mpsc::UnboundedSender<(UserId, ChannelId)>>>,
 }
 
 impl Hub {
@@ -198,6 +200,7 @@ impl Hub {
             queue_capacity: queue_capacity.max(1),
             next_id: AtomicU64::new(1),
             inner: RwLock::new(Inner::default()),
+            seat_ends: Default::default(),
         }
     }
 

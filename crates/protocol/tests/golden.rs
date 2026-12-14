@@ -783,6 +783,19 @@ fn voice_types() {
         "join_voice_response",
         &JoinVoiceResponse {
             states: vec![muted],
+            media: None,
+        },
+    );
+    check(
+        "join_voice_response_with_media",
+        &JoinVoiceResponse {
+            states: vec![muted],
+            media: Some(MediaGrantDto {
+                url: "wss://media.example.org".into(),
+                room: "01900000-0000-7000-8000-000000000003".into(),
+                token: "header.claims.signature".into(),
+                expires_at: time::macros::datetime!(2026-12-14 12:10 UTC),
+            }),
         },
     );
     check(

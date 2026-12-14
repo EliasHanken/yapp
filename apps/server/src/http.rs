@@ -26,10 +26,10 @@ use yapp_protocol::http::{
     JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse,
     ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
     ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
-    MarkReadRequest, MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest,
-    ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind, ReactionsResponse,
-    RegisterRequest, SearchResponse, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
-    StickerDto, StickerListResponse, UpdateProfileRequest, UpdateVoiceRequest,
+    MarkReadRequest, MediaGrantDto, MessageDto, OpenDirectRequest, OpenDirectResponse,
+    PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind,
+    ReactionsResponse, RegisterRequest, SearchResponse, SetActivityRequest, SetPresenceRequest,
+    SetRoleRequest, StickerDto, StickerListResponse, UpdateProfileRequest, UpdateVoiceRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -1191,6 +1191,18 @@ pub async fn update_voice(
     let Json(req) = body.map_err(json_error)?;
     voice::update(&state, session.user.id, req)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /v1/voice/media-token`: a fresh pass into your seat's media room.
+pub async fn voice_media_token(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<MediaGrantDto>, AppError> {
+    Ok(Json(voice::media_grant(
+        &state,
+        session.user.id,
+        session.session_id,
+    )?))
 }
 
 /// Leave voice (from any of your devices). Leaving when not in voice is fine.

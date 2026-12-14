@@ -20,6 +20,10 @@ argon2 = "0.6"
 base64 = "0.23"
 getrandom = "0.4"
 sha2 = "0.11"
+hmac = "0.13"
+rustls-native-certs = "0.8"
+# Calls to the media server (M2a slice 2); TLS through the ring provider, as elsewhere.
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 clap = { version = "4", features = ["derive", "env"] }
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json"] }
 axum = { version = "0.8", features = ["ws"] }

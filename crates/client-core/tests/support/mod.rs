@@ -32,9 +32,14 @@ pub fn server_config() -> Config {
 
 impl Env {
     pub async fn new(pool: PgPool) -> Env {
+        Env::with_config(pool, server_config()).await
+    }
+
+    #[allow(dead_code)]
+    pub async fn with_config(pool: PgPool, config: Config) -> Env {
         let s = seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
         let srv = spawn(
-            AppState::with_config(pool.clone(), server_config()),
+            AppState::with_config(pool.clone(), config),
             "127.0.0.1:0".parse().unwrap(),
         )
         .await

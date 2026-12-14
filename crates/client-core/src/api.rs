@@ -23,11 +23,11 @@ use yapp_protocol::http::{
     JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse,
     ListBansResponse, ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse,
     ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
-    LoginRequest, LoginResponse, MarkReadRequest, MemberDto, MessageDto, OpenDirectRequest,
-    OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse,
-    ReactionsResponse, RegisterRequest, SearchResponse, SessionDto, SetActivityRequest,
-    SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse, UpdateProfileRequest,
-    UpdateVoiceRequest, UserDto, VoiceStateDto, WorkspaceDto,
+    LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MemberDto, MessageDto,
+    OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto,
+    RateLimitHitsResponse, ReactionsResponse, RegisterRequest, SearchResponse, SessionDto,
+    SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse,
+    UpdateProfileRequest, UpdateVoiceRequest, UserDto, WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -527,11 +527,22 @@ impl Api {
         &self,
         channel: ChannelId,
         req: &JoinVoiceRequest,
-    ) -> Result<Vec<VoiceStateDto>, ApiError> {
+    ) -> Result<JoinVoiceResponse, ApiError> {
         let path = format!("/v1/channels/{channel}/voice");
         let resp = self.send_json(reqwest::Method::PUT, &path, req).await?;
-        let body: JoinVoiceResponse = resp.json().await.map_err(transport)?;
-        Ok(body.states)
+        resp.json().await.map_err(transport)
+    }
+
+    /// A fresh pass into the media room of this device's voice seat.
+    pub(crate) async fn voice_media_token(&self) -> Result<MediaGrantDto, ApiError> {
+        let resp = self
+            .http
+            .post(join(&self.base, "/v1/voice/media-token"))
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
     }
 
     pub(crate) async fn update_voice(&self, req: &UpdateVoiceRequest) -> Result<(), ApiError> {

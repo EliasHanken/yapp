@@ -729,6 +729,37 @@ pub struct JoinVoiceRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinVoiceResponse {
     pub states: Vec<VoiceStateDto>,
+    /// How to connect to the room's audio (M2a slice 2); missing when the server has
+    /// no media service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaGrantDto>,
+}
+
+/// A short-lived pass into one voice channel's media room, for the person and device
+/// that hold the seat. Also from `POST /v1/voice/media-token` (a fresh one for the room
+/// you're in, to reconnect). Only for connecting: leaving the seat, or losing access,
+/// removes you from the room whatever the pass says.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaGrantDto {
+    /// The media server to connect to.
+    pub url: String,
+    pub room: String,
+    /// A credential: never logged or shown.
+    pub token: String,
+    /// Connecting with it fails after this.
+    #[serde(with = "time::serde::rfc3339")]
+    pub expires_at: OffsetDateTime,
+}
+
+impl std::fmt::Debug for MediaGrantDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MediaGrantDto")
+            .field("url", &self.url)
+            .field("room", &self.room)
+            .field("token", &Redacted)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// `PATCH /v1/voice`: change your mute or deafen while in voice; missing fields stay.

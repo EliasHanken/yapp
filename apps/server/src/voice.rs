@@ -3,8 +3,9 @@
 
 use std::time::Duration;
 
+use time::OffsetDateTime;
 use yapp_domain::{ChannelId, ChannelMedium, SessionId, UserId};
-use yapp_protocol::http::{JoinVoiceRequest, JoinVoiceResponse, UpdateVoiceRequest};
+use yapp_protocol::http::{JoinVoiceRequest, JoinVoiceResponse, MediaGrantDto, UpdateVoiceRequest};
 
 use crate::app::AppState;
 use crate::authz;
@@ -46,7 +47,27 @@ pub async fn join(
         state.hub.leave_voice_in(user, channel);
         return Err(AppError::NotFound);
     }
-    Ok(JoinVoiceResponse { states })
+    let media = state
+        .media
+        .as_ref()
+        .map(|m| m.grant(user, channel, OffsetDateTime::now_utc()));
+    Ok(JoinVoiceResponse { states, media })
+}
+
+/// A fresh pass into the room of the seat `session` holds, to reconnect its audio. Not
+/// found without a seat on this device or a media service.
+pub fn media_grant(
+    state: &AppState,
+    user: UserId,
+    session: SessionId,
+) -> Result<MediaGrantDto, AppError> {
+    let media = state.media.as_ref().ok_or(AppError::NotFound)?;
+    match state.hub.voice_seat_of(user) {
+        Some((channel, seat)) if seat == session => {
+            Ok(media.grant(user, channel, OffsetDateTime::now_utc()))
+        }
+        _ => Err(AppError::NotFound),
+    }
 }
 
 /// Change mute or deafen. Not found if `user` isn't in voice.

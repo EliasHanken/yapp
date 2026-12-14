@@ -73,6 +73,8 @@ impl Seats {
 struct Outbox {
     stats: PublishStats,
     dead: Vec<ConnId>,
+    /// Seats that ended, (who, where).
+    ended: Vec<(UserId, ChannelId)>,
 }
 
 impl Outbox {
@@ -89,6 +91,7 @@ impl Outbox {
     }
 
     fn left(&mut self, inner: &Inner, user: UserId, channel: ChannelId) {
+        self.ended.push((user, channel));
         let frame = ServerFrame::VoiceLeft {
             user_id: user,
             channel_id: channel,
@@ -146,7 +149,7 @@ impl Hub {
             out.tell(&inner, channel, &ServerFrame::VoiceJoined(seat.state(user)));
             inner.seats.states_in(channel)
         };
-        self.finish(out.stats, out.dead);
+        self.finish_voice(out);
         Ok(states)
     }
 
@@ -171,8 +174,35 @@ impl Hub {
                 out.tell(&inner, channel, &ServerFrame::VoiceJoined(now));
             }
         }
-        self.finish(out.stats, out.dead);
+        self.finish_voice(out);
         true
+    }
+
+    /// Tell `ended` of every seat that ends from now on, (who, where).
+    pub fn on_seat_end(&self, ended: tokio::sync::mpsc::UnboundedSender<(UserId, ChannelId)>) {
+        *self.seat_ends.lock().unwrap_or_else(|p| p.into_inner()) = Some(ended);
+    }
+
+    /// The channel and device of `user`'s seat.
+    pub fn voice_seat_of(&self, user: UserId) -> Option<(ChannelId, SessionId)> {
+        let inner = self.read();
+        inner
+            .seats
+            .by_user
+            .get(&user)
+            .map(|s| (s.channel, s.session))
+    }
+
+    /// After a change decided under the lock: send its frames, and report ended seats.
+    fn finish_voice(&self, out: Outbox) {
+        if !out.ended.is_empty()
+            && let Some(tx) = &*self.seat_ends.lock().unwrap_or_else(|p| p.into_inner())
+        {
+            for seat in out.ended {
+                let _ = tx.send(seat);
+            }
+        }
+        self.finish(out.stats, out.dead);
     }
 
     /// Take `user` out of voice. Returns the channel they were in.
@@ -245,7 +275,7 @@ impl Hub {
                 out.left(&inner, user, channel);
             }
         }
-        self.finish(out.stats, out.dead);
+        self.finish_voice(out);
     }
 
     fn unseat(&self, user: UserId, when: impl FnOnce(&Seat) -> bool) -> Option<ChannelId> {
@@ -260,7 +290,7 @@ impl Hub {
             out.left(&inner, user, seat.channel);
             seat.channel
         };
-        self.finish(out.stats, out.dead);
+        self.finish_voice(out);
         Some(channel)
     }
 }

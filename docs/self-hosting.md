@@ -104,6 +104,25 @@ lines and run `serve --bind 127.0.0.1:7171`. The proxy must pass WebSocket upgra
 so the per-address login limit applies to everyone at once. It doesn't read forwarded
 headers yet. The per-account limits still work.
 
+### Voice audio (optional, not yet usable)
+
+Voice channels work without this: people see who is in them. Audio will come from a
+separate media server (LiveKit, ADR-0009). The app server already hands out passes into
+voice rooms and removes people from rooms when they leave or lose access. **No client
+plays audio yet, and none of this has been run against a real LiveKit server**, so skip
+this section for now. To configure it anyway, add to `/etc/yapp/yapp.env`:
+
+```sh
+YAPP_MEDIA_URL=wss://media.example.org        # where clients will connect
+YAPP_MEDIA_API_URL=http://127.0.0.1:7880      # where this server reaches its API
+YAPP_MEDIA_API_KEY=...                         # the media server's API key
+YAPP_MEDIA_API_SECRET=...                      # and its secret: only ever in this file
+```
+
+Set all four or none of them; the server refuses to start with only some. The secret
+is read only from the environment, never from a flag, so it doesn't show up in process
+lists.
+
 ## 6. The first account
 
 ```sh

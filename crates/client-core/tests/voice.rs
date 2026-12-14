@@ -132,3 +132,39 @@ async fn a_restarted_server_forgets_voice_and_so_does_the_client(pool: PgPool) {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(alice.my_voice_channel(), None);
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_seat_on_this_device_comes_with_a_media_pass(pool: PgPool) {
+    use yapp_server::app::{Media, MediaConfig, MediaSecret};
+    let media = Media::new(MediaConfig {
+        public_url: "wss://media.example.test".into(),
+        // Nothing listens here: removals fail and are logged, which this test ignores.
+        api_url: "http://127.0.0.1:9".into(),
+        api_key: "key".into(),
+        api_secret: MediaSecret::new("secret".into()),
+    })
+    .unwrap();
+    let config = yapp_server::app::Config {
+        media: Some(std::sync::Arc::new(media)),
+        ..support::server_config()
+    };
+    let env = Env::with_config(pool, config).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    assert!(alice.media_grant().await.unwrap().is_none(), "not in voice");
+
+    let ch = voice_channel(&env, &alice, "talk").await;
+    alice.join_voice(ch).await.unwrap();
+    let pass = alice.media_grant().await.unwrap().expect("a pass");
+    assert_eq!(pass.room, ch.to_string());
+    assert_eq!(pass.url, "wss://media.example.test");
+    let again = alice
+        .media_grant()
+        .await
+        .unwrap()
+        .expect("another, from the server");
+    assert_eq!(again.room, pass.room);
+
+    alice.leave_voice().await.unwrap();
+    assert!(alice.media_grant().await.unwrap().is_none(), "out of voice");
+}

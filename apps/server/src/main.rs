@@ -42,6 +42,16 @@ enum Command {
         /// The certificate's private key (PEM).
         #[arg(long, env = "YAPP_TLS_KEY", requires = "tls_cert")]
         tls_key: Option<PathBuf>,
+        /// The media server clients connect to for voice audio, such as
+        /// `wss://media.example.org`. With --media-api-url, --media-api-key and the
+        /// secret in YAPP_MEDIA_API_SECRET (never a flag, so it stays out of process lists).
+        #[arg(long, env = "YAPP_MEDIA_URL")]
+        media_url: Option<String>,
+        /// Where this server reaches the media server's API, such as `http://127.0.0.1:7880`.
+        #[arg(long, env = "YAPP_MEDIA_API_URL")]
+        media_api_url: Option<String>,
+        #[arg(long, env = "YAPP_MEDIA_API_KEY")]
+        media_api_key: Option<String>,
     },
     /// Insert development data (applies migrations first).
     Seed {
@@ -127,7 +137,19 @@ async fn main() -> anyhow::Result<()> {
             data_dir,
             tls_cert,
             tls_key,
+            media_url,
+            media_api_url,
+            media_api_key,
         } => {
+            let media = config::media_config(
+                media_url,
+                media_api_url,
+                media_api_key,
+                std::env::var("YAPP_MEDIA_API_SECRET").ok(),
+            )?
+            .map(yapp_server::app::Media::new)
+            .transpose()?
+            .map(std::sync::Arc::new);
             let tls = match (tls_cert, tls_key) {
                 (Some(cert), Some(key)) => Some(yapp_server::tls::ServerTls::load(&cert, &key)?),
                 _ => None,
@@ -149,6 +171,7 @@ async fn main() -> anyhow::Result<()> {
             }
             let config = yapp_server::app::Config {
                 objects_dir: data_dir.join("objects"),
+                media,
                 ..Default::default()
             };
             yapp_server::app::serve(pool, bind, config, tls).await

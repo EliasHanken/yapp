@@ -6,11 +6,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use yapp_domain::{ChannelId, UserId};
-use yapp_protocol::http::{JoinVoiceRequest, UpdateVoiceRequest, VoiceStateDto};
+use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
 
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::ClientError;
+
+/// The pass from joining is fetched afresh instead when it has less than this left
+/// (passes last a minute).
+const PASS_MARGIN: time::Duration = time::Duration::seconds(10);
 
 /// Your mute and deafen choice. It's kept while you're out of voice and applies when you
 /// join; deafened also shows you as muted.
@@ -55,17 +59,46 @@ impl ClientHandle {
             self_mute: choice.self_mute,
             self_deaf: choice.self_deaf,
         };
-        let states = self.shared.api.join_voice(channel, &req).await?;
+        let joined = self.shared.api.join_voice(channel, &req).await?;
+        let states = joined.states;
         learn_unknown(&self.shared, states.iter().map(|s| s.user_id));
         self.shared
             .voice
             .joined_room(self.shared.user.id, channel, states);
+        self.shared.voice.keep_pass(joined.media);
         self.voice_changed();
         Ok(())
     }
 
+    /// A pass into the media room of the seat this device holds, for the audio
+    /// connection only: never log or show it. `None` without a seat here or a media
+    /// service. The pass from joining is used once, right after; later ones come from
+    /// the server, which checks the seat is still this device's (a pass for a seat that
+    /// moved to another device would knock that device out of the room).
+    pub async fn media_grant(&self) -> Result<Option<MediaGrantDto>, ClientError> {
+        let Some(channel) = self.my_voice_channel() else {
+            return Ok(None);
+        };
+        let soon = time::OffsetDateTime::now_utc() + PASS_MARGIN;
+        if let Some(pass) = self.shared.voice.take_pass()
+            && pass.room == channel.to_string()
+            && pass.expires_at > soon
+        {
+            return Ok(Some(pass));
+        }
+        match self.shared.api.voice_media_token().await {
+            Ok(pass) => Ok(Some(pass)),
+            // The seat is on another device, or there's no media service.
+            Err(e) => match ClientError::from(e) {
+                ClientError::NotFound => Ok(None),
+                e => Err(e),
+            },
+        }
+    }
+
     pub async fn leave_voice(&self) -> Result<(), ClientError> {
         self.shared.api.leave_voice().await?;
+        self.shared.voice.keep_pass(None);
         self.shared.voice.left(self.shared.user.id);
         self.voice_changed();
         Ok(())
@@ -161,9 +194,19 @@ struct State {
     seats: HashMap<UserId, VoiceStateDto>,
     choice: VoiceChoice,
     lookup: Lookup,
+    /// The pass that came with joining from this device, until used.
+    pass: Option<MediaGrantDto>,
 }
 
 impl Voices {
+    pub(crate) fn take_pass(&self) -> Option<MediaGrantDto> {
+        self.lock().pass.take()
+    }
+
+    pub(crate) fn keep_pass(&self, pass: Option<MediaGrantDto>) {
+        self.lock().pass = pass;
+    }
+
     pub(crate) fn in_channel(&self, channel: ChannelId) -> Vec<VoiceStateDto> {
         let mut states: Vec<_> = self
             .lock()
