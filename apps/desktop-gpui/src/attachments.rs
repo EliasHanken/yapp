@@ -242,7 +242,10 @@ impl Shell {
                 match result {
                     Ok(Ok(_)) => {
                         s.pending_files.clear();
-                        s.replying_to = None;
+                        // Only the reply just sent: another may have begun meanwhile.
+                        if s.replying_to.as_ref().map(|r| r.id) == reply_to {
+                            s.replying_to = None;
+                        }
                         s.composer.update(cx, |c, cx| c.clear(window, cx));
                     }
                     Ok(Err(e)) => {

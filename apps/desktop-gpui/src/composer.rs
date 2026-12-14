@@ -50,7 +50,8 @@ impl Shell {
         }
         self.composer_error = None;
         self.composer.update(cx, |c, cx| c.clear(window, cx));
-        let reply_to = self.replying_to.take().map(|r| r.id);
+        let replying_to = self.replying_to.take();
+        let reply_to = replying_to.as_ref().map(|r| r.id);
         let job = self.rt.spawn(async move {
             match reply_to {
                 Some(to) => client.send_reply(channel, to, &text, Vec::new()).await,
@@ -67,6 +68,10 @@ impl Shell {
                 };
                 if let Some(e) = err {
                     s.composer_error = Some(format!("Not queued: {e}"));
+                    // Keep answering, unless another reply was begun meanwhile.
+                    if s.replying_to.is_none() {
+                        s.replying_to = replying_to;
+                    }
                     cx.notify();
                 }
             });
