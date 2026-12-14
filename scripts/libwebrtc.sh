@@ -40,8 +40,9 @@ if [[ -f "$dest/.sha256" && "$(cat "$dest/.sha256")" == "$sha" ]]; then
     exit 0
 fi
 
+# From stdin: given a path with backslashes (Windows), sha256sum escapes its output.
 sha256() {
-    if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi |
+    if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi <"$1" |
         cut -d' ' -f1
 }
 
