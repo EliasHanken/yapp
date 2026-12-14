@@ -134,6 +134,35 @@ async fn anyone_in_a_conversation_pins(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_block_stops_pinning_in_that_conversation(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let r = c
+        .post_json(&bob, "/v1/dms", &json!({ "user_ids": [c.s.alice] }))
+        .await;
+    let dm = r.json::<OpenDirectResponse>().await.unwrap().direct.id;
+    let m = c.say(&alice, dm, "hello").await;
+    let blocked = c
+        .http
+        .put(c.url(&format!("/v1/account/blocks/{}", c.s.bob)))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert!(blocked.status().is_success());
+    assert_eq!(
+        c.pin(&bob, dm, m.id, true).await,
+        StatusCode::FORBIDDEN,
+        "blocked"
+    );
+    assert_eq!(
+        c.pin(&alice, dm, m.id, true).await,
+        StatusCode::FORBIDDEN,
+        "blocker"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_channel_holds_at_most_fifty(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let alice = c.login("alice").await;

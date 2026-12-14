@@ -1,12 +1,14 @@
 //! Pinned messages: a channel's shared list of messages worth keeping in view. In a
 //! workspace's channels owners and admins pin (as they moderate there); in a
-//! conversation anyone in it does. Everyone who can read the channel sees the list.
+//! conversation anyone in it does, unless a block stands between them. Everyone who can
+//! read the channel sees the list.
 
 use sqlx::{PgConnection, PgPool};
 use yapp_domain::{ChannelId, MessageId, UserId};
 use yapp_protocol::http::MessageDto;
 
 use crate::authz;
+use crate::blocks;
 use crate::error::AppError;
 use crate::messaging::{MessageRow, select_messages};
 use crate::workspaces;
@@ -30,7 +32,12 @@ async fn check_may_pin(
             .await?
             .flatten();
     let Some(ws) = workspace else {
-        return Ok(()); // a conversation: anyone in it
+        // A conversation: anyone in it, unless a block stands between them (as for
+        // posting and editing there).
+        if blocks::blocks_direct(conn, user, channel).await? {
+            return Err(AppError::Forbidden);
+        }
+        return Ok(());
     };
     let role = workspaces::role_of(conn, user, yapp_domain::WorkspaceId::from_uuid(ws)).await?;
     if role.is_some_and(|r| r.manages_channels()) {
