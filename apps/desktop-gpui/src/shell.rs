@@ -435,6 +435,8 @@ impl Shell {
             // The call's state (voice bar) and who is speaking (rings) are read while
             // rendering.
             Some(ClientEvent::CallChanged | ClientEvent::SpeakingChanged) => {}
+            // Device choice isn't shown yet (slice 3b, the UI half).
+            Some(ClientEvent::AudioDevicesChanged) => {}
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
             Some(ClientEvent::CustomEmojiChanged { workspace_id }) => {
                 self.custom_emoji_changed(workspace_id, cx)

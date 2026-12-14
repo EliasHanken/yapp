@@ -89,7 +89,7 @@ async fn reactions_missed_while_offline_arrive_on_reconnecting(pool: PgPool) {
     // alice's device goes away; bob adds another meanwhile.
     env.stop_server().await;
     env.start_server().await;
-    online(&bob).await;
+    support::back_online(&[&bob]).await;
     bob.react(ch, m, &ReactionEmoji::parse("🍿").unwrap(), true)
         .await
         .unwrap();

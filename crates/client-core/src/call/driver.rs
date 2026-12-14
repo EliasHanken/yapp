@@ -1,8 +1,10 @@
 //! Makes the call follow the seat: connected while this device holds a seat, to that
-//! seat's room, sending and hearing as your mute, deafen and push-to-talk say.
+//! seat's room, sending and hearing as your mute, deafen and push-to-talk say, on the
+//! microphone and speakers you picked (or the stand-ins while they're gone).
 //!
 //! One task per client, started with it when the app gave a [`CallEngine`]. It wakes
-//! when voice state changes, when the call reports something, or when a retry is due.
+//! when voice state or your device pick changes, when the call reports something, or
+//! when a retry is due.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,8 +14,8 @@ use tokio::time::Instant;
 use yapp_domain::{ChannelId, UserId};
 
 use super::{
-    Call, CallControls, CallEngine, CallError, CallEvent, CallEvents, CallState, HeardSpeaker,
-    MediaPass, Speaker,
+    BoxFuture, Call, CallControls, CallEngine, CallError, CallEvent, CallEvents, CallState,
+    DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, Speaker, devices,
 };
 use crate::client::ClientEvent;
 use crate::engine::Shared;
@@ -31,6 +33,10 @@ const UNAVAILABLE_RETRY: Duration = Duration::from_secs(30);
 /// Past this we stop waiting (the media server notices by itself), so leaving, moving
 /// and shutting down never hang on it.
 const HANG_UP_TIMEOUT: Duration = Duration::from_secs(2);
+/// Switching devices stops and restarts the sound card; past this something is stuck,
+/// and we stop waiting (the engine keeps the microphone as the controls say, however
+/// late the switch ends).
+const SWITCH_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A call that is up, and what it was last told.
 struct Live {
@@ -38,6 +44,23 @@ struct Live {
     call: Box<dyn Call>,
     events: mpsc::UnboundedReceiver<CallEvent>,
     controls: CallControls,
+    /// The devices it was last asked to use, whether or not that worked: one that
+    /// failed isn't asked for again until what it should use changes.
+    asked: DeviceSelection,
+    /// A device switch under way. One at a time; mute and the like don't wait for it.
+    switching: Option<Switching>,
+}
+
+struct Switching {
+    kind: DeviceKind,
+    /// Done, with why not if it didn't work.
+    done: BoxFuture<'static, Result<(), String>>,
+}
+
+/// What a call that is up did next.
+enum FromCall {
+    Event(Option<CallEvent>),
+    Switched(DeviceKind, Result<(), String>),
 }
 
 /// Why no call came up this time.
@@ -113,6 +136,9 @@ impl Driver {
                         live.call.apply(controls);
                         live.controls = controls;
                     }
+                    if live.switching.is_none() {
+                        start_switch(live, devices::selection(sh));
+                    }
                 }
                 (None, Some(room)) if self.retry.due() => {
                     let state = if self.retry.attempts > 0 {
@@ -171,15 +197,31 @@ impl Driver {
             tokio::select! {
                 _ = self.sh.cancel.cancelled() => return Next::Stop,
                 woke = self.wake.recv() => match woke {
-                    Ok(ClientEvent::VoiceChanged | ClientEvent::Connection(_))
+                    Ok(
+                        ClientEvent::VoiceChanged
+                        | ClientEvent::Connection(_)
+                        | ClientEvent::AudioDevicesChanged,
+                    )
                     | Err(broadcast::error::RecvError::Lagged(_)) => return Next::Continue,
                     // Messages and the like: nothing for the call.
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Closed) => return Next::Stop,
                 },
-                event = next_event(self.live.as_mut()) => {
+                from_call = from_call(self.live.as_mut()) => {
+                    let event = match from_call {
+                        FromCall::Event(event) => event,
+                        FromCall::Switched(kind, result) => {
+                            if let Some(live) = self.live.as_mut() {
+                                live.switching = None;
+                            }
+                            switch_failed(&self.sh, kind, result.err());
+                            // Maybe the other kind of device is next.
+                            return Next::Continue;
+                        }
+                    };
                     match event {
                         Some(CallEvent::Speakers(heard)) => set_speakers(&self.sh, &heard),
+                        Some(CallEvent::DevicesChanged(lists)) => devices::listed(&self.sh, lists),
                         Some(CallEvent::Reconnecting) => {
                             set_state(&self.sh, CallState::Reconnecting);
                         }
@@ -232,19 +274,33 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
         tracing::warn!(engine = ?pass.engine, "the server's media service isn't one this app speaks");
         return Err(NoCall::Unavailable);
     }
+    // A fresh list, so that a pick unplugged since isn't asked for.
+    devices::refresh(sh, engine).await;
+    let devices = devices::selection(sh);
     let controls = controls(sh);
     let (events, receiver) = CallEvents::channel();
     let pass = MediaPass {
         url: pass.url,
         token: pass.token,
     };
-    match tokio::time::timeout(CONNECT_TIMEOUT, engine.connect(pass, controls, events)).await {
-        Ok(Ok(call)) => Ok(Live {
-            room,
+    let connecting = engine.connect(pass, controls, devices.clone(), events);
+    match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
+        Ok(Ok(super::Connected {
             call,
-            events: receiver,
-            controls,
-        }),
+            input,
+            output,
+        })) => {
+            switch_failed(sh, DeviceKind::Input, input.err().map(|e| e.to_string()));
+            switch_failed(sh, DeviceKind::Output, output.err().map(|e| e.to_string()));
+            Ok(Live {
+                room,
+                call,
+                events: receiver,
+                controls,
+                asked: devices,
+                switching: None,
+            })
+        }
         Ok(Err(e @ CallError::Devices(_))) => {
             tracing::warn!(error = %e, "couldn't open the microphone or speakers");
             Err(NoCall::NoDevices)
@@ -260,6 +316,39 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
     }
 }
 
+/// Start moving `live` to `wanted`, one kind of device at a time.
+fn start_switch(live: &mut Live, wanted: DeviceSelection) {
+    for kind in [DeviceKind::Input, DeviceKind::Output] {
+        let device = wanted.of(kind);
+        if device == live.asked.of(kind) {
+            continue;
+        }
+        let switching = live.call.use_device(kind, device.cloned());
+        live.asked.set(kind, device.cloned());
+        let done = async move {
+            match tokio::time::timeout(SWITCH_TIMEOUT, switching).await {
+                Ok(result) => result.map_err(|e| e.to_string()),
+                Err(_) => Err("switching took too long; the device may still change".into()),
+            }
+        };
+        live.switching = Some(Switching {
+            kind,
+            done: Box::pin(done),
+        });
+        return;
+    }
+}
+
+/// Note why a switch of `kind` didn't work (`None`: it did), and say so if that's news.
+fn switch_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
+    if let Some(why) = &why {
+        tracing::warn!(?kind, why, "couldn't switch the call's device");
+    }
+    if sh.calls.set_switch_failed(kind, why) {
+        let _ = sh.events.send(ClientEvent::AudioDevicesChanged);
+    }
+}
+
 async fn hang_up(sh: &Shared, live: Option<Live>) {
     if let Some(live) = live
         && tokio::time::timeout(HANG_UP_TIMEOUT, live.call.hang_up())
@@ -269,6 +358,9 @@ async fn hang_up(sh: &Shared, live: Option<Live>) {
         tracing::warn!("hanging up took too long; left to the media server");
     }
     set_speakers(sh, &[]);
+    for kind in [DeviceKind::Input, DeviceKind::Output] {
+        switch_failed(sh, kind, None);
+    }
 }
 
 /// Returns once the seat is no longer in `room` on this device.
@@ -288,10 +380,16 @@ async fn seat_leaves(wake: &mut broadcast::Receiver<ClientEvent>, sh: &Shared, r
     }
 }
 
-async fn next_event(live: Option<&mut Live>) -> Option<CallEvent> {
-    match live {
-        Some(live) => live.events.recv().await,
-        None => std::future::pending().await,
+async fn from_call(live: Option<&mut Live>) -> FromCall {
+    let Some(live) = live else {
+        return std::future::pending().await;
+    };
+    match &mut live.switching {
+        Some(switching) => tokio::select! {
+            event = live.events.recv() => FromCall::Event(event),
+            result = &mut switching.done => FromCall::Switched(switching.kind, result),
+        },
+        None => FromCall::Event(live.events.recv().await),
     }
 }
 

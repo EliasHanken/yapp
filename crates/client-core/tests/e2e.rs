@@ -255,6 +255,7 @@ async fn server_restart_resumes_without_loss_or_dupes(pool: PgPool) {
         .unwrap();
     }
     env.start_server().await;
+    support::back_online(&[&bob]).await;
     assert!(
         eventually(T, || async { all_sent(&bob, env.s.a_general, 11) }).await,
         "{:?}",
