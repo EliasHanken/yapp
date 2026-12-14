@@ -97,8 +97,10 @@ impl ClientHandle {
         }
     }
 
+    /// Also lets go of the push-to-talk key: its key-up may now be ignored.
     pub async fn set_voice_input(&self, input: VoiceInput) -> Result<(), ClientError> {
         self.shared.cache.set_pref(INPUT_KEY, input.name()).await?;
+        self.shared.voice.set_talking(false);
         self.voice_changed();
         Ok(())
     }
@@ -113,6 +115,8 @@ impl ClientHandle {
     pub async fn set_push_to_talk_key(&self, key: Option<&str>) -> Result<(), ClientError> {
         let key = key.unwrap_or_default();
         self.shared.cache.set_pref(TALK_KEY_KEY, key).await?;
+        // The old key's release would no longer count.
+        self.shared.voice.set_talking(false);
         self.voice_changed();
         Ok(())
     }
@@ -302,9 +306,13 @@ impl Voices {
         self.lock().here
     }
 
-    /// Where this device's seat is; a pass for anywhere else is no use any more.
+    /// Where this device's seat is; a pass for anywhere else is no use any more, and a
+    /// push-to-talk key held for another seat is let go.
     pub(crate) fn set_here(&self, here: Option<ChannelId>) {
         let mut state = self.lock();
+        if state.here != here {
+            state.talking = false;
+        }
         state.here = here;
         let room = here.map(|c| c.to_string());
         if state
@@ -529,6 +537,21 @@ mod tests {
                 self_deaf: true
             }
         );
+    }
+
+    #[test]
+    fn the_seat_leaving_this_device_lets_go_of_the_key() {
+        let (room, other) = (ChannelId::new(), ChannelId::new());
+        let voices = Voices::default();
+        voices.set_here(Some(room));
+        voices.set_talking(true);
+        voices.set_here(Some(room));
+        assert!(voices.talking(), "the same seat: still held");
+        voices.set_here(Some(other));
+        assert!(!voices.talking(), "moved to another room");
+        voices.set_talking(true);
+        voices.set_here(None);
+        assert!(!voices.talking(), "moved to another device");
     }
 
     #[test]

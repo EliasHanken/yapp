@@ -6,7 +6,7 @@
 use gpui::{Context, KeyDownEvent, KeyUpEvent, Keystroke};
 use yapp_client_core::{ClientHandle, VoiceInput};
 
-use crate::shell::Shell;
+use crate::shell::{ModalKind, Shell};
 
 /// A key's name for people: letters upper case, named keys capitalized.
 pub(crate) fn key_label(key: &str) -> String {
@@ -25,26 +25,36 @@ pub(crate) fn key_label(key: &str) -> String {
     }
 }
 
-/// Whether `keystroke` is the push-to-talk key, in force for `client` now.
+/// Whether `keystroke` is the push-to-talk key, pressed on its own (with Shift at
+/// most): a shortcut that contains it, such as ⌘V for V, stays a shortcut.
 fn is_talk_key(client: &ClientHandle, keystroke: &Keystroke) -> bool {
-    client.voice_input() == VoiceInput::PushToTalk
-        && client.voice_here().is_some()
+    let m = keystroke.modifiers;
+    !(m.control || m.alt || m.platform || m.function)
         && client.push_to_talk_key().as_deref() == Some(keystroke.key.as_str())
+}
+
+/// Whether push-to-talk is in force for `client` now.
+fn talking_applies(client: &ClientHandle) -> bool {
+    client.voice_input() == VoiceInput::PushToTalk && client.voice_here().is_some()
 }
 
 impl Shell {
     pub(crate) fn talk_key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
-        if is_talk_key(&self.client, &ev.keystroke) {
+        // Settings may be waiting for a new key, which must reach it.
+        if self.modal_is(ModalKind::Settings) {
+            return;
+        }
+        if talking_applies(&self.client) && is_talk_key(&self.client, &ev.keystroke) {
             self.client.set_talking(true);
             cx.stop_propagation();
             cx.notify();
         }
     }
 
+    /// Lets go whatever changed while the key was down (the mode, the seat).
     pub(crate) fn talk_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
-        if is_talk_key(&self.client, &ev.keystroke) {
+        if self.client.push_to_talk_key().as_deref() == Some(ev.keystroke.key.as_str()) {
             self.client.set_talking(false);
-            cx.stop_propagation();
             cx.notify();
         }
     }

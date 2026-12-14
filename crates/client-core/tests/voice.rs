@@ -236,4 +236,13 @@ async fn push_to_talk_is_kept_on_this_device_and_gates_the_microphone(pool: PgPo
     assert!(!alice.mic_open(), "out of voice");
     alice.join_voice(lounge).await.unwrap();
     assert!(!alice.mic_open(), "leaving let go of the key");
+
+    // A key-up the app ignores (the mode changed while held) mustn't leave it held.
+    alice.set_talking(true);
+    alice.set_voice_input(VoiceInput::Open).await.unwrap();
+    alice.set_voice_input(VoiceInput::PushToTalk).await.unwrap();
+    assert!(!alice.mic_open(), "changing the mode let go of the key");
+    alice.set_talking(true);
+    alice.set_push_to_talk_key(Some("f14")).await.unwrap();
+    assert!(!alice.mic_open(), "so did changing the key");
 }
