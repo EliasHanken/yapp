@@ -300,6 +300,20 @@ mod tests {
         }
     }
 
+    /// Long enough that a busy CI runner's pause can't pass for a lost reply. Only a
+    /// test that fails waits this long.
+    const ARRIVES: Duration = Duration::from_secs(10);
+
+    /// The quickest of a few round trips: one sample can catch the runner mid-pause
+    /// (2.5 s once on Windows), the fastest of three shows what the simulator adds.
+    async fn fastest(s: &mut TcpStream) -> Duration {
+        let mut best = Duration::MAX;
+        for _ in 0..3 {
+            best = best.min(ping(s, ARRIVES).await.expect("a reply"));
+        }
+        best
+    }
+
     #[tokio::test]
     async fn round_trips_take_the_added_rtt() {
         let net = sim(Conditions {
@@ -308,13 +322,13 @@ mod tests {
         })
         .await;
         let mut s = TcpStream::connect(net.addr()).await.unwrap();
-        let rtt = ping(&mut s, Duration::from_secs(2)).await.unwrap();
+        let rtt = fastest(&mut s).await;
         assert!(
             rtt >= Duration::from_millis(200) && rtt < Duration::from_millis(600),
             "{rtt:?}"
         );
         net.set(Conditions::default());
-        let rtt = ping(&mut s, Duration::from_secs(2)).await.unwrap();
+        let rtt = fastest(&mut s).await;
         assert!(rtt < Duration::from_millis(100), "back to fast: {rtt:?}");
     }
 
@@ -322,7 +336,7 @@ mod tests {
     async fn going_offline_cuts_open_connections_and_refuses_new_ones() {
         let net = sim(Conditions::default()).await;
         let mut open = TcpStream::connect(net.addr()).await.unwrap();
-        assert!(ping(&mut open, Duration::from_secs(1)).await.is_some());
+        assert!(ping(&mut open, ARRIVES).await.is_some());
 
         net.set(Conditions {
             offline: true,
@@ -334,7 +348,7 @@ mod tests {
 
         net.set(Conditions::default());
         let mut back = TcpStream::connect(net.addr()).await.unwrap();
-        assert!(ping(&mut back, Duration::from_secs(1)).await.is_some());
+        assert!(ping(&mut back, ARRIVES).await.is_some());
     }
 
     #[tokio::test]
@@ -347,7 +361,7 @@ mod tests {
         let mut s = TcpStream::connect(net.addr()).await.unwrap();
         assert!(ping(&mut s, Duration::from_millis(300)).await.is_none());
         net.set(Conditions::default());
-        assert!(ping(&mut s, Duration::from_secs(1)).await.is_some());
+        assert!(ping(&mut s, ARRIVES).await.is_some());
     }
 
     #[test]
