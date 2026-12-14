@@ -26,7 +26,9 @@ use gpui::{
 };
 use unicode_segmentation::*;
 
-use crate::text_layout::{LaidLine, Layout, MeasureKey, lay_out, runs_for, selection_quads};
+use crate::text_layout::{
+    LaidLine, Layout, MeasureKey, TextMetrics, lay_out, runs_for, selection_quads,
+};
 use crate::text_model::{BULLET, Mask, line_for_offset, line_starts, normalize_pasted, reveal};
 
 actions!(
@@ -96,6 +98,10 @@ pub fn pasted_files(item: &ClipboardItem) -> Vec<PastedFile> {
 pub struct EmptyUp;
 
 /// Colors the input paints with.
+/// One line of a message box (the composer, an edit), and the icon buttons beside it: the
+/// same height, so the icons and the first line of text share a centre line.
+pub const MESSAGE_ROW: f32 = 22.0;
+
 #[derive(Clone, Copy)]
 pub struct InputColors {
     pub text: Hsla,
@@ -855,6 +861,7 @@ impl Element for TextElement {
         let runs = runs_for(text.len(), window.text_style().font(), color, None);
         let max_rows = input.max_rows;
         let key = MeasureKey::new(text.clone(), max_rows, window);
+        let metrics = key.metrics();
         let layout_id = window.request_keyed_measured_layout(
             style,
             key,
@@ -863,11 +870,10 @@ impl Element for TextElement {
                     AvailableSpace::Definite(w) => Some(w),
                     _ => None,
                 });
-                let (_, height) = lay_out(text.clone(), &runs, width, window);
-                let line_height = window.line_height();
+                let (_, height) = lay_out(text.clone(), &runs, width, metrics, window);
                 Size {
                     width: width.unwrap_or_default(),
-                    height: height.min(line_height * max_rows),
+                    height: height.min(metrics.line_height * max_rows),
                 }
             },
         );
@@ -899,7 +905,7 @@ impl Element for TextElement {
             marked_range.as_ref(),
         );
         let wrap = multiline.then_some(bounds.size.width);
-        let (lines, content_height) = lay_out(text, &runs, wrap, window);
+        let (lines, content_height) = lay_out(text, &runs, wrap, TextMetrics::of(window), window);
         let line_height = window.line_height();
         let layout = Layout {
             lines,
@@ -1041,7 +1047,45 @@ impl Focusable for TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{ClipboardString, ExternalPaths, ImageFormat};
+    use gpui::{ClipboardString, ExternalPaths, ImageFormat, TestAppContext};
+
+    struct Field14 {
+        input: Entity<TextInput>,
+    }
+
+    impl Render for Field14 {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().text_size(px(14.)).child(
+                div()
+                    .debug_selector(|| "field".into())
+                    .child(self.input.clone()),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_multiline_field_is_one_line_of_its_own_text_tall(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let colors = InputColors {
+            text: gpui::black(),
+            placeholder: gpui::black(),
+            cursor: gpui::black(),
+            selection: gpui::black(),
+        };
+        let view = cx.new(|cx| Field14 {
+            input: cx.new(|cx| TextInput::new("Message", colors, cx).multiline(5)),
+        });
+        cx.draw(
+            point(px(0.), px(0.)),
+            size(px(400.), px(300.)),
+            move |_, _| view.into_any_element(),
+        );
+
+        let field = cx.debug_bounds("field").expect("the field was drawn");
+        // 14 px text, GPUI's default line height (1.618), rounded: 23 px. Measuring with
+        // the window's default 16 px text instead gave 26.
+        assert_eq!(field.size.height, px(23.));
+    }
 
     fn png() -> Image {
         Image {

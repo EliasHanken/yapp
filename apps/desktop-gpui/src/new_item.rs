@@ -242,30 +242,13 @@ impl Render for NewItemDialog {
             .bg(c.surface_base)
             .text_color(c.ink)
             .text_size(px(t.size.small))
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(Theme::space(2))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(px(t.size.title))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(div().text_color(c.ink_muted).child(subtitle)),
-                    )
-                    .child(
-                        icon_button("new-item-close", Icon::Close, "Close (Esc)", &t)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(NewItemEvent::Dismiss))),
-                    ),
-            )
+            .child(form::dialog_header(
+                title,
+                Some(subtitle.into()),
+                icon_button("new-item-close", Icon::Close, "Close (Esc)", &t)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(NewItemEvent::Dismiss))),
+                &t,
+            ))
             .child(form::field(field_label, &self.name, &t, window, cx))
             .children(preview)
             .when_some(audience, |d, workspace_name| {

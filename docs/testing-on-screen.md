@@ -81,3 +81,21 @@ A pass on screen catches what tests don't: layout, clipping, focus, a click that
 the wrong place, a state you can't get out of. It doesn't replace tests: a bug found on
 screen gets a test that reproduces it before it's fixed (CONTRIBUTING.md). Put a
 screenshot in the pull request for anything you can see.
+
+## Screenshots in a pull request
+
+In the browser, drag the image into the description. From the command line (as Claude
+does), `gh` can't upload images, so they go on the `pr-assets` branch, one folder per
+pull request, and the description links them:
+
+```sh
+git clone --no-checkout --filter=blob:none <repo> /tmp/assets && cd /tmp/assets
+git switch pr-assets                       # or: git switch --orphan pr-assets
+mkdir -p 42 && cp ~/shot.png 42/ && git add 42 && git commit -m "chore(repo): screenshots for #42"
+git push origin pr-assets
+```
+
+`![what it shows](https://github.com/<owner>/<repo>/blob/pr-assets/42/shot.png?raw=true)`
+
+`pr-assets` shares no history with `main` and is never merged; prune it when it grows.
+Only the app window and sandbox data: no real names, messages or keys.

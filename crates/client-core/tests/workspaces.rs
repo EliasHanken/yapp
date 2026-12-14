@@ -125,7 +125,10 @@ async fn a_removed_member_loses_the_workspace_and_its_messages_live(pool: PgPool
     let alice = env.client("alice").await;
     let bob = env.client("bob").await;
     let online = |c: &yapp_client_core::ClientHandle| c.connection() == ConnectionState::Online;
-    assert!(eventually(Duration::from_secs(5), || async { online(&bob) }).await);
+    // Alice's client knows #general once it's online; sending sooner can race its sync.
+    for c in [&alice, &bob] {
+        assert!(eventually(Duration::from_secs(5), || async { online(c) }).await);
+    }
     alice
         .send_message(env.s.a_general, "for members")
         .await

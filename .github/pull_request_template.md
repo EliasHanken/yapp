@@ -6,8 +6,13 @@ Closes #
 
 ## How it's tested
 
-<!-- Tests added or changed (did they fail before the change?), and what you tried by hand.
-Screenshots for anything you can see. -->
+<!-- Tests added or changed (did they fail before the change?), and what you tried by hand. -->
+
+## Screenshots
+
+<!-- For anything you can see: the app window only, sandbox data only. Before and after
+when it fixes a look. Drag images in here, or see docs/testing-on-screen.md. Delete this
+section when nothing visible changed. -->
 
 ## Checklist
 

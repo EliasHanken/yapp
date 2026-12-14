@@ -28,6 +28,8 @@ use crate::theme::Theme;
 /// Search shows at most this many matches.
 const MAX_RESULTS: usize = 80;
 const CELL: f32 = 36.0;
+/// Emoji in one row of the grid.
+const ROW: usize = 9;
 
 pub enum EmojiEvent {
     /// An emoji was picked (in your skin tone, where it has tones).
@@ -54,7 +56,7 @@ pub(crate) enum Kind {
 }
 
 /// What the grid shows when the search is empty.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Shelf {
     Recent,
     /// The open workspace's custom emoji.
@@ -191,11 +193,7 @@ impl EmojiPicker {
             }));
         }
         let recent = client.recent_emoji();
-        let shelf = match (recent.is_empty(), custom.is_empty()) {
-            (false, _) => Shelf::Recent,
-            (true, false) => Shelf::Workspace,
-            (true, true) => Shelf::Group(Group::SmileysAndEmotion),
-        };
+        let shelf = first_shelf(recent.len(), !custom.is_empty());
         EmojiPicker {
             input,
             tone: client.skin_tone(),
@@ -268,7 +266,7 @@ impl EmojiPicker {
                 .iter()
                 .map(|(name, image)| Cell::Custom(name.clone(), image.clone()))
                 .collect(),
-            (false, Shelf::Group(g)) => g.emojis().map(Cell::Standard).collect(),
+            (false, Shelf::Group(g)) => emoji::in_group(g).map(Cell::Standard).collect(),
         }
     }
 
@@ -285,7 +283,7 @@ impl EmojiPicker {
             (Shelf::Workspace, face, "This workspace")
         });
         let groups = Group::iter().map(|g| {
-            let face = g.emojis().next().map_or("?", |e| e.as_str());
+            let face = emoji::in_group(g).next().map_or("?", |e| e.as_str());
             (Shelf::Group(g), text(face), group_name(g))
         });
         let tabs = recent
@@ -442,7 +440,7 @@ impl EmojiPicker {
             .id("emoji-picker")
             .role(Role::Dialog)
             .aria_label("Emoji")
-            .w(px(CELL * 9.0 + 26.0))
+            .w(px(CELL * ROW as f32 + 26.0))
             .h(px(420.0))
             .flex()
             .flex_col()
@@ -864,9 +862,33 @@ impl Shell {
     }
 }
 
+/// Where the picker opens: your recent emoji once they fill a row (a few alone would be
+/// a nearly empty page), else the workspace's own, else the first category.
+fn first_shelf(recent: usize, custom: bool) -> Shelf {
+    match (recent, custom) {
+        (ROW.., _) => Shelf::Recent,
+        (_, true) => Shelf::Workspace,
+        (_, false) => Shelf::Group(Group::SmileysAndEmotion),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_opens_on_recent_only_once_recent_fills_a_row() {
+        let smileys = Shelf::Group(Group::SmileysAndEmotion);
+        assert_eq!(first_shelf(0, false), smileys);
+        assert_eq!(
+            first_shelf(3, false),
+            smileys,
+            "a few recents: a nearly empty page"
+        );
+        assert_eq!(first_shelf(3, true), Shelf::Workspace);
+        assert_eq!(first_shelf(ROW, false), Shelf::Recent);
+        assert_eq!(first_shelf(40, true), Shelf::Recent);
+    }
 
     #[test]
     fn every_category_has_a_name_and_emoji() {
