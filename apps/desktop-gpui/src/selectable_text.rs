@@ -12,7 +12,7 @@ use gpui::{
     MouseUpEvent, Pixels, Point, SharedString, Size, Style, Window, point, px, relative,
 };
 
-use crate::text_layout::{Layout, MeasureKey, lay_out, runs_for, selection_quads};
+use crate::text_layout::{Layout, MeasureKey, TextMetrics, lay_out, runs_for, selection_quads};
 use crate::text_model::word_range;
 
 /// What the pointer did, in byte offsets into this element's text.
@@ -94,13 +94,14 @@ impl Element for SelectableText {
         let text = self.text.clone();
         let runs = runs_for(text.len(), window.text_style().font(), self.color, None);
         let key = MeasureKey::new(text.clone(), usize::MAX, window);
+        let metrics = key.metrics();
         let id =
             window.request_keyed_measured_layout(style, key, move |known, available, window, _| {
                 let width = known.width.or(match available.width {
                     AvailableSpace::Definite(w) => Some(w),
                     _ => None,
                 });
-                let (_, height) = lay_out(text.clone(), &runs, width, window);
+                let (_, height) = lay_out(text.clone(), &runs, width, metrics, window);
                 Size {
                     width: width.unwrap_or_default(),
                     height,
@@ -124,7 +125,14 @@ impl Element for SelectableText {
             self.color,
             None,
         );
-        let (lines, height) = lay_out(self.text.clone(), &runs, Some(bounds.size.width), window);
+        let metrics = TextMetrics::of(window);
+        let (lines, height) = lay_out(
+            self.text.clone(),
+            &runs,
+            Some(bounds.size.width),
+            metrics,
+            window,
+        );
         let layout = Layout {
             lines,
             line_height: window.line_height(),

@@ -211,6 +211,42 @@ pub fn choice_card(
 }
 
 /// The heading of a section in a panel or menu: small capitals, muted.
+/// How far an icon button's glyph sits inside its box (a 16 px icon in 28 px).
+const ICON_INSET: f32 = 6.0;
+
+/// A dialog's top: its title with its close button (made by the caller, with its click
+/// handler) on the right, and an optional line under them across the full width. The
+/// button's cross, not its hover box, lines up with the content's right edge.
+pub fn dialog_header(
+    title: impl Into<SharedString>,
+    subtitle: Option<SharedString>,
+    close: Stateful<Div>,
+    t: &Theme,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(Theme::space(2))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(t.size.title))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title.into()),
+                )
+                .child(close.flex_none().mr(px(-ICON_INSET))),
+        )
+        .when_some(subtitle, |d, line| {
+            d.child(div().text_color(t.colors.ink_muted).child(line))
+        })
+}
+
 pub fn section_heading(title: impl Into<SharedString>, t: &Theme) -> Div {
     let title: SharedString = title.into();
     div()
@@ -235,6 +271,48 @@ pub fn with_dividers(sections: impl IntoIterator<Item = AnyElement>, t: &Theme) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::icons::icon_button;
+    use gpui::{AppContext as _, Context, Render, TestAppContext, point, size};
+
+    struct Header;
+
+    impl Render for Header {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(true);
+            div()
+                .w(px(360.))
+                .debug_selector(|| "content".into())
+                .child(dialog_header(
+                    "New workspace",
+                    Some(
+                        "A home for your group, with its own channels and members, and more."
+                            .into(),
+                    ),
+                    icon_button("close", Icon::Close, "Close", &t)
+                        .debug_selector(|| "close".into()),
+                    &t,
+                ))
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_subtitle_wraps_and_keeps_the_close_button_inside(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let view = cx.new(|_| Header);
+        cx.draw(
+            point(px(0.), px(0.)),
+            size(px(800.), px(400.)),
+            move |_, _| view.into_any_element(),
+        );
+
+        let content = cx.debug_bounds("content").expect("drawn");
+        let close = cx.debug_bounds("close").expect("drawn");
+        assert_eq!(
+            close.right() - px(ICON_INSET),
+            content.right(),
+            "the cross ends at the content's edge"
+        );
+    }
 
     #[test]
     fn a_new_password_is_checked_for_length_and_typos_before_sending() {

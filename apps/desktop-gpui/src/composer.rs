@@ -12,6 +12,7 @@ use std::time::Duration;
 use crate::icons::{Icon, icon_button};
 use crate::message_list::PENDING_GRACE_MS;
 use crate::shell::Shell;
+use crate::text_input::MESSAGE_ROW;
 use crate::theme::Theme;
 
 /// How to use the composer, shown under it. Pasting covers images copied from
@@ -119,32 +120,33 @@ impl Shell {
                     .border_color(if focused { c.focus_ring } else { c.line })
                     .bg(c.surface_base)
                     .text_size(px(t.size.body))
+                    .line_height(px(MESSAGE_ROW))
                     .flex()
                     .items_start()
                     .gap(Theme::space(2))
                     .child(
                         icon_button("attach", Icon::Attach, "Attach files", &t)
-                            .size(px(22.0))
+                            .size(px(MESSAGE_ROW))
                             .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
                     )
                     .child(div().flex_1().min_w_0().child(self.composer.clone()))
                     .child(
                         icon_button("composer-gifs", Icon::Gif, "GIFs", &t)
-                            .size(px(22.0))
+                            .size(px(MESSAGE_ROW))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_gif_picker(window, cx)),
                             ),
                     )
                     .child(
                         icon_button("composer-stickers", Icon::Sticker, "Stickers", &t)
-                            .size(px(22.0))
+                            .size(px(MESSAGE_ROW))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_sticker_picker(window, cx)
                             })),
                     )
                     .child(
                         icon_button("composer-emoji", Icon::Emoji, "Emoji", &t)
-                            .size(px(22.0))
+                            .size(px(MESSAGE_ROW))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let target = this.writing_target();
                                 this.open_emoji_picker(target, window, cx)
@@ -152,7 +154,7 @@ impl Shell {
                     )
                     .child(
                         icon_button("send", Icon::Send, "Send (Enter)", &t)
-                            .size(px(22.0))
+                            .size(px(MESSAGE_ROW))
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )

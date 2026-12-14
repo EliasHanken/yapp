@@ -63,6 +63,8 @@ struct Palette {
     state_danger: String,
     state_warning: String,
     pending: String,
+    /// Behind a dialog: dims the app, in both appearances.
+    scrim: String,
 }
 
 #[derive(Clone, Copy)]
@@ -78,6 +80,7 @@ pub struct ThemeColors {
     pub focus_ring: Hsla,
     pub danger: Hsla,
     pub warning: Hsla,
+    pub scrim: Hsla,
     pub pending: Hsla,
 }
 
@@ -104,7 +107,7 @@ impl Theme {
         let p = if dark { &t.color.dark } else { &t.color.light };
         let c = |hex: &str| -> Hsla {
             parse_hex(hex)
-                .expect("tokens.json colors are #rrggbb")
+                .expect("tokens.json colors are #rrggbb or #rrggbbaa")
                 .into()
         };
         Theme {
@@ -120,6 +123,7 @@ impl Theme {
                 focus_ring: c(&p.focus_ring),
                 danger: c(&p.state_danger),
                 warning: c(&p.state_warning),
+                scrim: c(&p.scrim),
                 pending: c(&p.pending),
             },
             radius: t.radius,
@@ -142,16 +146,18 @@ impl Theme {
 
 fn parse_hex(hex: &str) -> Option<Rgba> {
     let h = hex.strip_prefix('#')?;
-    if h.len() != 6 {
-        return None;
-    }
-    let v = u32::from_str_radix(h, 16).ok()?;
+    // #rrggbb, or #rrggbbaa with an alpha.
+    let v = match h.len() {
+        6 => u32::from_str_radix(h, 16).ok()? << 8 | 0xff,
+        8 => u32::from_str_radix(h, 16).ok()?,
+        _ => return None,
+    };
     let ch = |shift: u32| ((v >> shift) & 0xff) as f32 / 255.0;
     Some(Rgba {
-        r: ch(16),
-        g: ch(8),
-        b: ch(0),
-        a: 1.0,
+        r: ch(24),
+        g: ch(16),
+        b: ch(8),
+        a: ch(0),
     })
 }
 
@@ -166,6 +172,26 @@ mod tests {
         assert!(light.colors.surface_base.l > dark.colors.surface_base.l);
         assert_eq!(light.layout.rail_width, 64.0);
         assert_eq!(light.size.body, 14.0);
+    }
+
+    #[test]
+    fn an_eight_digit_hex_keeps_its_alpha() {
+        let c = parse_hex("#0000008c").expect("parses");
+        assert!((c.a - 140.0 / 255.0).abs() < 1e-6);
+        assert_eq!(parse_hex("#416d65").map(|c| c.a), Some(1.0));
+    }
+
+    #[test]
+    fn the_backdrop_behind_a_dialog_darkens_in_both_appearances() {
+        for dark in [false, true] {
+            let scrim = Theme::load(dark).colors.scrim;
+            assert!(scrim.l < 0.15, "dark: {dark}, lightness {}", scrim.l);
+            assert!(
+                scrim.a > 0.0 && scrim.a < 1.0,
+                "dark: {dark}, alpha {}",
+                scrim.a
+            );
+        }
     }
 
     #[test]

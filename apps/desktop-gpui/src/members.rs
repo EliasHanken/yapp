@@ -728,22 +728,13 @@ impl Render for MembersPanel {
             .bg(c.surface_base)
             .text_color(c.ink)
             .text_size(px(t.size.small))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(t.size.title))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Members"),
-                    )
-                    .child(
-                        icon_button("members-close", Icon::Close, "Close", &t)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(MembersEvent::Dismiss))),
-                    ),
-            )
+            .child(crate::form::dialog_header(
+                "Members",
+                None,
+                icon_button("members-close", Icon::Close, "Close (Esc)", &t)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(MembersEvent::Dismiss))),
+                &t,
+            ))
             .when_some(self.error.clone(), |d, e| {
                 d.child(
                     div()

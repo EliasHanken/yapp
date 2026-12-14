@@ -2277,14 +2277,12 @@ impl Render for Shell {
             }
         };
         root.when_some(self.modal.as_ref(), |d, modal| {
-            let mut scrim = c.ink;
-            scrim.a = 0.18;
             d.child(
                 div()
                     .id("modal-scrim")
                     .absolute()
                     .inset_0()
-                    .bg(scrim)
+                    .bg(c.scrim)
                     .flex()
                     .justify_center()
                     .pt(px(96.0))

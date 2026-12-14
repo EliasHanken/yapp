@@ -17,7 +17,7 @@ use crate::errors;
 use crate::icons::{Icon, icon_button};
 use crate::message_actions::last_editable;
 use crate::shell::{Shell, input_colors};
-use crate::text_input::{Cancel, Submit, TextInput};
+use crate::text_input::{Cancel, MESSAGE_ROW, Submit, TextInput};
 use crate::theme::Theme;
 
 /// A message being edited in place.
@@ -237,20 +237,21 @@ impl Shell {
                     .border_color(c.accent)
                     .bg(c.surface_base)
                     .text_size(px(t.size.body))
+                    .line_height(px(MESSAGE_ROW))
                     .flex()
                     .items_start()
                     .gap(Theme::space(2))
                     .child(div().flex_1().min_w_0().child(editing.input.clone()))
                     .child(
                         icon_button("edit-gifs", Icon::Gif, "Add or swap the GIF", &t)
-                            .size(px(22.0))
+                            .size(px(MESSAGE_ROW))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_gif_picker_for(EmojiTarget::Edit, window, cx)
                             })),
                     )
                     .child(
                         icon_button("edit-emoji", Icon::Emoji, "Emoji", &t)
-                            .size(px(22.0))
+                            .size(px(MESSAGE_ROW))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_emoji_picker(EmojiTarget::Edit, window, cx)
                             })),
