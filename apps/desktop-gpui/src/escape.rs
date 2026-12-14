@@ -48,7 +48,7 @@ impl Shell {
         };
         match layer {
             Layer::Panel => self.close_modal(window, cx),
-            Layer::StatusMenu => self.status_menu = false,
+            Layer::StatusMenu => self.status_menu.close(),
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.reacting = None,
             Layer::PendingDelete => self.confirm_delete = None,

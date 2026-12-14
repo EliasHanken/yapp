@@ -5,13 +5,15 @@ use std::rc::Rc;
 
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Toggled, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
+    IntoElement, MouseDownEvent, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Toggled, Window, anchored, deferred, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ConnectionState;
 use yapp_domain::{Presence, Status};
 
 use crate::icons::{Icon, icon, icon_button};
+use crate::popover;
 use crate::shell::Shell;
 use crate::status;
 use crate::theme::Theme;
@@ -82,13 +84,13 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))
-                    .when(self.status_menu, |d| d.bg(c.surface_hover))
+                    .when(self.status_menu.is_open(), |d| d.bg(c.surface_hover))
                     .when(!self.fixture, |d| {
                         d.cursor_pointer()
                             .hover(|s| s.bg(c.surface_hover))
                             .focus_visible(|s| s.border_color(c.focus_ring))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.status_menu = !this.status_menu;
+                            .on_click(cx.listener(|this, click, _, cx| {
+                                this.status_menu.clicked(popover::pressed_at(click));
                                 this.presence_error = None;
                                 cx.notify();
                             }))
@@ -119,7 +121,7 @@ impl Shell {
                 d.child(
                     icon_button("open-settings", Icon::Settings, "Settings", &t).on_click(
                         cx.listener(|this, _, window, cx| {
-                            this.status_menu = false;
+                            this.status_menu.close();
                             this.toggle_settings(window, cx)
                         }),
                     ),
@@ -127,7 +129,7 @@ impl Shell {
             })
             // The menu floats above the window from the card's top-left corner, so the
             // sidebar's width and edge don't box it in; it stays inside the window.
-            .when(self.status_menu, |d| {
+            .when(self.status_menu.is_open(), |d| {
                 d.child(
                     div().absolute().top_0().left(Theme::space(2)).child(
                         deferred(
@@ -161,12 +163,12 @@ impl Shell {
             &self.theme,
             cx.listener(|this, p: &Presence, _, cx| this.choose_presence(*p, cx)),
             cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.status_menu = false;
+                this.status_menu.close();
                 this.toggle_settings(window, cx)
             }),
         )
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            this.status_menu = false;
+        .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, _, cx| {
+            this.status_menu.pressed_outside(press.position);
             cx.notify();
         }))
     }
@@ -181,7 +183,7 @@ impl Shell {
             let _ = this.update(cx, |s, cx| {
                 match result {
                     Ok(Ok(())) => {
-                        s.status_menu = false;
+                        s.status_menu.close();
                         s.presence_error = None;
                     }
                     Ok(Err(e)) => s.presence_error = Some(format!("Couldn't change it: {e}")),
