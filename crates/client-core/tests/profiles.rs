@@ -42,8 +42,10 @@ async fn a_new_name_and_picture_reach_colleagues_and_messages(pool: PgPool) {
         })
         .await
     );
+    // A view is the messages held when it's opened: open it once bob has the message.
+    let held = || async { bob.open_channel(ch).unwrap().len() == 1 };
+    assert!(eventually(T, held).await);
     let view = bob.open_channel(ch).unwrap();
-    assert!(eventually(T, || async { view.len() == 1 }).await);
 
     let mine = alice
         .update_profile(Some("Alice L."), Some("Builds things."))
