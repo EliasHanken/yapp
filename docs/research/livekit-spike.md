@@ -1,0 +1,262 @@
+# LiveKit spike (M2a slice 0)
+
+- Status: done 2026-12-14, on the reference Mac (Apple M5 Pro, 15 cores, 24 GB, macOS,
+  Rust 1.100.0). Issue #11.
+- Related: [ADR-0009](../adr/0009-media-sfu.md), [M2a plan](../plans/2026-12-14-m2a.md),
+  [our own SFU](own-sfu.md) (a separate track, not covered here).
+- Code: [`spikes/livekit/`](../../spikes/livekit/). It is its own Cargo workspace, so the
+  main build, `scripts/check.sh` and CI never compile libwebrtc.
+
+## Verdict
+
+**LiveKit works for M2a. Recommend accepting ADR-0009, with one required server change.**
+The passes our server mints, unchanged, get two Rust SDK participants into a real LiveKit
+room. Audio flows: a 440 Hz tone arrives as 440 Hz. Our removal call drops someone within
+a few milliseconds. A fresh process hears audio about 170 ms after it starts.
+
+The gap is in revocation. **Today a removed person can come straight back.** Our pass
+stays valid for its minute, and LiveKit also hands every connected client its own token
+valid for 10 minutes. The fix is LiveKit's `token_revocation` setting plus one field in
+our removal call. Both were tried here and work (see 3).
+
+## 1. LiveKit server in Docker, on 127.0.0.1 only
+
+- Image `livekit/livekit-server:v1.14.0`, linux/arm64, 145 MB, digest
+  `sha256:b0d5e14b41154c43a4b0128f58f82be2aa2ed1eaddbc4bb9aec2913b4fc23df2`.
+- Dev mode (`--dev`: LiveKit's documented placeholder key `devkey` and secret `secret`).
+  Ports are published on loopback only: `127.0.0.1:17880` → 7880 (signalling and the
+  server API), `127.0.0.1:17881/tcp` and `127.0.0.1:17882/udp` (media). Inside the
+  container it binds 0.0.0.0, because Docker can only forward to that. It tells clients
+  to send media to `--node-ip 127.0.0.1`.
+- The media ports are published under the same numbers on both sides, because LiveKit
+  advertises `node_ip:port` to clients. Config: [`spikes/livekit/livekit.yaml`](../../spikes/livekit/livekit.yaml).
+- ICE picked `udp4 host 127.0.0.1:17882` (from the server log). Docker Desktop's UDP
+  forwarding was enough, with no TURN and no host networking.
+
+## 2. Two SDK participants, passes from our server code
+
+[`voice/src/main.rs`](../../spikes/livekit/voice/src/main.rs) depends on `yapp-server` and
+gets every pass from `yapp_server::media::grant` with the LiveKit adapter as it is on
+`main`. A talker publishes a 440 Hz sine wave (48 kHz mono, 10 ms frames, peak 8000, RMS
+5657) as a microphone track. Listeners read the frames with `NativeAudioStream`.
+
+Results from 6 runs (all passed):
+
+| Check | Result |
+|---|---|
+| Join with our pass | accepted (engine `LiveKit`, room = channel id, identity = user id) |
+| Audio at the listener after 3 s | 302–304 frames of 10 ms, RMS 5610, measured tone 439.9–440.2 Hz |
+| Cold listener process, 1 s of audio | 102 frames, RMS 5511, tone 439.1–440.6 Hz |
+| Publish a non-microphone track (screen-share audio) | refused: `NOT_ALLOWED`, so `canPublishSources: ["microphone"]` is enforced |
+| Join with an expired pass | refused: `401 token is expired` |
+| Join with a pass signed by the wrong secret | refused: `401 signature is invalid` |
+| `occupants()` (ListRooms + ListParticipants) | correct, 4–6 ms for one room |
+
+## 3. Removal against the real server
+
+`evict()` (Twirp `RemoveParticipant` with a room-admin token) works:
+
+| Check | Result (6 runs) |
+|---|---|
+| `evict()` call | 1.1–2.0 ms |
+| Removed client's SDK | `Disconnected(ParticipantRemoved)` 2.3–4.8 ms after the call began. It stays disconnected and doesn't try to reconnect |
+| Other listener | sees the participant leave 1.2–2.0 ms after the call began |
+| Audio | about 22 frames (220 ms, already buffered) arrive after removal, then none |
+| `occupants()` after | the removed person is gone |
+| Removing someone not there, or from a room that doesn't exist | LiveKit answers 404 `not_found`; our adapter maps that to `Ok(())` as designed |
+
+**The gap: removal doesn't keep anyone out.**
+
+- Rejoining with the removed person's own unexpired pass: **accepted**.
+- **LiveKit sends every participant a fresh token 167 ms after joining, valid for 600 s**,
+  with the same grant. It sends another every 5 minutes (`tokenRefreshInterval` in
+  `pkg/service/roommanager.go`). The SDK exposes it as `RoomEvent::TokenRefreshed`. After
+  removal, and after our 60 s pass had expired, rejoining with that token was
+  **accepted**. Each join earns a new 10-minute token (the server refreshes on every
+  join; read from the source, not run in a loop). So a removed client that keeps its
+  token can rejoin again and again. Our 15 s check (`media::reconcile`) removes it each
+  time, but it hears up to 15 s of audio per round. Short passes alone don't close this.
+
+**The fix, tested.** LiveKit 1.14 has `token_revocation: { enabled: true }`. With it,
+`RemoveParticipant` takes `revoke_token_ts` (JSON `revokeTokenTs`, Unix seconds). The
+server then rejects that identity's tokens in that room with `nbf` before that second.
+The revocation is kept for 11m10s, longer than LiveKit's own 10-minute tokens.
+
+| After removal… | revocation off | on, our `evict()` as it is | on, with `revokeTokenTs: now` |
+|---|---|---|---|
+| Rejoin with our unexpired pass | accepted | accepted | **refused** (`401 invalid token: revoked`) |
+| Rejoin with LiveKit's 10-minute token | accepted | accepted | **refused** |
+| A new pass minted right after (same second) | accepted | accepted | accepted |
+| A new pass minted a second later | accepted | accepted | accepted |
+
+Without `revokeTokenTs`, LiveKit revokes only tokens more than a minute older than the
+removal (leeway for clock drift). That spares our 60 s pass and any LiveKit token
+refreshed in the last minute, which is why the middle column shows no change.
+
+Removing someone who isn't there, with `revokeTokenTs`, answers **200 when revocation is
+on and 404 when it is off**. Our server can use this at startup to check that LiveKit is
+configured to revoke.
+
+## 4. Costs
+
+| What | Measured |
+|---|---|
+| libwebrtc prebuilt download (mac-arm64) | 271.8 MB zip, 1.1 GB unpacked (`libwebrtc.a` 687 MB, headers 419 MB). It is unpacked into each `target/` directory, so it downloads again after `cargo clean` or in a new target dir |
+| Other prebuilt zips (same tag) | win-x64 114.4 MB, linux-x64 156.1 MB, linux-arm64 172.3 MB, mac-x64 229.0 MB |
+| LiveKit server image | 145 MB |
+| New crates | about 60 not in our lockfile (livekit-\*, libwebrtc, webrtc-sys, webrtc-sys-build, cxx, prost, pbjson, zip, quinn and others) |
+| Clean release build, SDK only (`probe` with `livekit`, the repo's release profile: thin LTO, 1 codegen unit) | **80 s** wall (272 s CPU), including the 272 MB download; peak 1.2 GB RAM. Without the SDK: 4.4 s |
+| Clean debug build, the same | 45 s, including the download |
+| Relink after editing the binary | release 13.5 s, debug 0.8 s |
+| `target/` size | 3.1 GB release, 3.3 GB debug (31 MB without the SDK) |
+| **Release binary** | 0.64 MB → **26.5 MB (+25.9 MB)** with the repo's profile; 20.4 MB fully stripped. For scale, `yapp-gpui` is 14.1 MB today |
+| **Cold connect** (fresh process → first audio frame, someone already talking) | **162–183 ms** (joined at 149–161 ms), 6 runs |
+| First connect in a process (starts libwebrtc) | 143–204 ms |
+| Warm join → first audio frame | 31–51 ms, 7 runs |
+| Process with two participants for 6.7 s | 54 MB peak RSS, 0.46 s CPU |
+
+All timings are on loopback with no network delay. Over a real network, add a few round
+trips (WebSocket, ICE, DTLS).
+
+macOS needed no extra linker flags for audio. LiveKit's own `.cargo/config.toml` adds
+`-ObjC` on Apple targets, because some Objective-C static initializers (H.264 video) abort
+without it. M2b will probably need it.
+
+## 5. Licences
+
+- `cargo deny check licenses bans sources advisories`, with our `deny.toml`, on the spike
+  workspace: **licenses ok, sources ok, advisories ok**. The only warnings are duplicate
+  crate versions, which our config only warns about. Every new crate is Apache-2.0, MIT or
+  ISC (all LiveKit crates are Apache-2.0). **Nothing in `deny.toml` would reject them.**
+- cargo-deny can't see inside `libwebrtc.a`. Its `LICENSE.md` lists 25 components: WebRTC
+  (BSD-3-Clause); abseil, BoringSSL, fiat, perfetto (Apache-2.0); libc++; dav1d, libaom,
+  libvpx, libyuv, libsrtp, opus, openh264, protobuf, rnnoise, zlib, libjpeg-turbo, pffft,
+  ooura and other FFT code (BSD/MIT-style); SpanDSP's G.711/G.722 (public domain); and
+  **ffmpeg**, whose section holds the GPL and LGPL texts. Chromium builds ffmpeg as
+  LGPL-2.1+. I didn't verify that configuration from the binary. Either licence is
+  compatible with our AGPL-3.0 app.
+- **Codec patents (not a licence problem, but must be decided):** the prebuilt is built
+  with `rtc_use_h264 = true` and `rtc_use_h265 = true`. H.264 (the openh264 encoder,
+  ffmpeg's decoder) is linked into the binary: the probe has `avcodec_`/`Wels`/`ff_h264`
+  symbols. Distributing H.264/H.265 implementations can carry patent-pool royalties.
+  Cisco's openh264 patent cover applies only to Cisco's own binaries. Opus audio has no
+  such issue. The prebuilt can't be trimmed. The alternative is building libwebrtc
+  ourselves (`LK_CUSTOM_WEBRTC`) with those codecs off. **Decide before M2b or the first
+  public release; it needs a legal look.**
+- Shipping the app means shipping `LICENSE.md`'s notices with it (a packaging task).
+
+## 6. Windows and Linux (from docs and crate sources; not built here)
+
+- **Prebuilt libwebrtc exists** for `win-x64` and `linux-x64` (and arm64 for both) in the
+  same release, `webrtc-a6e4448`. `webrtc-sys-build` 0.3.22 pins that tag.
+- **Windows x64**: needs `-C target-feature=+crt-static` (LiveKit's
+  `.cargo/config.toml`), because libwebrtc uses the static C runtime. That flag applies to
+  the whole desktop binary, so it must be checked with GPUI. It needs MSVC with C++20
+  (Visual Studio 2022, expected on GitHub's Windows images). It links only system
+  libraries that come with Windows (`d3d11`, `dxgi`, `winmm`, `ws2_32` and others).
+- **Linux x64**: needs **clang 21 or newer** (`clang++`). libwebrtc is built against
+  Chromium's own libc++, and GCC silently breaks its calling convention. Ubuntu 24.04
+  ships clang 18; LiveKit's CI downloads LLVM 21.1.8. It also needs `libglib2.0-dev` and
+  the X11/DRM/GBM dev headers (`libx11-dev libxext-dev libxfixes-dev libxdamage-dev
+  libxrandr-dev libxcomposite-dev libdrm-dev libgbm-dev`). LiveKit's CI also installs
+  `libasound2-dev` for its audio example. `libva-dev` is optional (hardware H.264).
+- **What our CI would need**: the packages and clang above on the Linux job, `+crt-static`
+  on Windows, and a cache keyed on the webrtc tag. Otherwise each job downloads 114–156 MB
+  and unpacks about 1 GB per target dir. Nothing is changed in `.github/workflows/` here.
+  Not done: a Windows or Linux build. The first CI run will show whether these are enough.
+- **Supply chain**: `webrtc-sys-build` downloads the zip over HTTPS **without checking a
+  hash**. GitHub publishes a SHA-256 for each asset, and release assets can be replaced.
+  Recommend pinning: download once, check the published SHA-256, and point
+  `LK_CUSTOM_WEBRTC` at it in CI and release builds. Building libwebrtc ourselves
+  (Chromium toolchain, hours) would be reproducible but costly. It isn't needed unless the
+  codec question above requires it.
+
+## 7. Echo cancellation, noise suppression, gain, devices
+
+- The SDK 0.13 has **`PlatformAudio`**: libwebrtc's own device module (CoreAudio on macOS,
+  WASAPI on Windows, PulseAudio/ALSA on Linux) with **WebRTC's software audio processing
+  (AEC3 echo cancellation, noise suppression, automatic gain control), all on by default**
+  on desktop. Each can be switched with `set_echo_cancellation`, `set_noise_suppression`
+  and `set_auto_gain_control`. Desktops use no hardware processing (no macOS voice
+  processing unit); the SDK says hardware is iOS/Android only.
+- **On this Mac** (`devices` command): the module started in 124 ms. It listed 4 inputs
+  and 6 outputs, including Continuity, virtual (Teams) and monitor devices. Hardware
+  AEC/AGC/NS: unavailable. Active: **Software** for all three. Listing devices returned
+  at once. It doesn't start capture, so it shouldn't need microphone permission.
+- Device choice: `set_recording_device`, `set_playout_device` and `switch_*` (while
+  running), by id or index.
+- Speaking indicators: `Participant::is_speaking()`, `audio_level()` and active-speaker
+  events. Stats: `Room::get_stats()` (for slice 5).
+- **Not tested here**: actual capture (it would trigger the macOS microphone prompt), how
+  well echo cancellation works with speakers, and following a device that is unplugged or
+  a changed system default.
+- **Gotchas for slice 3:**
+  - Audio pushed through `NativeAudioSource` (what the spike does) **skips** the
+    processing. The processing runs only on audio the device module captures. If we
+    capture ourselves, we must run the standalone `AudioProcessingModule`
+    (`process_stream` / `process_reverse_stream` / `set_stream_delay_ms`) and feed it
+    what we play.
+  - **The SDK has no per-person volume.** `PlatformAudio` plays all remote tracks through
+    its own mixer. The building blocks for doing it ourselves exist (`NativeAudioStream`
+    per track, `AudioMixer`, `AudioResampler`, the standalone processing module). But
+    then we own playout and the echo canceller's reference signal.
+
+## Recommendation for slice 3 (audio)
+
+1. **Use `PlatformAudio`** for microphone and speakers. Processing, device lists and
+   switching come with it. Publish its source as a `TrackSource::Microphone` track.
+   Mute = mute the track publication. Deafen = stop playout. Keep it behind the desktop's
+   one small audio interface (the plan's carried risk).
+2. **Per-person volume** is the open item. First check whether libwebrtc's per-receiver
+   output volume (`AudioSourceInterface::SetVolume` on a remote track, not exposed by the SDK)
+   can be reached with a small upstream patch. If not, do our own playout through the
+   SDK's mixer and processing module. This shouldn't block the first audio.
+3. Pin `livekit = "=0.13.0"` and the server image by version. The SDK is pre-1.0 and its
+   API moves: `RoomOptions` is non-exhaustive, and `NativeAudioStream::new` differs from
+   older examples.
+4. Measure echo cancellation by hand (speakers, two Macs) before calling slice 3 done.
+
+## What must change in `apps/server/src/media/`
+
+1. **`livekit.rs` `evict()`**: send `revokeTokenTs: <now, Unix seconds>` in the
+   `RemoveParticipant` body. It needs LiveKit's clock within ±60 s of ours; otherwise
+   LiveKit refuses the call, and our check retries it every 15 s and logs a warning.
+   Keep mapping 404 to `Ok(())`.
+2. **LiveKit config**: `token_revocation: { enabled: true }` in the self-hosting guide and
+   any dev compose file. LiveKit **silently ignores** `revokeTokenTs` when it is off.
+   Check it at startup with the probe above (200 = on, 404 = off), and refuse to run voice
+   (or warn loudly) when it's off.
+3. **Docs in `mod.rs`**: `GRANT_TTL`'s comment says a short pass means "a pass left unused
+   when the seat ends can't get anyone back in for long". That isn't true once someone has
+   connected, because LiveKit refreshes them to 10 minutes. Revocation is what keeps
+   people out; the short pass still limits a pass that was never used. Also drop "Not yet
+   tried against a real LiveKit server" from `livekit.rs`.
+4. Nothing else needed changing. The token claims (`sub`, `nbf`, `exp`, `video` grant),
+   the admin tokens (`roomAdmin` per room, `roomList`), the Twirp paths and the 404
+   handling all worked as written.
+
+Not tested: the same user joining from two devices at once (LiveKit replaces the older
+session for a duplicate identity; slice 2's seat handover relies on that); `canPublishData:
+false`; TLS (`wss://`), TURN, and anything over a real network (slice 6).
+
+## Rerunning it
+
+From `spikes/livekit/`, with Docker:
+
+```sh
+docker run -d --name yapp-livekit-spike \
+  -p 127.0.0.1:17880:7880 -p 127.0.0.1:17881:17881 -p 127.0.0.1:17882:17882/udp \
+  -v "$PWD/livekit.yaml:/livekit.yaml:ro" \
+  livekit/livekit-server:v1.14.0 --dev --bind 0.0.0.0 --node-ip 127.0.0.1 --config /livekit.yaml
+export LIVEKIT_URL=ws://127.0.0.1:17880 LIVEKIT_API_URL=http://127.0.0.1:17880
+export LIVEKIT_API_KEY=devkey LIVEKIT_API_SECRET=secret   # LiveKit's dev placeholders
+cargo run --release -p livekit-spike-voice -- voice     # audio, removal, pass checks
+cargo run --release -p livekit-spike-voice -- refresh   # LiveKit's own tokens (about 65 s)
+cargo run --release -p livekit-spike-voice -- revoke    # the revocation table above
+cargo run --release -p livekit-spike-voice -- devices   # device lists and processing
+cargo build --release -p livekit-size-probe [--features livekit]   # binary size
+docker rm -f yapp-livekit-spike
+```
+
+`livekit.yaml` has revocation on. For the "off" column, run without its
+`token_revocation` block.

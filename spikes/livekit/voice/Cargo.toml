@@ -1,0 +1,23 @@
+[package]
+name = "livekit-spike-voice"
+version = "0.0.0"
+description = "Two participants in one LiveKit room with passes from YAPP's server code."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Our server's media port and LiveKit adapter, unchanged: the point is to try them.
+yapp-server = { path = "../../../apps/server" }
+yapp-domain = { path = "../../../crates/domain" }
+livekit = { version = "0.13", default-features = false, features = ["native", "rustls-tls-native-roots"] }
+anyhow = "1"
+base64 = "0.23"
+serde_json = "1"
+# Only for `revoke`, which tries the removal call our adapter would need.
+hmac = "0.13"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+sha2 = "0.11"
+futures-util = "0.3"
+time = "0.3"
+tokio = { version = "1", features = ["full"] }
