@@ -18,8 +18,10 @@ you open a pull request.
 2. **Write the test first**, watch it fail, then make it pass (see [Tests](#tests)).
 3. **Run `scripts/check.sh`**: formatting, clippy with warnings as errors, `cargo deny`, and
    every test. CI runs the same on Linux and Windows; macOS is checked locally.
-4. **Push and open a pull request** into `main`. Fill in the template: what changed, why, and
-   how you tested it, with a screenshot for anything you can see.
+4. **Push and open a draft pull request** into `main` (`gh pr create --draft`). Drafts get
+   the Linux checks on every push. When it's done, fill in the template (what changed, why,
+   how you tested it, a screenshot for anything you can see) and mark it **Ready for
+   review**: that runs Windows too. Windows minutes cost double, so they're spent once.
 5. **Review.** Every pull request needs the founder's approval (`.github/CODEOWNERS`) and
    green CI. New commits after an approval ask for it again. Resolve every conversation.
 6. **Squash merge.** The pull request lands on `main` as one commit, titled by the pull
@@ -37,7 +39,6 @@ someone has already reviewed.
   CI checks the format.
 - **Described for a reader who wasn't there**: the problem, the fix, and anything you
   decided along the way. Link the plan slice or ADR it belongs to.
-- **Draft** while it's not ready for review.
 
 ## Commit messages
 

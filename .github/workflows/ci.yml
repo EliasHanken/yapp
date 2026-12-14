@@ -2,7 +2,8 @@
 # macOS stays local because its runner minutes cost 10x). macOS is covered by
 # scripts/check.sh on the dev Mac.
 #
-# Minutes: private-repo Actions minutes are counted with Windows at 2x. Docs-only changes
+# Minutes: private-repo Actions minutes are counted with Windows at 2x, so Windows runs
+# only once a pull request is ready for review (drafts get Linux). Docs-only changes
 # skip the build (a pull request's jobs then report "skipped", which branch protection
 # counts as passing), and a newer push to the same branch cancels the running one.
 name: ci
@@ -12,8 +13,9 @@ on:
     branches: [main]
     paths-ignore: ["docs/**", "**/*.md"]
   # No paths filter here: required checks must report on every pull request, so the
-  # `changes` job decides instead.
+  # `changes` job decides instead. `ready_for_review` runs Windows when a draft is done.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -104,7 +106,9 @@ jobs:
   windows:
     name: Windows (clippy, test)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    # A draft's Windows job is skipped; GitHub won't merge a draft, and marking it ready
+    # runs this.
+    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
