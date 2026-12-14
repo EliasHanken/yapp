@@ -440,9 +440,19 @@ impl Shell {
             Some(ClientEvent::VoiceChanged) => {}
             // The call's state (voice bar) and who is speaking (rings) are read while
             // rendering.
-            Some(ClientEvent::CallChanged | ClientEvent::SpeakingChanged) => {}
+            Some(ClientEvent::CallChanged | ClientEvent::SpeakingChanged) => {
+                if self.connection_quality().is_none() {
+                    self.call_details.close();
+                }
+            }
             // How the call is doing isn't shown yet (slice 5, the UI half).
-            Some(ClientEvent::CallStatsChanged) => {}
+            // The call details go with the connection bars: a call that ends or loses its
+            // numbers closes them, so they don't come back by themselves next call.
+            Some(ClientEvent::CallStatsChanged) => {
+                if self.connection_quality().is_none() {
+                    self.call_details.close();
+                }
+            }
             // Device choice isn't shown yet (slice 3b, the UI half).
             Some(ClientEvent::AudioDevicesChanged) => {}
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
@@ -704,7 +714,9 @@ impl Shell {
         match layer {
             Layer::Panel => self.modal.is_some(),
             Layer::StatusMenu => self.status_menu.is_open(),
-            Layer::CallDetails => self.call_details.is_open(),
+            Layer::CallDetails => {
+                self.call_details.is_open() && self.connection_quality().is_some()
+            }
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.reacting.is_some(),
             Layer::PendingDelete => self.confirm_delete.is_some(),

@@ -246,6 +246,17 @@ impl Shell {
     }
 
     /// Above your card while you're in voice: where, and mute, deafen and leave.
+    /// How the connection is, once there are numbers: only for a call up on this device.
+    /// The voice bar's connection bars, and the call details over them, show only then.
+    pub(crate) fn connection_quality(&self) -> Option<CallQuality> {
+        let channel = self.client.my_voice_channel()?;
+        let up = self.client.voice_here() == Some(channel)
+            && self.client.call_state() == CallState::Connected;
+        up.then(|| self.client.call_stats())
+            .flatten()
+            .and_then(|s| s.quality())
+    }
+
     pub(crate) fn render_voice_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let channel = self.client.my_voice_channel()?;
         let t = self.theme;
@@ -274,11 +285,7 @@ impl Shell {
             };
         }
         let heading_color = tone_color(tone, &c);
-        // How the connection is, once there are numbers: only for a call on this device.
-        let quality = (here && call == CallState::Connected)
-            .then(|| self.client.call_stats())
-            .flatten()
-            .and_then(|s| s.quality());
+        let quality = self.connection_quality();
         let no_devices = here && call == CallState::NoDevices;
         let (mic, mic_label) = match choice.self_mute {
             true => (Icon::Muted, "Unmute"),
