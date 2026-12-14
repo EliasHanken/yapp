@@ -432,7 +432,8 @@ impl Shell {
             Some(ClientEvent::BlocksChanged) => {}
             // Who is in voice is read while rendering.
             Some(ClientEvent::VoiceChanged) => {}
-            // The call's state and who is speaking aren't shown yet (slice 3b).
+            // The call's state (voice bar) and who is speaking (rings) are read while
+            // rendering.
             Some(ClientEvent::CallChanged | ClientEvent::SpeakingChanged) => {}
             // How the call is doing isn't shown yet (slice 5, the UI half).
             Some(ClientEvent::CallStatsChanged) => {}

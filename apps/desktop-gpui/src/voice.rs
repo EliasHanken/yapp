@@ -8,9 +8,11 @@ use std::future::Future;
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::ChannelSummary;
+use yapp_client_core::call::CallState;
 use yapp_client_core::{ClientError, VoiceInput};
 use yapp_domain::{ChannelId, ChannelMedium};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
@@ -29,6 +31,55 @@ pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
         (true, _) => format!("{name}, deafened"),
         (false, true) => format!("{name}, muted"),
         (false, false) => name.to_owned(),
+    }
+}
+
+/// How the voice bar's heading is coloured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tone {
+    Good,
+    Quiet,
+    Warn,
+    Bad,
+}
+
+/// The voice bar's two lines: how the call is doing, and where or what to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CallLine {
+    pub heading: String,
+    pub detail: String,
+    pub tone: Tone,
+}
+
+impl CallLine {
+    fn new(heading: &str, detail: &str, tone: Tone) -> Self {
+        CallLine {
+            heading: heading.into(),
+            detail: detail.into(),
+            tone,
+        }
+    }
+}
+
+/// The voice bar for a seat in `channel`: on this device (`here`) it follows the call.
+pub(crate) fn call_line(here: bool, state: CallState, channel: &str) -> CallLine {
+    if !here {
+        return CallLine::new("In voice on another device", channel, Tone::Good);
+    }
+    match state {
+        CallState::Idle | CallState::Connected => CallLine::new("In voice", channel, Tone::Good),
+        CallState::Connecting => CallLine::new("Connecting…", channel, Tone::Quiet),
+        CallState::Reconnecting => CallLine::new("Reconnecting…", channel, Tone::Warn),
+        CallState::Unavailable => CallLine::new(
+            "In voice, no audio",
+            "This server has no voice service",
+            Tone::Warn,
+        ),
+        CallState::NoDevices => CallLine::new(
+            "Microphone unavailable",
+            "Allow access or plug one in, then try again",
+            Tone::Bad,
+        ),
     }
 }
 
@@ -99,7 +150,22 @@ impl Shell {
             display_name: "…".into(),
             avatar: None,
         });
-        let picture = self.render_avatar(&person, ROSTER_AVATAR, cx);
+        let speaking = self.client.is_speaking(state.user_id);
+        // A ring that's always there, coloured while speaking: nothing moves when it lights.
+        let picture = div()
+            .p(px(1.0))
+            .rounded_full()
+            .border_2()
+            .border_color(if speaking {
+                c.accent
+            } else {
+                gpui::transparent_black()
+            })
+            .child(self.render_avatar(&person, ROSTER_AVATAR, cx));
+        let label = match speaking {
+            true => format!("{}, speaking", describe(&person.display_name, state)),
+            false => describe(&person.display_name, state),
+        };
         let marker = match (state.self_deaf, state.self_mute) {
             (true, _) => Some(Icon::Deafen),
             (false, true) => Some(Icon::Muted),
@@ -108,7 +174,7 @@ impl Shell {
         div()
             .id(SharedString::from(format!("in-voice-{}", state.user_id)))
             .role(Role::ListItem)
-            .aria_label(SharedString::from(describe(&person.display_name, state)))
+            .aria_label(SharedString::from(label))
             .flex()
             .items_center()
             .gap(Theme::space(2))
@@ -165,19 +231,30 @@ impl Shell {
             .unwrap_or_default();
         let choice = self.client.voice_choice();
         let here = self.client.voice_here() == Some(channel);
-        let heading = match here {
-            true => "In voice",
-            false => "In voice on another device",
-        };
-        // With push-to-talk, the line under the heading says how to talk instead.
-        let detail = match (here, self.client.voice_input()) {
-            (true, VoiceInput::PushToTalk) => match self.client.push_to_talk_key() {
+        let call = self.client.call_state();
+        let CallLine {
+            heading,
+            mut detail,
+            tone,
+        } = call_line(here, call, &name);
+        // In a working call with push-to-talk, the second line says how to talk instead.
+        if tone == Tone::Good && here && self.client.voice_input() == VoiceInput::PushToTalk {
+            detail = match self.client.push_to_talk_key() {
                 _ if self.client.mic_open() => "Talking".to_owned(),
                 Some(key) => format!("Hold {} to talk", crate::push_to_talk::key_label(&key)),
                 None => "Set a push-to-talk key in Settings".to_owned(),
-            },
-            _ => name.clone(),
+            };
+        }
+        let heading_color = match tone {
+            Tone::Good => c.accent,
+            Tone::Quiet => c.ink_muted,
+            Tone::Warn => c.warning,
+            Tone::Bad => c.danger,
         };
+        let no_devices = here && call == CallState::NoDevices;
+        // A call that isn't going well says why in full: its lines wrap instead of being
+        // cut short in the narrow sidebar.
+        let explain = matches!(tone, Tone::Warn | Tone::Bad);
         let (mic, mic_label) = match choice.self_mute {
             true => (Icon::Muted, "Unmute"),
             false => (Icon::Mic, "Mute"),
@@ -209,17 +286,18 @@ impl Shell {
                             div()
                                 .text_size(px(t.size.small))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c.accent)
-                                .truncate()
+                                .text_color(heading_color)
+                                .when(!explain, |d| d.truncate())
                                 .child(heading),
                         )
                         .child(
                             div()
                                 .text_size(px(t.size.caption))
                                 .text_color(c.ink_muted)
-                                .truncate()
+                                .when(!explain, |d| d.truncate())
                                 .child(detail),
-                        ),
+                        )
+                        .when(no_devices, |d| d.child(self.render_no_devices_actions(cx))),
                 )
                 .child(
                     icon_button("voice-mute", mic, mic_label, &t).on_click(cx.listener(
@@ -249,6 +327,37 @@ impl Shell {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// Under "Microphone unavailable": try again, and on macOS, where to allow it.
+    fn render_no_devices_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        div()
+            .flex()
+            .gap(Theme::space(3))
+            .pt(px(2.0))
+            .text_size(px(t.size.caption))
+            .child(
+                form::link("voice-retry", "Try again", c.accent, &t).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.client.retry_call();
+                        cx.notify();
+                    },
+                )),
+            )
+            .when(cfg!(target_os = "macos"), |d| {
+                d.child(
+                    form::link("voice-privacy", "Microphone settings", c.accent, &t).on_click(
+                        |_, _, cx| {
+                            cx.open_url(
+                                "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+                            )
+                        },
+                    ),
+                )
+            })
+            .into_any_element()
     }
 
     fn join_voice(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
@@ -307,6 +416,45 @@ mod tests {
     fn a_text_channel_is_named_with_a_hash_and_a_voice_channel_without() {
         assert_eq!(prose_name(&channel(ChannelMedium::Text)), "#lounge");
         assert_eq!(prose_name(&channel(ChannelMedium::Voice)), "lounge");
+    }
+
+    #[test]
+    fn the_voice_bar_says_how_the_call_is_doing() {
+        use yapp_client_core::call::CallState;
+        let line = |here, state| call_line(here, state, "lounge");
+        assert_eq!(
+            line(true, CallState::Connected),
+            CallLine::new("In voice", "lounge", Tone::Good)
+        );
+        assert_eq!(
+            line(true, CallState::Connecting),
+            CallLine::new("Connecting…", "lounge", Tone::Quiet)
+        );
+        assert_eq!(
+            line(true, CallState::Reconnecting),
+            CallLine::new("Reconnecting…", "lounge", Tone::Warn)
+        );
+        assert_eq!(
+            line(true, CallState::Unavailable),
+            CallLine::new(
+                "In voice, no audio",
+                "This server has no voice service",
+                Tone::Warn
+            )
+        );
+        assert_eq!(
+            line(true, CallState::NoDevices),
+            CallLine::new(
+                "Microphone unavailable",
+                "Allow access or plug one in, then try again",
+                Tone::Bad
+            )
+        );
+        // On another device, this one's call doesn't matter.
+        assert_eq!(
+            line(false, CallState::Idle),
+            CallLine::new("In voice on another device", "lounge", Tone::Good)
+        );
     }
 
     #[test]
