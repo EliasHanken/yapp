@@ -1,0 +1,493 @@
+//! A call's numbers, from libwebrtc's stats (the W3C's webrtc-stats) to client-core's
+//! [`MeasuredStats`].
+//!
+//! - Round trip: the ICE candidate pair in use (`currentRoundTripTime`, from STUN
+//!   consent checks), else RTCP's (`remote-inbound-rtp`'s `roundTripTime`).
+//! - What you hear: each `inbound-rtp` audio stream, put to a person by the track it
+//!   feeds (`trackIdentifier` is that track's id). Jitter as RTP reports it; loss and
+//!   bitrate from how the totals moved since the last sample.
+//! - What you send: the `outbound-rtp` audio streams' bytes, and their codec.
+//!
+//! libwebrtc leaves out what it hasn't measured, and the SDK reads a missing field as
+//! zero: so each value is only taken when its own count says it was measured (responses
+//! to consent checks, RTCP round trips, packets received), and rates need a sample
+//! before.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use livekit::webrtc::stats::RtcStats;
+use yapp_client_core::call::{MeasuredPerson, MeasuredStats, Reception};
+
+/// Totals from the last sample, which the next one's rates are taken against.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Totals {
+    at: Option<Instant>,
+    /// Bytes of audio sent, all streams together.
+    sent: Option<u64>,
+    /// Each audio stream heard, by SSRC.
+    heard: HashMap<u32, Heard>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Heard {
+    bytes: u64,
+    packets: u64,
+    /// RTP's cumulative count, which duplicates can make go down.
+    lost: i64,
+}
+
+/// One sample from each peer connection's stats (`lists`, publisher first), with
+/// `owners` naming who sends each remote track (by its id). Returns the numbers and the
+/// totals for the next sample.
+pub(crate) fn measure(
+    lists: &[&[RtcStats]],
+    owners: &HashMap<String, String>,
+    before: &Totals,
+    now: Instant,
+) -> (MeasuredStats, Totals) {
+    let elapsed = before
+        .at
+        .map(|at| now.saturating_duration_since(at))
+        .filter(|e| !e.is_zero());
+    let mut totals = Totals {
+        at: Some(now),
+        ..Totals::default()
+    };
+
+    let mut everyone = Tally::default();
+    let mut people: HashMap<&str, Tally> = HashMap::new();
+    for stats in lists.iter().flat_map(|list| list.iter()) {
+        match stats {
+            RtcStats::OutboundRtp(out) if out.stream.kind == "audio" => {
+                *totals.sent.get_or_insert(0) += out.sent.bytes_sent;
+            }
+            RtcStats::InboundRtp(heard) if heard.stream.kind == "audio" => {
+                let now_heard = Heard {
+                    bytes: heard.inbound.bytes_received,
+                    packets: heard.received.packets_received,
+                    lost: heard.received.packets_lost,
+                };
+                totals.heard.insert(heard.stream.ssrc, now_heard);
+                let was = before.heard.get(&heard.stream.ssrc);
+                let stream = Stream::of(heard.received.jitter, now_heard, was, elapsed);
+                everyone.add(&stream);
+                if let Some(who) = owners.get(&heard.inbound.track_identifier) {
+                    people.entry(who).or_default().add(&stream);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let sent_bitrate = match (totals.sent, before.sent, elapsed) {
+        (Some(now), Some(was), Some(elapsed)) if now >= was => Some(bitrate(now - was, elapsed)),
+        _ => None,
+    };
+    let mut people: Vec<MeasuredPerson> = people
+        .into_iter()
+        .map(|(who, tally)| MeasuredPerson {
+            identity: who.to_owned(),
+            reception: tally.reception(),
+        })
+        .collect();
+    people.sort_by(|a, b| a.identity.cmp(&b.identity));
+    let measured = MeasuredStats {
+        round_trip: lists.iter().find_map(|list| round_trip(list)),
+        sent_bitrate,
+        received: everyone.reception(),
+        codec: lists.iter().find_map(|list| codec(list)),
+        people,
+    };
+    (measured, totals)
+}
+
+/// One audio stream heard, since the last sample.
+struct Stream {
+    jitter: Option<f64>,
+    /// Bytes received, and over how long; `None` without a sample before.
+    bytes: Option<(u64, Duration)>,
+    /// Packets lost and expected; `None` without a sample before.
+    packets: Option<(u64, u64)>,
+}
+
+impl Stream {
+    fn of(jitter: f64, now: Heard, was: Option<&Heard>, elapsed: Option<Duration>) -> Stream {
+        // A stream that started over (its totals went down) is new: no rate yet.
+        let was = was.filter(|was| now.bytes >= was.bytes && now.packets >= was.packets);
+        let bytes = was.zip(elapsed).map(|(was, e)| (now.bytes - was.bytes, e));
+        let packets = was.map(|was| {
+            let lost = u64::try_from(now.lost - was.lost).unwrap_or(0);
+            (lost, lost + (now.packets - was.packets))
+        });
+        Stream {
+            jitter: (now.packets > 0).then_some(jitter),
+            bytes,
+            packets,
+        }
+    }
+}
+
+/// Streams heard, added up: from one person or from everyone.
+#[derive(Default)]
+struct Tally {
+    jitter: Option<f64>,
+    bits_per_second: Option<f64>,
+    /// Packets lost and expected.
+    packets: Option<(u64, u64)>,
+}
+
+impl Tally {
+    fn add(&mut self, stream: &Stream) {
+        if let Some(jitter) = stream.jitter {
+            self.jitter = Some(self.jitter.map_or(jitter, |worst| worst.max(jitter)));
+        }
+        if let Some((bytes, elapsed)) = stream.bytes {
+            let rate = bytes as f64 * 8.0 / elapsed.as_secs_f64();
+            *self.bits_per_second.get_or_insert(0.0) += rate;
+        }
+        if let Some((lost, expected)) = stream.packets {
+            let sum = self.packets.get_or_insert((0, 0));
+            *sum = (sum.0 + lost, sum.1 + expected);
+        }
+    }
+
+    fn reception(&self) -> Reception {
+        Reception {
+            jitter: self.jitter.and_then(seconds),
+            loss: self
+                .packets
+                .filter(|(_, expected)| *expected > 0)
+                .map(|(lost, expected)| (lost as f64 / expected as f64) as f32),
+            bitrate: self.bits_per_second.map(|b| b.round() as u32),
+        }
+    }
+}
+
+fn bitrate(bytes: u64, elapsed: Duration) -> u32 {
+    (bytes as f64 * 8.0 / elapsed.as_secs_f64()).round() as u32
+}
+
+fn seconds(s: f64) -> Option<Duration> {
+    Duration::try_from_secs_f64(s).ok()
+}
+
+/// To the media server and back: the candidate pair in use, once a consent check was
+/// answered; else RTCP's, once measured.
+fn round_trip(list: &[RtcStats]) -> Option<Duration> {
+    let in_use: Vec<&str> = list
+        .iter()
+        .filter_map(|s| match s {
+            RtcStats::Transport(t) => Some(t.transport.selected_candidate_pair_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let pair = list.iter().find_map(|s| match s {
+        RtcStats::CandidatePair(pair)
+            if in_use.contains(&pair.rtc.id.as_str())
+                && pair.candidate_pair.responses_received > 0 =>
+        {
+            seconds(pair.candidate_pair.current_round_trip_time)
+        }
+        _ => None,
+    });
+    pair.or_else(|| {
+        list.iter().find_map(|s| match s {
+            RtcStats::RemoteInboundRtp(r) if r.remote_inbound.round_trip_time_measurements > 0 => {
+                seconds(r.remote_inbound.round_trip_time)
+            }
+            _ => None,
+        })
+    })
+}
+
+/// The codec audio is sent with, else the one it's heard with: "opus" for
+/// "audio/opus".
+fn codec(list: &[RtcStats]) -> Option<String> {
+    let codec_of = |id: &str| {
+        list.iter().find_map(|s| match s {
+            RtcStats::Codec(c) if c.rtc.id == id => {
+                let mime = &c.codec.mime_type;
+                let name = mime.split_once('/').map_or(mime.as_str(), |(_, name)| name);
+                (!name.is_empty()).then(|| name.to_ascii_lowercase())
+            }
+            _ => None,
+        })
+    };
+    let sent = list.iter().find_map(|s| match s {
+        RtcStats::OutboundRtp(out) if out.stream.kind == "audio" => codec_of(&out.stream.codec_id),
+        _ => None,
+    });
+    sent.or_else(|| {
+        list.iter().find_map(|s| match s {
+            RtcStats::InboundRtp(heard) if heard.stream.kind == "audio" => {
+                codec_of(&heard.stream.codec_id)
+            }
+            _ => None,
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use livekit::webrtc::stats::dictionaries as d;
+    use livekit::webrtc::stats::{
+        CandidatePairStats, CodecStats, InboundRtpStats, OutboundRtpStats, RemoteInboundRtpStats,
+        TransportStats,
+    };
+
+    use super::*;
+
+    fn rtc(id: &str) -> d::RtcStats {
+        d::RtcStats {
+            id: id.into(),
+            timestamp: 0,
+        }
+    }
+
+    /// An audio stream heard on `track`: its totals and jitter (s).
+    fn heard(ssrc: u32, track: &str, bytes: u64, packets: u64, lost: i64, jitter: f64) -> RtcStats {
+        RtcStats::InboundRtp(InboundRtpStats {
+            rtc: rtc(&format!("IT{ssrc}")),
+            stream: d::RtpStreamStats {
+                ssrc,
+                kind: "audio".into(),
+                codec_id: "CIT111".into(),
+                ..Default::default()
+            },
+            received: d::ReceivedRtpStreamStats {
+                packets_received: packets,
+                packets_lost: lost,
+                jitter,
+            },
+            inbound: d::InboundRtpStreamStats {
+                track_identifier: track.into(),
+                bytes_received: bytes,
+                ..Default::default()
+            },
+        })
+    }
+
+    fn sent(bytes: u64) -> RtcStats {
+        RtcStats::OutboundRtp(OutboundRtpStats {
+            rtc: rtc("OT1"),
+            stream: d::RtpStreamStats {
+                ssrc: 1,
+                kind: "audio".into(),
+                codec_id: "COT111".into(),
+                ..Default::default()
+            },
+            sent: d::SentRtpStreamStats {
+                packets_sent: bytes / 100,
+                bytes_sent: bytes,
+            },
+            ..Default::default()
+        })
+    }
+
+    fn codec(id: &str, mime: &str) -> RtcStats {
+        RtcStats::Codec(CodecStats {
+            rtc: rtc(id),
+            codec: d::CodecStats {
+                mime_type: mime.into(),
+                ..Default::default()
+            },
+        })
+    }
+
+    /// The transport and the candidate pair it uses, with a round trip (s) once
+    /// `responses` came back.
+    fn path(round_trip: f64, responses: u64) -> [RtcStats; 2] {
+        [
+            RtcStats::Transport(TransportStats {
+                rtc: rtc("T01"),
+                transport: d::TransportStats {
+                    selected_candidate_pair_id: "CP1".into(),
+                    ..Default::default()
+                },
+            }),
+            RtcStats::CandidatePair(CandidatePairStats {
+                rtc: rtc("CP1"),
+                candidate_pair: d::CandidatePairStats {
+                    nominated: true,
+                    current_round_trip_time: round_trip,
+                    responses_received: responses,
+                    ..Default::default()
+                },
+            }),
+        ]
+    }
+
+    fn rtcp_round_trip(round_trip: f64, measurements: u64) -> RtcStats {
+        RtcStats::RemoteInboundRtp(RemoteInboundRtpStats {
+            rtc: rtc("RI1"),
+            stream: d::RtpStreamStats {
+                kind: "audio".into(),
+                ..Default::default()
+            },
+            remote_inbound: d::RemoteInboundRtpStreamStats {
+                round_trip_time: round_trip,
+                round_trip_time_measurements: measurements,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    }
+
+    fn owners(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(track, who)| ((*track).to_owned(), (*who).to_owned()))
+            .collect()
+    }
+
+    fn ms(ms: u64) -> Option<Duration> {
+        Some(Duration::from_millis(ms))
+    }
+
+    #[test]
+    fn a_first_sample_has_no_rates_yet() {
+        let mut publisher = vec![sent(4_000), codec("COT111", "audio/opus")];
+        publisher.extend(path(0.042, 3));
+        let subscriber = vec![heard(7, "TR_bob", 8_000, 100, 0, 0.004)];
+        let (stats, _) = measure(
+            &[&publisher, &subscriber],
+            &owners(&[("TR_bob", "bob")]),
+            &Totals::default(),
+            Instant::now(),
+        );
+        assert_eq!(stats.round_trip, ms(42));
+        assert_eq!(stats.codec.as_deref(), Some("opus"));
+        assert_eq!(stats.received.jitter, ms(4));
+        assert_eq!(stats.sent_bitrate, None, "nothing to compare with");
+        assert_eq!(stats.received.bitrate, None);
+        assert_eq!(stats.received.loss, None);
+    }
+
+    #[test]
+    fn rates_come_from_how_the_totals_moved() {
+        let start = Instant::now();
+        let owners = owners(&[("TR_bob", "bob")]);
+        let (_, totals) = measure(
+            &[&[sent(4_000), heard(7, "TR_bob", 8_000, 100, 2, 0.004)]],
+            &owners,
+            &Totals::default(),
+            start,
+        );
+        let (stats, _) = measure(
+            &[&[sent(8_000), heard(7, "TR_bob", 16_000, 199, 3, 0.006)]],
+            &owners,
+            &totals,
+            start + Duration::from_secs(2),
+        );
+        assert_eq!(stats.sent_bitrate, Some(16_000), "4000 bytes in 2 s");
+        assert_eq!(stats.received.bitrate, Some(32_000));
+        assert_eq!(stats.received.loss, Some(0.01), "1 lost of 100 sent");
+        assert_eq!(stats.received.jitter, ms(6));
+        assert_eq!(
+            stats.people,
+            vec![MeasuredPerson {
+                identity: "bob".into(),
+                reception: stats.received,
+            }]
+        );
+    }
+
+    #[test]
+    fn what_isnt_measured_is_none_not_zero() {
+        let (empty, _) = measure(&[&[]], &HashMap::new(), &Totals::default(), Instant::now());
+        assert_eq!(empty, MeasuredStats::default());
+
+        // Fields libwebrtc left out read as zero: no consent check answered yet, no
+        // RTCP round trip yet, no packet received yet.
+        let mut unmeasured = path(0.0, 0).to_vec();
+        unmeasured.push(rtcp_round_trip(0.0, 0));
+        unmeasured.push(heard(7, "TR_bob", 0, 0, 0, 0.0));
+        unmeasured.push(codec("CIT111", ""));
+        let (stats, _) = measure(
+            &[&unmeasured],
+            &owners(&[("TR_bob", "bob")]),
+            &Totals::default(),
+            Instant::now(),
+        );
+        assert_eq!(stats.round_trip, None);
+        assert_eq!(stats.received.jitter, None);
+        assert_eq!(stats.codec, None);
+    }
+
+    #[test]
+    fn the_round_trip_falls_back_to_rtcps() {
+        let (stats, _) = measure(
+            &[&[rtcp_round_trip(0.08, 4)]],
+            &HashMap::new(),
+            &Totals::default(),
+            Instant::now(),
+        );
+        assert_eq!(stats.round_trip, ms(80));
+        // A pair answered on loopback can round-trip in no measurable time: still measured.
+        let (stats, _) = measure(
+            &[&path(0.0, 5)],
+            &HashMap::new(),
+            &Totals::default(),
+            Instant::now(),
+        );
+        assert_eq!(stats.round_trip, Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn everyone_together_and_each_person() {
+        let start = Instant::now();
+        let owners = owners(&[("TR_bob", "bob"), ("TR_carol", "carol")]);
+        let at = |bob: (u64, u64, i64), carol: (u64, u64, i64), stranger: u64| {
+            vec![
+                heard(7, "TR_bob", bob.0, bob.1, bob.2, 0.002),
+                heard(8, "TR_carol", carol.0, carol.1, carol.2, 0.020),
+                // A track that is no one's we know: counted together, not as a person.
+                heard(9, "TR_gone", stranger, stranger / 100, 0, 0.001),
+            ]
+        };
+        let (_, totals) = measure(
+            &[&at((1_000, 10, 0), (1_000, 10, 0), 1_000)],
+            &owners,
+            &Totals::default(),
+            start,
+        );
+        let (stats, _) = measure(
+            &[&at((5_000, 50, 0), (3_000, 50, 10), 2_000)],
+            &owners,
+            &totals,
+            start + Duration::from_secs(1),
+        );
+        let bitrate = |who: &str| {
+            let person = stats.people.iter().find(|p| p.identity == who).unwrap();
+            person.reception.bitrate
+        };
+        assert_eq!(stats.people.len(), 2);
+        assert_eq!(bitrate("bob"), Some(32_000));
+        assert_eq!(bitrate("carol"), Some(16_000));
+        assert_eq!(stats.received.bitrate, Some(56_000), "all three together");
+        assert_eq!(stats.received.jitter, ms(20), "the worst");
+        // 10 lost of the 100 sent since (40 + 40 + 10 received).
+        assert_eq!(stats.received.loss, Some(0.1));
+    }
+
+    #[test]
+    fn a_stream_that_started_over_has_no_rate_until_the_next_sample() {
+        let start = Instant::now();
+        let (_, totals) = measure(
+            &[&[sent(9_000), heard(7, "TR_bob", 9_000, 90, 0, 0.0)]],
+            &HashMap::new(),
+            &Totals::default(),
+            start,
+        );
+        let (stats, _) = measure(
+            &[&[sent(100), heard(7, "TR_bob", 100, 1, 0, 0.0)]],
+            &HashMap::new(),
+            &totals,
+            start + Duration::from_secs(1),
+        );
+        assert_eq!(stats.sent_bitrate, None);
+        assert_eq!(stats.received.bitrate, None);
+        assert_eq!(stats.received.loss, None);
+    }
+}
