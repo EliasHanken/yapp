@@ -454,7 +454,14 @@ impl Shell {
                 }
             }
             // Device choice isn't shown yet (slice 3b, the UI half).
-            Some(ClientEvent::AudioDevicesChanged) => {}
+            // Settings' Voice page reads the devices while rendering: redraw it if open.
+            Some(ClientEvent::AudioDevicesChanged) => {
+                if let Some(modal) = &self.modal {
+                    let page = modal.view.entity_id();
+                    let app: &mut gpui::App = cx;
+                    app.notify(page);
+                }
+            }
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
             Some(ClientEvent::CustomEmojiChanged { workspace_id }) => {
                 self.custom_emoji_changed(workspace_id, cx)

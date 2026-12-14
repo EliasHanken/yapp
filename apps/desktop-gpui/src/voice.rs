@@ -287,6 +287,9 @@ impl Shell {
         let heading_color = tone_color(tone, &c);
         let quality = self.connection_quality();
         let no_devices = here && call == CallState::NoDevices;
+        // A call that isn't going well says why in full: its lines wrap instead of being
+        // cut short in the narrow sidebar.
+        let explain = matches!(tone, Tone::Warn | Tone::Bad);
         let (mic, mic_label) = match choice.self_mute {
             true => (Icon::Muted, "Unmute"),
             false => (Icon::Mic, "Mute"),
@@ -319,14 +322,14 @@ impl Shell {
                                 .text_size(px(t.size.small))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(heading_color)
-                                .truncate()
+                                .when(!explain, |d| d.truncate())
                                 .child(heading),
                         )
                         .child(
                             div()
                                 .text_size(px(t.size.caption))
                                 .text_color(c.ink_muted)
-                                .when(!no_devices, |d| d.truncate())
+                                .when(!explain, |d| d.truncate())
                                 .child(detail),
                         )
                         .when(no_devices, |d| d.child(self.render_no_devices_actions(cx))),
