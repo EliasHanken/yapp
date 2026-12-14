@@ -1,7 +1,9 @@
 //! The members panel: who is in a workspace (and in the open private channel), with the
-//! actions your role allows: the owner sets roles, the owner and admins remove people,
-//! anyone but the owner may leave. Removing or leaving asks for a second click. The
-//! owner and admins also make invite links that existing accounts use to join.
+//! actions your role allows: the owner sets roles, the owner and admins remove or ban
+//! people, anyone but the owner may leave, and anyone may block anyone else. Removing,
+//! banning or leaving asks for a second click. The owner and admins also make invite
+//! links that existing accounts use to join, and see who is banned and the moderation
+//! log (`moderation`).
 
 use std::future::Future;
 
@@ -10,9 +12,10 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, Role as AriaRole,
     StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
+use jiff::tz::TimeZone;
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::{ChannelId, InviteId, Role, Status, UserId, WorkspaceId};
-use yapp_protocol::http::{InviteDto, MemberDto, UserDto};
+use yapp_protocol::http::{AuditLogResponse, BanDto, InviteDto, MemberDto, UserDto};
 
 use crate::avatar::{self, ProfileImages};
 use crate::errors;
@@ -24,6 +27,8 @@ use crate::status;
 use crate::theme::Theme;
 
 /// How many people one join link admits, and for how long.
+mod moderation;
+
 const JOIN_LINK_USES: u32 = 25;
 const JOIN_LINK_HOURS: u32 = 7 * 24;
 
@@ -49,6 +54,7 @@ impl EventEmitter<MembersEvent> for MembersPanel {}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Confirm {
     Remove(UserId),
+    Ban(UserId),
     RemoveFromChannel(UserId),
     LeaveWorkspace,
     LeaveChannel,
@@ -57,6 +63,8 @@ enum Confirm {
 /// What follows a successful action.
 enum After {
     Reload,
+    /// Nothing to fetch: what changed is read while rendering.
+    Stay,
     Left,
 }
 
@@ -72,6 +80,10 @@ pub struct MembersPanel {
     invites: Option<Remote<Vec<InviteDto>>>,
     /// What happened to the last link made or revoked.
     invite_note: Option<Result<String, String>>,
+    /// Who is banned, and the moderation log, for the owner and admins.
+    bans: Option<Remote<Vec<BanDto>>>,
+    log: Option<Remote<AuditLogResponse>>,
+    tz: TimeZone,
     confirming: Option<Confirm>,
     busy: bool,
     error: Option<String>,
@@ -89,6 +101,9 @@ impl MembersPanel {
         }
         if let Some(Remote::Loaded(list)) = &self.channel_members {
             ids.extend(list.iter().filter_map(|u| u.avatar));
+        }
+        if let Some(Remote::Loaded(list)) = &self.bans {
+            ids.extend(list.iter().filter_map(|b| b.user.avatar));
         }
         for id in ids {
             self.images
@@ -111,6 +126,9 @@ impl MembersPanel {
             channel_members: target.private_channel.as_ref().map(|_| Remote::Loading),
             invites: target.my_role.manages_channels().then_some(Remote::Loading),
             invite_note: None,
+            bans: target.my_role.manages_channels().then_some(Remote::Loading),
+            log: target.my_role.manages_channels().then_some(Remote::Loading),
+            tz: TimeZone::system(),
             target,
             members: Remote::Loading,
             confirming: None,
@@ -135,20 +153,28 @@ impl MembersPanel {
                 Some(ch) => Some(client.channel_members(ch).await),
                 None => None,
             };
-            let invites = match manages {
-                true => Some(client.workspace_invites(workspace).await),
+            let managed = match manages {
+                true => Some((
+                    client.workspace_invites(workspace).await,
+                    client.bans(workspace).await,
+                    client.audit_log(workspace, None).await,
+                )),
                 false => None,
             };
-            (members, in_channel, invites)
+            (members, in_channel, managed)
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((members, in_channel, invites)) => {
+                    Ok((members, in_channel, managed)) => {
                         this.members = Remote::from_result(Ok(members));
                         this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
-                        this.invites = invites.map(|r| Remote::from_result(Ok(r)));
+                        if let Some((invites, bans, log)) = managed {
+                            this.invites = Some(Remote::from_result(Ok(invites)));
+                            this.bans = Some(Remote::from_result(Ok(bans)));
+                            this.log = Some(Remote::from_result(Ok(log)));
+                        }
                     }
                     Err(e) => this.members = Remote::Failed(e.to_string()),
                 }
@@ -176,6 +202,7 @@ impl MembersPanel {
                 match result {
                     Ok(Ok(())) => match after {
                         After::Reload => this.load(cx),
+                        After::Stay => {}
                         After::Left => cx.emit(MembersEvent::Left),
                     },
                     Ok(Err(e)) => this.error = Some(errors::user_message(&e, "the server")),
@@ -315,8 +342,13 @@ impl MembersPanel {
                         } else {
                             "Join link"
                         };
+                        let maker = inv
+                            .created_by
+                            .as_ref()
+                            .map(|u| format!(" · by {}", u.display_name))
+                            .unwrap_or_default();
                         let detail = format!(
-                            "{}/{} used · {}",
+                            "{}/{} used · {}{maker}",
                             inv.uses,
                             inv.max_uses,
                             expires_label(inv.expires_at.unix_timestamp() - now_s)
@@ -378,6 +410,8 @@ impl MembersPanel {
                         let acts = actions_for(self.me, self.target.my_role, m);
                         let id = m.user.id;
                         let removing = self.confirming == Some(Confirm::Remove(id));
+                        let banning = self.confirming == Some(Confirm::Ban(id));
+                        let blocked = self.client.is_blocked(id);
                         person_row(
                             &m.user,
                             role_badge(m.role),
@@ -411,6 +445,24 @@ impl MembersPanel {
                                         form::link(("member-remove", i), label, c.danger, &t)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.remove(id, cx)
+                                            })),
+                                    )
+                                })
+                                .when(acts.remove, |d| {
+                                    let label = if banning { "Click again to ban" } else { "Ban" };
+                                    d.child(
+                                        form::link(("member-ban", i), label, c.danger, &t)
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| this.ban(id, cx)),
+                                            ),
+                                    )
+                                })
+                                .when(id != self.me, |d| {
+                                    let label = if blocked { "Unblock" } else { "Block" };
+                                    d.child(
+                                        form::link(("member-block", i), label, c.ink_muted, &t)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_block(id, cx)
                                             })),
                                     )
                                 }),
@@ -694,6 +746,8 @@ impl Render for MembersPanel {
                     self.render_channel(cx).map(IntoElement::into_any_element),
                     Some(self.render_workspace(cx).into_any_element()),
                     self.render_invites(cx).map(IntoElement::into_any_element),
+                    self.render_bans(cx).map(IntoElement::into_any_element),
+                    self.render_log(cx).map(IntoElement::into_any_element),
                 ]
                 .into_iter()
                 .flatten(),

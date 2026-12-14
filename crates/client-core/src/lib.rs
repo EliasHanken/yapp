@@ -9,6 +9,7 @@ pub mod cache;
 mod client;
 mod engine;
 pub mod error;
+mod moderation;
 pub mod paths;
 mod presence;
 mod profiles;

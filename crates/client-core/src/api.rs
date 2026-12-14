@@ -13,15 +13,16 @@ use yapp_domain::{
     Role, Seq, SessionId, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
-    AccountDto, AttachmentDto, ChangePasswordRequest, CreateChannelRequest, CreateChannelResponse,
-    CreateInviteRequest, CreateInviteResponse, CreateWorkspaceInviteRequest,
-    CreateWorkspaceRequest, CreateWorkspaceResponse, EditMessageRequest, ErrorBody, ErrorCode,
-    HistoryResponse, InviteDto, JoinWorkspaceRequest, JoinWorkspaceResponse,
-    ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
-    ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
-    MemberDto, MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto,
-    RegisterRequest, SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest,
-    SetRoleRequest, UpdateProfileRequest, UserDto, WorkspaceDto,
+    AccountDto, AttachmentDto, AuditLogResponse, BanDto, BanRequest, ChangePasswordRequest,
+    CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
+    CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse,
+    EditMessageRequest, ErrorBody, ErrorCode, HistoryResponse, InviteDto, JoinWorkspaceRequest,
+    JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse, ListChannelMembersResponse,
+    ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
+    ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest, MemberDto, MessageDto,
+    OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto,
+    RateLimitHitsResponse, RegisterRequest, SearchResponse, SessionDto, SetActivityRequest,
+    SetPresenceRequest, SetRoleRequest, UpdateProfileRequest, UserDto, WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -402,6 +403,64 @@ impl Api {
             .await
             .map_err(transport)?;
         check(resp).await
+    }
+
+    pub(crate) async fn ban(
+        &self,
+        workspace: WorkspaceId,
+        user: UserId,
+        reason: &str,
+    ) -> Result<(), ApiError> {
+        let req = BanRequest {
+            reason: reason.into(),
+        };
+        let path = format!("/v1/workspaces/{workspace}/bans/{user}");
+        self.send_json(reqwest::Method::PUT, &path, &req).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn unban(&self, workspace: WorkspaceId, user: UserId) -> Result<(), ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/bans/{user}");
+        self.send(reqwest::Method::DELETE, &path).await
+    }
+
+    pub(crate) async fn bans(&self, workspace: WorkspaceId) -> Result<Vec<BanDto>, ApiError> {
+        let r: ListBansResponse = self
+            .get_json(&format!("/v1/workspaces/{workspace}/bans"))
+            .await?;
+        Ok(r.bans)
+    }
+
+    pub(crate) async fn audit_log(
+        &self,
+        workspace: WorkspaceId,
+        before: Option<i64>,
+    ) -> Result<AuditLogResponse, ApiError> {
+        let mut path = format!("/v1/workspaces/{workspace}/audit");
+        if let Some(b) = before {
+            path.push_str(&format!("?before={b}"));
+        }
+        self.get_json(&path).await
+    }
+
+    pub(crate) async fn set_block(&self, user: UserId, on: bool) -> Result<(), ApiError> {
+        let method = if on {
+            reqwest::Method::PUT
+        } else {
+            reqwest::Method::DELETE
+        };
+        self.send(method, &format!("/v1/account/blocks/{user}"))
+            .await
+    }
+
+    pub(crate) async fn blocks(&self) -> Result<Vec<UserDto>, ApiError> {
+        let r: ListBlocksResponse = self.get_json("/v1/account/blocks").await?;
+        Ok(r.users)
+    }
+
+    pub(crate) async fn rate_limit_hits(&self) -> Result<Vec<RateLimitHitDto>, ApiError> {
+        let r: RateLimitHitsResponse = self.get_json("/v1/admin/rate-limits").await?;
+        Ok(r.hits)
     }
 
     pub(crate) async fn create_workspace(&self, name: &str) -> Result<WorkspaceDto, ApiError> {

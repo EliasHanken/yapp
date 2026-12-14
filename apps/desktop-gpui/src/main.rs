@@ -9,6 +9,7 @@
 mod attachments;
 mod avatar;
 mod bench;
+mod blocking;
 mod bridge;
 mod composer;
 mod editing;

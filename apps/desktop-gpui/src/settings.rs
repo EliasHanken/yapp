@@ -1,5 +1,6 @@
 //! Account panel (⌘, or click your name): change your password, see and sign out the
-//! devices signed in to your account, and, for instance admins, invite people.
+//! devices signed in to your account, see who you blocked (`safety`), and, for instance
+//! admins, invite people and see who hit rate limits.
 
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
@@ -10,7 +11,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
 use yapp_domain::{InviteId, SessionId, WorkspaceId};
-use yapp_protocol::http::{InviteDto, SessionDto};
+use yapp_protocol::http::{InviteDto, RateLimitHitDto, SessionDto, UserDto};
 
 use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
@@ -21,13 +22,17 @@ use crate::shell::input_colors;
 use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
 
+mod safety;
+
 /// The settings window's tabs, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     Profile,
     Account,
     Devices,
+    Blocked,
     Invites,
+    RateLimits,
 }
 
 /// A titled section of the settings menu.
@@ -47,12 +52,13 @@ impl SettingsTab {
                     SettingsTab::Profile,
                     SettingsTab::Account,
                     SettingsTab::Devices,
+                    SettingsTab::Blocked,
                 ],
             },
             TabGroup {
                 title: "This server",
                 tabs: if instance_admin {
-                    vec![SettingsTab::Invites]
+                    vec![SettingsTab::Invites, SettingsTab::RateLimits]
                 } else {
                     Vec::new()
                 },
@@ -66,7 +72,9 @@ impl SettingsTab {
             SettingsTab::Profile => Icon::Profile,
             SettingsTab::Account => Icon::Account,
             SettingsTab::Devices => Icon::Devices,
+            SettingsTab::Blocked => Icon::Blocked,
             SettingsTab::Invites => Icon::Invites,
+            SettingsTab::RateLimits => Icon::RateLimits,
         }
     }
 
@@ -75,7 +83,9 @@ impl SettingsTab {
             SettingsTab::Profile => "Profile",
             SettingsTab::Account => "Account",
             SettingsTab::Devices => "Devices",
+            SettingsTab::Blocked => "Blocked",
             SettingsTab::Invites => "Invites",
+            SettingsTab::RateLimits => "Rate limits",
         }
     }
 }
@@ -102,6 +112,9 @@ pub struct SettingsPanel {
     sessions: Remote<Vec<SessionDto>>,
     /// Usable invites; `None` unless this user is an instance admin.
     invites: Option<Remote<Vec<InviteDto>>>,
+    /// Recent rate-limit hits; `None` unless this user is an instance admin.
+    rate_limits: Option<Remote<Vec<RateLimitHitDto>>>,
+    blocked: Remote<Vec<UserDto>>,
     /// Outcome of the last invite action. The link itself is never kept: it goes
     /// straight to the clipboard.
     invite_result: Option<Result<String, String>>,
@@ -154,6 +167,8 @@ impl SettingsPanel {
             workspace,
             sessions: Remote::Loading,
             invites: None,
+            rate_limits: None,
+            blocked: Remote::Loading,
             invite_result: None,
             current,
             new,
@@ -168,6 +183,7 @@ impl SettingsPanel {
         };
         panel.load_sessions(cx);
         panel.load_invites_if_admin(cx);
+        panel.load_blocked(cx);
         panel
     }
 
@@ -188,17 +204,25 @@ impl SettingsPanel {
             if !client.account().await?.instance_admin {
                 return Ok(None);
             }
-            client.invites().await.map(Some)
+            let hits = client.rate_limit_hits().await;
+            Ok(Some((client.invites().await?, hits)))
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let invites = match job.await {
-                Ok(Ok(None)) => None,
-                Ok(Ok(Some(list))) => Some(Remote::Loaded(list)),
-                Ok(Err(e)) => Some(Remote::Failed(errors::user_message(&e, "the server"))),
-                Err(e) => Some(Remote::Failed(e.to_string())),
+            let (invites, hits) = match job.await {
+                Ok(Ok(None)) => (None, None),
+                Ok(Ok(Some((list, hits)))) => (
+                    Some(Remote::Loaded(list)),
+                    Some(Remote::from_result(Ok(hits))),
+                ),
+                Ok(Err(e)) => {
+                    let failed = errors::user_message(&e, "the server");
+                    (Some(Remote::Failed(failed)), None)
+                }
+                Err(e) => (Some(Remote::Failed(e.to_string())), None),
             };
             let _ = this.update(cx, |this, cx| {
                 this.invites = invites;
+                this.rate_limits = hits;
                 cx.notify();
             });
         }));
@@ -668,6 +692,8 @@ impl Render for SettingsPanel {
             SettingsTab::Profile => self.profile.clone().into_any_element(),
             SettingsTab::Account => self.render_password(window, cx).into_any_element(),
             SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
+            SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),
+            SettingsTab::RateLimits => self.render_rate_limits().into_any_element(),
             SettingsTab::Invites => match self.render_invites(cx) {
                 Some(invites) => invites.into_any_element(),
                 None => div().into_any_element(),
@@ -737,11 +763,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tabs_come_in_sections_and_invites_only_for_instance_admins() {
+    fn tabs_come_in_sections_and_server_tabs_only_for_instance_admins() {
         use SettingsTab::*;
         let you = TabGroup {
             title: "You",
-            tabs: vec![Profile, Account, Devices],
+            tabs: vec![Profile, Account, Devices, Blocked],
         };
         assert_eq!(SettingsTab::groups(false), vec![you.clone()]);
         assert_eq!(
@@ -750,7 +776,7 @@ mod tests {
                 you,
                 TabGroup {
                     title: "This server",
-                    tabs: vec![Invites],
+                    tabs: vec![Invites, RateLimits],
                 },
             ]
         );

@@ -52,6 +52,8 @@ pub(crate) struct Shared {
     pub(crate) offline: bool,
     /// Statuses the server shows us, and our own choice.
     pub(crate) presence: Presences,
+    /// The people you've blocked.
+    pub(crate) blocks: crate::moderation::Blocks,
 }
 
 impl Shared {
@@ -279,6 +281,23 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                     }
                 });
             }
+            // Blocks aren't pushed (another device may have changed them): fetch them.
+            let blocks_sh = sh.clone();
+            tokio::spawn(async move {
+                match blocks_sh.api.blocks().await {
+                    Ok(users) => {
+                        if blocks_sh
+                            .blocks
+                            .replace(users.iter().map(|u| u.id).collect())
+                        {
+                            let _ = blocks_sh.events.send(ClientEvent::BlocksChanged);
+                        }
+                    }
+                    Err(e) => {
+                        tracing::debug!(error = %e, "fetching blocks after connecting failed")
+                    }
+                }
+            });
             if let Err(e) = sh.cache.make_outbox_due(now_ms()).await {
                 tracing::warn!(error = %e, "rescheduling outbox failed");
             }

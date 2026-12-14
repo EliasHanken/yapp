@@ -70,6 +70,11 @@ pub fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+/// A date and time, for lists of past events.
+pub fn moment_label(ms: i64, tz: &TimeZone) -> String {
+    local(ms, tz).map_or_else(String::new, |z| z.strftime("%-d %b %Y, %H:%M").to_string())
+}
+
 pub fn time_label(ms: i64, tz: &TimeZone) -> String {
     local(ms, tz).map_or_else(String::new, |z| z.strftime("%H:%M").to_string())
 }

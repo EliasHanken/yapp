@@ -32,6 +32,10 @@ unicode-segmentation = "1"
 url = "2"
 uuid = "1"
 
+[dev-dependencies]
+# Already in the tree through yapp-protocol; tests build its timestamps.
+time = "0.3"
+
 # How long since the last keyboard or mouse input anywhere, for going idle on its own.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }

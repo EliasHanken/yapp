@@ -126,6 +126,8 @@ pub struct Shell {
     list_error: Option<String>,
     /// Message jumped to from search, highlighted until the next click.
     highlighted: Option<i64>,
+    /// Messages from people you blocked that you chose to see anyway (local ids).
+    shown_anyway: HashSet<i64>,
     /// Text selected by mouse, possibly across several messages.
     text_selection: Option<TextSelection>,
     pub(crate) composer: Entity<TextInput>,
@@ -222,6 +224,7 @@ impl Shell {
             list: None,
             list_error: None,
             highlighted: None,
+            shown_anyway: HashSet::new(),
             text_selection: None,
             composer,
             composer_error: None,
@@ -330,6 +333,8 @@ impl Shell {
             Some(ClientEvent::UserChanged { .. }) => self.refresh_list(),
             // Statuses are read while rendering (the open panel redraws with us).
             Some(ClientEvent::PresenceChanged) => {}
+            // Whose messages are hidden is read while rendering.
+            Some(ClientEvent::BlocksChanged) => {}
             Some(ClientEvent::Connection(ConnectionState::AuthExpired)) => {
                 self.connection = ConnectionState::AuthExpired;
                 let notice = "You were signed out: your session ended or was signed out from another device.";
@@ -828,12 +833,19 @@ impl Shell {
             1 => " (1 file)".to_owned(),
             n => format!(" ({n} files)"),
         };
-        let label: String = format!(
-            "{name}, {time}: {}{files}",
-            row.body.chars().take(280).collect::<String>()
-        );
+        // Someone you blocked: collapsed until you ask to see it.
+        let collapsed =
+            self.client.is_blocked(row.author.id) && !self.shown_anyway.contains(&row.local_id);
+        let label: String = if collapsed {
+            format!("{name}, {time}: message from someone you blocked")
+        } else {
+            format!(
+                "{name}, {time}: {}{files}",
+                row.body.chars().take(280).collect::<String>()
+            )
+        };
         let being_edited = self.editing.as_ref().is_some_and(|e| e.is(row.id));
-        let attachments = match (row.attachments.is_empty(), being_edited) {
+        let attachments = match (row.attachments.is_empty() || collapsed, being_edited) {
             (true, _) => None,
             (false, true) => Some(self.render_attachments_editing(&row.attachments, cx)),
             (false, false) => Some(
@@ -962,11 +974,37 @@ impl Shell {
                                         ),
                                 )
                             })
+                            .when(collapsed, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .gap(Theme::space(2))
+                                        .text_size(px(t.size.small))
+                                        .text_color(c.ink_muted)
+                                        .child("Message from someone you blocked.")
+                                        .child(
+                                            form::link(
+                                                ("show-blocked", local_id as u64 as usize),
+                                                "Show",
+                                                c.accent,
+                                                &t,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.shown_anyway.insert(local_id);
+                                                    cx.notify();
+                                                }),
+                                            ),
+                                        ),
+                                )
+                            })
                             .child(
                                 div()
                                     .text_size(px(t.size.body))
                                     .line_height(relative(1.45))
-                                    .when(row.body.is_empty() || being_edited, |d| d.hidden())
+                                    .when(row.body.is_empty() || being_edited || collapsed, |d| {
+                                        d.hidden()
+                                    })
                                     .child(
                                         SelectableText::new(row.body.clone(), body_color, {
                                             let shell = cx.entity().downgrade();
@@ -1429,6 +1467,7 @@ impl Shell {
                     .child(title),
             )
             .child(div().flex_1())
+            .children(self.render_block_toggle(cx))
             .when(!self.fixture && self.current_channel().is_some(), |d| {
                 d.child(
                     icon_button("open-members", Icon::Members, "Members", &t)
@@ -1654,7 +1693,10 @@ impl Render for Shell {
                 let banner = self.render_banner();
                 let header = self.render_header(cx);
                 let body = self.render_body(cx);
-                let composer = self.render_composer(window, cx);
+                let composer = match self.render_blocked_note() {
+                    Some(note) => note,
+                    None => self.render_composer(window, cx).into_any_element(),
+                };
                 root.child(self.render_rail(cx))
                     .child(self.render_sidebar(cx))
                     .child(

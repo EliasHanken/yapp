@@ -107,6 +107,8 @@ pub enum ClientEvent {
     },
     /// Someone's status changed, or yours, or we lost track of everyone's (offline).
     PresenceChanged,
+    /// You blocked or unblocked someone (here, or on another device since connecting).
+    BlocksChanged,
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
@@ -347,6 +349,7 @@ impl ClientHandle {
             storage,
             offline,
             presence: Default::default(),
+            blocks: Default::default(),
         })
     }
 
