@@ -1,7 +1,8 @@
 //! Editing and deleting messages from the chat. Edit opens the message's text in place,
 //! in a box of its own (Enter saves, Escape cancels; Up in an empty composer edits your
 //! newest message), so a draft in the composer is left alone. While editing, files can
-//! be removed. Delete asks for a second click.
+//! be removed and the GIF swapped, removed or added (`edit_gif.rs`). Delete asks for a
+//! second click.
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
@@ -26,6 +27,8 @@ pub struct Editing {
     pub files: Vec<AttachmentId>,
     /// Files marked for removal, removed on save.
     pub removed: Vec<AttachmentId>,
+    /// What happens to the message's GIF on save.
+    pub gif: crate::edit_gif::EditGif,
     /// Why the last save failed, or why it can't be saved.
     pub error: Option<String>,
     pub saving: bool,
@@ -74,6 +77,7 @@ impl Shell {
             input,
             files: row.attachments.iter().map(|f| f.id).collect(),
             removed: Vec::new(),
+            gif: crate::edit_gif::EditGif::new(row.gif.clone()),
             error: None,
             saving: false,
             _subs: subs,
@@ -128,7 +132,8 @@ impl Shell {
         }
         let text = editing.input.read(cx).text().to_string();
         let files_left = editing.files.len() - editing.removed.len();
-        if let Err(e) = check_edit(&text, files_left) {
+        let gif_left = editing.gif.shown().is_some();
+        if let Err(e) = check_edit(&text, files_left, gif_left) {
             editing.error = Some(e);
             cx.notify();
             return;
@@ -137,10 +142,11 @@ impl Shell {
         editing.error = None;
         let (channel, message, removed) =
             (editing.channel, editing.message, editing.removed.clone());
+        let gif = editing.gif.request();
         let client = self.client.clone();
         let job = self.rt.spawn(async move {
             client
-                .edit_message_with(channel, message, &text, &removed)
+                .edit_message_with(channel, message, &text, &removed, gif)
                 .await
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -274,13 +280,13 @@ impl Shell {
     }
 }
 
-/// Whether an edit leaving `text` and `files_left` files can be saved, or why not (said
-/// before asking the server, which checks the same).
-pub fn check_edit(text: &str, files_left: usize) -> Result<(), String> {
+/// Whether an edit leaving `text`, `files_left` files and maybe a GIF can be saved, or
+/// why not (said before asking the server, which checks the same).
+pub fn check_edit(text: &str, files_left: usize, gif_left: bool) -> Result<(), String> {
     match MessageBody::parse_optional(text) {
         Err(e) => Err(errors::sentence(&e.to_string())),
-        Ok(None) if files_left == 0 => {
-            Err("A message needs text or a file. To remove it all, delete it.".into())
+        Ok(None) if files_left == 0 && !gif_left => {
+            Err("A message needs text, a file or a GIF. To remove it all, delete it.".into())
         }
         Ok(_) => Ok(()),
     }
@@ -291,13 +297,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_edit_needs_text_or_a_file() {
-        assert!(check_edit("new words", 0).is_ok());
-        assert!(check_edit("", 1).is_ok(), "the file carries it");
-        assert!(check_edit("  \n", 2).is_ok());
-        let empty = check_edit(" ", 0).unwrap_err();
+    fn an_edit_needs_text_a_file_or_a_gif() {
+        assert!(check_edit("new words", 0, false).is_ok());
+        assert!(check_edit("", 1, false).is_ok(), "the file carries it");
+        assert!(check_edit("  \n", 2, false).is_ok());
+        assert!(check_edit("", 0, true).is_ok(), "the GIF carries it");
+        let empty = check_edit(" ", 0, false).unwrap_err();
         assert!(empty.contains("delete"), "{empty}");
         let long = "x".repeat(yapp_domain::MAX_BODY_CHARS + 1);
-        assert!(check_edit(&long, 1).is_err(), "too long even with a file");
+        assert!(
+            check_edit(&long, 1, true).is_err(),
+            "too long even with a file"
+        );
     }
 }

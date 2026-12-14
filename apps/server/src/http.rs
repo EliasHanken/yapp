@@ -22,15 +22,15 @@ use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanRequest, ChangePasswordRequest,
     CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
     CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse, CustomEmojiDto,
-    CustomEmojiListResponse, EditMessageRequest, GifPageDto, HistoryResponse, JoinVoiceRequest,
-    JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse,
-    ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
-    ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
-    MarkReadRequest, MediaGrantDto, MessageDto, OpenDirectRequest, OpenDirectResponse,
-    PinsResponse, PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse,
-    RateLimitKind, ReactionsResponse, RegisterRequest, SavedResponse, SearchResponse,
-    SendGifRequest, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
-    StickerListResponse, UpdateProfileRequest, UpdateVoiceRequest,
+    CustomEmojiListResponse, EditMessageRequest, GifChange, GifPageDto, HistoryResponse,
+    JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse,
+    ListBansResponse, ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse,
+    ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
+    LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MessageDto, OpenDirectRequest,
+    OpenDirectResponse, PinsResponse, PostMessageRequest, ProfileDto, RateLimitHitDto,
+    RateLimitHitsResponse, RateLimitKind, ReactionsResponse, RegisterRequest, SavedResponse,
+    SearchResponse, SendGifRequest, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
+    StickerDto, StickerListResponse, UpdateProfileRequest, UpdateVoiceRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -805,6 +805,18 @@ pub async fn edit_message(
         return Err(AppError::InvalidRequest("too many files to remove".into()));
     }
     state.limit(RateLimitKind::Messages, session.user.id)?;
+    let (gif, shared) = match req.gif {
+        GifChange::Keep => (messaging::GifEdit::Keep, None),
+        GifChange::Remove => (messaging::GifEdit::Remove, None),
+        GifChange::Replace { gif_id, query } => {
+            let gifs = state.gifs.as_ref().ok_or(AppError::NotFound)?;
+            let found = gifs.resolve(&gif_id).await?;
+            (
+                messaging::GifEdit::Replace(found),
+                Some((gifs, gif_id, query)),
+            )
+        }
+    };
     let edited = messaging::edit_message(
         &state.pool,
         session.user.id,
@@ -812,8 +824,12 @@ pub async fn edit_message(
         message,
         text,
         &req.remove_attachments,
+        gif,
     )
     .await?;
+    if let Some((gifs, id, query)) = shared {
+        gifs.report_sent(state.pool.clone(), session.user.id, id, query);
+    }
     attachments::delete_objects(&state, &edited.files).await;
     // Everyone gets the new text; reactions are left out of the shared frame (unchanged),
     // and only the editor's answer says what they are, as the editor sees them.

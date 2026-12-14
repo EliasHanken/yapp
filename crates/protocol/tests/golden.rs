@@ -593,6 +593,26 @@ fn editing_types() {
         &EditMessageRequest {
             body: "hello, edited".into(),
             remove_attachments: Vec::new(),
+            gif: GifChange::Keep,
+        },
+    );
+    check(
+        "edit_message_request_swapping_the_gif",
+        &EditMessageRequest {
+            body: String::new(),
+            remove_attachments: Vec::new(),
+            gif: GifChange::Replace {
+                gif_id: "happy-cat-AbC123".into(),
+                query: Some("happy cat".into()),
+            },
+        },
+    );
+    check(
+        "edit_message_request_removing_the_gif",
+        &EditMessageRequest {
+            body: "words instead".into(),
+            remove_attachments: Vec::new(),
+            gif: GifChange::Remove,
         },
     );
     check(
@@ -600,6 +620,7 @@ fn editing_types() {
         &EditMessageRequest {
             body: String::new(),
             remove_attachments: vec![AttachmentId::from_uuid(uid(8))],
+            gif: GifChange::Keep,
         },
     );
     let mut edited = message();

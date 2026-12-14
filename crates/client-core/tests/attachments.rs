@@ -5,6 +5,7 @@ mod support;
 
 use std::path::PathBuf;
 use std::time::Duration;
+use yapp_protocol::http::GifChange;
 
 use sqlx::PgPool;
 use support::{Env, eventually};
@@ -167,7 +168,7 @@ async fn editing_adds_text_to_files_and_removes_files(pool: PgPool) {
     let (gone, kept) = (sent.attachments[0].id, sent.attachments[1].id);
 
     alice
-        .edit_message_with(ch, sent.id.unwrap(), "just b now", &[gone])
+        .edit_message_with(ch, sent.id.unwrap(), "just b now", &[gone], GifChange::Keep)
         .await
         .unwrap();
     let row = rows(&alice, ch).remove(0);
@@ -179,7 +180,7 @@ async fn editing_adds_text_to_files_and_removes_files(pool: PgPool) {
 
     assert!(matches!(
         alice
-            .edit_message_with(ch, sent.id.unwrap(), " ", &[kept])
+            .edit_message_with(ch, sent.id.unwrap(), " ", &[kept], GifChange::Keep)
             .await,
         Err(ClientError::Refused(_))
     ));

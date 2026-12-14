@@ -869,6 +869,7 @@ async fn reconnecting_catches_up_on_edits_and_deletes_since_last_time(pool: PgPo
         page[0].id,
         Some(body),
         &[],
+        yapp_server::messaging::GifEdit::Keep,
     )
     .await
     .unwrap();

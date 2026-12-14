@@ -1138,10 +1138,6 @@ impl Shell {
                 row.body.chars().take(280).collect::<String>()
             )
         };
-        let gif = match (&row.gif, collapsed) {
-            (Some(g), false) => Some(self.render_gif(g, row.local_id, cx)),
-            _ => None,
-        };
         let being_edited = self.editing.as_ref().is_some_and(|e| e.is(row.id));
         let attachments = match (row.attachments.is_empty() || collapsed, being_edited) {
             (true, _) => None,
@@ -1152,6 +1148,11 @@ impl Shell {
             ),
         };
         let edit_box = being_edited.then(|| self.render_edit_box(cx));
+        let gif = match (being_edited, &row.gif, collapsed) {
+            (true, _, _) => Some(self.render_edit_gif(row.local_id, cx)),
+            (false, Some(g), false) => Some(self.render_gif(g, row.local_id, cx)),
+            _ => None,
+        };
         let reactable = Self::can_react(&row) && !collapsed && !self.fixture;
         let reactions = (!collapsed)
             .then(|| self.render_reactions(&row, cx))

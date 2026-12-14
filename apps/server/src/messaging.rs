@@ -490,6 +490,7 @@ pub async fn edit_message(
     message: MessageId,
     body: Option<MessageBody>,
     remove: &[AttachmentId],
+    gif: GifEdit,
 ) -> Result<Edited, AppError> {
     let mut tx = pool.begin().await?;
     let found = lock_for_change(&mut tx, actor, channel, message).await?;
@@ -521,21 +522,49 @@ pub async fn edit_message(
         .bind(message.as_uuid())
         .fetch_one(&mut *tx)
         .await?;
-    if body.is_none() && left == 0 {
+    let gif_left = match &gif {
+        GifEdit::Keep => {
+            sqlx::query_scalar("SELECT gif IS NOT NULL FROM messages WHERE id = $1")
+                .bind(message.as_uuid())
+                .fetch_one(&mut *tx)
+                .await?
+        }
+        GifEdit::Remove => false,
+        GifEdit::Replace(_) => true,
+    };
+    if body.is_none() && left == 0 && !gif_left {
         return Err(AppError::InvalidRequest(
-            "a message needs text or a file: delete it instead".into(),
+            "a message needs text, a file or a GIF: delete it instead".into(),
         ));
     }
-    sqlx::query("UPDATE messages SET body = $2, edited_at = now(), rev = $3 WHERE id = $1")
-        .bind(message.as_uuid())
-        .bind(body.as_ref().map_or("", MessageBody::as_str))
-        .bind(found.rev)
-        .execute(&mut *tx)
-        .await?;
+    let (change_gif, new_gif) = match gif {
+        GifEdit::Keep => (false, None),
+        GifEdit::Remove => (true, None),
+        GifEdit::Replace(g) => (true, Some(sqlx::types::Json(g))),
+    };
+    sqlx::query(
+        "UPDATE messages SET body = $2, edited_at = now(), rev = $3,
+         gif = CASE WHEN $4 THEN $5 ELSE gif END WHERE id = $1",
+    )
+    .bind(message.as_uuid())
+    .bind(body.as_ref().map_or("", MessageBody::as_str))
+    .bind(found.rev)
+    .bind(change_gif)
+    .bind(new_gif)
+    .execute(&mut *tx)
+    .await?;
     Ok(Edited {
         message: finish_change(tx, channel, message, found.rev).await?,
         files: removed.into_iter().map(AttachmentId::from_uuid).collect(),
     })
+}
+
+/// What an edit does to a message's GIF; a new one as the provider has it
+/// ([`crate::gifs::Gifs::resolve`]).
+pub enum GifEdit {
+    Keep,
+    Remove,
+    Replace(GifDto),
 }
 
 /// What [`edit_message`] did.

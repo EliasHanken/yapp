@@ -418,3 +418,120 @@ async fn deleting_a_gif_message_removes_the_gif(pool: PgPool) {
     let gone = history.messages.iter().find(|m| m.id == sent.id).unwrap();
     assert!(gone.deleted && gone.gif.is_none());
 }
+
+impl Ctx {
+    /// Send GIF `id` in a_general as `token`; the message.
+    async fn sent_gif(&self, token: &str, id: &str) -> MessageDto {
+        let body = json!({ "client_message_id": ClientMessageId::new(), "gif_id": id });
+        let r = self.send_gif(token, self.s.a_general, body).await;
+        assert_eq!(r.status(), 201);
+        r.json().await.unwrap()
+    }
+
+    async fn edit(
+        &self,
+        token: &str,
+        m: &MessageDto,
+        body: serde_json::Value,
+    ) -> reqwest::Response {
+        self.http
+            .patch(self.url(&format!("/v1/channels/{}/messages/{}", m.channel_id, m.id)))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_gif_message_can_be_given_text_and_keeps_its_gif(pool: PgPool) {
+    let provider = Arc::new(Recording::default());
+    let c = Ctx::with_config(pool, with_provider(&provider)).await;
+    let alice = c.login("alice").await;
+    let sent = c.sent_gif(&alice, "wave").await;
+
+    let r = c.edit(&alice, &sent, json!({ "body": "hello!" })).await;
+    assert_eq!(r.status(), 200);
+    let edited: MessageDto = r.json().await.unwrap();
+    assert_eq!(
+        (edited.body.as_str(), edited.gif.clone()),
+        ("hello!", Some(gif("wave")))
+    );
+
+    let r = c.edit(&alice, &edited, json!({ "body": "" })).await;
+    assert_eq!(r.status(), 200, "the GIF is enough without text");
+    let cleared: MessageDto = r.json().await.unwrap();
+    assert_eq!(
+        (cleared.body.as_str(), cleared.gif.clone()),
+        ("", Some(gif("wave")))
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_edit_can_swap_the_gif_for_another_from_the_provider(pool: PgPool) {
+    let provider = Arc::new(Recording::default());
+    let c = Ctx::with_config(pool, with_provider(&provider)).await;
+    let alice = c.login("alice").await;
+    let sent = c.sent_gif(&alice, "wave").await;
+    let shares = || provider.shared.lock().unwrap().clone();
+    assert!(
+        eventually(|| shares().len() == 1).await,
+        "the send's own report"
+    );
+
+    let swap = json!({ "body": "", "gif": { "action": "replace", "gif_id": "happy-dog", "query": "dog" } });
+    let r = c.edit(&alice, &sent, swap).await;
+    assert_eq!(r.status(), 200);
+    let edited: MessageDto = r.json().await.unwrap();
+    assert_eq!(edited.gif, Some(gif("happy-dog")));
+    assert!(edited.edited_at.is_some());
+    let told = || shares().last() == Some(&("happy-dog".to_owned(), Some("dog".to_owned())));
+    assert!(
+        eventually(told).await,
+        "the provider is told of the new GIF"
+    );
+
+    for refused in ["missing", "plain", "../x"] {
+        let swap = json!({ "body": "", "gif": { "action": "replace", "gif_id": refused } });
+        assert_eq!(
+            c.edit(&alice, &edited, swap).await.status(),
+            400,
+            "{refused}"
+        );
+    }
+    let history: HistoryResponse = c
+        .get(&alice, &format!("/v1/channels/{}/messages", c.s.a_general))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let held = history.messages.iter().find(|m| m.id == sent.id).unwrap();
+    assert_eq!(
+        held.gif,
+        Some(gif("happy-dog")),
+        "a refused swap changes nothing"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_edit_can_remove_the_gif_if_text_is_left(pool: PgPool) {
+    let provider = Arc::new(Recording::default());
+    let c = Ctx::with_config(pool, with_provider(&provider)).await;
+    let alice = c.login("alice").await;
+    let sent = c.sent_gif(&alice, "wave").await;
+
+    let remove = |body: &str| json!({ "body": body, "gif": { "action": "remove" } });
+    assert_eq!(
+        c.edit(&alice, &sent, remove("")).await.status(),
+        400,
+        "nothing would be left: delete it instead"
+    );
+    let r = c.edit(&alice, &sent, remove("just words now")).await;
+    assert_eq!(r.status(), 200);
+    let edited: MessageDto = r.json().await.unwrap();
+    assert_eq!(
+        (edited.body.as_str(), edited.gif.clone()),
+        ("just words now", None)
+    );
+}

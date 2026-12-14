@@ -566,6 +566,31 @@ pub struct EditMessageRequest {
     /// The message's files to remove (deleted for good).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remove_attachments: Vec<AttachmentId>,
+    /// What happens to the message's GIF; kept unless said.
+    #[serde(default, skip_serializing_if = "GifChange::is_keep")]
+    pub gif: GifChange,
+}
+
+/// What an edit does to a message's GIF.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum GifChange {
+    #[default]
+    Keep,
+    Remove,
+    /// Another GIF from the server's GIF provider, by its id ([`GifDto::id`]), found by
+    /// `query` (none from trending). The server looks it up, as when sending one.
+    Replace {
+        gif_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+    },
+}
+
+impl GifChange {
+    pub fn is_keep(&self) -> bool {
+        matches!(self, GifChange::Keep)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -19,14 +19,14 @@ use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanDto, BanRequest, ChangePasswordRequest,
     CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
     CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse, CustomEmojiDto,
-    CustomEmojiListResponse, EditMessageRequest, ErrorBody, ErrorCode, GifPageDto, HistoryResponse,
-    InviteDto, JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse,
-    ListBansResponse, ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse,
-    ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
-    LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MemberDto, MessageDto,
-    OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto,
-    RateLimitHitsResponse, ReactionsResponse, RegisterRequest, SearchResponse, SendGifRequest,
-    SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
+    CustomEmojiListResponse, EditMessageRequest, ErrorBody, ErrorCode, GifChange, GifPageDto,
+    HistoryResponse, InviteDto, JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest,
+    JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse, ListChannelMembersResponse,
+    ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
+    ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MemberDto,
+    MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto,
+    RateLimitHitDto, RateLimitHitsResponse, ReactionsResponse, RegisterRequest, SearchResponse,
+    SendGifRequest, SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
     StickerListResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto, WorkspaceDto,
 };
 
@@ -856,10 +856,12 @@ impl Api {
         message: MessageId,
         body: &str,
         remove_attachments: &[AttachmentId],
+        gif: GifChange,
     ) -> Result<MessageDto, ApiError> {
         let req = EditMessageRequest {
             body: body.into(),
             remove_attachments: remove_attachments.to_vec(),
+            gif,
         };
         let path = format!("/v1/channels/{channel}/messages/{message}");
         let resp = self.send_json(reqwest::Method::PATCH, &path, &req).await?;

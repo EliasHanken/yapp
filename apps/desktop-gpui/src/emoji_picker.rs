@@ -572,6 +572,8 @@ impl Render for EmojiPicker {
 #[derive(Clone, Copy)]
 pub(crate) enum EmojiTarget {
     Composer,
+    /// The message being edited: an emoji goes into its text, a GIF replaces its GIF.
+    Edit,
     Reaction {
         channel: ChannelId,
         message: MessageId,
@@ -615,7 +617,17 @@ impl Shell {
 
     /// The picker on its GIFs tab, from the composer's GIF button.
     pub(crate) fn open_gif_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_picker(EmojiTarget::Composer, Kind::Gifs, window, cx);
+        self.open_gif_picker_for(EmojiTarget::Composer, window, cx);
+    }
+
+    /// The picker on its GIFs tab, for `target`.
+    pub(crate) fn open_gif_picker_for(
+        &mut self,
+        target: EmojiTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_picker(target, Kind::Gifs, window, cx);
     }
 
     fn open_picker(
@@ -631,6 +643,8 @@ impl Shell {
         // Stickers and GIFs are sent, so only from the composer (a reaction is an emoji).
         let (stickers, gifs) = match target {
             EmojiTarget::Composer => (self.sticker_shelves(cx), self.gif_shelf(cx)),
+            // An edit can't turn a message into a sticker.
+            EmojiTarget::Edit => (None, self.gif_shelf(cx)),
             EmojiTarget::Reaction { .. } => (None, None),
         };
         let (client, rt, theme) = (self.client.clone(), self.rt.clone(), self.theme);
@@ -658,10 +672,17 @@ impl Shell {
                 match ev {
                     EmojiEvent::Picked(picked) => this.emoji_picked(target, picked, cx),
                     EmojiEvent::Sticker(sticker) => this.send_sticker(sticker.clone(), cx),
-                    EmojiEvent::Gif { gif, query } => this.send_gif(gif.clone(), query.clone(), cx),
+                    EmojiEvent::Gif { gif, query } => match target {
+                        EmojiTarget::Edit => this.edit_gif_picked(gif.clone(), query.clone(), cx),
+                        _ => this.send_gif(gif.clone(), query.clone(), cx),
+                    },
                     EmojiEvent::Dismiss => {}
                 }
                 this.close_modal(window, cx);
+                // Back into the edit it was opened from.
+                if let (EmojiTarget::Edit, Some(e)) = (target, this.editing.as_ref()) {
+                    window.focus(&e.input.focus_handle(cx), cx);
+                }
             },
         );
         self.open_modal(ModalKind::Emoji, picker, sub, window, cx);
@@ -671,6 +692,11 @@ impl Shell {
         match target {
             EmojiTarget::Composer => {
                 self.composer.update(cx, |c, cx| c.insert(picked, cx));
+            }
+            EmojiTarget::Edit => {
+                if let Some(e) = &self.editing {
+                    e.input.update(cx, |input, cx| input.insert(picked, cx));
+                }
             }
             EmojiTarget::Reaction { channel, message } => {
                 if let Ok(emoji) = ReactionEmoji::parse(picked) {

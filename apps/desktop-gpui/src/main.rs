@@ -15,6 +15,7 @@ mod channel_editor;
 mod composer;
 mod custom_emoji;
 mod drafts;
+mod edit_gif;
 mod editing;
 mod emoji_picker;
 mod errors;

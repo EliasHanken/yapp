@@ -17,7 +17,8 @@ use yapp_domain::{
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, CreateInviteRequest, CreateWorkspaceInviteRequest, ErrorCode,
-    InviteDto, LoginResponse, MemberDto, MessageDto, RegisterRequest, SessionDto, UserDto,
+    GifChange, InviteDto, LoginResponse, MemberDto, MessageDto, RegisterRequest, SessionDto,
+    UserDto,
 };
 
 use crate::api::{self, Api, ApiError, Page, Token};
@@ -563,17 +564,20 @@ impl ClientHandle {
         text: &str,
     ) -> Result<()> {
         MessageBody::parse(text).map_err(|e| ClientError::InvalidMessage(e.to_string()))?;
-        self.edit_message_with(channel, message, text, &[]).await
+        self.edit_message_with(channel, message, text, &[], GifChange::Keep)
+            .await
     }
 
-    /// Edit a message's text and remove some of its files (deleted for good). The text
-    /// may be blank while files remain; the server refuses an edit that leaves nothing.
+    /// Edit a message's text, remove some of its files (deleted for good) and keep,
+    /// remove or swap its GIF. The text may be blank while a file or a GIF remains; the
+    /// server refuses an edit that leaves nothing.
     pub async fn edit_message_with(
         &self,
         channel: ChannelId,
         message: MessageId,
         text: &str,
         remove: &[AttachmentId],
+        gif: GifChange,
     ) -> Result<()> {
         let body = MessageBody::parse_optional(text)
             .map_err(|e| ClientError::InvalidMessage(e.to_string()))?;
@@ -585,6 +589,7 @@ impl ClientHandle {
                 message,
                 body.as_ref().map_or("", MessageBody::as_str),
                 remove,
+                gif,
             )
             .await?;
         self.apply_change(edited).await
