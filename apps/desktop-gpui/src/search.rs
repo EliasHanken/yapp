@@ -1,6 +1,6 @@
-//! ⌘K / Ctrl+K search overlay: channels by name, and messages. Cached messages match
-//! at once as you type; once you pause, the server's search (every channel you can read)
-//! replaces them while online.
+//! ⌘K / Ctrl+K search overlay: channels by name, people and actions (`palette`), and
+//! messages. Cached messages match at once as you type; once you pause, the server's
+//! search (every channel you can read) replaces them while online.
 
 use std::ops::Range;
 
@@ -13,7 +13,10 @@ use gpui::{
 use std::time::Duration;
 
 use yapp_client_core::{ClientHandle, ConnectionState, SearchScope};
-use yapp_domain::{ChannelId, MessageId, Seq};
+use yapp_domain::{ChannelId, MessageId, Seq, UserId};
+use yapp_protocol::http::UserDto;
+
+use crate::palette::{self, Command};
 
 use crate::errors;
 
@@ -47,6 +50,8 @@ pub enum Target {
 #[derive(Clone)]
 enum Hit {
     Channel(ChannelEntry),
+    Command(Command),
+    Person(UserDto),
     Message {
         channel: ChannelEntry,
         target: Target,
@@ -60,6 +65,9 @@ pub enum SearchEvent {
         channel: ChannelId,
         message: Option<Target>,
     },
+    /// Open (or start) the one-to-one conversation with this person.
+    OpenPerson(UserId),
+    Run(Command),
     Dismiss,
 }
 
@@ -83,7 +91,11 @@ pub struct SearchOverlay {
     /// Bumped on every change of the query, so a late answer to an old one is dropped.
     generation: u64,
     _server_task: Option<Task<()>>,
+    _people_task: Option<Task<()>>,
     channels: Vec<ChannelEntry>,
+    /// People you could message, once fetched.
+    people: Vec<UserDto>,
+    in_voice: bool,
     hits: Vec<Hit>,
     selected: usize,
     error: Option<String>,
@@ -105,13 +117,14 @@ impl SearchOverlay {
         client: ClientHandle,
         rt: tokio::runtime::Handle,
         channels: Vec<ChannelEntry>,
+        in_voice: bool,
         theme: Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| {
             TextInput::new(
-                "Search channels and messages",
+                "Search channels, people, messages and actions",
                 crate::shell::input_colors(&theme),
                 cx,
             )
@@ -134,7 +147,10 @@ impl SearchOverlay {
             server: ServerSearch::NotAsked,
             generation: 0,
             _server_task: None,
+            _people_task: None,
             channels,
+            people: Vec::new(),
+            in_voice,
             hits: Vec::new(),
             selected: 0,
             error: None,
@@ -143,7 +159,25 @@ impl SearchOverlay {
             _subs: subs,
         };
         this.update_query(cx);
+        this.load_people(cx);
         this
+    }
+
+    /// Fetch who you could message; matches join the list when they arrive.
+    fn load_people(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move { client.people().await });
+        self._people_task = Some(cx.spawn(async move |this, cx| {
+            let people = job.await;
+            let _ = this.update(cx, |this, cx| match people {
+                Ok(Ok(people)) => {
+                    this.people = people;
+                    this.update_query(cx);
+                }
+                Ok(Err(e)) => log::warn!("loading people for search: {e}"),
+                Err(e) => log::warn!("loading people for search: {e}"),
+            });
+        }));
     }
 
     fn update_query(&mut self, cx: &mut Context<Self>) {
@@ -158,6 +192,18 @@ impl SearchOverlay {
             .cloned()
             .map(Hit::Channel)
             .collect();
+        let me = self.client.user_id();
+        hits.extend(
+            palette::commands(&query, self.in_voice)
+                .into_iter()
+                .map(Hit::Command),
+        );
+        hits.extend(
+            palette::people(&query, &self.people, me)
+                .into_iter()
+                .cloned()
+                .map(Hit::Person),
+        );
         self.error = None;
         if self.query_len >= MIN_QUERY_CHARS {
             match self.client.search(&query, MAX_MESSAGES) {
@@ -257,6 +303,8 @@ impl SearchOverlay {
                 channel: c.id,
                 message: None,
             },
+            Hit::Command(command) => SearchEvent::Run(*command),
+            Hit::Person(person) => SearchEvent::OpenPerson(person.id),
             Hit::Message {
                 channel, target, ..
             } => SearchEvent::Open {
@@ -318,6 +366,14 @@ impl Render for SearchOverlay {
                 Hit::Channel(ch) => (
                     ch.label.clone().into(),
                     Some(StyledText::new(ch.context.clone())),
+                ),
+                Hit::Command(command) => (command.label().into(), Some(StyledText::new("Action"))),
+                Hit::Person(person) => (
+                    person.display_name.clone().into(),
+                    Some(StyledText::new(format!(
+                        "@{} · Conversation",
+                        person.username
+                    ))),
                 ),
                 Hit::Message {
                     channel,

@@ -249,7 +249,7 @@ impl Shell {
 
     /// Run a voice change on the client's runtime; a failure shows where the composer's
     /// errors do. The change itself arrives as [`yapp_client_core::ClientEvent::VoiceChanged`].
-    fn voice_job(
+    pub(crate) fn voice_job(
         &mut self,
         job: impl Future<Output = Result<(), ClientError>> + Send + 'static,
         cx: &mut Context<Self>,

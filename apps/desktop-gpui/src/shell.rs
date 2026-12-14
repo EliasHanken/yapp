@@ -18,7 +18,7 @@ use yapp_client_core::cache::{
     ChannelSummary, ChannelView, DeliveryState, DirectView, MessageView, WorkspaceView,
 };
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed};
-use yapp_domain::{AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq};
+use yapp_domain::{AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId};
 
 use crate::attachments::{LocalFile, PendingFile};
 use crate::avatar::ProfileImages;
@@ -32,6 +32,7 @@ use crate::message_actions::{can_delete, can_edit};
 use crate::message_list::{MessageList, Refreshed, layout_for, now_ms, shows_pending, time_label};
 use crate::new_direct::{NewDirectDialog, NewDirectEvent};
 use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
+use crate::palette::Command;
 use crate::people::conversation_name;
 use crate::search::{ChannelEntry, SearchEvent, SearchOverlay, Target};
 use crate::selectable_text::{SelectEvent, SelectableText};
@@ -742,21 +743,77 @@ impl Shell {
             .collect();
         let theme = self.theme;
         let rt = self.rt.clone();
-        let overlay = cx.new(|cx| SearchOverlay::new(client, rt, channels, theme, window, cx));
+        let in_voice = self.client.my_voice_channel().is_some();
+        let overlay =
+            cx.new(|cx| SearchOverlay::new(client, rt, channels, in_voice, theme, window, cx));
         let sub = cx.subscribe_in(&overlay, window, |this, _, ev: &SearchEvent, window, cx| {
-            if let SearchEvent::Open { channel, message } = ev {
-                this.select_channel(*channel, cx);
-                match message {
-                    Some(Target::Local(id)) => this.reveal_row(*id),
-                    Some(Target::Remote { message, seq }) => {
-                        this.reveal_remote(*channel, *message, *seq, cx)
-                    }
-                    None => {}
-                }
-            }
             this.close_modal(window, cx);
+            match ev {
+                SearchEvent::Open { channel, message } => {
+                    this.select_channel(*channel, cx);
+                    match message {
+                        Some(Target::Local(id)) => this.reveal_row(*id),
+                        Some(Target::Remote { message, seq }) => {
+                            this.reveal_remote(*channel, *message, *seq, cx)
+                        }
+                        None => {}
+                    }
+                }
+                SearchEvent::OpenPerson(user) => this.open_conversation_with(*user, cx),
+                SearchEvent::Run(command) => this.run_command(*command, window, cx),
+                SearchEvent::Dismiss => {}
+            }
         });
         self.open_modal(ModalKind::Search, overlay, sub, window, cx);
+    }
+
+    /// Open the one-to-one conversation with `user`, starting it if there is none.
+    fn open_conversation_with(&mut self, user: UserId, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.open_direct(&[user]).await });
+        cx.spawn(async move |this, cx| {
+            let opened = job.await;
+            let _ = this.update(cx, |this, cx| {
+                match opened {
+                    Ok(Ok(channel)) => {
+                        this.reload_workspaces();
+                        this.select_channel(channel, cx);
+                    }
+                    Ok(Err(e)) => {
+                        this.composer_error = Some(errors::user_message(&e, "the server"))
+                    }
+                    Err(e) => {
+                        this.composer_error = Some(format!("Couldn't open the conversation: {e}"))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Run an action picked in the ⌘K palette.
+    fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        match command {
+            Command::Settings => self.toggle_settings(window, cx),
+            Command::NewChannel => self.new_channel(window, cx),
+            Command::NewConversation => self.new_direct(window, cx),
+            Command::NewWorkspace => self.open_new_item(NewItem::Workspace, window, cx),
+            Command::JoinWorkspace => self.open_new_item(NewItem::Join, window, cx),
+            Command::Members => self.open_members(window, cx),
+            Command::ToggleMute => {
+                let mute = !client.voice_choice().self_mute;
+                self.voice_job(async move { client.set_self_mute(mute).await }, cx)
+            }
+            Command::ToggleDeafen => {
+                let deaf = !client.voice_choice().self_deaf;
+                self.voice_job(async move { client.set_self_deaf(deaf).await }, cx)
+            }
+            Command::LeaveVoice => self.voice_job(async move { client.leave_voice().await }, cx),
+        }
     }
 
     /// Scroll to the cached message `local_id` and highlight it.
