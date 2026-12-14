@@ -49,6 +49,7 @@ macro_rules! icons {
 icons! {
     Account => "key-round",
     Add => "plus",
+    AtSign => "at-sign",
     Attach => "paperclip",
     Blocked => "ban",
     Channel => "hash",

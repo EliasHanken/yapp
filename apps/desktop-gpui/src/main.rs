@@ -21,6 +21,7 @@ mod icons;
 mod idle;
 mod members;
 mod mentions;
+mod mentions_panel;
 mod message_actions;
 mod message_list;
 mod motion;

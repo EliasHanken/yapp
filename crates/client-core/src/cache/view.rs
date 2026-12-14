@@ -86,7 +86,7 @@ pub(super) const SELECT_ROWS: &str = "SELECT m.local_id, m.id, m.seq, m.author_i
      m.edited_at_ms, m.attachments, u.avatar_id, m.reactions, \
      m.reply_to, coalesce(q.seq, m.reply_to_seq), q.local_id, q.author_id, \
      coalesce(qu.username, ''), coalesce(qu.display_name, ''), qu.avatar_id, q.body, q.deleted, \
-     q.attachments \
+     q.attachments, m.channel_id \
      FROM messages m \
      LEFT JOIN users u ON u.id = m.author_id \
      LEFT JOIN messages q ON q.id = m.reply_to \

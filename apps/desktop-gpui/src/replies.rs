@@ -30,7 +30,7 @@ pub fn quote_text(quote: &Quote) -> (Option<String>, String) {
 }
 
 /// What to show of a message with `body` and `files`.
-fn preview(body: &str, files: usize) -> String {
+pub(crate) fn preview(body: &str, files: usize) -> String {
     match (excerpt(body), files) {
         (text, _) if !text.is_empty() => text,
         (_, 1) => "A file".into(),

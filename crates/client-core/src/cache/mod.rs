@@ -98,6 +98,13 @@ pub struct OutboxItem {
     pub attempts: i64,
 }
 
+/// A message that mentions you, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mention {
+    pub channel_id: ChannelId,
+    pub message: MessageView,
+}
+
 /// What an outgoing message carries.
 pub(crate) struct Draft {
     pub(crate) body: String,
@@ -1096,6 +1103,53 @@ impl Cache {
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Messages from others that mention `username`, newest first, at most `limit`:
+    /// the text index finds `@username` anywhere, then [`yapp_domain::mentions`] keeps
+    /// only whole names.
+    pub fn mentions(&self, me: UserId, username: &str, limit: usize) -> Result<Vec<Mention>> {
+        let needle = format!("@{}", username.to_lowercase());
+        // The trigram index needs three characters; shorter names scan instead.
+        let filter = if needle.chars().count() >= 3 {
+            "m.local_id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?1)"
+        } else {
+            "instr(lower(m.body), ?1) > 0"
+        };
+        let pattern = if needle.chars().count() >= 3 {
+            format!("\"{}\"", needle.replace('"', "\"\""))
+        } else {
+            needle
+        };
+        // Some hits are other names that start the same ("@bobby"): read a few more.
+        let candidates = limit.saturating_mul(4).saturating_add(20);
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(&format!(
+                "{} WHERE {filter} AND m.author_id <> ?2 AND NOT m.deleted \
+                 ORDER BY m.created_at_ms DESC, m.local_id DESC LIMIT ?3",
+                view::SELECT_ROWS
+            ))?;
+            let rows = stmt.query_map(
+                params![pattern, blob(me.as_uuid()), candidates as i64],
+                |r| {
+                    Ok(Mention {
+                        channel_id: ChannelId::from_uuid(uuid_at(r, 24)?),
+                        message: view::map_row(r)?,
+                    })
+                },
+            )?;
+            let mut found = Vec::new();
+            for row in rows {
+                let mention = row?;
+                if yapp_domain::mentions(&mention.message.body, username) {
+                    found.push(mention);
+                    if found.len() == limit {
+                        break;
+                    }
+                }
+            }
+            Ok(found)
         })
     }
 

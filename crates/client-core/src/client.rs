@@ -684,6 +684,15 @@ impl ClientHandle {
         Ok(key)
     }
 
+    /// Messages that mention you across every channel this device holds, newest first,
+    /// at most `limit`; not from people you've blocked.
+    pub fn mentions(&self, limit: usize) -> Result<Vec<crate::cache::Mention>> {
+        let sh = &self.shared;
+        let mut found = sh.cache.mentions(sh.user.id, &sh.user.username, limit)?;
+        found.retain(|m| !sh.blocks.contains(m.message.author.id));
+        Ok(found)
+    }
+
     /// The current state of one of this user's sends (pending, sent with a seq, or failed).
     pub fn sent_message(&self, key: ClientMessageId) -> Result<Option<MessageView>> {
         self.shared

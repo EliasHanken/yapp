@@ -28,6 +28,7 @@ use crate::errors;
 use crate::form;
 use crate::icons::{Icon, icon, icon_button};
 use crate::members::{MembersEvent, MembersPanel, MembersTarget};
+use crate::mentions_panel::{self, MentionsEvent, MentionsPanel};
 use crate::message_actions::{can_delete, can_edit};
 use crate::message_list::{MessageList, Refreshed, layout_for, now_ms, shows_pending, time_label};
 use crate::new_direct::{NewDirectDialog, NewDirectEvent};
@@ -67,6 +68,7 @@ pub(crate) enum ModalKind {
     NewItem,
     NewDirect,
     Members,
+    Mentions,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -739,23 +741,7 @@ impl Shell {
             return self.close_modal(window, cx);
         }
         let client = self.client.clone();
-        let directs = self.directs.iter().map(|d| ChannelEntry {
-            id: d.id,
-            label: conversation_name(&d.others),
-            context: "Direct message".into(),
-        });
-        let channels: Vec<ChannelEntry> = self
-            .workspaces
-            .iter()
-            .flat_map(|w| {
-                w.channels.iter().map(|c| ChannelEntry {
-                    id: c.id,
-                    label: format!("# {}", c.name),
-                    context: w.name.clone(),
-                })
-            })
-            .chain(directs)
-            .collect();
+        let channels = self.channel_entries();
         let theme = self.theme;
         let rt = self.rt.clone();
         let in_voice = self.client.my_voice_channel().is_some();
@@ -780,6 +766,62 @@ impl Shell {
             }
         });
         self.open_modal(ModalKind::Search, overlay, sub, window, cx);
+    }
+
+    /// Every channel and conversation, named as the sidebar names them.
+    fn channel_entries(&self) -> Vec<ChannelEntry> {
+        let directs = self.directs.iter().map(|d| ChannelEntry {
+            id: d.id,
+            label: conversation_name(&d.others),
+            context: "Direct message".into(),
+        });
+        self.workspaces
+            .iter()
+            .flat_map(|w| {
+                w.channels.iter().map(|c| ChannelEntry {
+                    id: c.id,
+                    label: format!("# {}", c.name),
+                    context: w.name.clone(),
+                })
+            })
+            .chain(directs)
+            .collect()
+    }
+
+    /// The list of messages that mention you, read off the UI thread.
+    pub(crate) fn open_mentions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_is(ModalKind::Mentions) {
+            return self.close_modal(window, cx);
+        }
+        let (client, entries, tz) = (self.client.clone(), self.channel_entries(), self.tz.clone());
+        let job = self.rt.spawn_blocking(move || {
+            client.mentions(mentions_panel::LIMIT).map(|found| {
+                found
+                    .iter()
+                    .map(|m| {
+                        let place = entries.iter().find(|e| e.id == m.channel_id);
+                        mentions_panel::mention_row(m, place, &tz)
+                    })
+                    .collect()
+            })
+        });
+        let load = async move {
+            match job.await {
+                Ok(Ok(rows)) => Ok(rows),
+                Ok(Err(e)) => Err(e.to_string()),
+                Err(e) => Err(e.to_string()),
+            }
+        };
+        let theme = self.theme;
+        let panel = cx.new(|cx| MentionsPanel::new(load, theme, cx));
+        let sub = cx.subscribe_in(&panel, window, |this, _, ev: &MentionsEvent, window, cx| {
+            this.close_modal(window, cx);
+            if let MentionsEvent::Open { channel, local_id } = *ev {
+                this.select_channel(channel, cx);
+                this.reveal_row(local_id);
+            }
+        });
+        self.open_modal(ModalKind::Mentions, panel, sub, window, cx);
     }
 
     /// Open the one-to-one conversation with `user`, starting it if there is none.
@@ -819,6 +861,7 @@ impl Shell {
             Command::NewWorkspace => self.open_new_item(NewItem::Workspace, window, cx),
             Command::JoinWorkspace => self.open_new_item(NewItem::Join, window, cx),
             Command::Members => self.open_members(window, cx),
+            Command::Mentions => self.open_mentions(window, cx),
             Command::ToggleMute => {
                 let mute = !client.voice_choice().self_mute;
                 self.voice_job(async move { client.set_self_mute(mute).await }, cx)
@@ -1408,7 +1451,22 @@ impl Shell {
                     .border_color(c.line)
                     .text_size(px(t.size.title))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(ws.map(|w| w.name.clone()).unwrap_or_default()),
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(ws.map(|w| w.name.clone()).unwrap_or_default()),
+                    )
+                    .when(!self.fixture, |d| {
+                        d.child(
+                            icon_button("open-mentions", Icon::AtSign, "Your mentions", &t)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_mentions(window, cx)
+                                })),
+                        )
+                    }),
             )
             .child(
                 div()
