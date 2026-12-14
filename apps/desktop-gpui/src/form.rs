@@ -2,9 +2,9 @@
 //! primary button.
 
 use gpui::{
-    App, Div, Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, actions, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Div, Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
+    KeyBinding, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, actions, div, prelude::FluentBuilder as _, px,
 };
 
 use yapp_domain::NewPassword;
@@ -208,6 +208,28 @@ pub fn choice_card(
                         .child(hint),
                 ),
         )
+}
+
+/// The heading of a section in a panel or menu: small capitals, muted.
+pub fn section_heading(title: impl Into<SharedString>, t: &Theme) -> Div {
+    let title: SharedString = title.into();
+    div()
+        .text_size(px(t.size.caption))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.colors.ink_muted)
+        .child(SharedString::from(title.to_uppercase()))
+}
+
+/// `sections` with a thin line between each.
+pub fn with_dividers(sections: impl IntoIterator<Item = AnyElement>, t: &Theme) -> Vec<AnyElement> {
+    let mut out = Vec::new();
+    for (i, section) in sections.into_iter().enumerate() {
+        if i > 0 {
+            out.push(div().h(px(1.0)).bg(t.colors.line).into_any_element());
+        }
+        out.push(section);
+    }
+    out
 }
 
 #[cfg(test)]

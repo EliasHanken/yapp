@@ -30,18 +30,35 @@ pub enum SettingsTab {
     Invites,
 }
 
+/// A titled section of the settings menu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TabGroup {
+    pub title: &'static str,
+    pub tabs: Vec<SettingsTab>,
+}
+
 impl SettingsTab {
-    /// The tabs this person has: invites only for instance admins.
-    pub fn visible(instance_admin: bool) -> Vec<SettingsTab> {
-        let mut tabs = vec![
-            SettingsTab::Profile,
-            SettingsTab::Account,
-            SettingsTab::Devices,
+    /// The menu's sections for this person, without empty ones.
+    pub fn groups(instance_admin: bool) -> Vec<TabGroup> {
+        let groups = [
+            TabGroup {
+                title: "You",
+                tabs: vec![
+                    SettingsTab::Profile,
+                    SettingsTab::Account,
+                    SettingsTab::Devices,
+                ],
+            },
+            TabGroup {
+                title: "This server",
+                tabs: if instance_admin {
+                    vec![SettingsTab::Invites]
+                } else {
+                    Vec::new()
+                },
+            },
         ];
-        if instance_admin {
-            tabs.push(SettingsTab::Invites);
-        }
-        tabs
+        groups.into_iter().filter(|g| !g.tabs.is_empty()).collect()
     }
 
     fn icon(self) -> Icon {
@@ -535,11 +552,50 @@ impl SettingsPanel {
             )
     }
 
-    /// The tab list down the left, with who you are and Close at the bottom.
+    /// One entry of the menu.
+    fn render_tab(&self, tab: SettingsTab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let selected = tab == self.tab;
+        div()
+            .id(SharedString::from(format!("settings-tab-{}", tab.label())))
+            .role(Role::Tab)
+            .tab_stop(true)
+            .px(Theme::space(2))
+            .py(px(5.0))
+            .rounded(px(t.radius.sm))
+            .cursor_pointer()
+            .border_l_2()
+            .border_color(if selected {
+                c.accent
+            } else {
+                gpui::transparent_black()
+            })
+            .when(selected, |d| {
+                d.bg(c.surface_hover).font_weight(FontWeight::SEMIBOLD)
+            })
+            .hover(|s| s.bg(c.surface_hover))
+            .focus_visible(|s| s.bg(c.surface_hover))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.tab = tab;
+                cx.notify();
+            }))
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .child(icon(
+                tab.icon(),
+                15.0,
+                if selected { c.ink } else { c.ink_muted },
+            ))
+            .child(tab.label())
+    }
+
+    /// The menu down the left, in sections, with who you are and Sign out at the bottom.
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let tabs = SettingsTab::visible(self.invites.is_some());
+        let groups = SettingsTab::groups(self.invites.is_some());
         div()
             .flex_none()
             .w(px(168.0))
@@ -554,49 +610,23 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .child(
+            .children(groups.into_iter().enumerate().map(|(g, group)| {
                 div()
-                    .px(Theme::space(2))
-                    .pb(Theme::space(2))
-                    .text_size(px(t.size.caption))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.ink_muted)
-                    .child("SETTINGS"),
-            )
-            .children(tabs.into_iter().enumerate().map(|(i, tab)| {
-                let selected = tab == self.tab;
-                div()
-                    .id(("settings-tab", i))
-                    .role(Role::Tab)
-                    .tab_stop(true)
-                    .px(Theme::space(2))
-                    .py(px(5.0))
-                    .rounded(px(t.radius.sm))
-                    .cursor_pointer()
-                    .border_l_2()
-                    .border_color(if selected {
-                        c.accent
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .when(selected, |d| {
-                        d.bg(c.surface_hover).font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .hover(|s| s.bg(c.surface_hover))
-                    .focus_visible(|s| s.bg(c.surface_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tab = tab;
-                        cx.notify();
-                    }))
                     .flex()
-                    .items_center()
-                    .gap(Theme::space(2))
-                    .child(icon(
-                        tab.icon(),
-                        15.0,
-                        if selected { c.ink } else { c.ink_muted },
-                    ))
-                    .child(tab.label())
+                    .flex_col()
+                    .gap(px(2.0))
+                    .when(g > 0, |d| {
+                        d.mt(Theme::space(2))
+                            .pt(Theme::space(3))
+                            .border_t_1()
+                            .border_color(c.line)
+                    })
+                    .child(
+                        form::section_heading(group.title, &t)
+                            .px(Theme::space(2))
+                            .pb(px(4.0)),
+                    )
+                    .children(group.tabs.into_iter().map(|tab| self.render_tab(tab, cx)))
             }))
             .child(div().flex_1())
             .child(
@@ -707,12 +737,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn invites_are_only_for_instance_admins() {
+    fn tabs_come_in_sections_and_invites_only_for_instance_admins() {
         use SettingsTab::*;
-        assert_eq!(SettingsTab::visible(false), vec![Profile, Account, Devices]);
+        let you = TabGroup {
+            title: "You",
+            tabs: vec![Profile, Account, Devices],
+        };
+        assert_eq!(SettingsTab::groups(false), vec![you.clone()]);
         assert_eq!(
-            SettingsTab::visible(true),
-            vec![Profile, Account, Devices, Invites]
+            SettingsTab::groups(true),
+            vec![
+                you,
+                TabGroup {
+                    title: "This server",
+                    tabs: vec![Invites],
+                },
+            ]
         );
     }
 }

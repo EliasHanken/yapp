@@ -585,12 +585,11 @@ fn role_badge(role: Role) -> Option<&'static str> {
 }
 
 fn section(title: String, t: &Theme) -> gpui::Div {
-    div().flex().flex_col().gap(Theme::space(3)).child(
-        div()
-            .text_size(px(t.size.body))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(title),
-    )
+    div()
+        .flex()
+        .flex_col()
+        .gap(Theme::space(3))
+        .child(form::section_heading(title, t))
 }
 
 /// A person, with an optional badge; actions are added as further children.
@@ -690,9 +689,16 @@ impl Render for MembersPanel {
                         .child(e),
                 )
             })
-            .children(self.render_channel(cx))
-            .child(self.render_workspace(cx))
-            .children(self.render_invites(cx))
+            .children(form::with_dividers(
+                [
+                    self.render_channel(cx).map(IntoElement::into_any_element),
+                    Some(self.render_workspace(cx).into_any_element()),
+                    self.render_invites(cx).map(IntoElement::into_any_element),
+                ]
+                .into_iter()
+                .flatten(),
+                &t,
+            ))
     }
 }
 
