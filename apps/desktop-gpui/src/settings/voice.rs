@@ -62,6 +62,22 @@ fn device_rows(present: &[AudioDevice], choice: &DeviceChoice) -> Vec<DeviceRow>
     rows
 }
 
+/// Why picking a device didn't work: one that went away between listing and the click
+/// is named as a device, not as something you lost access to.
+fn device_error(e: &yapp_client_core::ClientError) -> String {
+    match e {
+        yapp_client_core::ClientError::NotFound => {
+            "That device isn't connected now. Pick another.".into()
+        }
+        e => errors::user_message(e, "this device"),
+    }
+}
+
+/// Why changing how you talk didn't work.
+fn voice_error(e: &yapp_client_core::ClientError) -> String {
+    errors::user_message(e, "this device")
+}
+
 impl SettingsPanel {
     /// List the microphones and speakers again (when the Voice page opens). Never opens
     /// them, so no permission is asked.
@@ -89,7 +105,7 @@ impl SettingsPanel {
                 DeviceKind::Output => client.set_output_device(target.as_ref()).await,
             }
         });
-        self.after_voice_change(job, cx);
+        self.after_voice_change(job, device_error, cx);
     }
 
     /// "Microphone" or "Speakers": the system default, each device, your pick if it's
@@ -196,7 +212,7 @@ impl SettingsPanel {
         let job = self
             .rt
             .spawn(async move { client.set_voice_input(input).await });
-        self.after_voice_change(job, cx);
+        self.after_voice_change(job, voice_error, cx);
     }
 
     /// While waiting for the push-to-talk key: take the next key pressed (Escape
@@ -216,12 +232,13 @@ impl SettingsPanel {
         let job = self
             .rt
             .spawn(async move { client.set_push_to_talk_key(Some(&key)).await });
-        self.after_voice_change(job, cx);
+        self.after_voice_change(job, voice_error, cx);
     }
 
     fn after_voice_change(
         &mut self,
         job: tokio::task::JoinHandle<Result<(), yapp_client_core::ClientError>>,
+        describe: fn(&yapp_client_core::ClientError) -> String,
         cx: &mut Context<Self>,
     ) {
         self._tasks.push(cx.spawn(async move |this, cx| {
@@ -229,7 +246,7 @@ impl SettingsPanel {
             let _ = this.update(cx, |this, cx| {
                 this.voice_result = match done {
                     Ok(Ok(())) => None,
-                    Ok(Err(e)) => Some(errors::user_message(&e, "this device")),
+                    Ok(Err(e)) => Some(describe(&e)),
                     Err(e) => Some(format!("Couldn't save that: {e}")),
                 };
                 cx.notify();
@@ -345,6 +362,14 @@ mod tests {
             id: AudioDeviceId::new(id),
             name: name.into(),
         })
+    }
+
+    #[test]
+    fn a_device_that_went_away_is_named_as_a_device() {
+        assert_eq!(
+            device_error(&yapp_client_core::ClientError::NotFound),
+            "That device isn't connected now. Pick another."
+        );
     }
 
     #[test]
