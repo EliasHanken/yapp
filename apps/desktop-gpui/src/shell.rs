@@ -147,6 +147,7 @@ pub struct Shell {
     pub(crate) restored_draft: Option<String>,
     /// Saves the draft after a pause in typing.
     pub(crate) _draft_save: Option<Task<()>>,
+    pub(crate) drafts: crate::drafts::DraftStore,
     pub(crate) composer_error: Option<String>,
     /// Redraws while someone in the open channel is typing, so they drop off in time.
     pub(crate) typing_ticker: Option<Task<()>>,
@@ -261,6 +262,7 @@ impl Shell {
                 this.cancel_reply(cx);
             }),
         ];
+        let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let mut shell = Shell {
             theme,
             rt,
@@ -284,6 +286,7 @@ impl Shell {
             composer,
             restored_draft: None,
             _draft_save: None,
+            drafts,
             composer_error: None,
             typing_ticker: None,
             replying_to: None,
