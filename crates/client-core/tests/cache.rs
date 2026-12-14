@@ -59,6 +59,7 @@ async fn fixture() -> Fx {
         workspace_id: ws,
         name: name.into(),
         kind: ChannelKind::Public,
+        medium: Default::default(),
         latest_seq: Seq::ZERO,
         last_read_seq: Seq::ZERO,
     };
@@ -397,6 +398,7 @@ async fn upsert_removing_channel_purges_its_messages() {
         workspace_id: f.ws,
         name: "x".into(),
         kind: ChannelKind::Public,
+        medium: Default::default(),
         latest_seq: Seq::ZERO,
         last_read_seq: Seq::ZERO,
     };

@@ -513,6 +513,7 @@ impl Api {
         let req = CreateChannelRequest {
             name: name.into(),
             kind,
+            medium: Default::default(),
         };
         let path = format!("/v1/workspaces/{workspace}/channels");
         let resp = self.send_json(reqwest::Method::POST, &path, &req).await?;

@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, Presence,
-    ProfileImageId, Role, Seq, SessionId, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, InviteId, MessageId,
+    Presence, ProfileImageId, Role, Seq, SessionId, UserId, WorkspaceId,
 };
 
 /// Writes `<redacted>` in place of a secret field in `Debug` output.
@@ -274,6 +274,9 @@ pub struct ChannelDto {
     pub workspace_id: WorkspaceId,
     pub name: String,
     pub kind: ChannelKind,
+    /// Text (the default, left out) or voice (M2a).
+    #[serde(default, skip_serializing_if = "ChannelMedium::is_text")]
+    pub medium: ChannelMedium,
     pub latest_seq: Seq,
     /// Where you have read up to (slice 6); left out while nothing is read.
     #[serde(default, skip_serializing_if = "Seq::is_zero")]
@@ -335,6 +338,9 @@ pub struct CreateWorkspaceResponse {
 pub struct CreateChannelRequest {
     pub name: String,
     pub kind: ChannelKind,
+    /// Text (the default) or voice (M2a).
+    #[serde(default, skip_serializing_if = "ChannelMedium::is_text")]
+    pub medium: ChannelMedium,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -608,4 +614,45 @@ pub struct RateLimitHitDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RateLimitHitsResponse {
     pub hits: Vec<RateLimitHitDto>,
+}
+
+/// Someone in a voice channel (M2a): who, where, and whether they muted or deafened
+/// themselves (deafened implies muted). Both flags are left out when off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceStateDto {
+    pub user_id: UserId,
+    pub channel_id: ChannelId,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub self_mute: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub self_deaf: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// `PUT /v1/channels/{id}/voice`: join a voice channel from this device (leaving any
+/// other). The device must be connected to the gateway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct JoinVoiceRequest {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub self_mute: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub self_deaf: bool,
+}
+
+/// Everyone in the voice channel just joined, you included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinVoiceResponse {
+    pub states: Vec<VoiceStateDto>,
+}
+
+/// `PATCH /v1/voice`: change your mute or deafen while in voice; missing fields stay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct UpdateVoiceRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_mute: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_deaf: Option<bool>,
 }

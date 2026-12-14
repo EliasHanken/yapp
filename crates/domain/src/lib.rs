@@ -12,7 +12,8 @@ pub use ids::{
     SessionId, UserId, WorkspaceId,
 };
 pub use model::{
-    ChannelKind, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DIRECT_MEMBERS, Message, Role, Seq, SeqError,
+    ChannelKind, ChannelMedium, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DIRECT_MEMBERS,
+    MAX_VOICE_PARTICIPANTS, Message, Role, Seq, SeqError,
 };
 pub use presence::{Presence, Status};
 pub use text::{

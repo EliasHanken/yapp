@@ -19,6 +19,7 @@ use crate::error::AppError;
 use crate::hub::{KillReason, KillSwitch, Registration};
 use crate::messaging::{self, MAX_PAGE, Page};
 use crate::presence;
+use crate::voice;
 
 pub async fn upgrade(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
     ws.max_message_size(MAX_FRAME_BYTES)
@@ -116,6 +117,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
     let channels: Vec<ChannelId> = readable.keys().copied().collect();
     let features = version::intersect_features(&hello.features);
     let wants_presence = features.iter().any(|f| f == version::PRESENCE);
+    let wants_voice = features.iter().any(|f| f == version::VOICE);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
         .await
@@ -137,6 +139,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         presence: chosen,
         presence_rev: chosen_rev,
         wants_presence,
+        wants_voice,
     });
     let result = async {
         // Read the choice again now that a change would reach this connection: one made
@@ -173,10 +176,23 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
             .await
             .map_err(|_| close::BAD_FRAME)?;
         }
+        if wants_voice {
+            // Like presence: fresh, with changes since registering queued behind it.
+            let channels: Vec<ChannelId> = readable.keys().copied().collect();
+            let states = hub.voice_states(&channels);
+            send_frame(
+                socket,
+                &ServerFrame::VoiceSnapshot { states },
+                state.config.send_timeout,
+            )
+            .await
+            .map_err(|_| close::BAD_FRAME)?;
+        }
         pump(socket, state, rx, &kill, session.expires_at).await
     }
     .await;
     hub.unregister(conn);
+    voice::device_gone(state, user, session.session_id);
     // If that was the last device, tell whoever shares something with them now (not at
     // connect time: someone removed meanwhile must not hear it). The hub records the
     // change even if no one can be told.

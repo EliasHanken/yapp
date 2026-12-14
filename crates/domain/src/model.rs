@@ -67,6 +67,41 @@ impl ChannelKind {
     }
 }
 
+/// What a channel carries besides its text chat (M2a): a voice channel also has a voice
+/// room. Text is the default and is left out on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelMedium {
+    #[default]
+    Text,
+    Voice,
+}
+
+impl ChannelMedium {
+    /// The stored and wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChannelMedium::Text => "text",
+            ChannelMedium::Voice => "voice",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<ChannelMedium> {
+        match s {
+            "text" => Some(ChannelMedium::Text),
+            "voice" => Some(ChannelMedium::Voice),
+            _ => None,
+        }
+    }
+
+    pub fn is_text(&self) -> bool {
+        *self == ChannelMedium::Text
+    }
+}
+
+/// Most people in one voice channel at once (M2a alpha).
+pub const MAX_VOICE_PARTICIPANTS: usize = 25;
+
 /// Most people in one direct-message conversation, including its creator.
 pub const MAX_DIRECT_MEMBERS: usize = 10;
 

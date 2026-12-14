@@ -204,6 +204,7 @@ fn an_older_status_never_replaces_a_newer_one() {
             presence,
             presence_rev,
             wants_presence: true,
+            wants_voice: false,
         });
         rx
     };

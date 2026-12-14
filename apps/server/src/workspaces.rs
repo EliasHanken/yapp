@@ -13,7 +13,8 @@
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, ChannelKind, ChannelName, Role, Seq, UserId, WorkspaceId, WorkspaceName,
+    ChannelId, ChannelKind, ChannelMedium, ChannelName, Role, Seq, UserId, WorkspaceId,
+    WorkspaceName,
 };
 use yapp_protocol::http::{AuditAction, ChannelDto, MemberDto};
 
@@ -98,6 +99,7 @@ pub async fn create_channel(
     workspace: WorkspaceId,
     name: &ChannelName,
     kind: ChannelKind,
+    medium: ChannelMedium,
 ) -> Result<(ChannelDto, Vec<UserId>), AppError> {
     let mut tx = pool.begin().await?;
     match role_of(&mut tx, actor, workspace).await? {
@@ -121,13 +123,14 @@ pub async fn create_channel(
     }
     let id = ChannelId::new();
     let inserted = sqlx::query(
-        "INSERT INTO channels (id, workspace_id, name, kind) VALUES ($1, $2, $3, $4) \
+        "INSERT INTO channels (id, workspace_id, name, kind, medium) VALUES ($1, $2, $3, $4, $5) \
          ON CONFLICT (workspace_id, name) DO NOTHING",
     )
     .bind(id.as_uuid())
     .bind(workspace.as_uuid())
     .bind(name.as_str())
     .bind(kind.as_str())
+    .bind(medium.as_str())
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -150,6 +153,7 @@ pub async fn create_channel(
         workspace_id: workspace,
         name: name.as_str().to_owned(),
         kind,
+        medium,
         latest_seq: Seq::ZERO,
         last_read_seq: Seq::ZERO,
     };

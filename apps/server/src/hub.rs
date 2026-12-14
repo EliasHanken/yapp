@@ -7,6 +7,10 @@
 //! It also knows who is connected, so it decides presence: what others see of a person
 //! changes when their first device connects, their last one leaves, or they choose
 //! another status. Presence frames go only to connections that negotiated `presence.v1`.
+//!
+//! And it knows who is in which voice channel ([`voice`]).
+
+mod voice;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -24,6 +28,8 @@ pub type ConnId = u64;
 
 /// A frame serialized once and shared by every recipient.
 pub type EncodedFrame = Utf8Bytes;
+
+pub use voice::JoinRefused;
 
 /// Why the hub cancelled a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +82,8 @@ struct Conn {
     kill: KillSwitch,
     /// Negotiated `presence.v1`.
     presence: bool,
+    /// Negotiated `voice.v1`.
+    voice: bool,
 }
 
 /// A gateway connection joining the hub.
@@ -93,6 +101,8 @@ pub struct Registration {
     pub presence_rev: i64,
     /// The client negotiated `presence.v1`.
     pub wants_presence: bool,
+    /// The client negotiated `voice.v1`.
+    pub wants_voice: bool,
 }
 
 struct ConnEntry {
@@ -124,6 +134,8 @@ struct Inner {
     /// Connected sessions (devices) whose person has left them alone. Someone who
     /// chose Online shows as idle when every device they have connected is idle.
     idle: HashSet<SessionId>,
+    /// Who is in which voice channel.
+    seats: voice::Seats,
 }
 
 impl Inner {
@@ -211,11 +223,13 @@ impl Hub {
             presence,
             presence_rev,
             wants_presence,
+            wants_voice,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
             kill: kill.clone(),
             presence: wants_presence,
+            voice: wants_voice,
         };
         let mut inner = self.write();
         if inner.recently_revoked.contains_key(&session) {
@@ -241,6 +255,7 @@ impl Hub {
             .or_default()
             .insert(conn, handle.clone());
         inner.choose(user, presence, presence_rev);
+        inner.voice_reconnected(user, session);
         inner.conns.insert(
             conn,
             ConnEntry {
@@ -407,16 +422,20 @@ impl Hub {
     /// register within the next minute (authenticate→register race).
     pub fn revoke_session(&self, session: SessionId) {
         let now = Instant::now();
-        let mut inner = self.write();
-        inner
-            .recently_revoked
-            .retain(|_, at| now.duration_since(*at) < REVOCATION_MEMORY);
-        inner.recently_revoked.insert(session, now);
-        for entry in inner.conns.values() {
-            if entry.session == session {
-                entry.kill.kill(KillReason::SessionRevoked);
+        {
+            let mut inner = self.write();
+            inner
+                .recently_revoked
+                .retain(|_, at| now.duration_since(*at) < REVOCATION_MEMORY);
+            inner.recently_revoked.insert(session, now);
+            for entry in inner.conns.values() {
+                if entry.session == session {
+                    entry.kill.kill(KillReason::SessionRevoked);
+                }
             }
         }
+        // A signed-out device leaves voice now, not after the grace period.
+        self.unseat_session(session);
     }
 
     /// The workspaces or channels `users` can see changed: their devices refetch them and

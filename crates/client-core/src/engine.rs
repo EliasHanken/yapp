@@ -374,6 +374,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         }
         // The server closes with RESYNC_REQUIRED next; reconnecting resumes from cursors.
         ServerFrame::ResyncRequired {} => {}
+        // Voice state isn't kept by this client yet.
+        ServerFrame::VoiceSnapshot { .. }
+        | ServerFrame::VoiceJoined(_)
+        | ServerFrame::VoiceLeft { .. } => {}
     }
     None
 }

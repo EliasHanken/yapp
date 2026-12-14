@@ -22,13 +22,13 @@ use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanRequest, ChangePasswordRequest,
     CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
     CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse,
-    EditMessageRequest, HistoryResponse, JoinWorkspaceRequest, JoinWorkspaceResponse,
-    ListBansResponse, ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse,
-    ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
-    LoginRequest, LoginResponse, MarkReadRequest, MessageDto, OpenDirectRequest,
-    OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse,
-    RateLimitKind, RegisterRequest, SearchResponse, SetActivityRequest, SetPresenceRequest,
-    SetRoleRequest, UpdateProfileRequest,
+    EditMessageRequest, HistoryResponse, JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest,
+    JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse, ListChannelMembersResponse,
+    ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
+    ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest, MessageDto,
+    OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto,
+    RateLimitHitsResponse, RateLimitKind, RegisterRequest, SearchResponse, SetActivityRequest,
+    SetPresenceRequest, SetRoleRequest, UpdateProfileRequest, UpdateVoiceRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -40,7 +40,7 @@ use crate::messaging::{self, Page, PostOutcome};
 use crate::presence;
 use crate::profiles::{self, ProfileImage};
 use crate::{
-    attachments, blocks, channel_members, direct, moderation, reading, search, workspaces,
+    attachments, blocks, channel_members, direct, moderation, reading, search, voice, workspaces,
 };
 
 impl FromRequestParts<AppState> for AuthedSession {
@@ -321,7 +321,7 @@ pub async fn join_workspace(
 ) -> Result<Json<JoinWorkspaceResponse>, AppError> {
     let Json(req) = body.map_err(json_error)?;
     let workspace_id = invites::join(&state.pool, session.user.id, req.code.trim()).await?;
-    state.hub.access_changed(&[session.user.id]);
+    state.access_changed(&[session.user.id]).await;
     Ok(Json(JoinWorkspaceResponse { workspace_id }))
 }
 
@@ -383,7 +383,7 @@ pub async fn open_direct(
         direct::open(&state.pool, session.user.id, &req.user_ids, may_start).await?;
     if created {
         let members: Vec<UserId> = direct.members.iter().map(|m| m.id).collect();
-        state.hub.access_changed(&members);
+        state.access_changed(&members).await;
     }
     Ok(Json(OpenDirectResponse { direct }))
 }
@@ -457,7 +457,7 @@ pub async fn create_workspace(
         WorkspaceName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     let me = session.user.id;
     let id = workspaces::create_workspace(&state.pool, me, &name).await?;
-    state.hub.access_changed(&[me]);
+    state.access_changed(&[me]).await;
     let workspace = messaging::list_workspaces(&state.pool, me)
         .await?
         .into_iter()
@@ -476,10 +476,16 @@ pub async fn create_channel(
     let Json(req) = body.map_err(json_error)?;
     let name =
         ChannelName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
-    let (channel, can_see) =
-        workspaces::create_channel(&state.pool, session.user.id, workspace, &name, req.kind)
-            .await?;
-    state.hub.access_changed(&can_see);
+    let (channel, can_see) = workspaces::create_channel(
+        &state.pool,
+        session.user.id,
+        workspace,
+        &name,
+        req.kind,
+        req.medium,
+    )
+    .await?;
+    state.access_changed(&can_see).await;
     Ok(Json(CreateChannelResponse { channel }))
 }
 
@@ -504,7 +510,7 @@ pub async fn set_role(
     let Json(req) = body.map_err(json_error)?;
     let changed =
         workspaces::set_role(&state.pool, session.user.id, workspace, target, req.role).await?;
-    state.hub.access_changed(&[changed]);
+    state.access_changed(&[changed]).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -517,7 +523,7 @@ pub async fn remove_member(
     let target = parse_id::<UserId>(&user)?;
     let changed =
         workspaces::remove_member(&state.pool, session.user.id, workspace, target).await?;
-    state.hub.access_changed(&[changed]);
+    state.access_changed(&[changed]).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -532,7 +538,7 @@ pub async fn ban_member(
     let Json(req) = body.map_err(json_error)?;
     let changed =
         moderation::ban(&state.pool, session.user.id, workspace, target, &req.reason).await?;
-    state.hub.access_changed(&[changed]);
+    state.access_changed(&[changed]).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -600,7 +606,7 @@ pub async fn add_channel_member(
     let channel = parse_id::<ChannelId>(&channel)?;
     let target = parse_id::<UserId>(&user)?;
     let changed = channel_members::add(&state.pool, session.user.id, channel, target).await?;
-    state.hub.access_changed(&[changed]);
+    state.access_changed(&[changed]).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -612,7 +618,7 @@ pub async fn remove_channel_member(
     let channel = parse_id::<ChannelId>(&channel)?;
     let target = parse_id::<UserId>(&user)?;
     let changed = channel_members::remove(&state.pool, session.user.id, channel, target).await?;
-    state.hub.access_changed(&[changed]);
+    state.access_changed(&[changed]).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -944,4 +950,34 @@ pub async fn post_message(
             (StatusCode::OK, Json(message)).into_response()
         }
     })
+}
+
+/// Join a voice channel from this device (M2a), leaving any other.
+pub async fn join_voice(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+    body: Result<Json<JoinVoiceRequest>, JsonRejection>,
+) -> Result<Json<JoinVoiceResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    let joined = voice::join(&state, session.user.id, session.session_id, channel, req).await?;
+    Ok(Json(joined))
+}
+
+/// Change your mute or deafen while in voice.
+pub async fn update_voice(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<UpdateVoiceRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    voice::update(&state, session.user.id, req)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Leave voice (from any of your devices). Leaving when not in voice is fine.
+pub async fn leave_voice(State(state): State<AppState>, session: AuthedSession) -> StatusCode {
+    state.hub.leave_voice(session.user.id);
+    StatusCode::NO_CONTENT
 }

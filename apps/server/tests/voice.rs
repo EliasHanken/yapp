@@ -1,0 +1,406 @@
+//! Voice channels and who is in them (M2a slice 1): joining, leaving, mute and deafen,
+//! seen live by everyone who can read the channel; held briefly through a dropped
+//! connection; lost at once with access. No audio yet.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use reqwest::StatusCode;
+use serde_json::json;
+use sqlx::PgPool;
+use support::Ctx;
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use yapp_domain::{ChannelId, UserId, WorkspaceId};
+use yapp_protocol::gateway::{ClientFrame, Hello, ServerFrame};
+use yapp_protocol::http::{CreateChannelResponse, JoinVoiceResponse, VoiceStateDto};
+use yapp_server::app::Config;
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+const QUIET: Duration = Duration::from_millis(300);
+const WAIT: Duration = Duration::from_secs(2);
+
+/// Connect with `voice.v1` and return the socket and the voice snapshot after `ready`.
+async fn connect(c: &Ctx, token: &str) -> (Ws, Vec<VoiceStateDto>) {
+    let (mut ws, _) = connect_with(c, token, &["resume.v1", "voice.v1"]).await;
+    match next_frame(&mut ws, WAIT).await {
+        Some(ServerFrame::VoiceSnapshot { states }) => (ws, states),
+        other => panic!("expected voice.snapshot, got {other:?}"),
+    }
+}
+
+async fn connect_with(c: &Ctx, token: &str, features: &[&str]) -> (Ws, ServerFrame) {
+    let url = format!("ws://{}/v1/gateway", c.srv.addr);
+    let mut ws = tokio_tungstenite::connect_async(url).await.unwrap().0;
+    let hello = ClientFrame::Hello(Hello {
+        protocol: 1,
+        token: token.into(),
+        features: features.iter().map(|f| (*f).to_owned()).collect(),
+        resume: Default::default(),
+        revisions: Default::default(),
+    });
+    ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
+        .await
+        .unwrap();
+    let ready = next_frame(&mut ws, WAIT).await.expect("ready");
+    assert!(matches!(ready, ServerFrame::Ready(_)), "{ready:?}");
+    (ws, ready)
+}
+
+async fn next_frame(ws: &mut Ws, wait: Duration) -> Option<ServerFrame> {
+    loop {
+        match tokio::time::timeout(wait, ws.next()).await {
+            Ok(Some(Ok(Message::Text(t)))) => match ServerFrame::decode(&t).unwrap() {
+                // Messages and read marks aren't what these tests watch.
+                Some(
+                    ServerFrame::MessageCreated { .. }
+                    | ServerFrame::ReadUpdated { .. }
+                    | ServerFrame::ChannelRevised { .. },
+                ) => continue,
+                other => return other,
+            },
+            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+            _ => return None,
+        }
+    }
+}
+
+async fn expect(ws: &mut Ws, want: ServerFrame) {
+    let got = next_frame(ws, WAIT).await;
+    assert_eq!(got.as_ref(), Some(&want));
+}
+
+async fn expect_quiet(ws: &mut Ws, why: &str) {
+    let frame = next_frame(ws, QUIET).await;
+    assert!(frame.is_none(), "{why}: got {frame:?}");
+}
+
+fn state(user: UserId, channel: ChannelId, mute: bool, deaf: bool) -> VoiceStateDto {
+    VoiceStateDto {
+        user_id: user,
+        channel_id: channel,
+        self_mute: mute,
+        self_deaf: deaf,
+    }
+}
+
+impl Ctx {
+    async fn voice_channel(
+        &self,
+        token: &str,
+        ws: WorkspaceId,
+        name: &str,
+        kind: &str,
+    ) -> ChannelId {
+        let body = json!({"name": name, "kind": kind, "medium": "voice"});
+        let r = self
+            .post_json(token, &format!("/v1/workspaces/{ws}/channels"), &body)
+            .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json::<CreateChannelResponse>().await.unwrap().channel.id
+    }
+
+    async fn join_voice(&self, token: &str, ch: ChannelId) -> reqwest::Response {
+        self.http
+            .put(self.url(&format!("/v1/channels/{ch}/voice")))
+            .bearer_auth(token)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn update_voice(&self, token: &str, body: serde_json::Value) -> StatusCode {
+        self.http
+            .patch(self.url("/v1/voice"))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+
+    async fn leave_voice(&self, token: &str) -> StatusCode {
+        self.http
+            .delete(self.url("/v1/voice"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn joining_muting_and_leaving_are_seen_live_by_readers_only(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let lounge = c.voice_channel(&alice, c.s.ws_a, "lounge", "public").await;
+    let (mut bob_ws, before) = connect(&c, &bob).await;
+    assert!(before.is_empty());
+    let (mut carol_ws, _) = connect(&c, &carol).await;
+    let (_alice_ws, _) = connect(&c, &alice).await;
+
+    let joined = c.join_voice(&alice, lounge).await;
+    assert_eq!(joined.status(), StatusCode::OK);
+    let me = state(c.s.alice, lounge, false, false);
+    assert_eq!(
+        joined.json::<JoinVoiceResponse>().await.unwrap().states,
+        vec![me]
+    );
+    expect(&mut bob_ws, ServerFrame::VoiceJoined(me)).await;
+    expect_quiet(&mut carol_ws, "carol can't read ws_a").await;
+
+    assert_eq!(
+        c.update_voice(&alice, json!({"self_mute": true})).await,
+        StatusCode::NO_CONTENT
+    );
+    expect(
+        &mut bob_ws,
+        ServerFrame::VoiceJoined(state(c.s.alice, lounge, true, false)),
+    )
+    .await;
+    assert_eq!(
+        c.update_voice(&alice, json!({"self_mute": false, "self_deaf": true}))
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    expect(
+        &mut bob_ws,
+        ServerFrame::VoiceJoined(state(c.s.alice, lounge, true, true)),
+    )
+    .await;
+
+    assert_eq!(c.leave_voice(&alice).await, StatusCode::NO_CONTENT);
+    expect(
+        &mut bob_ws,
+        ServerFrame::VoiceLeft {
+            user_id: c.s.alice,
+            channel_id: lounge,
+        },
+    )
+    .await;
+    assert_eq!(
+        c.leave_voice(&alice).await,
+        StatusCode::NO_CONTENT,
+        "again is fine"
+    );
+    assert_eq!(
+        c.update_voice(&alice, json!({"self_mute": true})).await,
+        StatusCode::NOT_FOUND,
+        "not in voice"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn who_may_join_and_where(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, carol) = (c.login("alice").await, c.login("carol").await);
+    let lounge = c.voice_channel(&alice, c.s.ws_a, "lounge", "public").await;
+    let study = c.voice_channel(&alice, c.s.ws_a, "study", "public").await;
+
+    assert_eq!(
+        c.join_voice(&alice, lounge).await.status(),
+        StatusCode::BAD_REQUEST,
+        "this device isn't connected to the gateway"
+    );
+    let (_alice_ws, _) = connect(&c, &alice).await;
+    let (_carol_ws, _) = connect(&c, &carol).await;
+    assert_eq!(
+        c.join_voice(&alice, c.s.a_general).await.status(),
+        StatusCode::BAD_REQUEST,
+        "a text channel has no voice room"
+    );
+    assert_eq!(
+        c.join_voice(&carol, lounge).await.status(),
+        StatusCode::NOT_FOUND,
+        "carol can't read it"
+    );
+
+    let (mut bob_ws, _) = connect(&c, &c.login("bob").await).await;
+    assert_eq!(c.join_voice(&alice, lounge).await.status(), StatusCode::OK);
+    expect(
+        &mut bob_ws,
+        ServerFrame::VoiceJoined(state(c.s.alice, lounge, false, false)),
+    )
+    .await;
+    assert_eq!(c.join_voice(&alice, study).await.status(), StatusCode::OK);
+    expect(
+        &mut bob_ws,
+        ServerFrame::VoiceLeft {
+            user_id: c.s.alice,
+            channel_id: lounge,
+        },
+    )
+    .await;
+    expect(
+        &mut bob_ws,
+        ServerFrame::VoiceJoined(state(c.s.alice, study, false, false)),
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn connecting_shows_who_is_there_and_old_clients_hear_nothing(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let lounge = c.voice_channel(&alice, c.s.ws_a, "lounge", "public").await;
+    let (mut old, _) = connect_with(&c, &bob, &["resume.v1"]).await;
+    let (_alice_ws, _) = connect(&c, &alice).await;
+    c.join_voice(&alice, lounge).await;
+    let (_bob_ws, snapshot) = connect(&c, &bob).await;
+    assert_eq!(snapshot, vec![state(c.s.alice, lounge, false, false)]);
+    expect_quiet(&mut old, "no voice.v1, no voice frames").await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_dropped_connection_keeps_you_in_voice_for_a_moment(pool: PgPool) {
+    let config = Config {
+        voice_grace: Duration::from_millis(600),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let lounge = c.voice_channel(&alice, c.s.ws_a, "lounge", "public").await;
+    let (mut bob_ws, _) = connect(&c, &bob).await;
+    let (alice_ws, _) = connect(&c, &alice).await;
+    c.join_voice(&alice, lounge).await;
+    expect(
+        &mut bob_ws,
+        ServerFrame::VoiceJoined(state(c.s.alice, lounge, false, false)),
+    )
+    .await;
+
+    drop(alice_ws);
+    expect_quiet(&mut bob_ws, "a blip isn't leaving").await;
+    let (_again, snapshot) = connect(&c, &alice).await;
+    assert_eq!(
+        snapshot,
+        vec![state(c.s.alice, lounge, false, false)],
+        "still there"
+    );
+    expect_quiet(&mut bob_ws, "back in time").await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    expect_quiet(&mut bob_ws, "a reconnected device stays").await;
+    drop(_again);
+    expect(
+        &mut bob_ws,
+        ServerFrame::VoiceLeft {
+            user_id: c.s.alice,
+            channel_id: lounge,
+        },
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn losing_access_takes_you_out_of_voice_at_once(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let room = c
+        .voice_channel(&alice, c.s.ws_a, "back-room", "private")
+        .await;
+    let add = c
+        .http
+        .put(c.url(&format!("/v1/channels/{room}/members/{}", c.s.bob)))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert!(add.status().is_success(), "{}", add.status());
+    let (mut alice_ws, _) = connect(&c, &alice).await;
+    let (_bob_ws, _) = connect(&c, &bob).await;
+    assert_eq!(c.join_voice(&bob, room).await.status(), StatusCode::OK);
+    expect(
+        &mut alice_ws,
+        ServerFrame::VoiceJoined(state(c.s.bob, room, false, false)),
+    )
+    .await;
+
+    let removed = c
+        .http
+        .delete(c.url(&format!("/v1/channels/{room}/members/{}", c.s.bob)))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert!(removed.status().is_success());
+    expect(
+        &mut alice_ws,
+        ServerFrame::VoiceLeft {
+            user_id: c.s.bob,
+            channel_id: room,
+        },
+    )
+    .await;
+    assert_eq!(
+        c.update_voice(&bob, json!({"self_mute": true})).await,
+        StatusCode::NOT_FOUND,
+        "bob is out"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn channels_say_whether_they_are_voice(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let lounge = c.voice_channel(&alice, c.s.ws_a, "lounge", "public").await;
+    let list: serde_json::Value = c.get(&alice, "/v1/workspaces").await.json().await.unwrap();
+    let channels = list["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|w| w["channels"].as_array().unwrap().clone())
+        .collect::<Vec<_>>();
+    let lounge_json = channels
+        .iter()
+        .find(|ch| ch["id"] == json!(lounge))
+        .unwrap();
+    assert_eq!(lounge_json["medium"], "voice");
+    let general = channels
+        .iter()
+        .find(|ch| ch["id"] == json!(c.s.a_general))
+        .unwrap();
+    assert!(general.get("medium").is_none(), "text is left out");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn signing_out_leaves_voice_without_waiting(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let lounge = c.voice_channel(&alice, c.s.ws_a, "lounge", "public").await;
+    let (mut bob_ws, _) = connect(&c, &bob).await;
+    let (_alice_ws, _) = connect(&c, &alice).await;
+    c.join_voice(&alice, lounge).await;
+    expect(
+        &mut bob_ws,
+        ServerFrame::VoiceJoined(state(c.s.alice, lounge, false, false)),
+    )
+    .await;
+    let out = c
+        .http
+        .delete(c.url("/v1/sessions/current"))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert!(out.status().is_success());
+    expect(
+        &mut bob_ws,
+        ServerFrame::VoiceLeft {
+            user_id: c.s.alice,
+            channel_id: lounge,
+        },
+    )
+    .await;
+}

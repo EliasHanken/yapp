@@ -30,4 +30,5 @@ pub mod storage;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod tls;
+pub mod voice;
 pub mod workspaces;

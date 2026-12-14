@@ -417,6 +417,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                 workspace_id: ws_id,
                 name: (*name).to_owned(),
                 kind: ChannelKind::Public,
+                medium: Default::default(),
                 latest_seq: Seq::try_from(*count as i64).unwrap_or(Seq::ZERO),
                 last_read_seq: Seq::ZERO,
             });

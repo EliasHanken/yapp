@@ -5,8 +5,8 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    AttachmentId, BodyError, ChannelId, ChannelKind, ClientMessageId, MAX_ATTACHMENTS_PER_MESSAGE,
-    MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
+    AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId,
+    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{AttachmentDto, AuditAction, ChannelDto, MessageDto, WorkspaceDto};
 
@@ -581,6 +581,7 @@ struct ChannelRow {
     workspace_id: Uuid,
     name: String,
     kind: String,
+    medium: String,
     last_seq: i64,
     last_read: i64,
 }
@@ -595,7 +596,8 @@ pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<Worksp
     .fetch_all(pool)
     .await?;
     let channels: Vec<ChannelRow> = sqlx::query_as(concat!(
-        "SELECT c.id, c.workspace_id, c.name, c.kind, c.last_seq, coalesce(rs.seq, 0) AS last_read \
+        "SELECT c.id, c.workspace_id, c.name, c.kind, c.medium, c.last_seq, \
+         coalesce(rs.seq, 0) AS last_read \
          FROM channels c \
          LEFT JOIN read_states rs ON rs.channel_id = c.id AND rs.user_id = $1 \
          WHERE c.kind <> 'direct' AND ",
@@ -622,6 +624,9 @@ pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<Worksp
                         name: c.name.clone(),
                         kind: ChannelKind::parse(&c.kind).ok_or_else(|| {
                             AppError::Internal(anyhow::anyhow!("unknown channel kind {:?}", c.kind))
+                        })?,
+                        medium: ChannelMedium::parse(&c.medium).ok_or_else(|| {
+                            AppError::Internal(anyhow::anyhow!("unknown medium {:?}", c.medium))
                         })?,
                         latest_seq: Seq::try_from(c.last_seq)
                             .map_err(|e| AppError::Internal(e.into()))?,

@@ -59,6 +59,8 @@ pub struct Config {
     pub objects_dir: std::path::PathBuf,
     /// Largest file one upload may be.
     pub max_attachment_bytes: u64,
+    /// How long a voice seat outlives its device's dropped connection.
+    pub voice_grace: Duration,
 }
 
 impl Default for Config {
@@ -78,6 +80,7 @@ impl Default for Config {
             replay_reset_threshold: 500,
             objects_dir: std::env::temp_dir().join("yapp-objects"),
             max_attachment_bytes: 25 * 1024 * 1024,
+            voice_grace: crate::voice::DEFAULT_GRACE,
         }
     }
 }
@@ -141,6 +144,13 @@ impl AppState {
             shutdown: CancellationToken::new(),
             gateway_tasks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
+    }
+
+    /// The workspaces or channels `users` can see changed: their devices resync, and
+    /// anyone now in a voice channel they can't read leaves it.
+    pub async fn access_changed(&self, users: &[yapp_domain::UserId]) {
+        self.hub.access_changed(users);
+        crate::voice::recheck(self, users).await;
     }
 
     /// Count one `kind` of action by `user` against its limit; when over, record the hit
@@ -251,6 +261,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/workspaces/{id}/invites/{invite_id}",
             delete(http::revoke_workspace_invite),
+        )
+        .route(
+            "/v1/channels/{id}/voice",
+            axum::routing::put(http::join_voice),
+        )
+        .route(
+            "/v1/voice",
+            axum::routing::patch(http::update_voice).delete(http::leave_voice),
         )
         .route(
             "/v1/channels/{id}/members/{user_id}",

@@ -1,0 +1,266 @@
+//! Who is in which voice channel (M2a slice 1). Ephemeral: it lives here, not in the
+//! database, for as long as people are connected.
+//!
+//! One seat per account: joining elsewhere moves you. A seat belongs to the device
+//! (session) that took it. When that device's last connection drops, the seat is held
+//! for a grace period, so a network blip doesn't make you leave; the gateway arms the
+//! timer and a reconnect in time cancels it. Changes go to the connections that can read
+//! the channel and negotiated `voice.v1`, queued under the hub's lock so they arrive in
+//! the order they were decided.
+
+use yapp_domain::{ChannelId, MAX_VOICE_PARTICIPANTS, SessionId, UserId};
+use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::http::VoiceStateDto;
+
+use super::{ConnId, Hub, Inner, PublishStats, deliver, encode};
+
+/// One person's place in a voice channel.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Seat {
+    channel: ChannelId,
+    session: SessionId,
+    /// Muted by choice. Shown as muted while deafened too, and back to this choice when
+    /// they undeafen.
+    self_mute: bool,
+    self_deaf: bool,
+    /// Set while the owning device has no connection: the grace timer that may end the
+    /// seat carries this number, so a timer from an earlier drop does nothing.
+    dropped: Option<u64>,
+}
+
+impl Seat {
+    fn state(&self, user: UserId) -> VoiceStateDto {
+        VoiceStateDto {
+            user_id: user,
+            channel_id: self.channel,
+            self_mute: self.self_mute || self.self_deaf,
+            self_deaf: self.self_deaf,
+        }
+    }
+}
+
+/// Why a join was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinRefused {
+    /// The joining device has no gateway connection, so it couldn't hear about changes
+    /// or be noticed leaving.
+    NotConnected,
+    /// The channel holds [`MAX_VOICE_PARTICIPANTS`] already.
+    Full,
+}
+
+#[derive(Default)]
+pub(super) struct Seats {
+    by_user: std::collections::HashMap<UserId, Seat>,
+    next_drop: u64,
+}
+
+impl Seats {
+    fn states_in(&self, channel: ChannelId) -> Vec<VoiceStateDto> {
+        let mut states: Vec<_> = self
+            .by_user
+            .iter()
+            .filter(|(_, s)| s.channel == channel)
+            .map(|(u, s)| s.state(*u))
+            .collect();
+        states.sort_by_key(|s| s.user_id);
+        states
+    }
+}
+
+/// Frames decided under one lock, queued in order.
+#[derive(Default)]
+struct Outbox {
+    stats: PublishStats,
+    dead: Vec<ConnId>,
+}
+
+impl Outbox {
+    /// Queue `frame` for `channel`'s readers that speak `voice.v1`.
+    fn tell(&mut self, inner: &Inner, channel: ChannelId, frame: &ServerFrame) {
+        let Some(text) = encode(frame) else { return };
+        let Some(conns) = inner.by_channel.get(&channel) else {
+            return;
+        };
+        let (stats, dead) = deliver(conns.iter().filter(|(_, c)| c.voice), &text);
+        self.stats.delivered += stats.delivered;
+        self.stats.killed_slow += stats.killed_slow;
+        self.dead.extend(dead);
+    }
+
+    fn left(&mut self, inner: &Inner, user: UserId, channel: ChannelId) {
+        let frame = ServerFrame::VoiceLeft {
+            user_id: user,
+            channel_id: channel,
+        };
+        self.tell(inner, channel, &frame);
+    }
+}
+
+impl Inner {
+    /// A connection of `session` registered: if its seat was waiting out a drop, keep it.
+    pub(super) fn voice_reconnected(&mut self, user: UserId, session: SessionId) {
+        if let Some(seat) = self.seats.by_user.get_mut(&user)
+            && seat.session == session
+        {
+            seat.dropped = None;
+        }
+    }
+}
+
+impl Hub {
+    /// Seat `user` in `channel` from `session`, leaving any other voice channel. The
+    /// caller has checked that `channel` is a voice channel they can read. Returns
+    /// everyone in the channel, them included.
+    pub fn join_voice(
+        &self,
+        user: UserId,
+        session: SessionId,
+        channel: ChannelId,
+        self_mute: bool,
+        self_deaf: bool,
+    ) -> Result<Vec<VoiceStateDto>, JoinRefused> {
+        let mut out = Outbox::default();
+        let states = {
+            let mut inner = self.write();
+            if !inner.session_connected(user, session) {
+                return Err(JoinRefused::NotConnected);
+            }
+            let previous = inner.seats.by_user.get(&user).map(|s| s.channel);
+            if previous != Some(channel)
+                && inner.seats.states_in(channel).len() >= MAX_VOICE_PARTICIPANTS
+            {
+                return Err(JoinRefused::Full);
+            }
+            let seat = Seat {
+                channel,
+                session,
+                self_mute,
+                self_deaf,
+                dropped: None,
+            };
+            inner.seats.by_user.insert(user, seat);
+            if let Some(old) = previous.filter(|old| *old != channel) {
+                out.left(&inner, user, old);
+            }
+            out.tell(&inner, channel, &ServerFrame::VoiceJoined(seat.state(user)));
+            inner.seats.states_in(channel)
+        };
+        self.finish(out.stats, out.dead);
+        Ok(states)
+    }
+
+    /// Change `user`'s mute or deafen; `None` keeps a flag. False if they aren't in voice.
+    pub fn update_voice(
+        &self,
+        user: UserId,
+        self_mute: Option<bool>,
+        self_deaf: Option<bool>,
+    ) -> bool {
+        let mut out = Outbox::default();
+        {
+            let mut inner = self.write();
+            let Some(seat) = inner.seats.by_user.get_mut(&user) else {
+                return false;
+            };
+            let before = seat.state(user);
+            seat.self_mute = self_mute.unwrap_or(seat.self_mute);
+            seat.self_deaf = self_deaf.unwrap_or(seat.self_deaf);
+            let (now, channel) = (seat.state(user), seat.channel);
+            if now != before {
+                out.tell(&inner, channel, &ServerFrame::VoiceJoined(now));
+            }
+        }
+        self.finish(out.stats, out.dead);
+        true
+    }
+
+    /// Take `user` out of voice. Returns the channel they were in.
+    pub fn leave_voice(&self, user: UserId) -> Option<ChannelId> {
+        self.unseat(user, |_| true)
+    }
+
+    /// Take `user` out of `channel`, if that's still where they are (they lost access).
+    pub fn leave_voice_in(&self, user: UserId, channel: ChannelId) {
+        self.unseat(user, |seat| seat.channel == channel);
+    }
+
+    /// The voice channel `user` is in.
+    pub fn voice_channel_of(&self, user: UserId) -> Option<ChannelId> {
+        self.read().seats.by_user.get(&user).map(|s| s.channel)
+    }
+
+    /// Everyone in voice in any of `channels` (for a connection's snapshot).
+    pub fn voice_states(&self, channels: &[ChannelId]) -> Vec<VoiceStateDto> {
+        let inner = self.read();
+        let mut states: Vec<_> = inner
+            .seats
+            .by_user
+            .iter()
+            .filter(|(_, s)| channels.contains(&s.channel))
+            .map(|(u, s)| s.state(*u))
+            .collect();
+        states.sort_by_key(|s| (s.channel_id, s.user_id));
+        states
+    }
+
+    /// A connection of `session` ended. If that was the last one of the device that holds
+    /// `user`'s seat, the seat starts its grace period: returns the number to pass to
+    /// [`Hub::expire_voice`] when it ends.
+    pub fn voice_device_gone(&self, user: UserId, session: SessionId) -> Option<u64> {
+        let mut inner = self.write();
+        if inner.session_connected(user, session) {
+            return None;
+        }
+        let drop_id = inner.seats.next_drop;
+        let seat = inner.seats.by_user.get_mut(&user)?;
+        if seat.session != session || seat.dropped.is_some() {
+            return None;
+        }
+        seat.dropped = Some(drop_id);
+        inner.seats.next_drop += 1;
+        Some(drop_id)
+    }
+
+    /// The grace period of drop `drop_id` ended: unseat `user` unless their device came
+    /// back (or they moved) meanwhile.
+    pub fn expire_voice(&self, user: UserId, drop_id: u64) {
+        self.unseat(user, |seat| seat.dropped == Some(drop_id));
+    }
+
+    /// `session` was revoked (signed out): its seat ends now, without a grace period.
+    pub(super) fn unseat_session(&self, session: SessionId) {
+        let mut out = Outbox::default();
+        {
+            let mut inner = self.write();
+            let gone: Vec<(UserId, ChannelId)> = inner
+                .seats
+                .by_user
+                .iter()
+                .filter(|(_, s)| s.session == session)
+                .map(|(u, s)| (*u, s.channel))
+                .collect();
+            for (user, channel) in gone {
+                inner.seats.by_user.remove(&user);
+                out.left(&inner, user, channel);
+            }
+        }
+        self.finish(out.stats, out.dead);
+    }
+
+    fn unseat(&self, user: UserId, when: impl FnOnce(&Seat) -> bool) -> Option<ChannelId> {
+        let mut out = Outbox::default();
+        let channel = {
+            let mut inner = self.write();
+            let seat = inner.seats.by_user.get(&user).copied()?;
+            if !when(&seat) {
+                return None;
+            }
+            inner.seats.by_user.remove(&user);
+            out.left(&inner, user, seat.channel);
+            seat.channel
+        };
+        self.finish(out.stats, out.dead);
+        Some(channel)
+    }
+}

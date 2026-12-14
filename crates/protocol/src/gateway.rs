@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, Presence, Seq, Status, UserId};
 
-use crate::http::{MessageDto, UserDto};
+use crate::http::{MessageDto, UserDto, VoiceStateDto};
 
 /// Maximum size of one gateway frame in bytes.
 pub const MAX_FRAME_BYTES: usize = 65536;
@@ -90,6 +90,20 @@ pub enum ServerFrame {
     /// You (on any device) chose another status. Sent only to your own connections.
     #[serde(rename = "presence.set")]
     PresenceSet { presence: Presence },
+    /// Sent once after `ready` (and the presence snapshot) to `voice.v1` connections:
+    /// who is in the voice channels you can read.
+    #[serde(rename = "voice.snapshot")]
+    VoiceSnapshot { states: Vec<VoiceStateDto> },
+    /// Someone joined a voice channel you can read, or changed their mute or deafen
+    /// there. It replaces what you held for them.
+    #[serde(rename = "voice.joined")]
+    VoiceJoined(VoiceStateDto),
+    /// Someone left a voice channel you can read (or moved to another).
+    #[serde(rename = "voice.left")]
+    VoiceLeft {
+        user_id: UserId,
+        channel_id: ChannelId,
+    },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -134,6 +148,9 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "presence.snapshot",
     "presence.updated",
     "presence.set",
+    "voice.snapshot",
+    "voice.joined",
+    "voice.left",
     "channel.reset",
     "channel.unavailable",
     "resync_required",

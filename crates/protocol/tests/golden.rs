@@ -11,8 +11,8 @@ use serde::Serialize;
 use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ClientMessageId, InviteId, MessageId, Presence,
-    ProfileImageId, Role, Seq, SessionId, Status, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, InviteId, MessageId,
+    Presence, ProfileImageId, Role, Seq, SessionId, Status, UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::{ClientFrame, Hello, PresenceEntry, Ready, ServerFrame};
 use yapp_protocol::http::*;
@@ -96,6 +96,7 @@ fn golden_workspaces() {
                     workspace_id: WorkspaceId::from_uuid(uid(2)),
                     name: "general".into(),
                     kind: ChannelKind::Public,
+                    medium: ChannelMedium::Text,
                     latest_seq: Seq::try_from(42).unwrap(),
                     last_read_seq: Seq::try_from(40).unwrap(),
                 }],
@@ -425,6 +426,7 @@ fn workspace_management_types() {
         workspace_id: WorkspaceId::from_uuid(uid(2)),
         name: "game-night".into(),
         kind: ChannelKind::Private,
+        medium: ChannelMedium::Text,
         latest_seq: Seq::ZERO,
         last_read_seq: Seq::ZERO,
     };
@@ -450,6 +452,7 @@ fn workspace_management_types() {
         &CreateChannelRequest {
             name: "Game Night".into(),
             kind: ChannelKind::Private,
+            medium: ChannelMedium::Text,
         },
     );
     check(
@@ -730,5 +733,78 @@ fn moderation_types() {
         unknown,
         AuditAction::Unknown,
         "newer servers' actions still decode"
+    );
+}
+
+#[test]
+fn voice_types() {
+    let lounge = ChannelId::from_uuid(uid(3));
+    let alice = UserId::from_uuid(uid(1));
+    check(
+        "create_voice_channel_request",
+        &CreateChannelRequest {
+            name: "Lounge".into(),
+            kind: ChannelKind::Public,
+            medium: ChannelMedium::Voice,
+        },
+    );
+    check(
+        "voice_channel",
+        &ChannelDto {
+            id: lounge,
+            workspace_id: WorkspaceId::from_uuid(uid(2)),
+            name: "lounge".into(),
+            kind: ChannelKind::Public,
+            medium: ChannelMedium::Voice,
+            latest_seq: Seq::ZERO,
+            last_read_seq: Seq::ZERO,
+        },
+    );
+    check(
+        "join_voice_request",
+        &JoinVoiceRequest {
+            self_mute: true,
+            self_deaf: false,
+        },
+    );
+    let muted = VoiceStateDto {
+        user_id: alice,
+        channel_id: lounge,
+        self_mute: true,
+        self_deaf: false,
+    };
+    check(
+        "join_voice_response",
+        &JoinVoiceResponse {
+            states: vec![muted],
+        },
+    );
+    check(
+        "update_voice_request",
+        &UpdateVoiceRequest {
+            self_mute: None,
+            self_deaf: Some(true),
+        },
+    );
+    check(
+        "frame_voice_snapshot",
+        &ServerFrame::VoiceSnapshot {
+            states: vec![muted],
+        },
+    );
+    check(
+        "frame_voice_joined",
+        &ServerFrame::VoiceJoined(VoiceStateDto {
+            self_mute: true,
+            self_deaf: true,
+            ..muted
+        }),
+    );
+    check(
+        "frame_voice_left",
+        &ServerFrame::VoiceLeft {
+            user_id: alice,
+            channel_id: lounge,
+        },
     );
 }
