@@ -1,6 +1,8 @@
 # ADR-0009: Voice and media stack
 
-- Status: deferred (direction recorded; decided in M2a)
+- Status: deferred (direction recorded; decided in M2a). Founder 2026-12-14: LiveKit for
+  M2a and M2b, subject to slice 0's checks; our own SFU on str0m is a research track
+  ([docs/research/own-sfu.md](../research/own-sfu.md))
 - Date: 2026-12-13
 
 ## Direction
@@ -15,7 +17,8 @@
 - Transport encryption (DTLS-SRTP) is not E2EE, and we will not describe it as such.
 - No recording by default.
 - **str0m** (MIT OR Apache-2.0, sans-IO) is a research track for a custom Rust SFU,
-  benchmarked separately. It is never a launch dependency.
+  benchmarked separately. It is never a launch dependency. What it could achieve, the
+  phases and how it would be compared: [docs/research/own-sfu.md](../research/own-sfu.md).
 - Screen share (M2b) reuses this stack, with native capture per the brief §15.1.
 
 ## Why not decide now
