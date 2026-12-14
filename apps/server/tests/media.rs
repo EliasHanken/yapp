@@ -32,9 +32,12 @@ const KEY: &str = "test-key";
 const SECRET: &str = "test-secret-that-is-long-enough-for-hs256";
 
 /// What the fake media server was asked to do: (room, identity) removals, with the
-/// bearer token each came with.
+/// bearer token each came with; and who it says is in which room.
 #[derive(Clone, Default)]
-struct Asked(Arc<Mutex<Vec<(String, String, String)>>>);
+struct Asked(Arc<Mutex<Vec<(String, String, String)>>>, Rooms);
+
+/// The fake media server's rooms: room name → identities connected.
+type Rooms = Arc<Mutex<std::collections::HashMap<String, Vec<String>>>>;
 
 impl Asked {
     fn removals(&self) -> Vec<(String, String)> {
@@ -49,25 +52,63 @@ impl Asked {
 async fn fake_media_server() -> (String, Asked) {
     let asked = Asked::default();
     let recorded = asked.clone();
-    let app = axum::Router::new().route(
-        "/twirp/livekit.RoomService/RemoveParticipant",
-        axum::routing::post(move |headers: HeaderMap, Json(body): Json<Value>| {
-            let recorded = recorded.clone();
-            async move {
-                let auth = headers
-                    .get("authorization")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default()
-                    .to_owned();
-                recorded.0.lock().unwrap().push((
-                    body["room"].as_str().unwrap_or_default().to_owned(),
-                    body["identity"].as_str().unwrap_or_default().to_owned(),
-                    auth,
-                ));
-                Json(json!({}))
-            }
-        }),
-    );
+    let (listed, in_room) = (asked.1.clone(), asked.1.clone());
+    let app = axum::Router::new()
+        .route(
+            "/twirp/livekit.RoomService/ListRooms",
+            axum::routing::post(move || {
+                let rooms = listed.clone();
+                async move {
+                    let names: Vec<Value> = rooms
+                        .lock()
+                        .unwrap()
+                        .keys()
+                        .map(|n| json!({ "name": n }))
+                        .collect();
+                    Json(json!({ "rooms": names }))
+                }
+            }),
+        )
+        .route(
+            "/twirp/livekit.RoomService/ListParticipants",
+            axum::routing::post(move |Json(body): Json<Value>| {
+                let rooms = in_room.clone();
+                async move {
+                    let room = body["room"].as_str().unwrap_or_default();
+                    let people: Vec<Value> = rooms
+                        .lock()
+                        .unwrap()
+                        .get(room)
+                        .into_iter()
+                        .flatten()
+                        .map(|i| json!({ "identity": i }))
+                        .collect();
+                    Json(json!({ "participants": people }))
+                }
+            }),
+        )
+        .route(
+            "/twirp/livekit.RoomService/RemoveParticipant",
+            axum::routing::post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let recorded = recorded.clone();
+                async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned();
+                    let (room, identity) = (
+                        body["room"].as_str().unwrap_or_default().to_owned(),
+                        body["identity"].as_str().unwrap_or_default().to_owned(),
+                    );
+                    if let Some(people) = recorded.1.lock().unwrap().get_mut(&room) {
+                        people.retain(|p| *p != identity);
+                    }
+                    recorded.0.lock().unwrap().push((room, identity, auth));
+                    Json(json!({}))
+                }
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await });
@@ -273,4 +314,48 @@ async fn leaving_or_losing_access_removes_you_from_the_room(pool: PgPool) {
     let claims = verified_claims(auth.strip_prefix("Bearer ").unwrap());
     assert_eq!(claims["video"]["roomAdmin"], true);
     assert_eq!(claims["video"]["room"], room.to_string());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn anyone_in_a_room_without_a_seat_there_is_removed(pool: PgPool) {
+    let (api, asked) = fake_media_server().await;
+    let config = Config {
+        media_reconcile: Duration::from_millis(100),
+        ..media_config(&api)
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let alice = c.login("alice").await;
+    let room = c.voice_room(&alice, c.s.ws_a, "public").await;
+    let _ws = connect(&c, &alice).await;
+    c.join(&alice, room).await;
+    // Alice is seated; bob got in with a pass from an earlier seat (or a removal was
+    // lost), and someone else is in a room for no channel at all.
+    let stranger = "not-a-user".to_owned();
+    asked.1.lock().unwrap().insert(
+        room.to_string(),
+        vec![c.s.alice.to_string(), c.s.bob.to_string()],
+    );
+    asked
+        .1
+        .lock()
+        .unwrap()
+        .insert("not-a-channel".into(), vec![stranger.clone()]);
+
+    let out = |room: &str, who: &str| (room.to_owned(), who.to_owned());
+    assert!(
+        eventually(|| {
+            let removed = asked.removals();
+            removed.contains(&out(&room.to_string(), &c.s.bob.to_string()))
+                && removed.contains(&out("not-a-channel", &stranger))
+        })
+        .await,
+        "removed: {:?}",
+        asked.removals()
+    );
+    assert!(
+        !asked
+            .removals()
+            .contains(&out(&room.to_string(), &c.s.alice.to_string())),
+        "the seated stay"
+    );
 }

@@ -65,6 +65,8 @@ pub struct Config {
     /// The media server carrying voice audio (M2a slice 2); without one, voice seats
     /// come without a way to connect audio.
     pub media: Option<Arc<Media>>,
+    /// How often the media server's rooms are checked against the seats.
+    pub media_reconcile: Duration,
 }
 
 impl Default for Config {
@@ -86,6 +88,7 @@ impl Default for Config {
             max_attachment_bytes: 25 * 1024 * 1024,
             voice_grace: crate::voice::DEFAULT_GRACE,
             media: None,
+            media_reconcile: crate::media::RECONCILE_EVERY,
         }
     }
 }

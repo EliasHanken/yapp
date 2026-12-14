@@ -23,6 +23,7 @@ use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::MediaGrantDto;
 
 use crate::app::AppState;
+use crate::hub::Hub;
 
 /// How long a pass lets you connect. The media server checks it only when connecting,
 /// and removing someone doesn't void it, so it is kept just long enough to connect: a
@@ -32,6 +33,8 @@ pub const GRANT_TTL: Duration = Duration::from_secs(60);
 /// How long the server's own pass for one call to the media server lasts.
 const ADMIN_TTL: Duration = Duration::from_secs(60);
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often the media server's rooms are checked against the seats.
+pub const RECONCILE_EVERY: Duration = Duration::from_secs(15);
 
 /// The media server's shared secret: never printed.
 #[derive(Clone)]
@@ -129,31 +132,87 @@ impl Media {
 
     /// Take `user` out of `channel`'s room. Someone not there is already out.
     pub async fn remove(&self, user: UserId, channel: ChannelId) -> anyhow::Result<()> {
-        let room = room_of(channel);
+        self.remove_identity(&room_of(channel), &user.to_string())
+            .await
+    }
+
+    async fn remove_identity(&self, room: &str, identity: &str) -> anyhow::Result<()> {
+        let body = json!({ "room": room, "identity": identity });
+        self.call("RemoveParticipant", Some(room), &body).await?;
+        Ok(())
+    }
+
+    /// Make the media server's rooms follow the seats: anyone in a room without a seat
+    /// there is removed (a pass used after its seat ended, a removal that failed or was
+    /// lost, a room that's no voice channel). Someone who just rejoined has their seat
+    /// already, so they stay.
+    pub async fn reconcile(&self, hub: &Hub) -> anyhow::Result<()> {
+        let listed = self.call("ListRooms", None, &json!({})).await?;
+        let rooms: Vec<String> = names(listed.as_ref(), "rooms", "name");
+        for room in rooms {
+            let channel = room.parse::<uuid::Uuid>().ok().map(ChannelId::from_uuid);
+            let body = json!({ "room": room });
+            let present = self.call("ListParticipants", Some(&room), &body).await?;
+            for identity in names(present.as_ref(), "participants", "identity") {
+                let user = identity.parse::<uuid::Uuid>().ok().map(UserId::from_uuid);
+                let seated = match (user, channel) {
+                    (Some(user), Some(channel)) => hub.voice_channel_of(user) == Some(channel),
+                    _ => false,
+                };
+                if !seated {
+                    self.remove_identity(&room, &identity).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Call `method` of the media server's room service, as an admin of `room` (or able
+    /// to list rooms, without one). `None` if what it names isn't there.
+    async fn call(
+        &self,
+        method: &str,
+        room: Option<&str>,
+        body: &Value,
+    ) -> anyhow::Result<Option<Value>> {
         let now = OffsetDateTime::now_utc();
+        let grant = match room {
+            Some(room) => json!({ "room": room, "roomAdmin": true }),
+            None => json!({ "roomList": true }),
+        };
         let admin = json!({
             "iss": self.config.api_key,
             "nbf": now.unix_timestamp(),
             "exp": (now + ADMIN_TTL).unix_timestamp(),
-            "video": { "room": room, "roomAdmin": true },
+            "video": grant,
         });
         let url = format!(
-            "{}/twirp/livekit.RoomService/RemoveParticipant",
+            "{}/twirp/livekit.RoomService/{method}",
             self.config.api_url.trim_end_matches('/')
         );
         let resp = self
             .http
             .post(url)
             .bearer_auth(sign(&self.config.api_secret, &admin))
-            .json(&json!({ "room": room, "identity": user.to_string() }))
+            .json(body)
             .send()
             .await?;
         match resp.status() {
-            s if s.is_success() => Ok(()),
-            reqwest::StatusCode::NOT_FOUND => Ok(()),
-            s => anyhow::bail!("the media server answered {s}"),
+            s if s.is_success() => Ok(Some(resp.json().await?)),
+            reqwest::StatusCode::NOT_FOUND => Ok(None),
+            s => anyhow::bail!("the media server answered {s} to {method}"),
         }
     }
+}
+
+/// The `field` of each item in `reply[list]`.
+fn names(reply: Option<&Value>, list: &str, field: &str) -> Vec<String> {
+    reply
+        .and_then(|r| r[list].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item[field].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// `claims` as an HS256 JWT signed with `secret`.
@@ -169,7 +228,8 @@ fn sign(secret: &MediaSecret, claims: &Value) -> String {
     format!("{signed}.{signature}")
 }
 
-/// With a media service, take people out of a room whenever their seat there ends.
+/// With a media service, take people out of a room whenever their seat there ends, and
+/// check every room against the seats now and then, which also retries what failed.
 pub fn spawn_revoker(state: AppState) {
     let Some(media) = state.media.clone() else {
         return;
@@ -177,10 +237,18 @@ pub fn spawn_revoker(state: AppState) {
     let (tx, mut ended) = mpsc::unbounded_channel();
     state.hub.on_seat_end(tx);
     let shutdown = state.shutdown.clone();
+    let mut check = tokio::time::interval(state.config.media_reconcile);
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tokio::spawn(async move {
         loop {
             let (user, channel) = tokio::select! {
                 _ = shutdown.cancelled() => return,
+                _ = check.tick() => {
+                    if let Err(e) = media.reconcile(&state.hub).await {
+                        tracing::warn!(error = %e, "checking media rooms against seats failed");
+                    }
+                    continue;
+                }
                 next = ended.recv() => match next {
                     Some(seat) => seat,
                     None => return,
