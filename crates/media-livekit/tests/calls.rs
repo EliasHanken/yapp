@@ -1,6 +1,6 @@
 //! Two people in a voice channel hear each other through a real LiveKit: YAPP's server
 //! mints the passes, client-core follows the seats, and this crate's engine carries the
-//! audio. Neither touches a microphone: each says a tone (alice 440 Hz, bob 660 Hz) and
+//! audio and measures how the call is doing. Neither touches a microphone: each says a tone (alice 440 Hz, bob 660 Hz) and
 //! records what it hears.
 //!
 //! Skipped unless a LiveKit is running, with `token_revocation` on. From the repository
@@ -220,6 +220,29 @@ async fn two_people_hear_each_other_and_mute_deafen_leave_and_drops_act_on_it(po
         "alice hears 660 Hz"
     );
     eprintln!("both heard each other {:?} after joining", start.elapsed());
+
+    // How the call is doing, measured on the real connection: the round trip, both
+    // ways' bitrate, the codec, and the other person by name.
+    let measured = |c: &ClientHandle, other: UserId| {
+        let flowing = |b: Option<u32>| b.is_some_and(|b| b > 0);
+        c.call_stats().is_some_and(|s| {
+            s.round_trip.is_some()
+                && flowing(s.sent_bitrate)
+                && flowing(s.received.bitrate)
+                && s.received.jitter.is_some()
+                && s.received.loss.is_some()
+                && s.codec.is_some()
+                && s.people
+                    .iter()
+                    .any(|p| p.user == other && flowing(p.reception.bitrate))
+        })
+    };
+    assert!(
+        eventually(|| async { measured(&alice, s.bob) && measured(&bob, s.alice) }).await,
+        "the call is measured: {:?}",
+        alice.call_stats()
+    );
+    eprintln!("{}", alice.call_report());
     let speaking = || async { bob.is_speaking(s.alice) && alice.is_speaking(s.bob) };
     assert!(eventually(speaking).await, "and see each other speaking");
 

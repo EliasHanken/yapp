@@ -1,7 +1,9 @@
 //! One call: a LiveKit room with our microphone track published.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use livekit::prelude::*;
 use livekit::webrtc::audio_source::AudioSourceOptions;
@@ -10,18 +12,20 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
-    ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass,
+    ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass,
 };
 
 use crate::Audio;
 use crate::devices::{self, IfGone, devices_error};
 use crate::headless::{self, Hear, SAMPLE_RATE};
+use crate::stats::{self, Totals};
 
 /// How much of what is sent the headless source queues, in ms.
 const SOURCE_QUEUE_MS: u32 = 100;
 
 pub(crate) struct LiveKitCall {
-    room: Room,
+    /// Shared with each stats read, whose future must stand alone (`'static`).
+    room: Arc<Room>,
     microphone: LocalTrackPublication,
     deafened: Arc<AtomicBool>,
     /// Follows the room's events: what to tell client-core, and deafen for new tracks.
@@ -38,6 +42,8 @@ pub(crate) struct LiveKitCall {
     /// Whether the microphone should send, as last applied. Held while applying, so a
     /// switch finishing late can't undo a mute (see [`Call::use_device`]).
     sending: Arc<Mutex<bool>>,
+    /// The totals the last stats were read at, for the next one's rates.
+    totals: Arc<Mutex<Totals>>,
 }
 
 /// Whether each device asked for at connect is the one in use.
@@ -137,7 +143,7 @@ impl LiveKitCall {
             None => (None, (Ok(()), Ok(()))),
         };
         let call = LiveKitCall {
-            room,
+            room: Arc::new(room),
             microphone,
             deafened,
             follower,
@@ -146,6 +152,7 @@ impl LiveKitCall {
             devices: platform,
             watcher,
             sending: Arc::new(Mutex::new(controls.send)),
+            totals: Arc::new(Mutex::new(Totals::default())),
         };
         Ok((call, at_start))
     }
@@ -224,6 +231,27 @@ impl Call for LiveKitCall {
         })
     }
 
+    /// The SDK's stats are async (libwebrtc gathers them on its own thread and calls
+    /// back), so they're read on the runtime like mute is, not on a blocking thread.
+    fn stats(&self) -> BoxFuture<'static, Result<MeasuredStats, CallError>> {
+        let (room, totals) = (self.room.clone(), self.totals.clone());
+        Box::pin(async move {
+            let owners = owners(&room);
+            let session = room
+                .get_stats()
+                .await
+                .map_err(|e| CallError::Stats(e.to_string()))?;
+            let lists = [
+                session.publisher_stats.as_slice(),
+                session.subscriber_stats.as_slice(),
+            ];
+            let mut totals = totals.lock().unwrap_or_else(|p| p.into_inner());
+            let (measured, now) = stats::measure(&lists, &owners, &totals, Instant::now());
+            *totals = now;
+            Ok(measured)
+        })
+    }
+
     fn hang_up(mut self: Box<Self>) -> BoxFuture<'static, ()> {
         Box::pin(async move {
             self.stop_tasks();
@@ -243,6 +271,20 @@ impl Drop for LiveKitCall {
     fn drop(&mut self) {
         self.stop_tasks();
     }
+}
+
+/// Who sends each remote audio track, by the track's id (what libwebrtc's stats call
+/// its `trackIdentifier`).
+fn owners(room: &Room) -> HashMap<String, String> {
+    let mut owners = HashMap::new();
+    for person in room.remote_participants().values() {
+        for publication in person.track_publications().values() {
+            if let Some(RemoteTrack::Audio(track)) = publication.track() {
+                owners.insert(track.rtc_track().id(), person.identity().to_string());
+            }
+        }
+    }
+    owners
 }
 
 /// Deafened: the media server stops sending us that track, and it isn't played.
