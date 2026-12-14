@@ -44,7 +44,7 @@ use yapp_client_core::call::{
 };
 use yapp_protocol::http::MediaEngine;
 
-pub use headless::{Headless, Hear, SAMPLE_RATE, SAMPLES_PER_FRAME, Say};
+pub use headless::{Headless, Hear, SAMPLE_RATE, SAMPLES_PER_FRAME, Say, tone_share};
 
 /// Connects calls to a LiveKit server.
 pub struct LiveKitEngine {
