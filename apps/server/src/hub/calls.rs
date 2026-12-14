@@ -25,6 +25,9 @@ struct Call {
     answered: bool,
     /// Whom it rings now (since `started_at`).
     ringing: HashSet<UserId>,
+    /// Those rung were told ([`Hub::announce_rings`]). Until then nobody hears of the
+    /// rings, not even that they stopped.
+    announced: bool,
 }
 
 #[derive(Default)]
@@ -65,8 +68,16 @@ impl Outbox {
         self.deliver(chosen, &text);
     }
 
-    /// Stop `user`'s ring in `channel` on all their devices.
+    /// Stop `user`'s ring in `channel` on all their devices, if they were told of it.
     fn ring_ended(&mut self, inner: &Inner, user: UserId, channel: ChannelId, reason: RingEnd) {
+        let announced = inner
+            .calls
+            .by_channel
+            .get(&channel)
+            .is_some_and(|c| c.announced);
+        if !announced {
+            return;
+        }
         let frame = ServerFrame::CallRingEnded {
             channel_id: channel,
             reason,
@@ -91,6 +102,10 @@ impl Outbox {
         } else {
             RingEnd::Ended
         };
+        // Told before the call goes, while it still says whether its rings were heard.
+        for rung in stopped {
+            self.ring_ended(inner, rung, channel, reason);
+        }
         if !still_on && let Some(call) = inner.calls.by_channel.remove(&channel) {
             self.calls_ended.push(CallEnded {
                 channel,
@@ -100,18 +115,16 @@ impl Outbox {
                 answered: call.answered,
             });
         }
-        for rung in stopped {
-            self.ring_ended(inner, rung, channel, reason);
-        }
     }
 }
 
 impl Hub {
     /// Seat `user` in the conversation `channel`'s call from `session`, leaving any other
-    /// voice room: answering it if one is going on, or starting it and ringing `ring`
-    /// (those of the conversation's others the caller may ring; the caller checked
-    /// `user` may join). Returns everyone in the call and, for a call this started that
-    /// rings anyone, the id to time its ring out with ([`Hub::ring_timed_out`]).
+    /// voice room: answering it if one is going on, or starting it, if `may_start`
+    /// allows (a rate limit, asked only for a real start), to ring `ring` (those of the
+    /// conversation's others the caller may ring; the caller checked `user` may join).
+    /// A start's rings are kept quiet until [`Hub::announce_rings`] with the id this
+    /// returns. Returns everyone in the call too.
     pub fn join_call(
         &self,
         user: UserId,
@@ -119,16 +132,26 @@ impl Hub {
         channel: ChannelId,
         (self_mute, self_deaf): (bool, bool),
         ring: &[UserId],
+        may_start: impl FnOnce() -> Result<(), JoinRefused>,
     ) -> Result<(Vec<VoiceStateDto>, Option<u64>), JoinRefused> {
+        let allow = |inner: &Inner| {
+            if inner.calls.by_channel.contains_key(&channel) {
+                Ok(())
+            } else {
+                may_start()
+            }
+        };
         self.take_seat(
             user,
             session,
             channel,
             (self_mute, self_deaf),
+            allow,
             |inner, out| match inner.calls.by_channel.get_mut(&channel) {
                 Some(call) => {
                     call.answered |= user != call.caller;
-                    if call.ringing.remove(&user) {
+                    let was_rung = call.ringing.remove(&user);
+                    if was_rung && call.announced {
                         let here = |s| s == Some(session);
                         let answered = |reason| ServerFrame::CallRingEnded {
                             channel_id: channel,
@@ -145,9 +168,35 @@ impl Hub {
                     }
                     None
                 }
-                None => start(inner, out, user, channel, ring),
+                None => Some(start(inner, user, channel, ring)),
             },
         )
+    }
+
+    /// Ring those call `id` in `channel` still rings, now that its start stands. Does
+    /// nothing if that call is over.
+    pub fn announce_rings(&self, channel: ChannelId, id: u64) {
+        let mut out = Outbox::default();
+        {
+            let mut inner = self.write();
+            let Some(call) = inner.calls.by_channel.get_mut(&channel) else {
+                return;
+            };
+            if call.id != id || call.announced {
+                return;
+            }
+            call.announced = true;
+            let frame = ServerFrame::CallRinging(RingDto {
+                channel_id: channel,
+                from: call.caller,
+                since: call.started_at,
+            });
+            let rung: Vec<UserId> = call.ringing.iter().copied().collect();
+            for user in rung {
+                out.tell_rung(&inner, user, &frame, |_| true);
+            }
+        }
+        self.finish_voice(out);
     }
 
     /// Whether a call is going on in `channel`.
@@ -200,7 +249,7 @@ impl Hub {
             .calls
             .by_channel
             .iter()
-            .filter(|(_, call)| call.ringing.contains(&user))
+            .filter(|(_, call)| call.announced && call.ringing.contains(&user))
             .map(|(channel, call)| RingDto {
                 channel_id: *channel,
                 from: call.caller,
@@ -217,15 +266,9 @@ impl Hub {
     }
 }
 
-/// `caller` took the first seat in `channel`: the call starts and rings those of `ring`
-/// who aren't in it already. Returns the call's id if it rings anyone.
-fn start(
-    inner: &mut Inner,
-    out: &mut Outbox,
-    caller: UserId,
-    channel: ChannelId,
-    ring: &[UserId],
-) -> Option<u64> {
+/// `caller` took the first seat in `channel`: the call starts, to ring those of `ring`
+/// who aren't in it already once announced. Returns the call's id.
+fn start(inner: &mut Inner, caller: UserId, channel: ChannelId, ring: &[UserId]) -> u64 {
     let id = inner.calls.next_id;
     inner.calls.next_id += 1;
     let started_at = OffsetDateTime::now_utc();
@@ -234,15 +277,6 @@ fn start(
         .copied()
         .filter(|u| *u != caller && inner.seats.channel_of(*u) != Some(channel))
         .collect();
-    let frame = ServerFrame::CallRinging(RingDto {
-        channel_id: channel,
-        from: caller,
-        since: started_at,
-    });
-    for user in &ringing {
-        out.tell_rung(inner, *user, &frame, |_| true);
-    }
-    let rings = !ringing.is_empty();
     inner.calls.by_channel.insert(
         channel,
         Call {
@@ -251,7 +285,8 @@ fn start(
             started_at,
             answered: false,
             ringing,
+            announced: false,
         },
     );
-    rings.then_some(id)
+    id
 }

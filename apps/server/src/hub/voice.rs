@@ -48,6 +48,8 @@ pub enum JoinRefused {
     NotConnected,
     /// The channel holds [`MAX_VOICE_PARTICIPANTS`] already.
     Full,
+    /// The join would start a call, and its starter has started too many lately.
+    Limited { retry_after_s: u64 },
 }
 
 #[derive(Default)]
@@ -169,18 +171,20 @@ impl Hub {
         self_mute: bool,
         self_deaf: bool,
     ) -> Result<Vec<VoiceStateDto>, JoinRefused> {
-        let seated = self.take_seat(user, session, channel, (self_mute, self_deaf), |_, _| ());
+        let flags = (self_mute, self_deaf);
+        let seated = self.take_seat(user, session, channel, flags, |_| Ok(()), |_, _| ());
         seated.map(|(states, ())| states)
     }
 
-    /// [`Hub::join_voice`], then `then` under the same lock, with the seat taken and its
-    /// frames queued.
+    /// [`Hub::join_voice`], under one lock: `allow` may refuse before the seat is
+    /// taken, and `then` runs with the seat taken and its frames queued.
     pub(super) fn take_seat<R>(
         &self,
         user: UserId,
         session: SessionId,
         channel: ChannelId,
         (self_mute, self_deaf): (bool, bool),
+        allow: impl FnOnce(&Inner) -> Result<(), JoinRefused>,
         then: impl FnOnce(&mut Inner, &mut Outbox) -> R,
     ) -> Result<(Vec<VoiceStateDto>, R), JoinRefused> {
         let mut out = Outbox::default();
@@ -195,6 +199,7 @@ impl Hub {
             {
                 return Err(JoinRefused::Full);
             }
+            allow(&inner)?;
             let seat = Seat {
                 channel,
                 session,
