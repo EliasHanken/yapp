@@ -733,6 +733,15 @@ impl Api {
         .await
     }
 
+    pub(crate) async fn set_topic(&self, channel: ChannelId, topic: &str) -> Result<(), ApiError> {
+        let body = yapp_protocol::http::SetTopicRequest {
+            topic: topic.to_owned(),
+        };
+        let path = format!("/v1/channels/{channel}/topic");
+        self.send_json(reqwest::Method::PUT, &path, &body).await?;
+        Ok(())
+    }
+
     pub(crate) async fn pin_message(
         &self,
         channel: ChannelId,

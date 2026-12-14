@@ -702,6 +702,21 @@ pub async fn unpin_message(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn set_topic(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+    body: Result<Json<yapp_protocol::http::SetTopicRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    // Taken before the change: the hub won't let it undo a loss of access after it.
+    let as_of = std::time::Instant::now();
+    let can_see = crate::topics::set(&state.pool, session.user.id, channel, &req.topic).await?;
+    state.access_grew(&can_see, &[], as_of);
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn list_pins(
     State(state): State<AppState>,
     session: AuthedSession,

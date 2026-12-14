@@ -318,6 +318,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::pin_message).delete(http::unpin_message),
         )
         .route("/v1/channels/{id}/pins", get(http::list_pins))
+        .route(
+            "/v1/channels/{id}/topic",
+            axum::routing::put(http::set_topic),
+        )
         .route("/v1/invites/join", post(http::join_workspace))
         .route(
             "/v1/workspaces/{id}/invites",

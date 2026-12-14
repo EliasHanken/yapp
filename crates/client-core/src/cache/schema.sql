@@ -23,6 +23,8 @@ CREATE TABLE channels (
     kind           TEXT NOT NULL,
     -- 'text' or 'voice' (M2a).
     medium         TEXT NOT NULL DEFAULT 'text',
+    -- One line under the name ('' for none).
+    topic          TEXT NOT NULL DEFAULT '',
     position       INTEGER NOT NULL,
     latest_seq     INTEGER NOT NULL DEFAULT 0,
     -- Seqs at or below base_seq are history (fetched on scroll), never auto-filled holes.

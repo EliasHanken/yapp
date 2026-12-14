@@ -51,6 +51,7 @@ mod text_input;
 mod text_layout;
 mod text_model;
 mod theme;
+mod topic_editor;
 mod typing;
 mod unread;
 mod user_card;

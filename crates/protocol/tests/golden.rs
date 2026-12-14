@@ -104,6 +104,7 @@ fn golden_workspaces() {
                     medium: ChannelMedium::Text,
                     latest_seq: Seq::try_from(42).unwrap(),
                     last_read_seq: Seq::try_from(40).unwrap(),
+                    topic: String::new(),
                 }],
             }],
             direct: vec![DirectDto {
@@ -482,6 +483,7 @@ fn workspace_management_types() {
         medium: ChannelMedium::Text,
         latest_seq: Seq::ZERO,
         last_read_seq: Seq::ZERO,
+        topic: String::new(),
     };
     check(
         "create_workspace_request",
@@ -815,6 +817,7 @@ fn voice_types() {
             medium: ChannelMedium::Voice,
             latest_seq: Seq::ZERO,
             last_read_seq: Seq::ZERO,
+            topic: String::new(),
         },
     );
     check(

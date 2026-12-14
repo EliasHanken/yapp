@@ -282,6 +282,9 @@ pub struct ChannelDto {
     /// Where you have read up to (slice 6); left out while nothing is read.
     #[serde(default, skip_serializing_if = "Seq::is_zero")]
     pub last_read_seq: Seq,
+    /// One line under the channel's name; left out when there is none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub topic: String,
 }
 
 /// A direct-message conversation: its members (you included) name it.
@@ -545,6 +548,13 @@ pub struct EditMessageRequest {
 pub struct HistoryResponse {
     pub messages: Vec<MessageDto>,
     pub has_more: bool,
+}
+
+/// `PUT /v1/channels/{id}/topic` (owners and admins; '' clears it). One line, at most
+/// 250 characters, trimmed. Conversations have no topic.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTopicRequest {
+    pub topic: String,
 }
 
 /// `GET /v1/channels/{id}/pins`: the channel's pinned messages, newest pinned first (at

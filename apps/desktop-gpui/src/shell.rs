@@ -71,6 +71,7 @@ pub(crate) enum ModalKind {
     Mentions,
     Saved,
     Pins,
+    Topic,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -669,6 +670,40 @@ impl Shell {
         self.open_modal(ModalKind::Settings, panel, sub, window, cx);
     }
 
+    /// May you set the open channel's topic? Owners and admins of its workspace.
+    fn may_set_topic(&self) -> bool {
+        self.current_channel().is_some()
+            && self.moderator_role().is_some_and(|r| r.manages_channels())
+    }
+
+    /// The "Channel topic" dialog for the open channel.
+    pub(crate) fn open_topic_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_set_topic() {
+            return;
+        }
+        let Some(ch) = self.current_channel() else {
+            return;
+        };
+        let target = crate::topic_editor::TopicTarget {
+            channel: ch.id,
+            label: format!("#{}", ch.name),
+            current: ch.topic.clone(),
+        };
+        let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+        let dialog = cx
+            .new(|cx| crate::topic_editor::TopicEditor::new(rt, client, theme, target, window, cx));
+        let sub = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, _: &crate::topic_editor::TopicEvent, window, cx| {
+                this.close_modal(window, cx);
+                this.reload_workspaces();
+                cx.notify();
+            },
+        );
+        self.open_modal(ModalKind::Topic, dialog, sub, window, cx);
+    }
+
     fn open_new_item(&mut self, item: NewItem, window: &mut Window, cx: &mut Context<Self>) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let dialog = cx.new(|cx| NewItemDialog::new(rt, client, theme, item, window, cx));
@@ -868,6 +903,7 @@ impl Shell {
             Command::Mentions => self.open_mentions(window, cx),
             Command::Saved => self.open_saved(window, cx),
             Command::Pins => self.open_pins(window, cx),
+            Command::SetTopic => self.open_topic_editor(window, cx),
             Command::ToggleMute => {
                 let mute = !client.voice_choice().self_mute;
                 self.voice_job(async move { client.set_self_mute(mute).await }, cx)
@@ -1751,6 +1787,42 @@ impl Shell {
             .find(|c| c.id == id)
     }
 
+    /// The open channel's topic beside its name, filling the header's free space; owners
+    /// and admins click it (or "Add a topic") to edit it.
+    fn render_topic(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let topic = self
+            .current_channel()
+            .map(|ch| ch.topic.clone())
+            .unwrap_or_default();
+        let editable = !self.fixture && self.may_set_topic();
+        let text = match (topic.is_empty(), editable) {
+            (false, _) => Some(topic),
+            (true, true) => Some("Add a topic".to_owned()),
+            (true, false) => None,
+        };
+        div()
+            .id("channel-topic")
+            .flex_1()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(t.size.small))
+            .text_color(c.ink_muted)
+            .children(text)
+            .when(editable, |d| {
+                d.role(Role::Button)
+                    .aria_label("Edit the channel topic")
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(c.ink))
+                    .focus_visible(|s| s.text_color(c.ink))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_topic_editor(window, cx)))
+            })
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
@@ -1772,7 +1844,7 @@ impl Shell {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
-            .child(div().flex_1())
+            .child(self.render_topic(cx))
             .children(self.render_voice_join(cx))
             .children(self.render_block_toggle(cx))
             .when(!self.fixture && self.channel.is_some(), |d| {

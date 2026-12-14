@@ -31,7 +31,7 @@ pub use view::{ChannelView, DeliveryState, MessageView, Quote, Quoted};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -67,6 +67,8 @@ pub struct ChannelSummary {
     pub unread: u32,
     /// Those of them that mention you (`@username`), as far as this cache holds them.
     pub mentions: u32,
+    /// One line under the name ('' for none).
+    pub topic: String,
 }
 
 /// A direct-message conversation, named by its other members.
@@ -212,6 +214,16 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        11 => {
+            // v12: channel topics.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE channels ADD COLUMN topic TEXT NOT NULL DEFAULT '';
+                 PRAGMA user_version = 12;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         10 => {
@@ -796,7 +808,8 @@ impl Cache {
                 .collect::<rusqlite::Result<_>>()?;
             let mut ch_stmt = conn.prepare_cached(
                 "SELECT id, workspace_id, name, kind, latest_seq, contiguous_seq, last_read_seq,
-                 base_seq, medium FROM channels WHERE workspace_id IS NOT NULL ORDER BY position",
+                 base_seq, medium, topic FROM channels WHERE workspace_id IS NOT NULL
+                 ORDER BY position",
             )?;
             let rows = ch_stmt.query_map([], |r| {
                 Ok((
@@ -809,10 +822,11 @@ impl Cache {
                     r.get::<_, i64>(6)?,
                     r.get::<_, i64>(7)?,
                     r.get::<_, String>(8)?,
+                    r.get::<_, String>(9)?,
                 ))
             })?;
             for row in rows {
-                let (id, ws, name, kind, latest, contiguous, mark, base, medium) = row?;
+                let (id, ws, name, kind, latest, contiguous, mark, base, medium, topic) = row?;
                 let unread = read_state::unread_count(conn, &blob(id), &me, mark, base)?;
                 let mentions = match unread {
                     0 => 0,
@@ -828,6 +842,7 @@ impl Cache {
                     contiguous_seq: seq(contiguous)?,
                     unread,
                     mentions,
+                    topic,
                 };
                 if let Some(w) = out.iter_mut().find(|w| w.id == summary.workspace_id) {
                     w.channels.push(summary);
@@ -1220,11 +1235,11 @@ fn upsert_workspaces_in_tx(
             keep_ch.insert(blob(ch.id.as_uuid()));
             tx.execute(
                 "INSERT INTO channels (id, workspace_id, name, kind, position, latest_seq,
-                 last_read_seq, medium)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 last_read_seq, medium, topic)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT (id) DO UPDATE SET workspace_id = excluded.workspace_id,
                  name = excluded.name, kind = excluded.kind, position = excluded.position,
-                 medium = excluded.medium,
+                 medium = excluded.medium, topic = excluded.topic,
                  latest_seq = max(latest_seq, excluded.latest_seq),
                  last_read_seq = max(last_read_seq, excluded.last_read_seq)",
                 params![
@@ -1235,7 +1250,8 @@ fn upsert_workspaces_in_tx(
                     cpos as i64,
                     ch.latest_seq.get(),
                     ch.last_read_seq.get(),
-                    ch.medium.as_str()
+                    ch.medium.as_str(),
+                    ch.topic
                 ],
             )?;
             note_read_ahead(tx, ch.id, ch.last_read_seq, &mut ahead)?;

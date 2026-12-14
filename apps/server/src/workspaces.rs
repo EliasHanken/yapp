@@ -156,6 +156,7 @@ pub async fn create_channel(
         medium,
         latest_seq: Seq::ZERO,
         last_read_seq: Seq::ZERO,
+        topic: String::new(),
     };
     Ok((channel, can_see))
 }

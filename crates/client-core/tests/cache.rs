@@ -66,6 +66,7 @@ async fn fixture() -> Fx {
         medium: Default::default(),
         latest_seq: Seq::ZERO,
         last_read_seq: Seq::ZERO,
+        topic: String::new(),
     };
     cache
         .upsert_directory(
@@ -405,6 +406,7 @@ async fn upsert_removing_channel_purges_its_messages() {
         medium: Default::default(),
         latest_seq: Seq::ZERO,
         last_read_seq: Seq::ZERO,
+        topic: String::new(),
     };
     f.cache
         .upsert_directory(
@@ -582,7 +584,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }

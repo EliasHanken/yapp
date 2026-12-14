@@ -700,6 +700,13 @@ impl ClientHandle {
         Ok(self.shared.api.saved().await?)
     }
 
+    /// Set a workspace channel's topic (owners and admins; '' clears it). In
+    /// [`workspaces`](Self::workspaces) when this returns; others see it live.
+    pub async fn set_topic(&self, channel: ChannelId, topic: &str) -> Result<()> {
+        self.shared.api.set_topic(channel, topic).await?;
+        self.refresh_workspaces().await
+    }
+
     /// Pin `message` in `channel` (`on`) or unpin it: owners and admins in a workspace's
     /// channels, anyone in a conversation. Needs a connection.
     pub async fn pin_message(

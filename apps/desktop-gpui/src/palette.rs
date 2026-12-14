@@ -17,13 +17,14 @@ pub enum Command {
     Mentions,
     Saved,
     Pins,
+    SetTopic,
     ToggleMute,
     ToggleDeafen,
     LeaveVoice,
 }
 
 impl Command {
-    const ALL: [Command; 12] = [
+    const ALL: [Command; 13] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -33,6 +34,7 @@ impl Command {
         Command::Mentions,
         Command::Saved,
         Command::Pins,
+        Command::SetTopic,
         Command::ToggleMute,
         Command::ToggleDeafen,
         Command::LeaveVoice,
@@ -49,6 +51,7 @@ impl Command {
             Command::Mentions => "Show your mentions",
             Command::Saved => "Show saved messages",
             Command::Pins => "Show pinned messages",
+            Command::SetTopic => "Set the channel topic",
             Command::ToggleMute => "Mute or unmute your microphone",
             Command::ToggleDeafen => "Deafen or undeafen",
             Command::LeaveVoice => "Leave voice",
