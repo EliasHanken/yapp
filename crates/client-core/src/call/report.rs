@@ -4,7 +4,9 @@
 //! numbers, and your own devices by name. Never the pass or the media server's address
 //! (they can carry a token, the room and an IP address), the room, user ids, or others'
 //! names; people heard are counted and numbered, not named. Nothing from an engine is
-//! copied in as is: the codec is cut down to what a codec's name can be.
+//! copied in as is: the codec is cut down to what a codec's name can be. Your devices'
+//! names are as the system gives them, and can carry your own name ("Sam's AirPods"):
+//! the report is shown before it's copied, so you see that.
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -29,8 +31,8 @@ struct Facts {
 impl ClientHandle {
     /// How your call is going, as plain text to copy into a bug report: the app's
     /// version, the system, the call's state and numbers, its quality, and the
-    /// microphone and speakers in use. Names no one and carries nothing secret (see the
-    /// module's notes), so it is safe to paste anywhere.
+    /// microphone and speakers in use. Names no one else and carries nothing secret (see
+    /// the module's notes); your devices' names can carry your own.
     pub fn call_report(&self) -> String {
         let sh = &self.shared;
         let choice = sh.voice.choice();
