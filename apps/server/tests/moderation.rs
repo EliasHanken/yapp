@@ -160,7 +160,28 @@ async fn bans_follow_the_same_rules_as_removing(pool: PgPool) {
         c.ban(&alice, ws, c.s.bob, &long).await,
         StatusCode::BAD_REQUEST
     );
-    // Someone who already left can still be banned, so they can't come back.
+    assert_eq!(
+        c.ban(&alice, ws, c.s.carol, "").await,
+        StatusCode::NOT_FOUND,
+        "someone who was never here looks the same as no one"
+    );
+    // Someone who spoke here and left can still be banned, so they can't come back.
+    let code = c.link(&alice, ws).await;
+    assert_eq!(c.join(&carol, &code).await, StatusCode::OK);
+    let body = json!({"client_message_id": ClientMessageId::new(), "body": "bye all"});
+    let path = format!("/v1/channels/{}/messages", c.s.a_general);
+    assert_eq!(
+        c.post_json(&carol, &path, &body).await.status(),
+        StatusCode::CREATED
+    );
+    let leave = c
+        .http
+        .delete(c.url(&format!("/v1/workspaces/{ws}/members/{}", c.s.carol)))
+        .bearer_auth(&carol)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(leave.status(), StatusCode::NO_CONTENT);
     assert_eq!(
         c.ban(&alice, ws, c.s.carol, "").await,
         StatusCode::NO_CONTENT

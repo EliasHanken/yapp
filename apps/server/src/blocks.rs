@@ -10,7 +10,7 @@ use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::UserDto;
 
 use crate::error::AppError;
-use crate::profiles::user_dto;
+use crate::profiles::{self, user_dto};
 
 /// Block (`on`) or unblock `target`. Both are idempotent.
 pub async fn set(pool: &PgPool, me: UserId, target: UserId, on: bool) -> Result<(), AppError> {
@@ -25,23 +25,18 @@ pub async fn set(pool: &PgPool, me: UserId, target: UserId, on: bool) -> Result<
             .await?;
         return Ok(());
     }
-    let done = sqlx::query(
-        "INSERT INTO user_blocks (blocker_id, blocked_id) SELECT $1, id FROM users WHERE id = $2 \
-         ON CONFLICT DO NOTHING",
+    let mut conn = pool.acquire().await?;
+    // Only people you could know exist: blocking mustn't tell you whether an id is taken.
+    if !profiles::can_see(&mut conn, me, target).await? {
+        return Err(AppError::NotFound);
+    }
+    sqlx::query(
+        "INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
     )
     .bind(me.as_uuid())
     .bind(target.as_uuid())
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
-    if done.rows_affected() == 0 {
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)")
-            .bind(target.as_uuid())
-            .fetch_one(pool)
-            .await?;
-        if !exists {
-            return Err(AppError::NotFound);
-        }
-    }
     Ok(())
 }
 

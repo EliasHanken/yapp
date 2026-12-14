@@ -269,7 +269,13 @@ async fn load(conn: &mut PgConnection, user: UserId) -> Result<ProfileDto, AppEr
 
 /// Whether `viewer` may see `user`: themselves, or sharing a workspace or a
 /// conversation (channel membership covers private channels and DMs).
-async fn can_see(conn: &mut PgConnection, viewer: UserId, user: UserId) -> Result<bool, AppError> {
+/// May `viewer` know `user` exists? Themselves, or someone they share a workspace or a
+/// conversation with.
+pub(crate) async fn can_see(
+    conn: &mut PgConnection,
+    viewer: UserId,
+    user: UserId,
+) -> Result<bool, AppError> {
     Ok(sqlx::query_scalar(
         "SELECT $1 = $2 \
          OR EXISTS (SELECT 1 FROM memberships a JOIN memberships b ON b.workspace_id = a.workspace_id \

@@ -12,7 +12,7 @@ use yapp_domain::{Role, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, BanDto, UserDto};
 
 use crate::error::AppError;
-use crate::profiles::user_dto;
+use crate::profiles::{self, user_dto};
 use crate::workspaces::{self, role_of};
 
 /// Longest ban reason, in characters.
@@ -61,6 +61,48 @@ pub(crate) async fn record(
     Ok(())
 }
 
+/// Has `user` written in any of `workspace`'s channels (they may since have left)?
+async fn wrote_in(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    user: UserId,
+) -> Result<bool, AppError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM messages m JOIN channels c ON c.id = m.channel_id \
+         WHERE c.workspace_id = $1 AND m.author_id = $2)",
+    )
+    .bind(workspace.as_uuid())
+    .bind(user.as_uuid())
+    .fetch_one(db)
+    .await?)
+}
+
+pub(crate) enum BanLock {
+    /// Joining: read the bans, and hold off any ban until this transaction ends.
+    Check,
+    /// Banning: wait out joins in progress, and hold off new ones.
+    Change,
+}
+
+/// Serialize bans with joins in one workspace, so a join that checked for a ban can't
+/// commit after a ban that removed nobody (the person wasn't in yet). Joins only wait on
+/// bans, not on each other.
+pub(crate) async fn lock_bans(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    how: BanLock,
+) -> Result<(), AppError> {
+    let sql = match how {
+        BanLock::Check => "SELECT 1 FROM workspaces WHERE id = $1 FOR SHARE",
+        BanLock::Change => "SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE",
+    };
+    sqlx::query(sql)
+        .bind(workspace.as_uuid())
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// Is `user` banned from `workspace`?
 pub(crate) async fn is_banned(
     db: &mut PgConnection,
@@ -93,6 +135,7 @@ pub async fn ban(
         )));
     }
     let mut tx = pool.begin().await?;
+    lock_bans(&mut tx, workspace, BanLock::Change).await?;
     let actor_role = role_of(&mut tx, actor, workspace)
         .await?
         .ok_or(AppError::NotFound)?;
@@ -107,11 +150,11 @@ pub async fn ban(
     if !allowed {
         return Err(AppError::Forbidden);
     }
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)")
-        .bind(target.as_uuid())
-        .fetch_one(&mut *tx)
-        .await?;
-    if !exists {
+    // Only people the moderator could know exist (a ban mustn't tell whether an id is
+    // taken): someone they share a space with, or who has written here before.
+    if !profiles::can_see(&mut tx, actor, target).await?
+        && !wrote_in(&mut tx, workspace, target).await?
+    {
         return Err(AppError::NotFound);
     }
     workspaces::remove_in(&mut tx, actor, workspace, target).await?;

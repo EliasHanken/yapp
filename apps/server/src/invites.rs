@@ -13,7 +13,7 @@ use yapp_protocol::http::{AuditAction, InviteDto, UserDto};
 
 use crate::auth::{self, SessionMeta, SessionRow};
 use crate::error::AppError;
-use crate::moderation;
+use crate::moderation::{self, BanLock};
 use crate::profiles::user_dto;
 
 use yapp_protocol::invite::CODE_PREFIX;
@@ -311,6 +311,7 @@ pub async fn join(pool: &PgPool, user: UserId, code: &str) -> Result<WorkspaceId
     else {
         return Err(AppError::InvalidInvite);
     };
+    moderation::lock_bans(&mut tx, WorkspaceId::from_uuid(workspace), BanLock::Check).await?;
     if moderation::is_banned(&mut tx, workspace, user).await? {
         // Like any other unusable code: a link doesn't say who is kept out.
         return Err(AppError::InvalidInvite);

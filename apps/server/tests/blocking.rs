@@ -10,7 +10,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use support::{Ctx, PW};
 use yapp_domain::{ChannelId, ClientMessageId, UserId};
-use yapp_protocol::http::{ListBlocksResponse, OpenDirectResponse};
+use yapp_protocol::http::{ListBlocksResponse, MessageDto, OpenDirectResponse};
 use yapp_server::app::Config;
 use yapp_server::auth::hash_password;
 use yapp_server::testing::{add_member, insert_user};
@@ -55,7 +55,12 @@ async fn blocking_someone_stops_direct_messages_both_ways(pool: PgPool) {
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let dm: OpenDirectResponse = c.dm(&alice, &[c.s.bob]).await.json().await.unwrap();
     let ch = dm.direct.id;
-    assert_eq!(c.say(&bob, ch, "hi").await, StatusCode::CREATED);
+    let body = json!({"client_message_id": ClientMessageId::new(), "body": "hi"});
+    let r = c
+        .post_json(&bob, &format!("/v1/channels/{ch}/messages"), &body)
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let bob_msg = r.json::<MessageDto>().await.unwrap().id;
 
     assert_eq!(c.block(&alice, c.s.bob, true).await, StatusCode::NO_CONTENT);
     assert_eq!(
@@ -76,6 +81,20 @@ async fn blocking_someone_stops_direct_messages_both_ways(pool: PgPool) {
         c.say(&bob, c.s.a_general, "workspace channels are shared space")
             .await,
         StatusCode::CREATED
+    );
+
+    let r = c
+        .http
+        .patch(c.url(&format!("/v1/channels/{ch}/messages/{bob_msg}")))
+        .bearer_auth(&bob)
+        .json(&json!({"body": "something worse"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r.status(),
+        StatusCode::FORBIDDEN,
+        "nor rewrite what's there"
     );
 
     assert_eq!(
@@ -107,6 +126,11 @@ async fn your_blocks_are_yours_alone(pool: PgPool) {
     assert_eq!(
         c.block(&alice, UserId::new(), true).await,
         StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        c.block(&alice, c.s.carol, true).await,
+        StatusCode::NOT_FOUND,
+        "someone you share nothing with looks the same as no one"
     );
     assert_eq!(
         c.block(&alice, c.s.carol, false).await,

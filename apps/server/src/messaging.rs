@@ -417,6 +417,10 @@ pub async fn edit_message(
     if found.deleted {
         return Err(AppError::NotFound);
     }
+    // Rewriting an old message is saying something new: a block stops it too.
+    if blocks::blocks_direct(&mut tx, actor, channel).await? {
+        return Err(AppError::Forbidden);
+    }
     let ids: Vec<Uuid> = remove.iter().map(|f| f.as_uuid()).collect();
     let removed: Vec<Uuid> = sqlx::query_scalar(
         "DELETE FROM attachments WHERE message_id = $1 AND id = ANY($2) RETURNING id",
