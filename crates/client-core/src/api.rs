@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, InviteId, MessageId,
-    ProfileImageId, Role, Seq, SessionId, UserId, WorkspaceId,
+    ProfileImageId, ReactionEmoji, Role, Seq, SessionId, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanDto, BanRequest, ChangePasswordRequest,
@@ -23,9 +23,9 @@ use yapp_protocol::http::{
     ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
     ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
     MarkReadRequest, MemberDto, MessageDto, OpenDirectRequest, OpenDirectResponse,
-    PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RegisterRequest,
-    SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
-    UpdateProfileRequest, UpdateVoiceRequest, UserDto, VoiceStateDto, WorkspaceDto,
+    PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse, ReactionsResponse,
+    RegisterRequest, SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest,
+    SetRoleRequest, UpdateProfileRequest, UpdateVoiceRequest, UserDto, VoiceStateDto, WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -489,6 +489,35 @@ impl Api {
     pub(crate) async fn blocks(&self) -> Result<Vec<UserDto>, ApiError> {
         let r: ListBlocksResponse = self.get_json("/v1/account/blocks").await?;
         Ok(r.users)
+    }
+
+    pub(crate) async fn react(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        emoji: &ReactionEmoji,
+        on: bool,
+    ) -> Result<ReactionsResponse, ApiError> {
+        // Every byte percent-encoded: an emoji is several, none of them path-safe.
+        let encoded: String = emoji
+            .as_str()
+            .bytes()
+            .map(|b| format!("%{b:02X}"))
+            .collect();
+        let path = format!("/v1/channels/{channel}/messages/{message}/reactions/{encoded}");
+        let method = if on {
+            reqwest::Method::PUT
+        } else {
+            reqwest::Method::DELETE
+        };
+        let resp = self
+            .http
+            .request(method, join(&self.base, &path))
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
     }
 
     /// Join `channel`'s voice room; returns everyone in it.

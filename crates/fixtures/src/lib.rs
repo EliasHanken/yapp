@@ -410,6 +410,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                     deleted: false,
                     rev: 0,
                     attachments: Vec::new(),
+                    reactions: None,
                 });
             }
             channels.push(ChannelDto {

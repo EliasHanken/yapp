@@ -150,6 +150,8 @@ pub struct Shell {
     pub(crate) profile_images: ProfileImages,
     /// The message whose Delete was clicked once (a second click deletes it).
     pub(crate) confirm_delete: Option<i64>,
+    /// The row (local id) whose quick reactions are open.
+    pub(crate) reacting: Option<i64>,
     modal: Option<Modal>,
     pub(crate) connection: ConnectionState,
     inspector: bool,
@@ -231,6 +233,7 @@ impl Shell {
             composer_error: None,
             editing: None,
             confirm_delete: None,
+            reacting: None,
             new_after: None,
             window_active: window.is_window_active(),
             pending_files: Vec::new(),
@@ -857,6 +860,11 @@ impl Shell {
             ),
         };
         let edit_box = being_edited.then(|| self.render_edit_box(cx));
+        let reactable = Self::can_react(&row) && !collapsed && !self.fixture;
+        let reactions = (!collapsed)
+            .then(|| self.render_reactions(&row, cx))
+            .flatten();
+        let quick_reactions = self.render_quick_reactions(&row, cx);
         // A send still in flight looks sent until it has taken noticeably long.
         let state = match &row.state {
             DeliveryState::Pending if !shows_pending(row.created_at_ms, now_ms()) => {
@@ -1030,6 +1038,8 @@ impl Shell {
                             )
                             .children(edit_box)
                             .children(attachments)
+                            .children(reactions)
+                            .children(quick_reactions)
                             .map(|d| match &state {
                                 DeliveryState::Sent => d,
                                 DeliveryState::Pending => d.child(
@@ -1074,8 +1084,13 @@ impl Shell {
                                 ),
                             }),
                     )
-                    .when(editable || deletable, |d| {
-                        d.child(self.row_actions(&row, editable, deletable, confirming, group, cx))
+                    .when(editable || deletable || reactable, |d| {
+                        let can = RowActions {
+                            react: reactable,
+                            edit: editable,
+                            delete: deletable,
+                        };
+                        d.child(self.row_actions(&row, can, confirming, group, cx))
                     }),
             )
             .into_any_element()
@@ -1090,13 +1105,12 @@ impl Shell {
             .map(|w| w.role)
     }
 
-    /// Edit and Delete, top right of a row: shown while the pointer is over it (and
-    /// while a delete waits for its second click).
+    /// React, Edit and Delete, top right of a row: shown while the pointer is over it
+    /// (and while a delete waits for its second click).
     fn row_actions(
         &self,
         row: &MessageView,
-        editable: bool,
-        deletable: bool,
+        can: RowActions,
         confirming: bool,
         group: SharedString,
         cx: &mut Context<Self>,
@@ -1120,7 +1134,17 @@ impl Shell {
             .when(!confirming, |d| {
                 d.invisible().group_hover(group, |s| s.visible())
             })
-            .when(editable, |d| {
+            .when(can.react, |d| {
+                let local_id = row.local_id;
+                d.child(
+                    icon_button(("msg-react", id), Icon::React, "React", &t).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.toggle_quick_reactions(local_id, cx)
+                        }),
+                    ),
+                )
+            })
+            .when(can.edit, |d| {
                 let row = row.clone();
                 d.child(
                     icon_button(("msg-edit", id), Icon::Edit, "Edit", &t).on_click(
@@ -1128,7 +1152,7 @@ impl Shell {
                     ),
                 )
             })
-            .when(deletable, |d| {
+            .when(can.delete, |d| {
                 let row = row.clone();
                 let delete = cx.listener(move |this, _, _, cx| this.delete_row(&row, cx));
                 d.child(if confirming {
@@ -1813,4 +1837,12 @@ enum Lead {
     Icon(Icon),
     /// The other person in a one-to-one conversation, with their status.
     Avatar(AnyElement),
+}
+
+/// Which hover actions a message row offers.
+#[derive(Clone, Copy)]
+struct RowActions {
+    react: bool,
+    edit: bool,
+    delete: bool,
 }

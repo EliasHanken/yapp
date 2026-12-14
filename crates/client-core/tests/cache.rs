@@ -7,9 +7,11 @@ use url::Url;
 use yapp_client_core::cache::{Cache, DeliveryState};
 use yapp_client_core::paths::cache_path;
 use yapp_domain::{
-    ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
+    ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, ReactionEmoji, Role, Seq,
+    UserId, WorkspaceId,
 };
-use yapp_protocol::http::{ChannelDto, MessageDto, UserDto, WorkspaceDto};
+use yapp_protocol::gateway::ReactionChange;
+use yapp_protocol::http::{ChannelDto, MessageDto, ReactionDto, UserDto, WorkspaceDto};
 
 struct Fx {
     _dir: tempfile::TempDir,
@@ -46,6 +48,7 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
         deleted: false,
         rev: 0,
         attachments: Vec::new(),
+        reactions: None,
     }
 }
 
@@ -575,7 +578,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, 9);
     assert!(cache.workspaces(UserId::new()).unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -694,6 +697,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              DROP TABLE direct_members;
              DROP INDEX messages_author;
              ALTER TABLE messages DROP COLUMN attachments;
+             ALTER TABLE messages DROP COLUMN reactions;
              ALTER TABLE users DROP COLUMN avatar_id;
              ALTER TABLE messages DROP COLUMN edited_at_ms;
              ALTER TABLE messages DROP COLUMN deleted;
@@ -771,5 +775,66 @@ async fn the_newest_revision_wins_whatever_order_updates_arrive_in() {
         f.cache.revisions().unwrap()[&f.x],
         3,
         "the cursor never goes back"
+    );
+}
+
+#[tokio::test]
+async fn an_older_reaction_frame_cant_undo_a_newer_one_and_edits_keep_reactions() {
+    let f = fixture().await;
+    let m = msg(f.x, 1, &f.me, "pizza?");
+    f.cache.apply_messages(vec![m.clone()]).await.unwrap();
+    let pizza = ReactionEmoji::parse("🍕").unwrap();
+    let change = |rev, count, added| ReactionChange {
+        channel_id: f.x,
+        message_id: m.id,
+        rev,
+        reactions: (count > 0)
+            .then(|| ReactionDto {
+                emoji: pizza.clone(),
+                count,
+                me: false,
+            })
+            .into_iter()
+            .collect(),
+        user_id: f.me.id,
+        emoji: pizza.clone(),
+        added,
+    };
+    let shown = |cache: &Cache| {
+        let v = cache.open_channel(f.x).unwrap();
+        v.rows(0..1).unwrap()[0]
+            .reactions
+            .iter()
+            .map(|r| (r.count, r.me))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        f.cache
+            .apply_reaction_change(change(2, 2, true), f.me.id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(shown(&f.cache), vec![(2, true)], "mine: I made the change");
+    assert!(
+        !f.cache
+            .apply_reaction_change(change(1, 0, false), f.me.id)
+            .await
+            .unwrap(),
+        "late and older: ignored"
+    );
+    assert_eq!(shown(&f.cache), vec![(2, true)]);
+
+    let edited = MessageDto {
+        body: "pizza!".into(),
+        rev: 3,
+        edited_at: Some(datetime!(2026-12-14 05:00:00 UTC)),
+        reactions: None,
+        ..m.clone()
+    };
+    f.cache.apply_messages(vec![edited]).await.unwrap();
+    assert_eq!(
+        shown(&f.cache),
+        vec![(2, true)],
+        "an edit that doesn't say keeps them"
     );
 }

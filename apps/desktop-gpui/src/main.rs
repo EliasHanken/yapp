@@ -24,6 +24,7 @@ mod new_direct;
 mod new_item;
 mod people;
 mod profile_editor;
+mod reactions;
 mod remote;
 mod root;
 mod search;

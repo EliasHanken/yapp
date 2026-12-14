@@ -529,6 +529,7 @@ mod tests {
             state: DeliveryState::Sent,
             edited: false,
             attachments: Vec::new(),
+            reactions: Vec::new(),
         }
     }
 

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, InviteId, MessageId,
-    Presence, ProfileImageId, Role, Seq, SessionId, UserId, WorkspaceId,
+    Presence, ProfileImageId, ReactionEmoji, Role, Seq, SessionId, UserId, WorkspaceId,
 };
 
 /// Writes `<redacted>` in place of a secret field in `Debug` output.
@@ -433,6 +433,32 @@ pub struct MessageDto {
     pub rev: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentDto>,
+    /// Reactions, as the person receiving this sees them (M1.5). Left out means "this
+    /// doesn't say": keep what you hold, or none for a message you didn't have. Live
+    /// frames for new or edited messages leave it out; history and the edits replayed
+    /// on reconnecting include it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<Vec<ReactionDto>>,
+}
+
+/// One emoji's reactions on a message, in the order they were first added.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactionDto {
+    pub emoji: ReactionEmoji,
+    pub count: u32,
+    /// You reacted with it. Set only in answers sent to you alone, never in a frame
+    /// everyone shares.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub me: bool,
+}
+
+/// Answer to `PUT` or `DELETE /v1/channels/{id}/messages/{message_id}/reactions/{emoji}`:
+/// the message's reactions after the change, as you see them, and the message's revision
+/// then (so a client can tell this from older and newer news of the message).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactionsResponse {
+    pub reactions: Vec<ReactionDto>,
+    pub rev: u64,
 }
 
 /// `PUT /v1/channels/{id}/read`: you have read up to `seq`. Read state only moves
@@ -592,6 +618,8 @@ pub enum RateLimitKind {
     Presence,
     Search,
     NewConversations,
+    /// Adding or removing reactions (M1.5).
+    Reactions,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

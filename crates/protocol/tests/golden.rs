@@ -12,9 +12,11 @@ use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, InviteId, MessageId,
-    Presence, ProfileImageId, Role, Seq, SessionId, Status, UserId, WorkspaceId,
+    Presence, ProfileImageId, ReactionEmoji, Role, Seq, SessionId, Status, UserId, WorkspaceId,
 };
-use yapp_protocol::gateway::{ClientFrame, Hello, PresenceEntry, Ready, ServerFrame};
+use yapp_protocol::gateway::{
+    ClientFrame, Hello, PresenceEntry, ReactionChange, Ready, ServerFrame,
+};
 use yapp_protocol::http::*;
 use yapp_protocol::version::{intersect_features, negotiate};
 
@@ -44,6 +46,7 @@ fn message() -> MessageDto {
         deleted: false,
         rev: 0,
         attachments: Vec::new(),
+        reactions: None,
     }
 }
 
@@ -806,5 +809,33 @@ fn voice_types() {
             user_id: alice,
             channel_id: lounge,
         },
+    );
+}
+
+#[test]
+fn reaction_types() {
+    let thumbs = |count, me| ReactionDto {
+        emoji: ReactionEmoji::parse("👍").unwrap(),
+        count,
+        me,
+    };
+    check(
+        "reactions_response",
+        &ReactionsResponse {
+            reactions: vec![thumbs(2, true)],
+            rev: 7,
+        },
+    );
+    check(
+        "frame_reaction_changed",
+        &ServerFrame::ReactionChanged(ReactionChange {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            message_id: MessageId::from_uuid(uid(4)),
+            rev: 7,
+            reactions: vec![thumbs(2, false)],
+            user_id: UserId::from_uuid(uid(1)),
+            emoji: ReactionEmoji::parse("👍").unwrap(),
+            added: true,
+        }),
     );
 }

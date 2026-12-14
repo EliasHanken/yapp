@@ -72,6 +72,7 @@ icons! {
     PrivateChannel => "lock",
     RateLimits => "gauge",
     Profile => "user",
+    React => "smile-plus",
     Retry => "rotate-cw",
     Search => "search",
     Send => "send-horizontal",

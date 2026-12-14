@@ -16,6 +16,7 @@ use crate::db::is_unique_violation;
 use crate::error::AppError;
 use crate::moderation;
 use crate::profiles::user_dto;
+use crate::reactions;
 use crate::workspaces;
 
 /// Result of a post: a new message, or the original one for a repeated idempotency key.
@@ -78,6 +79,7 @@ impl MessageRow {
             deleted: self.deleted_at.is_some(),
             rev: self.rev.max(0) as u64,
             attachments: self.attachments.0,
+            reactions: None,
         })
     }
 }
@@ -332,24 +334,26 @@ pub async fn history(
     if !matches!(page, Page::After(_)) {
         rows.reverse();
     }
-    rows.into_iter()
+    let mut messages = rows
+        .into_iter()
         .map(MessageRow::into_dto)
-        .collect::<Result<_, _>>()
-        .map(|v| (v, has_more))
+        .collect::<Result<Vec<_>, _>>()?;
+    reactions::attach(&mut conn, viewer, &mut messages, false).await?;
+    Ok((messages, has_more))
 }
 
 /// A message about to change, read under the channel's row lock.
-struct Changing {
-    author: UserId,
-    deleted: bool,
-    workspace: Option<WorkspaceId>,
+pub(crate) struct Changing {
+    pub(crate) author: UserId,
+    pub(crate) deleted: bool,
+    pub(crate) workspace: Option<WorkspaceId>,
     /// The revision the change takes.
-    rev: i64,
+    pub(crate) rev: i64,
 }
 
 /// Lock `channel` (serializing changes with posts) and find `message` in it, if `actor`
 /// can still post there. Anyone else gets `NotFound`.
-async fn lock_for_change(
+pub(crate) async fn lock_for_change(
     tx: &mut PgConnection,
     actor: UserId,
     channel: ChannelId,
@@ -377,6 +381,26 @@ async fn lock_for_change(
         workspace: workspace.map(WorkspaceId::from_uuid),
         rev: last_rev + 1,
     })
+}
+
+/// Record a change under the lock: `message` and `channel` take revision `rev`.
+pub(crate) async fn take_rev(
+    tx: &mut PgConnection,
+    channel: ChannelId,
+    message: MessageId,
+    rev: i64,
+) -> Result<(), AppError> {
+    sqlx::query("UPDATE messages SET rev = $2 WHERE id = $1")
+        .bind(message.as_uuid())
+        .bind(rev)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE channels SET last_rev = $2 WHERE id = $1")
+        .bind(channel.as_uuid())
+        .bind(rev)
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
 }
 
 /// Apply a change under the lock: set `rev` on the message and the channel, then read
@@ -548,9 +572,11 @@ pub async fn last_rev(pool: &PgPool, channel: ChannelId) -> Result<u64, AppError
 }
 
 /// Messages changed in `channel` with a revision in `(after, up_to]`, by revision, at
-/// most `limit`; and whether more remain. The caller has checked read access.
+/// most `limit`, with reactions as `viewer` sees them; and whether more remain. The
+/// caller has checked read access.
 pub async fn changes(
     pool: &PgPool,
+    viewer: UserId,
     channel: ChannelId,
     after: u64,
     up_to: u64,
@@ -569,10 +595,14 @@ pub async fn changes(
     .await?;
     let more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);
-    rows.into_iter()
+    let mut messages = rows
+        .into_iter()
         .map(MessageRow::into_dto)
-        .collect::<Result<_, _>>()
-        .map(|v| (v, more))
+        .collect::<Result<Vec<_>, _>>()?;
+    // A replayed change is the whole truth about the message's reactions, for you.
+    let mut conn = pool.acquire().await?;
+    reactions::attach(&mut conn, viewer, &mut messages, true).await?;
+    Ok((messages, more))
 }
 
 #[derive(FromRow)]

@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, Presence, Seq, Status, UserId};
+use yapp_domain::{ChannelId, MessageId, Presence, ReactionEmoji, Seq, Status, UserId};
 
-use crate::http::{MessageDto, UserDto, VoiceStateDto};
+use crate::http::{MessageDto, ReactionDto, UserDto, VoiceStateDto};
 
 /// Maximum size of one gateway frame in bytes.
 pub const MAX_FRAME_BYTES: usize = 65536;
@@ -104,6 +104,12 @@ pub enum ServerFrame {
         user_id: UserId,
         channel_id: ChannelId,
     },
+    /// Someone added or removed a reaction (M1.5). `reactions` is the message's full
+    /// set at `rev`, without `me`; `user_id`, `emoji` and `added` say what changed, so
+    /// your devices can update your own. Apply it only if `rev` is newer than the
+    /// message's: the newest revision wins.
+    #[serde(rename = "reaction.changed")]
+    ReactionChanged(ReactionChange),
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -131,6 +137,18 @@ fn is_online(p: &Presence) -> bool {
     *p == Presence::Online
 }
 
+/// What `reaction.changed` carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactionChange {
+    pub channel_id: ChannelId,
+    pub message_id: MessageId,
+    pub rev: u64,
+    pub reactions: Vec<ReactionDto>,
+    pub user_id: UserId,
+    pub emoji: ReactionEmoji,
+    pub added: bool,
+}
+
 /// One person's status, as others see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresenceEntry {
@@ -151,6 +169,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.snapshot",
     "voice.joined",
     "voice.left",
+    "reaction.changed",
     "channel.reset",
     "channel.unavailable",
     "resync_required",

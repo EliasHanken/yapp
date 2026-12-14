@@ -23,6 +23,7 @@ pub mod messaging;
 pub mod moderation;
 pub mod presence;
 pub mod profiles;
+pub mod reactions;
 pub mod reading;
 pub mod search;
 pub mod seed;

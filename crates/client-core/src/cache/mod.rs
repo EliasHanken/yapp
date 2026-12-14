@@ -17,9 +17,12 @@ use std::sync::Arc;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, MessageBody, MessageId,
-    ProfileImageId, Role, Seq, UserId, WorkspaceId,
+    ProfileImageId, ReactionEmoji, Role, Seq, UserId, WorkspaceId,
 };
-use yapp_protocol::http::{AttachmentDto, DirectDto, MessageDto, UserDto, WorkspaceDto};
+use yapp_protocol::gateway::ReactionChange;
+use yapp_protocol::http::{
+    AttachmentDto, DirectDto, MessageDto, ReactionDto, UserDto, WorkspaceDto,
+};
 
 use crate::error::{ClientError, Result};
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
@@ -27,7 +30,7 @@ pub use view::{ChannelView, DeliveryState, MessageView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -104,6 +107,42 @@ fn attachments_json(files: &[AttachmentDto]) -> String {
     serde_json::to_string(files).unwrap_or_else(|_| "[]".to_owned())
 }
 
+/// A held message's revision and reactions.
+fn held_reactions(conn: &Connection, id: &[u8]) -> Result<Option<(u64, Vec<ReactionDto>)>> {
+    let row: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT rev, reactions FROM messages WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(rev, json)| (rev.max(0) as u64, reactions_from(&json))))
+}
+
+fn store_reactions(
+    conn: &Connection,
+    id: &[u8],
+    rev: u64,
+    reactions: &[ReactionDto],
+) -> Result<()> {
+    let json = serde_json::to_string(reactions).unwrap_or_else(|_| "[]".to_owned());
+    conn.execute(
+        "UPDATE messages SET reactions = ?2, rev = ?3 WHERE id = ?1",
+        params![id, json, rev as i64],
+    )?;
+    Ok(())
+}
+
+/// Reactions to store: `None` (the server didn't say) keeps what's held.
+fn reactions_json(reactions: Option<&Vec<ReactionDto>>) -> Option<String> {
+    reactions.map(|r| serde_json::to_string(r).unwrap_or_else(|_| "[]".to_owned()))
+}
+
+/// The stored reactions of a message; unreadable JSON reads as none.
+pub(crate) fn reactions_from(json: &str) -> Vec<ReactionDto> {
+    serde_json::from_str(json).unwrap_or_default()
+}
+
 /// The stored files of a message. Unreadable JSON (a corrupted row) reads as none,
 /// rather than hiding the message.
 pub(crate) fn attachments_from(json: &str) -> Vec<AttachmentDto> {
@@ -154,6 +193,16 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        8 => {
+            // v9: reactions (M1.5).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN reactions TEXT NOT NULL DEFAULT '[]';
+                 PRAGMA user_version = 9;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         7 => {
@@ -329,6 +378,65 @@ impl Cache {
                 let delta = apply_in_tx(&tx, &messages)?;
                 tx.commit()?;
                 Ok(delta)
+            })
+            .await
+    }
+
+    /// Apply someone's reaction change (`reaction.changed`) if it's newer than what's
+    /// held; your own marks follow it when you made the change (on any device), and stay
+    /// as they were otherwise. Returns whether anything changed.
+    pub async fn apply_reaction_change(&self, change: ReactionChange, me: UserId) -> Result<bool> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let id = blob(change.message_id.as_uuid());
+                let Some((rev, held)) = held_reactions(conn, &id)? else {
+                    return Ok(false);
+                };
+                if change.rev <= rev {
+                    return Ok(false);
+                }
+                let mine = |emoji: &ReactionEmoji| {
+                    if change.user_id == me && *emoji == change.emoji {
+                        change.added
+                    } else {
+                        held.iter().any(|r| r.emoji == *emoji && r.me)
+                    }
+                };
+                let now: Vec<ReactionDto> = change
+                    .reactions
+                    .iter()
+                    .map(|r| ReactionDto {
+                        me: mine(&r.emoji),
+                        ..r.clone()
+                    })
+                    .collect();
+                store_reactions(conn, &id, change.rev, &now)?;
+                Ok(true)
+            })
+            .await
+    }
+
+    /// Apply the answer to your own reaction change: the message's reactions as you see
+    /// them at `rev`. Returns whether anything changed.
+    pub async fn apply_own_reactions(
+        &self,
+        message: MessageId,
+        rev: u64,
+        reactions: Vec<ReactionDto>,
+    ) -> Result<bool> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let id = blob(message.as_uuid());
+                match held_reactions(conn, &id)? {
+                    // As new as what's held, or newer: it's the whole truth for you.
+                    Some((held_rev, _)) if rev >= held_rev => {
+                        store_reactions(conn, &id, rev, &reactions)?;
+                        Ok(true)
+                    }
+                    _ => Ok(false),
+                }
             })
             .await
     }
@@ -1112,14 +1220,15 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             // Held already: take its state only if newer (updates may arrive out of order).
             let changed = tx.execute(
                 "UPDATE messages SET body = ?2, edited_at_ms = ?3, deleted = ?4, rev = ?5,
-                 attachments = ?6 WHERE id = ?1 AND rev < ?5",
+                 attachments = ?6, reactions = coalesce(?7, reactions) WHERE id = ?1 AND rev < ?5",
                 params![
                     id,
                     m.body,
                     m.edited_at.map(unix_ms),
                     m.deleted,
                     m.rev as i64,
-                    attachments_json(&m.attachments)
+                    attachments_json(&m.attachments),
+                    reactions_json(m.reactions.as_ref())
                 ],
             )?;
             if changed == 1 {
@@ -1142,7 +1251,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
         if let Some(local_id) = pending {
             tx.execute(
                 "UPDATE messages SET id = ?2, seq = ?3, created_at_ms = ?4, state = 'sent', fail_reason = NULL,
-                 body = ?5, edited_at_ms = ?6, deleted = ?7, rev = ?8, attachments = ?9
+                 body = ?5, edited_at_ms = ?6, deleted = ?7, rev = ?8, attachments = ?9,
+                 reactions = coalesce(?10, reactions)
                  WHERE local_id = ?1",
                 params![
                     local_id,
@@ -1153,7 +1263,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     m.edited_at.map(unix_ms),
                     m.deleted,
                     m.rev as i64,
-                    attachments_json(&m.attachments)
+                    attachments_json(&m.attachments),
+                    reactions_json(m.reactions.as_ref())
                 ],
             )?;
             tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
@@ -1161,8 +1272,9 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             let n = tx.execute(
                 "INSERT OR IGNORE INTO messages
                  (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state,
-                  edited_at_ms, deleted, rev, attachments)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9, ?10, ?11)",
+                  edited_at_ms, deleted, rev, attachments, reactions)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9, ?10, ?11,
+                  coalesce(?12, '[]'))",
                 params![
                     id,
                     blob(m.channel_id.as_uuid()),
@@ -1174,7 +1286,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     m.edited_at.map(unix_ms),
                     m.deleted,
                     m.rev as i64,
-                    attachments_json(&m.attachments)
+                    attachments_json(&m.attachments),
+                    reactions_json(m.reactions.as_ref())
                 ],
             )?;
             if n == 0 {

@@ -14,10 +14,10 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelName, DisplayName, InviteId, MAX_ATTACHMENTS_PER_MESSAGE,
-    MessageBody, MessageId, NewPassword, ProfileImageId, Seq, SessionId, UserId, Username,
-    WorkspaceId, WorkspaceName,
+    MessageBody, MessageId, NewPassword, ProfileImageId, ReactionEmoji, Seq, SessionId, UserId,
+    Username, WorkspaceId, WorkspaceName,
 };
-use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::gateway::{ReactionChange, ServerFrame};
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanRequest, ChangePasswordRequest,
     CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
@@ -27,8 +27,9 @@ use yapp_protocol::http::{
     ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
     ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest, MessageDto,
     OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto,
-    RateLimitHitsResponse, RateLimitKind, RegisterRequest, SearchResponse, SetActivityRequest,
-    SetPresenceRequest, SetRoleRequest, UpdateProfileRequest, UpdateVoiceRequest,
+    RateLimitHitsResponse, RateLimitKind, ReactionsResponse, RegisterRequest, SearchResponse,
+    SetActivityRequest, SetPresenceRequest, SetRoleRequest, UpdateProfileRequest,
+    UpdateVoiceRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -40,7 +41,8 @@ use crate::messaging::{self, Page, PostOutcome};
 use crate::presence;
 use crate::profiles::{self, ProfileImage};
 use crate::{
-    attachments, blocks, channel_members, direct, moderation, reading, search, voice, workspaces,
+    attachments, blocks, channel_members, direct, moderation, reactions, reading, search, voice,
+    workspaces,
 };
 
 impl FromRequestParts<AppState> for AuthedSession {
@@ -670,13 +672,70 @@ pub async fn edit_message(
     )
     .await?;
     attachments::delete_objects(&state, &edited.files).await;
+    // Everyone gets the new text; reactions are left out of the shared frame (unchanged),
+    // and only the editor's answer says what they are, as the editor sees them.
     state.hub.publish(
         channel,
         &ServerFrame::MessageUpdated {
             message: edited.message.clone(),
         },
     );
-    Ok(Json(edited.message))
+    let mut answer = [edited.message];
+    let mut conn = state.pool.acquire().await?;
+    reactions::attach(&mut conn, session.user.id, &mut answer, true).await?;
+    let [message] = answer;
+    Ok(Json(message))
+}
+
+/// Add your reaction to a message (M1.5).
+pub async fn add_reaction(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(path): Path<(String, String, String)>,
+) -> Result<Json<ReactionsResponse>, AppError> {
+    set_reaction(state, session, path, true).await
+}
+
+/// Remove your reaction from a message.
+pub async fn remove_reaction(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(path): Path<(String, String, String)>,
+) -> Result<Json<ReactionsResponse>, AppError> {
+    set_reaction(state, session, path, false).await
+}
+
+async fn set_reaction(
+    state: AppState,
+    session: AuthedSession,
+    (channel, message, emoji): (String, String, String),
+    on: bool,
+) -> Result<Json<ReactionsResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let message = parse_id::<MessageId>(&message)?;
+    let emoji =
+        ReactionEmoji::parse(&emoji).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    state.limit(RateLimitKind::Reactions, session.user.id)?;
+    let changed =
+        reactions::set(&state.pool, session.user.id, channel, message, &emoji, on).await?;
+    if let Some(rev) = changed.rev {
+        let change = ReactionChange {
+            channel_id: channel,
+            message_id: message,
+            rev,
+            reactions: changed.shared(),
+            user_id: session.user.id,
+            emoji,
+            added: on,
+        };
+        state
+            .hub
+            .publish(channel, &ServerFrame::ReactionChanged(change));
+    }
+    Ok(Json(ReactionsResponse {
+        reactions: changed.mine,
+        rev: changed.message_rev,
+    }))
 }
 
 pub async fn delete_message(

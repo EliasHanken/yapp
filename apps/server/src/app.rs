@@ -248,6 +248,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::patch(http::edit_message).delete(http::delete_message),
         )
         .route(
+            "/v1/channels/{id}/messages/{message_id}/reactions/{emoji}",
+            axum::routing::put(http::add_reaction).delete(http::remove_reaction),
+        )
+        .route(
             "/v1/channels/{id}/read",
             axum::routing::put(http::mark_read),
         )

@@ -8,7 +8,7 @@ use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
 use tokio::sync::mpsc;
-use yapp_domain::{ChannelId, Seq};
+use yapp_domain::{ChannelId, Seq, UserId};
 use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, Ready, ServerFrame, close};
 use yapp_protocol::version;
 
@@ -279,7 +279,15 @@ async fn resume(
     for (channel, cursor) in &hello.resume {
         if readable.contains_key(channel) {
             let since = hello.revisions.get(channel).copied();
-            send_revisions(socket, state, *channel, cursor.get() == 0, since).await?;
+            send_revisions(
+                socket,
+                state,
+                session.user.id,
+                *channel,
+                cursor.get() == 0,
+                since,
+            )
+            .await?;
         }
     }
     Ok(())
@@ -291,6 +299,7 @@ async fn resume(
 async fn send_revisions(
     socket: &mut WebSocket,
     state: &AppState,
+    viewer: UserId,
     channel: ChannelId,
     fresh: bool,
     since: Option<u64>,
@@ -305,9 +314,10 @@ async fn send_revisions(
     if !fresh {
         let mut after = since;
         loop {
-            let (page, more) = messaging::changes(&state.pool, channel, after, up_to, MAX_PAGE)
-                .await
-                .map_err(|_| close::SERVER_RESTART)?;
+            let (page, more) =
+                messaging::changes(&state.pool, viewer, channel, after, up_to, MAX_PAGE)
+                    .await
+                    .map_err(|_| close::SERVER_RESTART)?;
             for message in page {
                 after = message.rev;
                 send_frame(

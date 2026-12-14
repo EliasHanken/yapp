@@ -12,8 +12,8 @@ use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ChannelName, ClientMessageId,
-    DisplayName, InviteId, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, Role,
-    Seq, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
+    DisplayName, InviteId, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword,
+    ReactionEmoji, Role, Seq, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, CreateInviteRequest, CreateWorkspaceInviteRequest, ErrorCode,
@@ -564,6 +564,27 @@ impl ClientHandle {
     pub async fn delete_message(&self, channel: ChannelId, message: MessageId) -> Result<()> {
         let tombstone = self.shared.api.delete_message(channel, message).await?;
         self.apply_change(tombstone).await
+    }
+
+    /// Add (`on`) or remove your reaction on a message. Shown here as soon as the server
+    /// answers; others see it live.
+    pub async fn react(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        emoji: &ReactionEmoji,
+        on: bool,
+    ) -> Result<()> {
+        let answer = self.shared.api.react(channel, message, emoji, on).await?;
+        if self
+            .shared
+            .cache
+            .apply_own_reactions(message, answer.rev, answer.reactions)
+            .await?
+        {
+            self.shared.messages_changed(channel);
+        }
+        Ok(())
     }
 
     async fn apply_change(&self, message: MessageDto) -> Result<()> {

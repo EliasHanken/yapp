@@ -9,6 +9,7 @@ publish.workspace = true
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+emojis = "0.9"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }

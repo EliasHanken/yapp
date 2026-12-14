@@ -49,6 +49,7 @@ mod tests {
             state,
             edited: false,
             attachments: Vec::new(),
+            reactions: Vec::new(),
         }
     }
 

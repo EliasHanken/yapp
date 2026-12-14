@@ -5,6 +5,7 @@
 mod ids;
 mod model;
 mod presence;
+mod reaction;
 mod text;
 
 pub use ids::{
@@ -16,6 +17,7 @@ pub use model::{
     MAX_VOICE_PARTICIPANTS, Message, Role, Seq, SeqError,
 };
 pub use presence::{Presence, Status};
+pub use reaction::{MAX_REACTIONS_PER_MESSAGE, ReactionEmoji, ReactionError};
 pub use text::{
     Bio, BioError, BodyError, ChannelName, ChannelNameError, DisplayName, DisplayNameError,
     MAX_BIO_CHARS, MAX_BIO_LINES, MAX_BODY_BYTES, MAX_BODY_CHARS, MAX_CHANNEL_NAME_CHARS,

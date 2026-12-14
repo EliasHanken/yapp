@@ -379,6 +379,17 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         }
         // The server closes with RESYNC_REQUIRED next; reconnecting resumes from cursors.
         ServerFrame::ResyncRequired {} => {}
+        ServerFrame::ReactionChanged(change) => {
+            let channel = change.channel_id;
+            match sh.cache.apply_reaction_change(change, sh.user.id).await {
+                Ok(true) => sh.messages_changed(channel),
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "storing a reaction failed");
+                    return Some(Outcome::Retry);
+                }
+            }
+        }
         ServerFrame::VoiceSnapshot { states } => {
             crate::voice::learn_unknown(sh, states.iter().map(|s| s.user_id));
             sh.voice.replace(sh.user.id, states);
