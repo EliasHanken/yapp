@@ -1,0 +1,16 @@
+[package]
+name = "livekit-size-probe"
+version = "0.0.0"
+description = "Measures what linking the LiveKit SDK adds to a release binary."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Off: a tokio program that does nothing media-related. On: the same program connecting
+# to a room and publishing a microphone track, which is what the desktop app would link.
+livekit = ["dep:livekit"]
+
+[dependencies]
+livekit = { version = "0.13", default-features = false, features = ["native", "rustls-tls-native-roots"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
