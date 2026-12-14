@@ -22,6 +22,7 @@ mod form;
 mod icons;
 mod id_set;
 mod idle;
+mod lifecycle;
 mod list_scroll;
 mod members;
 mod mentions;
@@ -103,25 +104,28 @@ fn main() {
     };
     let handle = rt.handle().clone();
 
-    gpui_platform::application()
-        .with_assets(icons::Assets)
-        .run(move |cx: &mut App| {
-            bind_keys(cx);
-            text_input::bind_keys(cx);
-            form::bind_keys(cx);
-            cx.on_action(|_: &Quit, cx| cx.quit());
-            let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    focus: true,
-                    ..Default::default()
-                },
-                move |window, cx| cx.new(|cx| Root::new(handle, source, bench, window, cx)),
-            )
-            .detach();
-            cx.activate(true);
-        });
+    let app = gpui_platform::application().with_assets(icons::Assets);
+    app.on_reopen(lifecycle::bring_back);
+    app.run(move |cx: &mut App| {
+        bind_keys(cx);
+        text_input::bind_keys(cx);
+        form::bind_keys(cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                focus: true,
+                ..Default::default()
+            },
+            move |window, cx| {
+                lifecycle::manage(window, cx);
+                cx.new(|cx| Root::new(handle, source, bench, window, cx))
+            },
+        )
+        .detach();
+        cx.activate(true);
+    });
     drop(rt);
 }
 
