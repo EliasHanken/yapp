@@ -24,6 +24,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Line tables only: backtraces keep file and line, and the test binaries shrink enough
+  # to fit the runner's disk (full debug info filled it: the linker died with SIGBUS).
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # Same throwaway dev credentials as deployment/compose.dev.yaml; the database exists
   # only inside the job.
   DATABASE_URL: postgres://yapp:yapp-dev-only@127.0.0.1:5432/yapp
@@ -69,6 +72,9 @@ jobs:
       - run: cargo deny check
       # Run every test binary, so one failure does not hide the others.
       - run: cargo test --workspace --no-fail-fast
+      - name: Disk left
+        if: always()
+        run: df -h . && du -sh target
 
   windows:
     name: Windows (clippy, test)
