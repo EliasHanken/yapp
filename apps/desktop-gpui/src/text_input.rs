@@ -1308,6 +1308,34 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn a_screen_reader_doesnt_move_the_selection_mid_composition(cx: &mut TestAppContext) {
+        let (input, cx) = show(cx, |cx| {
+            TextInput::new("Message", colors(), cx).with_text("hello world")
+        });
+        crate::a11y_tree::tree(cx);
+        let run = input.read_with(cx, |i, _| i.a11y_runs.borrow().clone());
+        input.update(cx, |i, _| i.marked_range = Some(11..11));
+        let before = input.read_with(cx, |i, _| i.selected_range.clone());
+        act(
+            &input,
+            cx,
+            AccessibleAction::SetTextSelection,
+            ActionData::SetTextSelection(TextSelection {
+                anchor: TextPosition {
+                    node: run[0],
+                    character_index: 0,
+                },
+                focus: TextPosition {
+                    node: run[0],
+                    character_index: 5,
+                },
+            }),
+        );
+
+        input.read_with(cx, |i, _| assert_eq!(i.selected_range, before));
+    }
+
     fn png() -> Image {
         Image {
             format: ImageFormat::Png,

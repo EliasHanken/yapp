@@ -54,18 +54,10 @@ impl TextInput {
             .label
             .clone()
             .unwrap_or_else(|| self.placeholder.clone());
-        let shown = self.shown_text();
-        let anchor = if self.selection_reversed {
-            self.selected_range.end
-        } else {
-            self.selected_range.start
-        };
-        let (anchor, focus) = (self.shown(anchor), self.shown(self.cursor_offset()));
         let mut element = element
             .role(role)
             .when(!name.is_empty(), |d| d.aria_label(name))
-            .aria_placeholder(self.placeholder.clone())
-            .aria_value(shown.clone());
+            .aria_placeholder(self.placeholder.clone());
         for action in [
             AccessibleAction::SetValue,
             AccessibleAction::ReplaceSelectedText,
@@ -79,12 +71,23 @@ impl TextInput {
                 });
             });
         }
-        // Splitting the text costs a pass over it; only do it for a connected screen reader.
-        element.when(window.is_a11y_active(), |d| {
-            let text = AccessibleText::new(&shown);
-            let runs = self.a11y_runs.clone();
-            d.a11y_synthetic_children(move |b| *runs.borrow_mut() = text.describe(anchor, focus, b))
-        })
+        // The value and its runs copy and split the whole text: only for a connected
+        // screen reader, not on every frame of typing.
+        if !window.is_a11y_active() {
+            return element;
+        }
+        let shown = self.shown_text();
+        let anchor = if self.selection_reversed {
+            self.selected_range.end
+        } else {
+            self.selected_range.start
+        };
+        let (anchor, focus) = (self.shown(anchor), self.shown(self.cursor_offset()));
+        let text = AccessibleText::new(&shown);
+        let runs = self.a11y_runs.clone();
+        element
+            .aria_value(shown)
+            .a11y_synthetic_children(move |b| *runs.borrow_mut() = text.describe(anchor, focus, b))
     }
 
     /// Does what assistive technology asked: set the text (as Voice Control and password
@@ -108,6 +111,9 @@ impl TextInput {
                 self.insert(&normalize_pasted(text, self.multiline), cx);
                 window.notify_text_input_changed(&self.focus_handle);
             }
+            // Not while the IME composes: the selection must stay where the marked text is.
+            (AccessibleAction::SetTextSelection, Some(ActionData::SetTextSelection(_)))
+                if self.marked_range.is_some() => {}
             (AccessibleAction::SetTextSelection, Some(ActionData::SetTextSelection(selection))) => {
                 let text = AccessibleText::new(&self.shown_text());
                 let runs = self.a11y_runs.borrow().clone();
