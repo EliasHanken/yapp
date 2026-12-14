@@ -2,15 +2,19 @@
 //!
 //! This crate has no IO, UI or database dependencies (see docs/architecture.md).
 
+mod custom_emoji;
 mod ids;
 mod model;
 mod presence;
 mod reaction;
 mod text;
 
+pub use custom_emoji::{
+    CustomEmojiName, CustomEmojiNameError, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE,
+};
 pub use ids::{
-    AttachmentId, ChannelId, ClientMessageId, IdParseError, InviteId, MessageId, ProfileImageId,
-    SessionId, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, IdParseError, InviteId, MessageId,
+    ProfileImageId, SessionId, UserId, WorkspaceId,
 };
 pub use model::{
     ChannelKind, ChannelMedium, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DIRECT_MEMBERS,

@@ -153,6 +153,8 @@ pub struct Shell {
     pub(crate) confirm_delete: Option<i64>,
     /// The row (local id) whose quick reactions are open.
     pub(crate) reacting: Option<i64>,
+    /// Workspaces' custom emoji, as loaded.
+    pub(crate) custom_emoji: crate::custom_emoji::CustomEmoji,
     /// Emoji matching the `:shortcode` being typed in the composer.
     pub(crate) shortcode: Option<crate::emoji_picker::ShortcodeMatches>,
     modal: Option<Modal>,
@@ -241,6 +243,7 @@ impl Shell {
             confirm_delete: None,
             reacting: None,
             shortcode: None,
+            custom_emoji: Default::default(),
             new_after: None,
             window_active: window.is_window_active(),
             pending_files: Vec::new(),
@@ -348,6 +351,9 @@ impl Shell {
             Some(ClientEvent::BlocksChanged) => {}
             // Who is in voice is read while rendering.
             Some(ClientEvent::VoiceChanged) => {}
+            Some(ClientEvent::CustomEmojiChanged { workspace_id }) => {
+                self.custom_emoji_changed(workspace_id, cx)
+            }
             Some(ClientEvent::Connection(ConnectionState::AuthExpired)) => {
                 self.connection = ConnectionState::AuthExpired;
                 let notice = "You were signed out: your session ended or was signed out from another device.";
@@ -415,6 +421,9 @@ impl Shell {
     }
 
     pub(crate) fn select_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        if let Some(ws) = self.workspace_of(channel) {
+            self.ensure_custom_emoji(ws, cx);
+        }
         let client = &self.client;
         if let Some(ws) = self
             .workspaces
@@ -884,6 +893,9 @@ impl Shell {
             DeliveryState::Pending => c.pending,
             DeliveryState::Failed { .. } => c.danger,
         };
+        // With custom emoji in it, the text shows them as images (and isn't selectable).
+        let rich_body = self.render_body_with_emoji(&row.body, body_color);
+        let has_rich = rich_body.is_some();
         let local_id = row.local_id;
         let selection = self.text_selection.as_ref();
         let highlight = selection.and_then(|sel| sel.range_in_row(ix, row.body.len()));
@@ -1023,17 +1035,21 @@ impl Shell {
                                     .when(row.body.is_empty() || being_edited || collapsed, |d| {
                                         d.hidden()
                                     })
-                                    .child(
-                                        SelectableText::new(row.body.clone(), body_color, {
-                                            let shell = cx.entity().downgrade();
-                                            move |event, _, cx| {
-                                                let _ = shell
-                                                    .update(cx, |s, cx| s.on_select(ix, event, cx));
-                                            }
-                                        })
-                                        .highlight(highlight, input_colors(&t).selection)
-                                        .drag_active(drag_active),
-                                    )
+                                    .children(rich_body)
+                                    .when(!has_rich, |d| {
+                                        d.child(
+                                            SelectableText::new(row.body.clone(), body_color, {
+                                                let shell = cx.entity().downgrade();
+                                                move |event, _, cx| {
+                                                    let _ = shell.update(cx, |s, cx| {
+                                                        s.on_select(ix, event, cx)
+                                                    });
+                                                }
+                                            })
+                                            .highlight(highlight, input_colors(&t).selection)
+                                            .drag_active(drag_active),
+                                        )
+                                    })
                                     .when(row.edited, |d| {
                                         d.child(
                                             div()

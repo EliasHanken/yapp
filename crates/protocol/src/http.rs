@@ -3,8 +3,9 @@
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, InviteId, MessageId,
-    Presence, ProfileImageId, ReactionEmoji, Role, Seq, SessionId, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
+    CustomEmojiName, InviteId, MessageId, Presence, ProfileImageId, ReactionEmoji, Role, Seq,
+    SessionId, UserId, WorkspaceId,
 };
 
 /// Writes `<redacted>` in place of a secret field in `Debug` output.
@@ -461,6 +462,27 @@ pub struct ReactionsResponse {
     pub rev: u64,
 }
 
+/// A workspace custom emoji (M1.5 slice 3). Its image is `GET /v1/custom-emoji/{id}`,
+/// for the workspace's members. Messages and reactions use it as `:name:`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomEmojiDto {
+    pub id: CustomEmojiId,
+    pub workspace_id: WorkspaceId,
+    pub name: CustomEmojiName,
+    /// Who added it (missing once their account is gone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<UserId>,
+}
+
+/// `GET /v1/workspaces/{id}/emoji`: the workspace's custom emoji, by name.
+/// `PUT /v1/workspaces/{id}/emoji/{name}` (the image as the body; owners and admins)
+/// answers with the new one as a [`CustomEmojiDto`]; `DELETE
+/// /v1/workspaces/{id}/emoji/{emoji_id}` removes one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomEmojiListResponse {
+    pub emoji: Vec<CustomEmojiDto>,
+}
+
 /// `PUT /v1/channels/{id}/read`: you have read up to `seq`. Read state only moves
 /// forward and never past the newest message; your other devices hear of it live.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -549,6 +571,10 @@ pub enum AuditAction {
     MessageDeleted,
     InviteCreated,
     InviteRevoked,
+    /// `detail` is the emoji's `:name:`.
+    EmojiAdded,
+    /// `detail` is the emoji's `:name:`.
+    EmojiRemoved,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

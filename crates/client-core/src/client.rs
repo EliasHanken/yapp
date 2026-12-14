@@ -97,6 +97,11 @@ pub enum ConnectionState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientEvent {
     Connection(ConnectionState),
+    /// A workspace's custom emoji changed (or may have, after a reconnect): ask for them
+    /// again with [`ClientHandle::custom_emoji`].
+    CustomEmojiChanged {
+        workspace_id: WorkspaceId,
+    },
     MessagesChanged {
         channel_id: ChannelId,
     },
@@ -359,6 +364,7 @@ impl ClientHandle {
             presence: Default::default(),
             blocks: Default::default(),
             voice: Default::default(),
+            custom_emoji: Default::default(),
         })
     }
 

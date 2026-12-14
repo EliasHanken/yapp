@@ -8,9 +8,9 @@ use uuid::Uuid;
 use yapp_domain::{ChannelId, MAX_REACTIONS_PER_MESSAGE, MessageId, ReactionEmoji, UserId};
 use yapp_protocol::http::{MessageDto, ReactionDto};
 
-use crate::blocks;
 use crate::error::AppError;
 use crate::messaging;
+use crate::{blocks, custom_emoji};
 
 /// What a reaction change did.
 pub struct Changed {
@@ -53,6 +53,19 @@ pub async fn set(
     }
     if blocks::blocks_direct(&mut tx, actor, channel).await? {
         return Err(AppError::Forbidden);
+    }
+    if on && let Some(name) = emoji.custom_name() {
+        // A custom emoji only where its workspace's messages are, and only while it
+        // exists (taking back one added before it was removed is fine).
+        let here = match found.workspace {
+            Some(ws) => custom_emoji::exists(&mut tx, ws, &name).await?,
+            None => false,
+        };
+        if !here {
+            return Err(AppError::InvalidRequest(format!(
+                "there's no custom emoji :{name}: here"
+            )));
+        }
     }
     let changed = if on {
         add(&mut tx, actor, message, emoji).await?

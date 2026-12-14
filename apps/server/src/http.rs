@@ -13,23 +13,23 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelName, DisplayName, InviteId, MAX_ATTACHMENTS_PER_MESSAGE,
-    MessageBody, MessageId, NewPassword, ProfileImageId, ReactionEmoji, Seq, SessionId, UserId,
-    Username, WorkspaceId, WorkspaceName,
+    AttachmentId, ChannelId, ChannelName, CustomEmojiId, DisplayName, InviteId,
+    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, ProfileImageId,
+    ReactionEmoji, Seq, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::gateway::{ReactionChange, ServerFrame};
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanRequest, ChangePasswordRequest,
     CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
-    CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse,
-    EditMessageRequest, HistoryResponse, JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest,
-    JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse, ListChannelMembersResponse,
-    ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
-    ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest, MessageDto,
-    OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto,
-    RateLimitHitsResponse, RateLimitKind, ReactionsResponse, RegisterRequest, SearchResponse,
-    SetActivityRequest, SetPresenceRequest, SetRoleRequest, UpdateProfileRequest,
-    UpdateVoiceRequest,
+    CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse, CustomEmojiDto,
+    CustomEmojiListResponse, EditMessageRequest, HistoryResponse, JoinVoiceRequest,
+    JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse,
+    ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
+    ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
+    MarkReadRequest, MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest,
+    ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind, ReactionsResponse,
+    RegisterRequest, SearchResponse, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
+    UpdateProfileRequest, UpdateVoiceRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -41,8 +41,8 @@ use crate::messaging::{self, Page, PostOutcome};
 use crate::presence;
 use crate::profiles::{self, ProfileImage};
 use crate::{
-    attachments, blocks, channel_members, direct, moderation, reactions, reading, search, voice,
-    workspaces,
+    attachments, blocks, channel_members, custom_emoji, direct, moderation, reactions, reading,
+    search, voice, workspaces,
 };
 
 impl FromRequestParts<AppState> for AuthedSession {
@@ -890,6 +890,49 @@ pub async fn download_profile_image(
 ) -> Result<(HeaderMap, Body), AppError> {
     let id = parse_id::<ProfileImageId>(&id)?;
     profiles::download_image(&state, session.user.id, id).await
+}
+
+pub async fn list_custom_emoji(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(workspace): Path<String>,
+) -> Result<Json<CustomEmojiListResponse>, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let emoji = custom_emoji::list(&state.pool, session.user.id, workspace).await?;
+    Ok(Json(CustomEmojiListResponse { emoji }))
+}
+
+pub async fn add_custom_emoji(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((workspace, name)): Path<(String, String)>,
+    body: Body,
+) -> Result<Json<CustomEmojiDto>, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    state.limit(RateLimitKind::Uploads, session.user.id)?;
+    Ok(Json(
+        custom_emoji::add(&state, session.user.id, workspace, &name, body).await?,
+    ))
+}
+
+pub async fn remove_custom_emoji(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((workspace, id)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let id = parse_id::<CustomEmojiId>(&id)?;
+    custom_emoji::remove(&state, session.user.id, workspace, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn custom_emoji_image(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+) -> Result<(HeaderMap, Body), AppError> {
+    let id = parse_id::<CustomEmojiId>(&id)?;
+    custom_emoji::image(&state, session.user.id, id).await
 }
 
 /// An id from the path; a malformed one names nothing, so it is `NotFound`.

@@ -160,7 +160,7 @@ pub async fn create_channel(
     Ok((channel, can_see))
 }
 
-async fn member_ids(
+pub(crate) async fn member_ids(
     db: &mut PgConnection,
     workspace: WorkspaceId,
 ) -> Result<Vec<UserId>, AppError> {
@@ -209,7 +209,16 @@ pub async fn ensure_manager(
     workspace: WorkspaceId,
 ) -> Result<(), AppError> {
     let mut conn = pool.acquire().await?;
-    match role_of(&mut conn, actor, workspace).await? {
+    ensure_manager_in(&mut conn, actor, workspace).await
+}
+
+/// [`ensure_manager`] on `db`, such as inside a transaction.
+pub(crate) async fn ensure_manager_in(
+    db: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+) -> Result<(), AppError> {
+    match role_of(db, actor, workspace).await? {
         None => Err(AppError::NotFound),
         Some(r) if r.manages_channels() => Ok(()),
         Some(_) => Err(AppError::Forbidden),

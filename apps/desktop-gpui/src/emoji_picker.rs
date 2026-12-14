@@ -5,10 +5,11 @@
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, img,
     prelude::FluentBuilder as _, px,
 };
 use std::ops::Range;
+use std::path::PathBuf;
 
 use yapp_client_core::ClientHandle;
 use yapp_client_core::emoji::{self, Emoji, Group, SkinTone, TONES};
@@ -32,8 +33,30 @@ pub enum EmojiEvent {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shelf {
     Recent,
+    /// The open workspace's custom emoji.
+    Workspace,
     Group(Group),
 }
+
+/// One emoji in the grid.
+#[derive(Clone)]
+enum Cell {
+    Standard(&'static Emoji),
+    /// A workspace custom emoji: its name, and its image if here.
+    Custom(String, Option<PathBuf>),
+}
+
+impl Cell {
+    fn label(&self) -> SharedString {
+        match self {
+            Cell::Standard(e) => e.name().to_owned().into(),
+            Cell::Custom(name, _) => format!(":{name}:").into(),
+        }
+    }
+}
+
+/// A workspace custom emoji the picker offers: its name and its image, if here.
+pub(crate) type CustomChoice = (String, Option<PathBuf>);
 
 pub struct EmojiPicker {
     input: Entity<TextInput>,
@@ -42,8 +65,9 @@ pub struct EmojiPicker {
     theme: Theme,
     tone: SkinTone,
     recent: Vec<&'static Emoji>,
+    custom: Vec<CustomChoice>,
     shelf: Shelf,
-    results: Vec<&'static Emoji>,
+    results: Vec<Cell>,
     _subs: Vec<Subscription>,
 }
 
@@ -75,6 +99,7 @@ impl EmojiPicker {
         client: ClientHandle,
         rt: tokio::runtime::Handle,
         theme: Theme,
+        custom: Vec<CustomChoice>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -85,7 +110,7 @@ impl EmojiPicker {
                 this.update_query(cx)
             }),
             cx.subscribe_in(&input, window, |this, _, _: &Submit, _, cx| {
-                if let Some(first) = this.results.first().copied() {
+                if let Some(first) = this.results.first().cloned() {
                     this.pick(first, cx)
                 }
             }),
@@ -94,9 +119,10 @@ impl EmojiPicker {
             }),
         ];
         let recent = client.recent_emoji();
-        let shelf = match recent.is_empty() {
-            true => Shelf::Group(Group::SmileysAndEmotion),
-            false => Shelf::Recent,
+        let shelf = match (recent.is_empty(), custom.is_empty()) {
+            (false, _) => Shelf::Recent,
+            (true, false) => Shelf::Workspace,
+            (true, true) => Shelf::Group(Group::SmileysAndEmotion),
         };
         EmojiPicker {
             input,
@@ -105,6 +131,7 @@ impl EmojiPicker {
             rt,
             theme,
             recent,
+            custom,
             shelf,
             results: Vec::new(),
             _subs: subs,
@@ -113,11 +140,24 @@ impl EmojiPicker {
 
     fn update_query(&mut self, cx: &mut Context<Self>) {
         let query = self.input.read(cx).text().to_owned();
-        self.results = emoji::search(&query, MAX_RESULTS);
+        let q = query.trim().trim_matches(':').to_lowercase();
+        let custom = self
+            .custom
+            .iter()
+            .filter(|(name, _)| !q.is_empty() && name.contains(&q))
+            .map(|(name, image)| Cell::Custom(name.clone(), image.clone()));
+        let standard = emoji::search(&query, MAX_RESULTS)
+            .into_iter()
+            .map(Cell::Standard);
+        self.results = custom.chain(standard).take(MAX_RESULTS).collect();
         cx.notify();
     }
 
-    fn pick(&mut self, picked: &'static Emoji, cx: &mut Context<Self>) {
+    fn pick(&mut self, picked: Cell, cx: &mut Context<Self>) {
+        let picked = match picked {
+            Cell::Standard(e) => e,
+            Cell::Custom(name, _) => return cx.emit(EmojiEvent::Picked(format!(":{name}:"))),
+        };
         let chosen = emoji::in_tone(picked, self.tone).as_str().to_owned();
         let (client, used) = (self.client.clone(), chosen.clone());
         // Recents are a convenience: a failed write only loses this one.
@@ -136,24 +176,38 @@ impl EmojiPicker {
         cx.notify();
     }
 
-    fn shown(&self, searching: bool) -> Vec<&'static Emoji> {
+    fn shown(&self, searching: bool) -> Vec<Cell> {
         match (searching, self.shelf) {
             (true, _) => self.results.clone(),
-            (false, Shelf::Recent) => self.recent.clone(),
-            (false, Shelf::Group(g)) => g.emojis().collect(),
+            (false, Shelf::Recent) => self.recent.iter().copied().map(Cell::Standard).collect(),
+            (false, Shelf::Workspace) => self
+                .custom
+                .iter()
+                .map(|(name, image)| Cell::Custom(name.clone(), image.clone()))
+                .collect(),
+            (false, Shelf::Group(g)) => g.emojis().map(Cell::Standard).collect(),
         }
     }
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let recent = (!self.recent.is_empty()).then_some((Shelf::Recent, "🕘", "Recent"));
+        let text = |s: &str| div().child(s.to_owned()).into_any_element();
+        let recent = (!self.recent.is_empty()).then(|| (Shelf::Recent, text("🕘"), "Recent"));
+        let workspace = self.custom.first().map(|(name, image)| {
+            let face = match image {
+                Some(path) => img(path.clone()).size(px(20.0)).into_any_element(),
+                None => text(&name.chars().next().unwrap_or('?').to_string()),
+            };
+            (Shelf::Workspace, face, "This workspace")
+        });
         let groups = Group::iter().map(|g| {
             let face = g.emojis().next().map_or("?", |e| e.as_str());
-            (Shelf::Group(g), face, group_name(g))
+            (Shelf::Group(g), text(face), group_name(g))
         });
         let tabs = recent
             .into_iter()
+            .chain(workspace)
             .chain(groups)
             .enumerate()
             .map(|(i, (shelf, face, name))| {
@@ -254,17 +308,27 @@ impl Render for EmojiPicker {
             (true, _) if shown.is_empty() => "No matching emoji".to_owned(),
             (true, _) => "Matches".to_owned(),
             (false, Shelf::Recent) => "Recent".to_owned(),
+            (false, Shelf::Workspace) => "This workspace".to_owned(),
             (false, Shelf::Group(g)) => group_name(g).to_owned(),
         };
         let tabs = (!searching).then(|| self.render_tabs(cx));
         let tones = self.render_tones(cx);
         let tone = self.tone;
-        let cells = shown.into_iter().enumerate().map(|(i, e)| {
-            let face = emoji::in_tone(e, tone);
+        let cells = shown.into_iter().enumerate().map(|(i, cell)| {
+            let face = match &cell {
+                Cell::Standard(e) => div()
+                    .child(emoji::in_tone(e, tone).as_str())
+                    .into_any_element(),
+                Cell::Custom(_, Some(path)) => img(path.clone()).size(px(26.0)).into_any_element(),
+                Cell::Custom(name, None) => div()
+                    .text_size(px(t.size.caption))
+                    .child(name.clone())
+                    .into_any_element(),
+            };
             div()
                 .id(("emoji", i))
                 .role(Role::Button)
-                .aria_label(SharedString::from(e.name().to_owned()))
+                .aria_label(cell.label())
                 .tab_stop(true)
                 .size(px(CELL))
                 .flex()
@@ -275,8 +339,8 @@ impl Render for EmojiPicker {
                 .cursor_pointer()
                 .hover(|s| s.bg(c.surface_hover))
                 .focus_visible(|s| s.border_1().border_color(c.focus_ring))
-                .child(face.as_str())
-                .on_click(cx.listener(move |this, _, _, cx| this.pick(e, cx)))
+                .child(face)
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(cell.clone(), cx)))
         });
         div()
             .id("emoji-picker")
@@ -360,7 +424,17 @@ impl Shell {
             return;
         }
         let (client, rt, theme) = (self.client.clone(), self.rt.clone(), self.theme);
-        let picker = cx.new(|cx| EmojiPicker::new(client, rt, theme, window, cx));
+        // The open channel's workspace's custom emoji (a reaction's message is there too).
+        let custom: Vec<CustomChoice> = self
+            .emoji_here()
+            .map(|set| {
+                set.by_name
+                    .iter()
+                    .map(|(name, (_, image))| (name.clone(), image.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let picker = cx.new(|cx| EmojiPicker::new(client, rt, theme, custom, window, cx));
         let sub = cx.subscribe_in(
             &picker,
             window,

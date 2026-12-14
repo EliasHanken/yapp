@@ -11,8 +11,9 @@ use serde::Serialize;
 use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, InviteId, MessageId,
-    Presence, ProfileImageId, ReactionEmoji, Role, Seq, SessionId, Status, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
+    CustomEmojiName, InviteId, MessageId, Presence, ProfileImageId, ReactionEmoji, Role, Seq,
+    SessionId, Status, UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::{
     ClientFrame, Hello, PresenceEntry, ReactionChange, Ready, ServerFrame,
@@ -837,5 +838,31 @@ fn reaction_types() {
             emoji: ReactionEmoji::parse("👍").unwrap(),
             added: true,
         }),
+    );
+}
+
+#[test]
+fn custom_emoji_types() {
+    let parrot = CustomEmojiDto {
+        id: CustomEmojiId::from_uuid(uid(9)),
+        workspace_id: WorkspaceId::from_uuid(uid(2)),
+        name: CustomEmojiName::parse("party_parrot").unwrap(),
+        created_by: Some(UserId::from_uuid(uid(1))),
+    };
+    check(
+        "custom_emoji_list",
+        &CustomEmojiListResponse {
+            emoji: vec![parrot],
+        },
+    );
+    check(
+        "frame_emoji_changed",
+        &ServerFrame::EmojiChanged {
+            workspace_id: WorkspaceId::from_uuid(uid(2)),
+        },
+    );
+    check(
+        "reaction_custom",
+        &ReactionEmoji::parse(":party_parrot:").unwrap(),
     );
 }

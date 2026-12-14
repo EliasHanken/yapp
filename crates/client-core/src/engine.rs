@@ -56,6 +56,8 @@ pub(crate) struct Shared {
     pub(crate) blocks: crate::moderation::Blocks,
     /// Who is in which voice channel, and your mute/deafen choice.
     pub(crate) voice: crate::voice::Voices,
+    /// Workspaces' custom emoji, as fetched.
+    pub(crate) custom_emoji: crate::custom_emoji::CustomEmojis,
 }
 
 impl Shared {
@@ -68,6 +70,14 @@ impl Shared {
             }
             if s != ConnectionState::Online && self.voice.forget() {
                 let _ = self.events.send(ClientEvent::VoiceChanged);
+            }
+            // Custom emoji may have changed while we weren't listening: fetch them again.
+            if s == ConnectionState::Online {
+                for workspace_id in self.custom_emoji.forget_all() {
+                    let _ = self
+                        .events
+                        .send(ClientEvent::CustomEmojiChanged { workspace_id });
+                }
             }
             let _ = self.events.send(ClientEvent::Connection(s));
         }
@@ -379,6 +389,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         }
         // The server closes with RESYNC_REQUIRED next; reconnecting resumes from cursors.
         ServerFrame::ResyncRequired {} => {}
+        ServerFrame::EmojiChanged { workspace_id } => {
+            crate::custom_emoji::changed(sh, workspace_id);
+        }
         ServerFrame::ReactionChanged(change) => {
             let channel = change.channel_id;
             match sh.cache.apply_reaction_change(change, sh.user.id).await {

@@ -12,6 +12,7 @@ mod bench;
 mod blocking;
 mod bridge;
 mod composer;
+mod custom_emoji;
 mod editing;
 mod emoji_picker;
 mod errors;

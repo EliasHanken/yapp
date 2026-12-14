@@ -11,21 +11,23 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, InviteId, MessageId,
-    ProfileImageId, ReactionEmoji, Role, Seq, SessionId, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
+    CustomEmojiName, InviteId, MessageId, ProfileImageId, ReactionEmoji, Role, Seq, SessionId,
+    UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanDto, BanRequest, ChangePasswordRequest,
     CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
-    CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse,
-    EditMessageRequest, ErrorBody, ErrorCode, HistoryResponse, InviteDto, JoinVoiceRequest,
-    JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse,
-    ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
-    ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
-    MarkReadRequest, MemberDto, MessageDto, OpenDirectRequest, OpenDirectResponse,
-    PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse, ReactionsResponse,
-    RegisterRequest, SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest,
-    SetRoleRequest, UpdateProfileRequest, UpdateVoiceRequest, UserDto, VoiceStateDto, WorkspaceDto,
+    CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse, CustomEmojiDto,
+    CustomEmojiListResponse, EditMessageRequest, ErrorBody, ErrorCode, HistoryResponse, InviteDto,
+    JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse,
+    ListBansResponse, ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse,
+    ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
+    LoginRequest, LoginResponse, MarkReadRequest, MemberDto, MessageDto, OpenDirectRequest,
+    OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse,
+    ReactionsResponse, RegisterRequest, SearchResponse, SessionDto, SetActivityRequest,
+    SetPresenceRequest, SetRoleRequest, UpdateProfileRequest, UpdateVoiceRequest, UserDto,
+    VoiceStateDto, WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -852,6 +854,64 @@ impl Api {
             .await
             .map_err(transport)?;
         check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn custom_emoji(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<CustomEmojiDto>, ApiError> {
+        let r: CustomEmojiListResponse = self
+            .get_json(&format!("/v1/workspaces/{workspace}/emoji"))
+            .await?;
+        Ok(r.emoji)
+    }
+
+    pub(crate) async fn add_custom_emoji(
+        &self,
+        workspace: WorkspaceId,
+        name: &CustomEmojiName,
+        image: Vec<u8>,
+    ) -> Result<CustomEmojiDto, ApiError> {
+        let url = join(
+            &self.base,
+            &format!("/v1/workspaces/{workspace}/emoji/{name}"),
+        );
+        let resp = self
+            .http
+            .put(url)
+            .body(image)
+            .timeout(TRANSFER_TIMEOUT)
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn remove_custom_emoji(
+        &self,
+        workspace: WorkspaceId,
+        id: CustomEmojiId,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/emoji/{id}");
+        self.send(reqwest::Method::DELETE, &path).await
+    }
+
+    pub(crate) async fn custom_emoji_image(&self, id: CustomEmojiId) -> Result<Vec<u8>, ApiError> {
+        let resp = self
+            .http
+            .get(join(&self.base, &format!("/v1/custom-emoji/{id}")))
+            .bearer_auth(self.token.expose())
+            .timeout(TRANSFER_TIMEOUT)
+            .send()
+            .await
+            .map_err(transport)?;
+        Ok(check(resp)
+            .await?
+            .bytes()
+            .await
+            .map_err(transport)?
+            .to_vec())
     }
 
     pub(crate) async fn download_profile_image(

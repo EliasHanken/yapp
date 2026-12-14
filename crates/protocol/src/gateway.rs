@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, MessageId, Presence, ReactionEmoji, Seq, Status, UserId};
+use yapp_domain::{
+    ChannelId, MessageId, Presence, ReactionEmoji, Seq, Status, UserId, WorkspaceId,
+};
 
 use crate::http::{MessageDto, ReactionDto, UserDto, VoiceStateDto};
 
@@ -110,6 +112,9 @@ pub enum ServerFrame {
     /// message's: the newest revision wins.
     #[serde(rename = "reaction.changed")]
     ReactionChanged(ReactionChange),
+    /// A workspace you're in gained or lost a custom emoji (M1.5): fetch its list again.
+    #[serde(rename = "emoji.changed")]
+    EmojiChanged { workspace_id: WorkspaceId },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -170,6 +175,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.joined",
     "voice.left",
     "reaction.changed",
+    "emoji.changed",
     "channel.reset",
     "channel.unavailable",
     "resync_required",

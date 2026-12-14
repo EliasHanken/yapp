@@ -4,8 +4,8 @@
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
-    px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, img,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::MessageView;
 use yapp_domain::{ChannelId, MessageId, ReactionEmoji};
@@ -51,6 +51,7 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let local_id = row.local_id;
+        let custom_image = |name: &str| self.emoji_here().and_then(|set| set.image(name));
         let chips = row.reactions.iter().enumerate().map(|(i, r)| {
             let (emoji, me) = (r.emoji.clone(), r.me);
             div()
@@ -75,7 +76,12 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.react(channel, message, emoji.clone(), !me, cx)
                 }))
-                .child(r.emoji.to_string())
+                .child(
+                    match r.emoji.custom_name().and_then(|n| custom_image(n.as_str())) {
+                        Some(path) => img(path).size(px(16.0)).into_any_element(),
+                        None => div().child(r.emoji.to_string()).into_any_element(),
+                    },
+                )
                 .child(
                     div()
                         .text_color(if me { c.accent } else { c.ink_muted })

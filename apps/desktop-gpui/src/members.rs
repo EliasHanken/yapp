@@ -8,7 +8,7 @@
 use std::future::Future;
 
 use gpui::{
-    App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
+    App, AppContext as _, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, Role as AriaRole,
     StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
@@ -27,6 +27,7 @@ use crate::status;
 use crate::theme::Theme;
 
 /// How many people one join link admits, and for how long.
+mod emoji;
 mod moderation;
 
 const JOIN_LINK_USES: u32 = 25;
@@ -58,6 +59,7 @@ enum Confirm {
     RemoveFromChannel(UserId),
     LeaveWorkspace,
     LeaveChannel,
+    RemoveEmoji(yapp_domain::CustomEmojiId),
 }
 
 /// What follows a successful action.
@@ -83,6 +85,10 @@ pub struct MembersPanel {
     /// Who is banned, and the moderation log, for the owner and admins.
     bans: Option<Remote<Vec<BanDto>>>,
     log: Option<Remote<AuditLogResponse>>,
+    /// The workspace's custom emoji, for the owner and admins.
+    emoji: Option<Remote<Vec<emoji::Listed>>>,
+    /// The name for the next emoji added.
+    emoji_name: gpui::Entity<crate::text_input::TextInput>,
     tz: TimeZone,
     confirming: Option<Confirm>,
     busy: bool,
@@ -118,6 +124,9 @@ impl MembersPanel {
         target: MembersTarget,
         cx: &mut Context<Self>,
     ) -> Self {
+        let colors = crate::shell::input_colors(&theme);
+        let emoji_name =
+            cx.new(|cx| crate::text_input::TextInput::new("Name, like party_parrot", colors, cx));
         let mut panel = MembersPanel {
             theme,
             rt,
@@ -128,6 +137,8 @@ impl MembersPanel {
             invite_note: None,
             bans: target.my_role.manages_channels().then_some(Remote::Loading),
             log: target.my_role.manages_channels().then_some(Remote::Loading),
+            emoji: target.my_role.manages_channels().then_some(Remote::Loading),
+            emoji_name,
             tz: TimeZone::system(),
             target,
             members: Remote::Loading,
@@ -158,6 +169,7 @@ impl MembersPanel {
                     client.workspace_invites(workspace).await,
                     client.bans(workspace).await,
                     client.audit_log(workspace, None).await,
+                    emoji::load(&client, workspace).await,
                 )),
                 false => None,
             };
@@ -170,10 +182,11 @@ impl MembersPanel {
                     Ok((members, in_channel, managed)) => {
                         this.members = Remote::from_result(Ok(members));
                         this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
-                        if let Some((invites, bans, log)) = managed {
+                        if let Some((invites, bans, log, emoji)) = managed {
                             this.invites = Some(Remote::from_result(Ok(invites)));
                             this.bans = Some(Remote::from_result(Ok(bans)));
                             this.log = Some(Remote::from_result(Ok(log)));
+                            this.emoji = Some(Remote::from_result(Ok(emoji)));
                         }
                     }
                     Err(e) => this.members = Remote::Failed(e.to_string()),
@@ -746,6 +759,7 @@ impl Render for MembersPanel {
                     self.render_channel(cx).map(IntoElement::into_any_element),
                     Some(self.render_workspace(cx).into_any_element()),
                     self.render_invites(cx).map(IntoElement::into_any_element),
+                    self.render_emoji(cx).map(IntoElement::into_any_element),
                     self.render_bans(cx).map(IntoElement::into_any_element),
                     self.render_log(cx).map(IntoElement::into_any_element),
                 ]

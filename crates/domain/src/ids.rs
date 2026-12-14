@@ -86,6 +86,10 @@ id_type!(
     ProfileImageId
 );
 id_type!(
+    /// A workspace custom emoji.
+    CustomEmojiId
+);
+id_type!(
     /// Client-generated idempotency key for a message send (ADR-0004).
     ClientMessageId
 );

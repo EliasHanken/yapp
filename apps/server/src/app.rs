@@ -204,6 +204,12 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/account/banner", delete(http::remove_banner))
         .route("/v1/users/{id}/profile", get(http::user_profile))
         .route("/v1/profile-images/{id}", get(http::download_profile_image))
+        .route("/v1/workspaces/{id}/emoji", get(http::list_custom_emoji))
+        .route(
+            "/v1/workspaces/{id}/emoji/{emoji}",
+            delete(http::remove_custom_emoji),
+        )
+        .route("/v1/custom-emoji/{id}", get(http::custom_emoji_image))
         .route("/v1/accounts", post(http::register))
         .route(
             "/v1/invites",
@@ -291,6 +297,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/account/avatar", axum::routing::put(http::set_avatar))
         .route("/v1/account/banner", axum::routing::put(http::set_banner))
+        .route(
+            "/v1/workspaces/{id}/emoji/{emoji}",
+            axum::routing::put(http::add_custom_emoji),
+        )
         .layer(DefaultBodyLimit::disable())
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,

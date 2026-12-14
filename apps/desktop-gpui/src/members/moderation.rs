@@ -207,6 +207,8 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             format!("{actor} deleted a message by {target} in {}", entry.detail)
         }
         AuditAction::InviteCreated => format!("{actor} made a join link"),
+        AuditAction::EmojiAdded => format!("{actor} added the emoji {}", entry.detail),
+        AuditAction::EmojiRemoved => format!("{actor} removed the emoji {}", entry.detail),
         AuditAction::InviteRevoked => match (entry.detail.as_str(), &entry.target) {
             ("demoted", _) => {
                 format!("{target}'s join links stopped working when {actor} made them a member")

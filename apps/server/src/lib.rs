@@ -10,6 +10,7 @@ pub mod authz;
 pub mod blocks;
 pub mod channel_members;
 pub mod config;
+pub mod custom_emoji;
 pub mod db;
 pub mod direct;
 pub mod error;
