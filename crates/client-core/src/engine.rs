@@ -19,6 +19,7 @@ use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION};
 use crate::api::{Api, ApiError, Page, code_name};
 use crate::cache::{Cache, OutboxItem};
 use crate::client::{ClientEvent, ConnectionState};
+use crate::directory::DirectoryError;
 use crate::error::ClientError;
 use crate::presence::Presences;
 use crate::reads::PendingReads;
@@ -62,6 +63,8 @@ pub(crate) struct Shared {
     pub(crate) upload_limit: std::sync::atomic::AtomicU64,
     /// Who is typing where, and when you last said you were.
     pub(crate) typists: crate::typing::Typists,
+    /// Keeps an older workspace list from replacing a newer one.
+    pub(crate) directory_order: crate::directory::FetchOrder,
 }
 
 impl Shared {
@@ -174,16 +177,17 @@ pub(crate) async fn gateway_loop(sh: Arc<Shared>) {
 
 async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
     // Refresh the channel list first, so the resume map covers every visible channel.
-    match sh.api.workspaces().await {
-        Ok(ws) => {
-            if let Err(e) = sh.store_directory(ws).await {
-                tracing::warn!(error = %e, "storing workspaces failed");
-                return Outcome::Retry;
-            }
+    match sh.refresh_directory().await {
+        Ok(()) => {}
+        Err(DirectoryError::Fetch(ApiError::Status { status: 401, .. })) => {
+            return Outcome::AuthExpired;
         }
-        Err(ApiError::Status { status: 401, .. }) => return Outcome::AuthExpired,
-        Err(e) => {
+        Err(DirectoryError::Fetch(e)) => {
             tracing::debug!(error = %e, "workspace refresh failed");
+            return Outcome::Retry;
+        }
+        Err(DirectoryError::Store(e)) => {
+            tracing::warn!(error = %e, "storing workspaces failed");
             return Outcome::Retry;
         }
     }
@@ -298,15 +302,14 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             sh.presence_changed();
             // The server registered this connection before Ready, so changes from now on
             // arrive as a resync; this fetch catches any made since the one before connecting.
-            match sh.api.workspaces().await {
-                Ok(ws) => {
-                    if let Err(e) = sh.store_directory(ws).await {
-                        tracing::warn!(error = %e, "storing workspaces failed");
-                        return Some(Outcome::Retry);
-                    }
-                }
-                Err(e) => {
+            match sh.refresh_directory().await {
+                Ok(()) => {}
+                Err(DirectoryError::Fetch(e)) => {
                     tracing::debug!(error = %e, "workspace refresh after ready failed");
+                    return Some(Outcome::Retry);
+                }
+                Err(DirectoryError::Store(e)) => {
+                    tracing::warn!(error = %e, "storing workspaces failed");
                     return Some(Outcome::Retry);
                 }
             }
@@ -413,15 +416,14 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         }
         // What we can read grew: fetch the channel list again. This connection already
         // gets the new channels' messages, and they come after this frame.
-        ServerFrame::DirectoryChanged => match sh.api.workspaces().await {
-            Ok(ws) => {
-                if let Err(e) = sh.store_directory(ws).await {
-                    tracing::warn!(error = %e, "storing workspaces failed");
-                    return Some(Outcome::Retry);
-                }
-            }
-            Err(e) => {
+        ServerFrame::DirectoryChanged => match sh.refresh_directory().await {
+            Ok(()) => {}
+            Err(DirectoryError::Fetch(e)) => {
                 tracing::debug!(error = %e, "workspace refresh after a change failed");
+                return Some(Outcome::Retry);
+            }
+            Err(DirectoryError::Store(e)) => {
+                tracing::warn!(error = %e, "storing workspaces failed");
                 return Some(Outcome::Retry);
             }
         },

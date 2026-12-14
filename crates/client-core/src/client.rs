@@ -374,6 +374,7 @@ impl ClientHandle {
             custom_emoji: Default::default(),
             upload_limit: Default::default(),
             typists: Default::default(),
+            directory_order: Default::default(),
         })
     }
 
@@ -932,8 +933,7 @@ impl ClientHandle {
 
     /// Refetch the workspace and channel list now, rather than at the next resync.
     async fn refresh_workspaces(&self) -> Result<()> {
-        let dir = self.shared.api.workspaces().await?;
-        self.shared.store_directory(dir).await
+        Ok(self.shared.refresh_directory().await?)
     }
 
     /// Invites that can still create accounts (instance admins).

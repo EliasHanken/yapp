@@ -8,6 +8,7 @@ mod api;
 pub mod cache;
 mod client;
 mod custom_emoji;
+mod directory;
 pub mod emoji;
 mod engine;
 pub mod error;
