@@ -106,6 +106,15 @@ pub enum ServerFrame {
         user_id: UserId,
         channel_id: ChannelId,
     },
+    /// Sent only to your own `voice.v1` connections: the voice channel whose seat this
+    /// device holds, or none. After the voice snapshot, and whenever your seat is taken,
+    /// moves (to another channel or another of your devices) or ends. A device connects
+    /// audio only while it holds the seat.
+    #[serde(rename = "voice.seat")]
+    VoiceSeat {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel_id: Option<ChannelId>,
+    },
     /// Someone added or removed a reaction (M1.5). `reactions` is the message's full
     /// set at `rev`, without `me`; `user_id`, `emoji` and `added` say what changed, so
     /// your devices can update your own. Apply it only if `rev` is newer than the
@@ -178,6 +187,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.snapshot",
     "voice.joined",
     "voice.left",
+    "voice.seat",
     "reaction.changed",
     "emoji.changed",
     "channel.reset",

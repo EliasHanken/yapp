@@ -219,6 +219,26 @@ fn frames_roundtrip() {
 }
 
 #[test]
+fn every_server_frame_with_a_golden_is_known_to_decode() {
+    // A frame left out of the known list would be dropped by every client as "from the
+    // future", and its golden alone wouldn't notice.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.starts_with("frame_") || name == "frame_hello.json" {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let frame = ServerFrame::decode(&text).unwrap();
+        assert!(frame.is_some(), "{name} decodes as unknown");
+        seen += 1;
+    }
+    assert!(seen > 10, "found the goldens");
+}
+
+#[test]
 fn unknown_server_frame_is_ignored() {
     assert!(
         ServerFrame::decode(r#"{"t":"future.thing","d":{"x":1}}"#)
@@ -838,6 +858,16 @@ fn voice_types() {
             user_id: alice,
             channel_id: lounge,
         },
+    );
+    check(
+        "frame_voice_seat_here",
+        &ServerFrame::VoiceSeat {
+            channel_id: Some(lounge),
+        },
+    );
+    check(
+        "frame_voice_seat_elsewhere",
+        &ServerFrame::VoiceSeat { channel_id: None },
     );
 }
 

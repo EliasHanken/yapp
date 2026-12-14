@@ -190,6 +190,14 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
             )
             .await
             .map_err(|_| close::BAD_FRAME)?;
+            let channel_id = hub.voice_seat_here(user, session.session_id);
+            send_frame(
+                socket,
+                &ServerFrame::VoiceSeat { channel_id },
+                state.config.send_timeout,
+            )
+            .await
+            .map_err(|_| close::BAD_FRAME)?;
         }
         pump(socket, state, rx, &kill, session.expires_at).await
     }

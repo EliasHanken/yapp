@@ -7,7 +7,7 @@ pub const SUPPORTED_PROTOCOLS: RangeInclusive<u32> = 1..=1;
 /// Presence frames: `presence.snapshot`, `presence.updated`, `presence.set`.
 pub const PRESENCE: &str = "presence.v1";
 
-/// Voice frames (M2a): `voice.snapshot`, `voice.joined`, `voice.left`.
+/// Voice frames (M2a): `voice.snapshot`, `voice.joined`, `voice.left`, `voice.seat`.
 pub const VOICE: &str = "voice.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.

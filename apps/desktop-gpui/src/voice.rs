@@ -118,19 +118,24 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Join, for an open voice channel you aren't in.
+    /// Join, for an open voice channel you aren't in on this device.
     pub(crate) fn render_voice_join(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.fixture {
             return None;
         }
         let ch = self.current_channel()?;
-        if ch.medium != ChannelMedium::Voice || self.client.my_voice_channel() == Some(ch.id) {
+        if ch.medium != ChannelMedium::Voice || self.client.voice_here() == Some(ch.id) {
             return None;
         }
         let channel = ch.id;
         let t = self.theme;
+        // In this room on another of your devices: joining moves the seat here.
+        let label = match self.client.my_voice_channel() == Some(channel) {
+            true => "Join here",
+            false => "Join voice",
+        };
         Some(
-            form::primary_button("join-voice", "Join voice", true, &t)
+            form::primary_button("join-voice", label, true, &t)
                 .py(px(4.0))
                 .on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)))
                 .into_any_element(),
@@ -150,6 +155,10 @@ impl Shell {
             .map(|ch| ch.name.clone())
             .unwrap_or_default();
         let choice = self.client.voice_choice();
+        let heading = match self.client.voice_here() == Some(channel) {
+            true => "In voice",
+            false => "In voice on another device",
+        };
         let (mic, mic_label) = match choice.self_mute {
             true => (Icon::Muted, "Unmute"),
             false => (Icon::Mic, "Mute"),
@@ -162,7 +171,7 @@ impl Shell {
             div()
                 .id("voice-bar")
                 .role(Role::Region)
-                .aria_label(SharedString::from(format!("In voice: {name}")))
+                .aria_label(SharedString::from(format!("{heading}: {name}")))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -182,7 +191,8 @@ impl Shell {
                                 .text_size(px(t.size.small))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c.accent)
-                                .child("In voice"),
+                                .truncate()
+                                .child(heading),
                         )
                         .child(
                             div()

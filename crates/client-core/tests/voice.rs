@@ -168,3 +168,43 @@ async fn a_seat_on_this_device_comes_with_a_media_pass(pool: PgPool) {
     alice.leave_voice().await.unwrap();
     assert!(alice.media_grant().await.unwrap().is_none(), "out of voice");
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_device_knows_when_your_seat_moves_to_another(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let laptop = env.client("alice").await;
+    let desktop = ClientHandle::login(
+        env.config(env.origin(), "alice-desktop"),
+        "alice",
+        support::PW,
+    )
+    .await
+    .unwrap();
+    online(&laptop).await;
+    online(&desktop).await;
+    let lounge = voice_channel(&env, &laptop, "lounge").await;
+    // The desktop reconnects too (its subscriptions changed): join once it's back.
+    let join = |c: &ClientHandle| {
+        let c = c.clone();
+        move || {
+            let c = c.clone();
+            async move { c.join_voice(lounge).await.is_ok() }
+        }
+    };
+
+    assert!(eventually(T, join(&laptop)).await);
+    assert_eq!(laptop.voice_here(), Some(lounge));
+    let elsewhere = || async { desktop.my_voice_channel() == Some(lounge) };
+    assert!(eventually(T, elsewhere).await);
+    assert_eq!(desktop.voice_here(), None, "the seat is on the laptop");
+
+    // Same room, other device: nobody left, but the seat moved.
+    assert!(eventually(T, join(&desktop)).await);
+    assert_eq!(desktop.voice_here(), Some(lounge));
+    let moved = || async { laptop.voice_here().is_none() };
+    assert!(eventually(T, moved).await, "the laptop hears it moved");
+    assert_eq!(laptop.my_voice_channel(), Some(lounge), "still in voice");
+
+    desktop.leave_voice().await.unwrap();
+    assert_eq!(desktop.voice_here(), None);
+}

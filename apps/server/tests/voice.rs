@@ -27,10 +27,29 @@ const WAIT: Duration = Duration::from_secs(2);
 
 /// Connect with `voice.v1` and return the socket and the voice snapshot after `ready`.
 async fn connect(c: &Ctx, token: &str) -> (Ws, Vec<VoiceStateDto>) {
+    let (ws, states, _) = connect_seated(c, token).await;
+    (ws, states)
+}
+
+/// [`connect`], also returning where this device's seat is.
+async fn connect_seated(c: &Ctx, token: &str) -> (Ws, Vec<VoiceStateDto>, Option<ChannelId>) {
     let (mut ws, _) = connect_with(c, token, &["resume.v1", "voice.v1"]).await;
-    match next_frame(&mut ws, WAIT).await {
-        Some(ServerFrame::VoiceSnapshot { states }) => (ws, states),
+    let states = match raw_frame(&mut ws, WAIT).await {
+        Some(ServerFrame::VoiceSnapshot { states }) => states,
         other => panic!("expected voice.snapshot, got {other:?}"),
+    };
+    let seat = seat_frame(&mut ws).await;
+    (ws, states, seat)
+}
+
+/// The next `voice.seat`, skipping anything else.
+async fn seat_frame(ws: &mut Ws) -> Option<ChannelId> {
+    loop {
+        match raw_frame(ws, WAIT).await {
+            Some(ServerFrame::VoiceSeat { channel_id }) => return channel_id,
+            Some(_) => continue,
+            None => panic!("expected voice.seat"),
+        }
     }
 }
 
@@ -52,7 +71,18 @@ async fn connect_with(c: &Ctx, token: &str, features: &[&str]) -> (Ws, ServerFra
     (ws, ready)
 }
 
+/// The next frame others' voice changes would show in: your own seat's whereabouts
+/// (`voice.seat`) are left to [`seat_frame`].
 async fn next_frame(ws: &mut Ws, wait: Duration) -> Option<ServerFrame> {
+    loop {
+        match raw_frame(ws, wait).await {
+            Some(ServerFrame::VoiceSeat { .. }) => continue,
+            other => return other,
+        }
+    }
+}
+
+async fn raw_frame(ws: &mut Ws, wait: Duration) -> Option<ServerFrame> {
     loop {
         match tokio::time::timeout(wait, ws.next()).await {
             Ok(Some(Ok(Message::Text(t)))) => match ServerFrame::decode(&t).unwrap() {
@@ -403,4 +433,38 @@ async fn signing_out_leaves_voice_without_waiting(pool: PgPool) {
         },
     )
     .await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn each_device_learns_whether_it_holds_your_seat(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (laptop, desktop) = (c.login("alice").await, c.login("alice").await);
+    let lounge = c.voice_channel(&laptop, c.s.ws_a, "lounge", "public").await;
+    let den = c.voice_channel(&laptop, c.s.ws_a, "den", "public").await;
+    let (mut laptop_ws, _, seat) = connect_seated(&c, &laptop).await;
+    assert_eq!(seat, None, "not in voice");
+    let (mut desktop_ws, _, _) = connect_seated(&c, &desktop).await;
+
+    assert!(c.join_voice(&laptop, lounge).await.status().is_success());
+    assert_eq!(seat_frame(&mut laptop_ws).await, Some(lounge));
+    assert_eq!(seat_frame(&mut desktop_ws).await, None, "not here");
+
+    // The same room from the other device: only the seat's device changed.
+    assert!(c.join_voice(&desktop, lounge).await.status().is_success());
+    assert_eq!(seat_frame(&mut laptop_ws).await, None, "moved away");
+    assert_eq!(seat_frame(&mut desktop_ws).await, Some(lounge));
+
+    assert!(c.join_voice(&desktop, den).await.status().is_success());
+    assert_eq!(seat_frame(&mut desktop_ws).await, Some(den));
+    let (_again, _, seat) = connect_seated(&c, &desktop).await;
+    assert_eq!(
+        seat,
+        Some(den),
+        "a new connection of the device hears it too"
+    );
+    let (_other, _, seat) = connect_seated(&c, &laptop).await;
+    assert_eq!(seat, None);
+
+    assert_eq!(c.leave_voice(&desktop).await, StatusCode::NO_CONTENT);
+    assert_eq!(seat_frame(&mut desktop_ws).await, None, "left");
 }

@@ -426,6 +426,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             sh.voice.left_channel(user_id, channel_id);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
         }
+        ServerFrame::VoiceSeat { channel_id } => {
+            sh.voice.set_here(channel_id);
+            let _ = sh.events.send(ClientEvent::VoiceChanged);
+        }
     }
     None
 }

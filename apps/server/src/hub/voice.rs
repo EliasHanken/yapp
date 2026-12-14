@@ -90,6 +90,31 @@ impl Outbox {
         self.dead.extend(dead);
     }
 
+    /// Queue for each of `user`'s `voice.v1` connections whether its device holds their
+    /// seat, now at `seat` (device and channel) or nowhere.
+    fn seat(&mut self, inner: &Inner, user: UserId, seat: Option<(SessionId, ChannelId)>) {
+        let Some(conns) = inner.by_user.get(&user) else {
+            return;
+        };
+        for here in [true, false] {
+            let channel_id = if here { seat.map(|(_, c)| c) } else { None };
+            let Some(text) = encode(&ServerFrame::VoiceSeat { channel_id }) else {
+                return;
+            };
+            let on_device = |id: &ConnId| {
+                let session = inner.conns.get(id).map(|e| e.session);
+                seat.is_some_and(|(s, _)| Some(s) == session)
+            };
+            let chosen = conns
+                .iter()
+                .filter(|(id, c)| c.voice && on_device(id) == here);
+            let (stats, dead) = deliver(chosen, &text);
+            self.stats.delivered += stats.delivered;
+            self.stats.killed_slow += stats.killed_slow;
+            self.dead.extend(dead);
+        }
+    }
+
     fn left(&mut self, inner: &Inner, user: UserId, channel: ChannelId) {
         self.ended.push((user, channel));
         let frame = ServerFrame::VoiceLeft {
@@ -147,6 +172,7 @@ impl Hub {
                 out.left(&inner, user, old);
             }
             out.tell(&inner, channel, &ServerFrame::VoiceJoined(seat.state(user)));
+            out.seat(&inner, user, Some((session, channel)));
             inner.seats.states_in(channel)
         };
         self.finish_voice(out);
@@ -181,6 +207,12 @@ impl Hub {
     /// Tell `ended` of every seat that ends from now on, (who, where).
     pub fn on_seat_end(&self, ended: tokio::sync::mpsc::UnboundedSender<(UserId, ChannelId)>) {
         *self.seat_ends.lock().unwrap_or_else(|p| p.into_inner()) = Some(ended);
+    }
+
+    /// The voice channel whose seat `session` holds for `user`.
+    pub fn voice_seat_here(&self, user: UserId, session: SessionId) -> Option<ChannelId> {
+        self.voice_seat_of(user)
+            .and_then(|(channel, seat)| (seat == session).then_some(channel))
     }
 
     /// The channel and device of `user`'s seat.
@@ -273,6 +305,7 @@ impl Hub {
             for (user, channel) in gone {
                 inner.seats.by_user.remove(&user);
                 out.left(&inner, user, channel);
+                out.seat(&inner, user, None);
             }
         }
         self.finish_voice(out);
@@ -288,6 +321,7 @@ impl Hub {
             }
             inner.seats.by_user.remove(&user);
             out.left(&inner, user, seat.channel);
+            out.seat(&inner, user, None);
             seat.channel
         };
         self.finish_voice(out);

@@ -47,6 +47,13 @@ impl ClientHandle {
         self.shared.cache.user(user).ok().flatten()
     }
 
+    /// The voice channel whose seat this device holds. Audio connects only then: your
+    /// seat may be on another of your devices ([`Self::my_voice_channel`] is where it
+    /// is on any). Kept through a dropped connection, as the server holds the seat.
+    pub fn voice_here(&self) -> Option<ChannelId> {
+        self.shared.voice.here()
+    }
+
     pub fn voice_choice(&self) -> VoiceChoice {
         self.shared.voice.choice()
     }
@@ -76,7 +83,7 @@ impl ClientHandle {
     /// the server, which checks the seat is still this device's (a pass for a seat that
     /// moved to another device would knock that device out of the room).
     pub async fn media_grant(&self) -> Result<Option<MediaGrantDto>, ClientError> {
-        let Some(channel) = self.my_voice_channel() else {
+        let Some(channel) = self.voice_here() else {
             return Ok(None);
         };
         let soon = time::OffsetDateTime::now_utc() + PASS_MARGIN;
@@ -99,6 +106,7 @@ impl ClientHandle {
     pub async fn leave_voice(&self) -> Result<(), ClientError> {
         self.shared.api.leave_voice().await?;
         self.shared.voice.keep_pass(None);
+        self.shared.voice.set_here(None);
         self.shared.voice.left(self.shared.user.id);
         self.voice_changed();
         Ok(())
@@ -196,9 +204,29 @@ struct State {
     lookup: Lookup,
     /// The pass that came with joining from this device, until used.
     pass: Option<MediaGrantDto>,
+    /// The voice channel whose seat this device holds.
+    here: Option<ChannelId>,
 }
 
 impl Voices {
+    pub(crate) fn here(&self) -> Option<ChannelId> {
+        self.lock().here
+    }
+
+    /// Where this device's seat is; a pass for anywhere else is no use any more.
+    pub(crate) fn set_here(&self, here: Option<ChannelId>) {
+        let mut state = self.lock();
+        state.here = here;
+        let room = here.map(|c| c.to_string());
+        if state
+            .pass
+            .as_ref()
+            .is_some_and(|p| Some(&p.room) != room.as_ref())
+        {
+            state.pass = None;
+        }
+    }
+
     pub(crate) fn take_pass(&self) -> Option<MediaGrantDto> {
         self.lock().pass.take()
     }
@@ -258,9 +286,10 @@ impl Voices {
         self.lock().seats.remove(&user);
     }
 
-    /// We joined `channel`: `states` is everyone there now.
+    /// We joined `channel` from this device: `states` is everyone there now.
     pub(crate) fn joined_room(&self, me: UserId, channel: ChannelId, states: Vec<VoiceStateDto>) {
         let mut state = self.lock();
+        state.here = Some(channel);
         state
             .seats
             .retain(|user, s| s.channel_id != channel && *user != me);
