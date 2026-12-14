@@ -1,13 +1,22 @@
 # Icons
 
-From [Tabler Icons](https://tabler.io/icons) (`@tabler/icons` 3.58.0), MIT licence, which
-ADR-0001 allows. The licence text is in `LICENSE` beside this file; it goes into the
-third-party notices when we package the app. Outline icons, stroke 2, except
-`bookmark-filled` (from the filled set) for a saved message.
+From [Lucide](https://lucide.dev) (`lucide-static` 1.91.0), ISC licence; the icons
+derived from Feather are MIT. Both are allowed by ADR-0001. The full licence text is in
+`LICENSE` beside this file; it goes into the third-party notices when we package the app.
 
-To add one: copy `icons/outline/<name>.svg` (or `icons/filled/<name>.svg`, saved as
-`<name>-filled.svg`) from the `@tabler/icons` package here and list it in `src/icons.rs`.
-Only icons the app uses are kept.
+To add one: copy `icons/<name>.svg` from the `lucide-static` package here and list it in
+`src/icons.rs`. Only icons the app uses are kept.
 
-To compare styles before a change, `examples/icon_sheet.rs` draws icons side by side the
-way the app does.
+`gif.svg` is our own (Lucide has no GIF icon): the letters GIF, drawn as strokes. Drawn on Lucide's grid: 24 units, stroke 2, round caps and joins.
+
+## Why Lucide
+
+Chosen again on 2026-12-14 after comparing Lucide, Tabler (`@tabler/icons` 3.58.0, MIT)
+and Phosphor (`@phosphor-icons/core` 2.1.1, MIT) in the running app, side by side on a
+1080p screen. Tabler was a close second (a little crisper at 16 px); Phosphor read too
+light at 16 px.
+
+Switching sets is quick: every icon is named by its role in `src/icons.rs`, so a switch
+is new SVGs here, the file names in `src/icons.rs`, and this folder's `LICENSE`. Commit
+87832ac did exactly that for Tabler (reverted in the next commit) and is a template.
+`examples/icon_sheet.rs` draws candidate styles side by side before you choose.
