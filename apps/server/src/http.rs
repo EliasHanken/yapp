@@ -22,7 +22,7 @@ use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanRequest, ChangePasswordRequest,
     CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
     CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse, CustomEmojiDto,
-    CustomEmojiListResponse, EditMessageRequest, HistoryResponse, JoinVoiceRequest,
+    CustomEmojiListResponse, EditMessageRequest, GifPageDto, HistoryResponse, JoinVoiceRequest,
     JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse,
     ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
     ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
@@ -1267,6 +1267,47 @@ pub async fn search(
     )
     .await?;
     Ok(Json(SearchResponse { messages, has_more }))
+}
+
+#[derive(Deserialize)]
+pub struct GifQuery {
+    q: Option<String>,
+    page: Option<u32>,
+}
+
+/// `GET /v1/gifs/search`: a page of GIFs matching `q`, from the server's provider.
+pub async fn search_gifs(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    query: Result<Query<GifQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<GifPageDto>, AppError> {
+    let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
+    let what = crate::gifs::Browse::Search(q.q.unwrap_or_default());
+    gif_page(&state, &session, &what, q.page).await
+}
+
+/// `GET /v1/gifs/trending`: a page of GIFs trending now, from the server's provider.
+pub async fn trending_gifs(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    query: Result<Query<GifQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<GifPageDto>, AppError> {
+    let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
+    gif_page(&state, &session, &crate::gifs::Browse::Trending, q.page).await
+}
+
+async fn gif_page(
+    state: &AppState,
+    session: &AuthedSession,
+    what: &crate::gifs::Browse,
+    page: Option<u32>,
+) -> Result<Json<GifPageDto>, AppError> {
+    let gifs = state.gifs.as_ref().ok_or(AppError::NotFound)?;
+    state.limit(RateLimitKind::Gifs, session.user.id)?;
+    let page = gifs
+        .page(&state.pool, session.user.id, what, page.unwrap_or(1))
+        .await?;
+    Ok(Json(page))
 }
 
 pub async fn post_message(

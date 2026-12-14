@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::auth::{LoginBackoff, LoginLimiter};
 use crate::error::AppError;
+pub use crate::gifs::GifProvider;
 use crate::http;
 use crate::hub::Hub;
 pub use crate::media::MediaBackend;
@@ -67,6 +68,10 @@ pub struct Config {
     pub media: Option<Arc<dyn MediaBackend>>,
     /// How often the media server's rooms are checked against the seats.
     pub media_reconcile: Duration,
+    /// The GIF search provider (M1.5 slice 6); without one, there's no GIF search.
+    pub gifs: Option<Arc<dyn GifProvider>>,
+    /// GIF searches and trending pages per user: each costs a call to the provider.
+    pub gif_searches_per_user: (usize, Duration),
 }
 
 impl Default for Config {
@@ -89,6 +94,8 @@ impl Default for Config {
             voice_grace: crate::voice::DEFAULT_GRACE,
             media: None,
             media_reconcile: crate::media::RECONCILE_EVERY,
+            gifs: None,
+            gif_searches_per_user: (30, Duration::from_secs(60)),
         }
     }
 }
@@ -106,12 +113,15 @@ pub struct AppState {
     pub login_backoff: Arc<LoginBackoff>,
     pub send_limiter: Arc<LoginLimiter>,
     pub conversation_limiter: Arc<LoginLimiter>,
+    pub gif_limiter: Arc<LoginLimiter>,
     /// Who hit a per-user limit lately, for instance admins.
     pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
     pub objects: Arc<ObjectStore>,
     /// The media service, when configured.
     pub media: Option<Arc<dyn MediaBackend>>,
+    /// GIF search, when a provider is configured.
+    pub gifs: Option<Arc<crate::gifs::Gifs>>,
     pub config: Arc<Config>,
     /// Cancelled when the server begins shutting down.
     pub shutdown: CancellationToken,
@@ -150,9 +160,17 @@ impl AppState {
                 config.new_conversations_per_user.0,
                 config.new_conversations_per_user.1,
             )),
+            gif_limiter: Arc::new(LoginLimiter::new(
+                config.gif_searches_per_user.0,
+                config.gif_searches_per_user.1,
+            )),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
             media: config.media.clone(),
+            gifs: config
+                .gifs
+                .clone()
+                .map(|p| Arc::new(crate::gifs::Gifs::new(p))),
             config: Arc::new(config),
             shutdown: CancellationToken::new(),
             gateway_tasks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -194,6 +212,7 @@ impl AppState {
         use yapp_protocol::http::RateLimitKind;
         let limiter = match kind {
             RateLimitKind::NewConversations => &self.conversation_limiter,
+            RateLimitKind::Gifs => &self.gif_limiter,
             _ => &self.send_limiter,
         };
         let key = format!("{}:{user}", crate::limits::key_prefix(kind));
@@ -272,6 +291,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/workspaces/{id}/channels", post(http::create_channel))
         .route("/v1/dms", post(http::open_direct))
         .route("/v1/search", get(http::search))
+        .route("/v1/gifs/search", get(http::search_gifs))
+        .route("/v1/gifs/trending", get(http::trending_gifs))
         .route(
             "/v1/workspaces/{id}/bans/{user}",
             axum::routing::put(http::ban_member).delete(http::unban_member),

@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 
+use crate::gifs::klipy::{AppKey, KlipyConfig};
 use crate::media::livekit::{ApiSecret, LiveKitConfig};
 
 /// Refuse to serve plain HTTP on a non-loopback address unless explicitly allowed
@@ -58,5 +59,60 @@ mod media_tests {
         assert!(media_config(s("wss://m"), s("http://m"), s("k"), None).is_err());
         assert!(media_config(s("wss://m"), None, None, None).is_err());
         assert!(media_config(s("wss://m"), s("http://m"), s("k"), s("")).is_err());
+    }
+}
+
+/// The GIF provider's settings: Klipy, with its app key from `YAPP_KLIPY_API_KEY` or a
+/// file (`--klipy-key-file`), never a flag, so it stays out of process lists. Neither
+/// means no GIF search.
+pub fn gif_config(
+    key_file: Option<&std::path::Path>,
+    env_key: Option<String>,
+    content_filter: String,
+) -> anyhow::Result<Option<KlipyConfig>> {
+    let key = match (key_file, env_key) {
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => {
+            anyhow::bail!("give Klipy's key in YAPP_KLIPY_API_KEY or --klipy-key-file, not both")
+        }
+        (Some(path), None) => std::fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("reading the Klipy key from {}: {e}", path.display()))?,
+        (None, Some(key)) => key,
+    };
+    let key = key.trim();
+    anyhow::ensure!(!key.is_empty(), "the Klipy key is empty");
+    Ok(Some(KlipyConfig {
+        api_url: crate::gifs::klipy::API_URL.to_owned(),
+        app_key: AppKey::new(key.to_owned()),
+        content_filter,
+    }))
+}
+
+#[cfg(test)]
+mod gif_tests {
+    use super::*;
+
+    #[test]
+    fn the_klipy_key_comes_from_the_environment_or_a_file() {
+        let medium = || "medium".to_owned();
+        assert!(gif_config(None, None, medium()).unwrap().is_none());
+        let from_env = gif_config(None, Some("env-key".into()), medium()).unwrap();
+        assert!(from_env.is_some());
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("klipy.key");
+        std::fs::write(&file, "file-key\n").unwrap();
+        let from_file = gif_config(Some(&file), None, medium()).unwrap().unwrap();
+        assert_eq!(from_file.content_filter, "medium");
+
+        assert!(
+            gif_config(Some(&file), Some("k".into()), medium()).is_err(),
+            "not both"
+        );
+        assert!(
+            gif_config(None, Some("  ".into()), medium()).is_err(),
+            "not empty"
+        );
+        assert!(gif_config(Some(&dir.path().join("missing")), None, medium()).is_err());
     }
 }

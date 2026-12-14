@@ -24,6 +24,7 @@ pub fn key_prefix(kind: RateLimitKind) -> &'static str {
         RateLimitKind::Search => "search",
         RateLimitKind::NewConversations => "dm",
         RateLimitKind::Reactions => "reaction",
+        RateLimitKind::Gifs => "gif",
         RateLimitKind::Unknown => "other",
     }
 }

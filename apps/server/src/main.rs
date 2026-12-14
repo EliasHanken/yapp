@@ -52,6 +52,13 @@ enum Command {
         media_api_url: Option<String>,
         #[arg(long, env = "YAPP_MEDIA_API_KEY")]
         media_api_key: Option<String>,
+        /// A file holding Klipy's app key, for GIF search (or put the key in
+        /// YAPP_KLIPY_API_KEY). Without either, there's no GIF search.
+        #[arg(long, env = "YAPP_KLIPY_KEY_FILE")]
+        klipy_key_file: Option<PathBuf>,
+        /// How strictly GIF search filters content: off, low, medium or high.
+        #[arg(long, env = "YAPP_GIF_CONTENT_FILTER", default_value = "medium")]
+        gif_content_filter: String,
     },
     /// Insert development data (applies migrations first).
     Seed {
@@ -140,6 +147,8 @@ async fn main() -> anyhow::Result<()> {
             media_url,
             media_api_url,
             media_api_key,
+            klipy_key_file,
+            gif_content_filter,
         } => {
             let media = config::media_config(
                 media_url,
@@ -152,6 +161,14 @@ async fn main() -> anyhow::Result<()> {
             .map(|lk| {
                 std::sync::Arc::new(lk) as std::sync::Arc<dyn yapp_server::app::MediaBackend>
             });
+            let gifs = config::gif_config(
+                klipy_key_file.as_deref(),
+                std::env::var("YAPP_KLIPY_API_KEY").ok(),
+                gif_content_filter,
+            )?
+            .map(yapp_server::gifs::klipy::Klipy::new)
+            .transpose()?
+            .map(|k| std::sync::Arc::new(k) as std::sync::Arc<dyn yapp_server::app::GifProvider>);
             let tls = match (tls_cert, tls_key) {
                 (Some(cert), Some(key)) => Some(yapp_server::tls::ServerTls::load(&cert, &key)?),
                 _ => None,
@@ -174,6 +191,7 @@ async fn main() -> anyhow::Result<()> {
             let config = yapp_server::app::Config {
                 objects_dir: data_dir.join("objects"),
                 media,
+                gifs,
                 ..Default::default()
             };
             yapp_server::app::serve(pool, bind, config, tls).await

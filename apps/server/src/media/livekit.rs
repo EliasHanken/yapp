@@ -4,7 +4,6 @@
 //! Not yet tried against a real LiveKit server: that is the media stack spike's job.
 
 use std::fmt;
-use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -63,23 +62,8 @@ impl fmt::Debug for LiveKit {
 
 impl LiveKit {
     pub fn new(config: LiveKitConfig) -> anyhow::Result<Self> {
-        let mut roots = rustls::RootCertStore::empty();
-        for cert in rustls_native_certs::load_native_certs().certs {
-            let _ = roots.add(cert);
-        }
-        let tls =
-            rustls::ClientConfig::builder_with_provider(Arc::new(crate::tls::crypto_provider()))
-                .with_safe_default_protocol_versions()?
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-        let http = reqwest::Client::builder()
-            .tls_backend_preconfigured(tls)
-            .timeout(CALL_TIMEOUT)
-            .connect_timeout(CALL_TIMEOUT)
-            // The admin token goes to the configured server only.
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        // The admin token goes to the configured server only.
+        let http = crate::tls::service_client(CALL_TIMEOUT)?;
         Ok(LiveKit { config, http })
     }
 

@@ -28,6 +28,9 @@ pub enum AppError {
     NameTaken,
     #[error("this server has no such endpoint")]
     UnknownEndpoint,
+    /// A service we rely on failed; the message says which, in plain words.
+    #[error("{0}")]
+    Unavailable(&'static str),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -52,6 +55,7 @@ impl AppError {
             AppError::UsernameTaken => ErrorCode::UsernameTaken,
             AppError::NameTaken => ErrorCode::NameTaken,
             AppError::UnknownEndpoint => ErrorCode::UnknownEndpoint,
+            AppError::Unavailable(_) => ErrorCode::Unavailable,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -67,6 +71,7 @@ impl AppError {
             AppError::InvalidInvite => StatusCode::BAD_REQUEST,
             AppError::UsernameTaken | AppError::NameTaken => StatusCode::CONFLICT,
             AppError::UnknownEndpoint => StatusCode::NOT_FOUND,
+            AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

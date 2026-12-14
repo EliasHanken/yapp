@@ -13,8 +13,6 @@
 pub mod livekit;
 
 use std::fmt;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,8 +32,7 @@ pub const GRANT_TTL: Duration = Duration::from_secs(60);
 /// How often the media server's rooms are checked against the seats.
 pub const RECONCILE_EVERY: Duration = Duration::from_secs(15);
 
-/// A future an adapter returns; boxed so that backends can sit behind `dyn`.
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub use crate::ports::BoxFuture;
 
 /// What a media server must do for YAPP. Adapters translate; the rules are in this module.
 pub trait MediaBackend: Send + Sync + fmt::Debug {

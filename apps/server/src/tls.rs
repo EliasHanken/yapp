@@ -267,3 +267,25 @@ impl axum::serve::Listener for TlsListener {
         Ok(self.local)
     }
 }
+
+/// An HTTP client for calling a service this server relies on (a media server, a GIF
+/// provider): verifies certificates against the system's roots with our crypto
+/// provider, ignores proxy settings and follows no redirects, so the credentials it
+/// carries go to the configured address only.
+pub fn service_client(timeout: std::time::Duration) -> anyhow::Result<reqwest::Client> {
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_native_certs::load_native_certs().certs {
+        let _ = roots.add(cert);
+    }
+    let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(crypto_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .timeout(timeout)
+        .connect_timeout(timeout)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
+}

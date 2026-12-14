@@ -626,6 +626,8 @@ pub enum ErrorCode {
     NameTaken,
     /// The server has no such endpoint: it is probably older than the client.
     UnknownEndpoint,
+    /// A service the server relies on (such as GIF search) isn't answering; try later.
+    Unavailable,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -728,6 +730,8 @@ pub enum RateLimitKind {
     NewConversations,
     /// Adding or removing reactions (M1.5).
     Reactions,
+    /// Searching for GIFs or browsing trending ones (M1.5).
+    Gifs,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,
@@ -816,6 +820,44 @@ impl std::fmt::Debug for MediaGrantDto {
             .field("expires_at", &self.expires_at)
             .finish()
     }
+}
+
+/// `GET /v1/gifs/search?q=…&page=…` and `GET /v1/gifs/trending?page=…` (M1.5 slice 6):
+/// one page of GIFs from the server's GIF provider. The server asks the provider on your
+/// behalf, so the provider never sees who you are. Not found when the server has none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GifPageDto {
+    /// The provider's name, which its terms ask apps to show: "Search {provider}" in
+    /// the search box.
+    pub provider: String,
+    pub gifs: Vec<GifDto>,
+    /// The page to ask for next; none after the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_page: Option<u32>,
+}
+
+/// A GIF from the server's GIF provider, in the sizes the app shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GifDto {
+    /// The provider's id for it, for sending it.
+    pub id: String,
+    pub title: String,
+    /// Small and animated, for the picker.
+    pub preview: GifFileDto,
+    /// Animated, for a message.
+    pub full: GifFileDto,
+    /// A still frame, for people who prefer reduced motion.
+    pub still: GifFileDto,
+}
+
+/// One file of a [`GifDto`], loaded from the provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GifFileDto {
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+    /// In bytes.
+    pub size: u64,
 }
 
 /// The kinds of media server a voice pass can be for. An app that doesn't know a
