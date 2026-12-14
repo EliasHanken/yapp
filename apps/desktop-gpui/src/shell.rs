@@ -530,14 +530,17 @@ impl Shell {
         ) {
             Ok(view) => {
                 let list = MessageList::new(view);
-                let this = cx.entity().downgrade();
-                list.state.set_scroll_handler(move |ev, _, cx| {
-                    if ev.visible_range.start <= LOAD_OLDER_WITHIN {
-                        let _ = this.update(cx, |s, cx| s.load_older(cx));
-                    }
-                    // Scrolling back down to the newest messages reads them.
-                    let _ = this.update(cx, |s, cx| s.mark_seen_if_watching(cx));
-                });
+                list.state
+                    .set_scroll_handler(crate::list_scroll::after_scroll(
+                        cx.entity().downgrade(),
+                        |s: &mut Self, ev, cx| {
+                            if ev.visible_range.start <= LOAD_OLDER_WITHIN {
+                                s.load_older(cx);
+                            }
+                            // Scrolling back down to the newest messages reads them.
+                            s.mark_seen_if_watching(cx);
+                        },
+                    ));
                 self.list = Some(list);
                 self.list_error = None;
                 self.note_new_after(channel);

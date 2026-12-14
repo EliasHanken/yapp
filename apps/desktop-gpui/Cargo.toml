@@ -34,6 +34,8 @@ url = "2"
 uuid = "1"
 
 [dev-dependencies]
+# GPUI's headless test platform, for tests that drive real elements.
+gpui = { version = "0.3", features = ["test-support"] }
 # Already in the tree through yapp-protocol; tests build its timestamps.
 time = "0.3"
 

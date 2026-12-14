@@ -22,6 +22,7 @@ mod form;
 mod icons;
 mod id_set;
 mod idle;
+mod list_scroll;
 mod members;
 mod mentions;
 mod message_actions;
