@@ -1,0 +1,147 @@
+//! A workspace channel's name and topic (one short line under the name), set by its
+//! owners and admins. Conversations have neither. Everyone who can read the channel is
+//! told it changed.
+
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+use yapp_domain::{ChannelId, ChannelName, UserId, WorkspaceId};
+
+use crate::authz;
+use crate::db;
+use crate::error::AppError;
+use crate::workspaces;
+
+/// The longest topic, in characters.
+pub const MAX_CHARS: usize = 250;
+
+/// `topic` as stored: trimmed, one line, at most [`MAX_CHARS`].
+fn parse(topic: &str) -> Result<&str, AppError> {
+    let topic = topic.trim();
+    if topic.chars().any(char::is_control) {
+        return Err(AppError::InvalidRequest("a topic is one line".into()));
+    }
+    if topic.chars().count() > MAX_CHARS {
+        return Err(AppError::InvalidRequest(format!(
+            "a topic is at most {MAX_CHARS} characters"
+        )));
+    }
+    Ok(topic)
+}
+
+/// A workspace channel `actor` may change.
+struct Managed {
+    workspace: WorkspaceId,
+    public: bool,
+}
+
+/// Check that `actor` may change `channel`'s `what` (for the error): one they can't
+/// read is not found, a conversation has none, and only owners and admins may.
+async fn managed(
+    conn: &mut PgConnection,
+    actor: UserId,
+    channel: ChannelId,
+    what: &str,
+) -> Result<Managed, AppError> {
+    if !authz::can_read(conn, actor, channel).await? {
+        return Err(AppError::NotFound);
+    }
+    let (workspace, kind): (Option<Uuid>, String) =
+        sqlx::query_as("SELECT workspace_id, kind FROM channels WHERE id = $1")
+            .bind(channel.as_uuid())
+            .fetch_one(&mut *conn)
+            .await?;
+    let Some(workspace) = workspace.filter(|_| kind != "direct") else {
+        return Err(AppError::InvalidRequest(format!(
+            "conversations have no {what}"
+        )));
+    };
+    let workspace = WorkspaceId::from_uuid(workspace);
+    let role = workspaces::role_of(conn, actor, workspace).await?;
+    if !role.is_some_and(|r| r.manages_channels()) {
+        return Err(AppError::Forbidden);
+    }
+    Ok(Managed {
+        workspace,
+        public: kind == "public",
+    })
+}
+
+/// Who can see `channel`: the workspace's members if it's public, else its members.
+async fn audience(
+    conn: &mut PgConnection,
+    channel: ChannelId,
+    m: &Managed,
+) -> Result<Vec<UserId>, AppError> {
+    if m.public {
+        return workspaces::member_ids(conn, m.workspace).await;
+    }
+    Ok(
+        sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM channel_members WHERE channel_id = $1")
+            .bind(channel.as_uuid())
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .map(UserId::from_uuid)
+            .collect(),
+    )
+}
+
+/// Set `channel`'s topic as `actor` ('' clears it). Returns who can see the channel,
+/// to tell them.
+pub async fn set_topic(
+    pool: &PgPool,
+    actor: UserId,
+    channel: ChannelId,
+    topic: &str,
+) -> Result<Vec<UserId>, AppError> {
+    let topic = parse(topic)?;
+    let mut tx = pool.begin().await?;
+    let m = managed(&mut tx, actor, channel, "topic").await?;
+    sqlx::query("UPDATE channels SET topic = $2 WHERE id = $1")
+        .bind(channel.as_uuid())
+        .bind(topic)
+        .execute(&mut *tx)
+        .await?;
+    let can_see = audience(&mut tx, channel, &m).await?;
+    tx.commit().await?;
+    Ok(can_see)
+}
+
+/// Rename `channel` as `actor`; the name must be free in its workspace. Returns who can
+/// see the channel, to tell them.
+pub async fn rename(
+    pool: &PgPool,
+    actor: UserId,
+    channel: ChannelId,
+    name: &ChannelName,
+) -> Result<Vec<UserId>, AppError> {
+    let mut tx = pool.begin().await?;
+    let m = managed(&mut tx, actor, channel, "name").await?;
+    sqlx::query("UPDATE channels SET name = $2 WHERE id = $1")
+        .bind(channel.as_uuid())
+        .bind(name.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| match db::is_unique_violation(&e) {
+            true => AppError::NameTaken,
+            false => e.into(),
+        })?;
+    let can_see = audience(&mut tx, channel, &m).await?;
+    tx.commit().await?;
+    Ok(can_see)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_topic_is_one_trimmed_line() {
+        assert_eq!(parse("  hi  ").unwrap(), "hi");
+        assert_eq!(parse("").unwrap(), "");
+        assert!(parse("a\nb").is_err());
+        assert!(parse("a\tb").is_err());
+        assert!(parse(&"é".repeat(250)).is_ok(), "characters, not bytes");
+        assert!(parse(&"é".repeat(251)).is_err());
+    }
+}

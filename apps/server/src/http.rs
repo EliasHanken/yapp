@@ -710,7 +710,25 @@ pub async fn set_topic(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let Json(req) = body.map_err(json_error)?;
-    let can_see = crate::topics::set(&state.pool, session.user.id, channel, &req.topic).await?;
+    let can_see =
+        crate::channel_settings::set_topic(&state.pool, session.user.id, channel, &req.topic)
+            .await?;
+    state.directory_changed(&can_see);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn rename_channel(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+    body: Result<Json<yapp_protocol::http::RenameChannelRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    let name =
+        ChannelName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    let can_see =
+        crate::channel_settings::rename(&state.pool, session.user.id, channel, &name).await?;
     state.directory_changed(&can_see);
     Ok(StatusCode::NO_CONTENT)
 }

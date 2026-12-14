@@ -707,6 +707,13 @@ impl ClientHandle {
         self.refresh_workspaces().await
     }
 
+    /// Rename a workspace channel (owners and admins; the name must be free). In
+    /// [`workspaces`](Self::workspaces) when this returns; others see it live.
+    pub async fn rename_channel(&self, channel: ChannelId, name: &str) -> Result<()> {
+        self.shared.api.rename_channel(channel, name).await?;
+        self.refresh_workspaces().await
+    }
+
     /// Set a workspace channel's topic (owners and admins; '' clears it). In
     /// [`workspaces`](Self::workspaces) when this returns; others see it live.
     pub async fn set_topic(&self, channel: ChannelId, topic: &str) -> Result<()> {

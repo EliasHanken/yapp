@@ -71,7 +71,7 @@ pub(crate) enum ModalKind {
     Mentions,
     Saved,
     Pins,
-    Topic,
+    ChannelEditor,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -670,38 +670,45 @@ impl Shell {
         self.open_modal(ModalKind::Settings, panel, sub, window, cx);
     }
 
-    /// May you set the open channel's topic? Owners and admins of its workspace.
-    fn may_set_topic(&self) -> bool {
+    /// May you edit the open channel's name and topic? Owners and admins of its workspace.
+    fn may_edit_channel(&self) -> bool {
         self.current_channel().is_some()
             && self.moderator_role().is_some_and(|r| r.manages_channels())
     }
 
-    /// The "Channel topic" dialog for the open channel.
-    pub(crate) fn open_topic_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.may_set_topic() {
+    /// The "Edit channel" dialog for the open channel, starting in the topic field if
+    /// `focus_topic`.
+    pub(crate) fn open_channel_editor(
+        &mut self,
+        focus_topic: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::channel_editor::{ChannelEditor, ChannelEditorEvent, ChannelTarget};
+        if !self.may_edit_channel() {
             return;
         }
         let Some(ch) = self.current_channel() else {
             return;
         };
-        let target = crate::topic_editor::TopicTarget {
+        let target = ChannelTarget {
             channel: ch.id,
-            label: format!("#{}", ch.name),
-            current: ch.topic.clone(),
+            name: ch.name.clone(),
+            topic: ch.topic.clone(),
+            focus_topic,
         };
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let dialog = cx
-            .new(|cx| crate::topic_editor::TopicEditor::new(rt, client, theme, target, window, cx));
+        let dialog = cx.new(|cx| ChannelEditor::new(rt, client, theme, target, window, cx));
         let sub = cx.subscribe_in(
             &dialog,
             window,
-            |this, _, _: &crate::topic_editor::TopicEvent, window, cx| {
+            |this, _, _: &ChannelEditorEvent, window, cx| {
                 this.close_modal(window, cx);
                 this.reload_workspaces();
                 cx.notify();
             },
         );
-        self.open_modal(ModalKind::Topic, dialog, sub, window, cx);
+        self.open_modal(ModalKind::ChannelEditor, dialog, sub, window, cx);
     }
 
     fn open_new_item(&mut self, item: NewItem, window: &mut Window, cx: &mut Context<Self>) {
@@ -903,7 +910,7 @@ impl Shell {
             Command::Mentions => self.open_mentions(window, cx),
             Command::Saved => self.open_saved(window, cx),
             Command::Pins => self.open_pins(window, cx),
-            Command::SetTopic => self.open_topic_editor(window, cx),
+            Command::EditChannel => self.open_channel_editor(false, window, cx),
             Command::ToggleMuted => self.toggle_muted(cx),
             Command::ToggleMute => {
                 let mute = !client.voice_choice().self_mute;
@@ -1809,7 +1816,7 @@ impl Shell {
             .current_channel()
             .map(|ch| ch.topic.clone())
             .unwrap_or_default();
-        let editable = !self.fixture && self.may_set_topic();
+        let editable = !self.fixture && self.may_edit_channel();
         let text = match (topic.is_empty(), editable) {
             (false, _) => Some(topic),
             (true, true) => Some("Add a topic".to_owned()),
@@ -1832,7 +1839,11 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|s| s.text_color(c.ink))
                     .focus_visible(|s| s.text_color(c.ink))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_topic_editor(window, cx)))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.open_channel_editor(true, window, cx)
+                        }),
+                    )
             })
     }
 

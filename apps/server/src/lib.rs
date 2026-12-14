@@ -9,6 +9,7 @@ pub mod auth;
 pub mod authz;
 pub mod blocks;
 pub mod channel_members;
+pub mod channel_settings;
 pub mod config;
 pub mod custom_emoji;
 pub mod db;
@@ -37,7 +38,6 @@ pub mod storage;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod tls;
-pub mod topics;
 pub mod typing;
 pub mod voice;
 pub mod workspaces;

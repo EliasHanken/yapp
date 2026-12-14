@@ -331,6 +331,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/channels/{id}/topic",
             axum::routing::put(http::set_topic),
         )
+        .route(
+            "/v1/channels/{id}/name",
+            axum::routing::put(http::rename_channel),
+        )
         .route("/v1/invites/join", post(http::join_workspace))
         .route(
             "/v1/workspaces/{id}/invites",

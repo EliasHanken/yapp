@@ -563,6 +563,13 @@ pub struct SetTopicRequest {
     pub topic: String,
 }
 
+/// `PUT /v1/channels/{id}/name` (owners and admins): a valid channel name that's free in
+/// the workspace (409 if taken). Conversations have no name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameChannelRequest {
+    pub name: String,
+}
+
 /// `GET /v1/channels/{id}/pins`: the channel's pinned messages, newest pinned first (at
 /// most 50). Pin with `PUT /v1/channels/{id}/messages/{message_id}/pin`, unpin with
 /// `DELETE` there: owners and admins in a workspace's channels, anyone in a conversation.
