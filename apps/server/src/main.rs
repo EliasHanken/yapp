@@ -11,11 +11,7 @@ use yapp_server::seed::{self, SeedOutcome};
 use yapp_server::{config, db, invites};
 
 #[derive(Parser)]
-#[command(
-    name = "yapp-server",
-    version,
-    about = "YAPP application server (M0, local development only)"
-)]
+#[command(name = "yapp-server", version, about = "YAPP application server")]
 struct Cli {
     /// PostgreSQL connection string.
     #[arg(long, env = "DATABASE_URL", global = true, hide_env_values = true)]
@@ -39,6 +35,13 @@ enum Command {
         /// Where the server keeps files people upload.
         #[arg(long, env = "YAPP_DATA_DIR", default_value = "yapp-data")]
         data_dir: PathBuf,
+        /// Serve HTTPS with this certificate chain (PEM); needs --tls-key. Renewed files
+        /// are picked up without a restart.
+        #[arg(long, env = "YAPP_TLS_CERT", requires = "tls_key")]
+        tls_cert: Option<PathBuf>,
+        /// The certificate's private key (PEM).
+        #[arg(long, env = "YAPP_TLS_KEY", requires = "tls_cert")]
+        tls_key: Option<PathBuf>,
     },
     /// Insert development data (applies migrations first).
     Seed {
@@ -118,9 +121,15 @@ async fn main() -> anyhow::Result<()> {
             migrate,
             insecure_dev_allow_nonlocal,
             data_dir,
+            tls_cert,
+            tls_key,
         } => {
-            config::check_bind(bind, insecure_dev_allow_nonlocal)?;
-            if insecure_dev_allow_nonlocal && !bind.ip().is_loopback() {
+            let tls = match (tls_cert, tls_key) {
+                (Some(cert), Some(key)) => Some(yapp_server::tls::ServerTls::load(&cert, &key)?),
+                _ => None,
+            };
+            config::check_bind(bind, tls.is_some(), insecure_dev_allow_nonlocal)?;
+            if tls.is_none() && !bind.ip().is_loopback() {
                 tracing::warn!(%bind, "SERVING PLAIN HTTP ON A NON-LOOPBACK ADDRESS. Trusted LAN testing only.");
             }
             let pool = db::connect(&url, 32).await?;
@@ -138,7 +147,7 @@ async fn main() -> anyhow::Result<()> {
                 objects_dir: data_dir.join("objects"),
                 ..Default::default()
             };
-            yapp_server::app::serve(pool, bind, config).await
+            yapp_server::app::serve(pool, bind, config, tls).await
         }
         Command::Seed {
             profile,

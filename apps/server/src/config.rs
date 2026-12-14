@@ -1,14 +1,16 @@
 use std::net::SocketAddr;
 
 /// Refuse to serve plain HTTP on a non-loopback address unless explicitly allowed
-/// (ADR-0006). M0 has no TLS; exposing it beyond the machine must be a conscious act.
-pub fn check_bind(addr: SocketAddr, allow_nonlocal: bool) -> anyhow::Result<()> {
-    if addr.ip().is_loopback() || allow_nonlocal {
+/// (ADR-0006): beyond this machine the server speaks TLS, either its own (`tls`) or a
+/// reverse proxy's on the same host (which reaches it over loopback).
+pub fn check_bind(addr: SocketAddr, tls: bool, allow_insecure: bool) -> anyhow::Result<()> {
+    if addr.ip().is_loopback() || tls || allow_insecure {
         Ok(())
     } else {
         anyhow::bail!(
-            "refusing to bind {addr} without TLS; M0 is loopback-only. \
-             Pass --insecure-dev-allow-nonlocal to test on a trusted LAN."
+            "refusing to serve plain HTTP on {addr}: pass --tls-cert and --tls-key, or bind \
+             127.0.0.1 behind a reverse proxy that does TLS. \
+             (--insecure-dev-allow-nonlocal serves plain HTTP for testing on a trusted LAN.)"
         )
     }
 }

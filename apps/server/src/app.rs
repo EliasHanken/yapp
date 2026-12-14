@@ -320,6 +320,24 @@ impl RunningServer {
 
 /// Bind and serve on a background task.
 pub async fn spawn(state: AppState, addr: SocketAddr) -> anyhow::Result<RunningServer> {
+    spawn_inner(state, addr, None).await
+}
+
+/// Like [`spawn`], serving HTTPS (and WSS) with `tls`.
+pub async fn spawn_with_tls(
+    state: AppState,
+    addr: SocketAddr,
+    tls: crate::tls::ServerTls,
+) -> anyhow::Result<RunningServer> {
+    spawn_inner(state, addr, Some(tls)).await
+}
+
+async fn spawn_inner(
+    state: AppState,
+    addr: SocketAddr,
+    tls: Option<crate::tls::ServerTls>,
+) -> anyhow::Result<RunningServer> {
+    use axum::serve::ListenerExt as _;
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("bind {addr}"))?;
@@ -327,18 +345,37 @@ pub async fn spawn(state: AppState, addr: SocketAddr) -> anyhow::Result<RunningS
     let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     let token = state.shutdown.clone();
     crate::attachments::spawn_sweeper(state.clone());
-    let join = tokio::spawn(async move {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async move { token.cancelled().await })
-            .await
-    });
-    tracing::info!(%addr, "listening");
+    let stop = async move { token.cancelled().await };
+    let join = match &tls {
+        None => tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(stop)
+                .await
+        }),
+        Some(tls) => {
+            tls.watch(state.shutdown.clone());
+            // `tap_io` gives the listener `ConnectInfo<SocketAddr>` (client IPs).
+            let listener = tls.listen(listener)?.tap_io(|_| {});
+            tokio::spawn(async move {
+                axum::serve(listener, app)
+                    .with_graceful_shutdown(stop)
+                    .await
+            })
+        }
+    };
+    tracing::info!(%addr, tls = tls.is_some(), "listening");
     Ok(RunningServer { addr, state, join })
 }
 
-/// Serve until Ctrl-C, then shut down gracefully.
-pub async fn serve(pool: PgPool, bind: SocketAddr, config: Config) -> anyhow::Result<()> {
-    let server = spawn(AppState::with_config(pool, config), bind).await?;
+/// Serve until Ctrl-C, then shut down gracefully; over TLS when `tls` is given.
+pub async fn serve(
+    pool: PgPool,
+    bind: SocketAddr,
+    config: Config,
+    tls: Option<crate::tls::ServerTls>,
+) -> anyhow::Result<()> {
+    let state = AppState::with_config(pool, config);
+    let server = spawn_inner(state, bind, tls).await?;
     tokio::signal::ctrl_c().await?;
     tracing::info!("shutting down");
     server.shutdown().await

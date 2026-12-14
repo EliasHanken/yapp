@@ -152,11 +152,16 @@ fn limiter_blocks_11th_attempt() {
 
 #[test]
 fn nonloopback_bind_refused_without_flag() {
-    assert!(check_bind("0.0.0.0:7171".parse().unwrap(), false).is_err());
-    assert!(check_bind("192.168.1.5:7171".parse().unwrap(), false).is_err());
-    assert!(check_bind("127.0.0.1:7171".parse().unwrap(), false).is_ok());
-    assert!(check_bind("[::1]:7171".parse().unwrap(), false).is_ok());
-    assert!(check_bind("0.0.0.0:7171".parse().unwrap(), true).is_ok());
+    let bind = |a: &str, tls, insecure| check_bind(a.parse().unwrap(), tls, insecure);
+    assert!(bind("0.0.0.0:7171", false, false).is_err());
+    assert!(bind("192.168.1.5:7171", false, false).is_err());
+    assert!(bind("127.0.0.1:7171", false, false).is_ok());
+    assert!(bind("[::1]:7171", false, false).is_ok());
+    assert!(bind("0.0.0.0:443", true, false).is_ok(), "with TLS");
+    assert!(
+        bind("0.0.0.0:7171", false, true).is_ok(),
+        "insecure, on purpose"
+    );
 }
 
 #[derive(Clone, Default)]

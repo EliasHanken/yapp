@@ -29,4 +29,5 @@ pub mod seed;
 pub mod storage;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod tls;
 pub mod workspaces;

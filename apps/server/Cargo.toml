@@ -35,13 +35,17 @@ time = "0.3"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 uuid = { version = "1", features = ["v7"] }
+# TLS (M1 slice 10): ring is the only crypto provider, as for sqlx.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 
 [dev-dependencies]
 futures-util = "0.3"
 tempfile = "3"
 socket2 = "0.6"
 tokio-tungstenite = "0.30"
-reqwest = { version = "0.13", default-features = false, features = ["json", "query"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 yapp-server = { path = ".", features = ["testing"] }
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 uuid = { version = "1", features = ["v7"] }
