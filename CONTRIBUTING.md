@@ -1,0 +1,100 @@
+# Contributing to YAPP
+
+How we work: branches, pull requests, tests and review. Code style is in
+[docs/conventions.md](docs/conventions.md); the reasoning behind this setup is in
+[ADR-0012](docs/adr/0012-repository-workflow.md). Read [AGENT.md](AGENT.md) once for what
+YAPP is and the rules no change may break.
+
+## Getting set up
+
+Follow [docs/running.md](docs/running.md): the pinned Rust toolchain, Postgres in Docker,
+then the server and the desktop app. `scripts/check.sh` must pass on your machine before
+you open a pull request.
+
+## The flow
+
+1. **Start from `main`**, on a short-lived branch: `git switch -c <you>/<topic>`, such as
+   `markus/channel-rename`. One topic per branch; a few days at most.
+2. **Write the test first**, watch it fail, then make it pass (see [Tests](#tests)).
+3. **Run `scripts/check.sh`**: formatting, clippy with warnings as errors, `cargo deny`, and
+   every test. CI runs the same on Linux and Windows; macOS is checked locally.
+4. **Push and open a pull request** into `main`. Fill in the template: what changed, why, and
+   how you tested it, with a screenshot for anything you can see.
+5. **Review.** Every pull request needs the founder's approval (`.github/CODEOWNERS`) and
+   green CI. New commits after an approval ask for it again. Resolve every conversation.
+6. **Squash merge.** The pull request lands on `main` as one commit, titled by the pull
+   request, and its branch is deleted.
+
+`main` takes no direct pushes, force-pushes or deletion. Keep your branch current with
+**Update branch** on the pull request (or `git merge origin/main`); don't rebase a branch
+someone has already reviewed.
+
+## Pull requests
+
+- **Small.** Aim for under ~400 changed lines besides tests. A feature can land in several
+  pull requests, each working and tested on its own.
+- **Titled as a commit message** (below), because the title becomes the commit on `main`.
+  CI checks the format.
+- **Described for a reader who wasn't there**: the problem, the fix, and anything you
+  decided along the way. Link the plan slice or ADR it belongs to.
+- **Draft** while it's not ready for review.
+
+## Commit messages
+
+[Conventional Commits](https://www.conventionalcommits.org), with our areas as scopes and a
+plain-English summary. This applies to pull request titles (which become the commits on
+`main`) and is the habit for commits on your branch too.
+
+```
+type(scope): what changes, in plain words
+
+Why, for a reader who wasn't there: the problem, the cause, what you decided.
+Wrap at 72 columns.
+```
+
+- **type:** `feat` (something new for users), `fix` (a bug), `perf`, `refactor` (no change
+  in behavior), `test`, `docs`, `build` (dependencies, toolchain), `ci`, `chore`, `revert`.
+- **scope** (optional, one): `server`, `client` (client-core), `desktop`, `cli`,
+  `protocol`, `domain`, `voice`, `bench`, `deps`, `repo`.
+- **summary:** lower case after the colon, present tense, no full stop, under ~70
+  characters. Say what a user or developer gets, not which function changed:
+  `fix(desktop): jumping to an older message stays there`, not `fix: call
+  pause_following_tail`.
+- **breaking changes** get a `!` and a `BREAKING CHANGE:` line in the body:
+  `feat(protocol)!: remove the v0 gateway frames`.
+- Reference work in the body or footer: `Plan: docs/plans/2026-12-14-m2a.md, slice 3`,
+  `Refs: #12`.
+
+## Tests
+
+- **Test first.** A bug fix starts with a test that reproduces it; a feature starts with a
+  test of the behavior you want. Check that the test fails without your change.
+- **Name tests as sentences** that say what should happen:
+  `a_device_knows_when_your_seat_moves_to_another`, not `test_seat_2`.
+- **Real dependencies over mocks.** Server tests run against a real Postgres
+  (`DATABASE_URL`, see docs/running.md); client tests drive a real server. Fake only what's
+  outside our control (a GIF provider, LiveKit) behind its port.
+- **No sleeps.** Wait for a condition with the `eventually` helper; a fixed sleep is slow on
+  fast machines and flaky on slow ones.
+- **Where they live:** unit tests in the module (`#[cfg(test)] mod tests`), integration tests
+  in the crate's `tests/` folder, one file per feature.
+- **Desktop UI:** logic gets unit tests (GPUI's `TestAppContext` for views); visible changes
+  also get a screenshot in the pull request.
+- **Flaky is broken.** A test that fails sometimes is fixed or removed in its own pull
+  request, never retried until green.
+
+## Rules that are never relaxed
+
+- No secrets in the repository, logs, UI state or test fixtures. Real API keys live outside
+  the repo (for example `~/.config/yapp/`).
+- No new dependency without checking its license and need; `cargo deny` enforces the
+  license policy ([ADR-0001](docs/adr/0001-licensing.md)).
+- No claims without evidence: benchmark numbers, security properties and platform support
+  come with how they were measured or tested.
+- Decisions that change the architecture, the protocol or a dependency get an ADR in
+  [docs/adr/](docs/adr/).
+
+## Working with an AI assistant
+
+Welcome, with the same bar as hand-written code: you have read and understood every line you
+submit, the tests are real, and the pull request says what was generated.

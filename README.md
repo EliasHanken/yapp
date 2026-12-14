@@ -2,32 +2,88 @@
 
 > Working codename, not a cleared brand.
 
-A free, open-source, performance-first communication and collaboration platform for
-desktop: talk, work, play and build together. Self-hosted and managed instances run the
-same software.
+A free, open-source, performance-first communication platform for desktop: talk, work, play
+and build together. Self-hosted and managed instances run the same software. Native Rust
+from server to pixels: an [axum](https://github.com/tokio-rs/axum) server on PostgreSQL, a
+portable client core with an offline cache, and a desktop app on
+[GPUI](https://www.gpui.rs).
 
-**Status: pre-alpha, milestone M0 (technical proof).** Nothing here is production-ready.
-Do not expose any server from this repository to the internet.
+**Status: pre-alpha.** M1 (private chat alpha) is in progress, M1.5 (expression) is done,
+M2a (voice) has started. Nothing here is production-ready: don't expose a server from this
+repository to the internet.
 
-## Where things are
+## What works today
+
+- **Accounts and devices:** sign-up by invite, sessions per device, profiles with picture,
+  banner and bio, presence (online, idle, do not disturb, invisible).
+- **Workspaces and channels:** roles, public and private channels, topics, direct messages,
+  invite links, members and moderation (remove, ban, block, audit log).
+- **Messaging:** offline cache and outbox (send while offline, no duplicates on reconnect),
+  editing, replies, pins, saved messages, mentions, unread state, search, typing, mutes,
+  image and file attachments.
+- **Expression:** reactions, an emoji picker with `:shortcode:`s, workspace custom emoji,
+  sticker packs, animated GIF and WebP, GIF search with favorites and recents.
+- **Voice (started):** voice channels and who's in them. Audio arrives with the media stack
+  (LiveKit, [M2a plan](docs/plans/2026-12-14-m2a.md)).
+
+The desktop app is used day to day on macOS. CI builds and tests everything on Linux and
+Windows; the desktop app on those two hasn't had a hands-on pass yet.
+
+## Quick start
+
+You need the Rust toolchain (pinned in `rust-toolchain.toml`, installed by `rustup`) and
+Docker for Postgres. [docs/running.md](docs/running.md) has every option; the short version:
+
+```sh
+docker compose -f deployment/compose.dev.yaml up -d     # Postgres for development
+cargo run -p yapp-server -- serve --migrate             # API and gateway on 127.0.0.1:7171
+cargo run -p yapp-server -- seed --profile demo         # demo accounts and a workspace
+cargo run -p yapp-gpui                                  # the desktop app
+scripts/check.sh                                        # format, lints, licenses, all tests
+```
+
+## Repository layout
 
 | Path | What |
 |---|---|
-| [`AGENT.md`](AGENT.md) | Founding engineering brief (the spec) |
-| [`ui-concepts.html`](ui-concepts.html) | Illustrative design concepts (design reference only) |
-| [`docs/plans/2026-12-13-m0.md`](docs/plans/2026-12-13-m0.md) | M0 implementation plan |
-| [`docs/vision.md`](docs/vision.md) | Product vision |
+| [`apps/server`](apps/server) | The server: HTTP API, realtime gateway, auth, storage. A modular monolith. |
+| [`apps/desktop-gpui`](apps/desktop-gpui) | The desktop app on GPUI. |
+| [`apps/cli`](apps/cli) | A headless client for scripts, demos and debugging. |
+| [`crates/client-core`](crates/client-core) | Portable client core: sync engine, SQLite cache and outbox. UIs build on it. |
+| [`crates/protocol`](crates/protocol) | Wire protocol v1: HTTP types and gateway frames, frozen by golden tests. |
+| [`crates/domain`](crates/domain) | Domain types and rules: identifiers, entities, validation. No I/O. |
+| `crates/fixtures`, `crates/marks`, [`benchmarks/`](benchmarks) | Deterministic benchmark data, timing marks, the harness and the load generator. |
+| [`deployment/`](deployment) | Docker Compose for development. |
+| [`scripts/`](scripts) | The quality gate (`check.sh`), backup and restore, benchmarks, cross-platform runs. |
+| [`docs/`](docs) | Plans, decisions, reports, security and design (below). |
+
+## Documentation
+
+| Document | What |
+|---|---|
+| [`AGENT.md`](AGENT.md) | The founding brief: what YAPP is and the rules every change follows |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | How we work: branches, pull requests, tests, review |
+| [`docs/conventions.md`](docs/conventions.md) | How the code is written |
+| [`docs/running.md`](docs/running.md) | Running the server, the apps and the demos locally |
+| [`docs/self-hosting.md`](docs/self-hosting.md) | Running your own server, backups and restore |
+| [`docs/roadmap.md`](docs/roadmap.md) | Milestones and where each one stands |
+| [`docs/plans/`](docs/plans) | Plans for each milestone, slice by slice |
+| [`docs/reports/`](docs/reports) | Milestone reports with test results and measurements |
 | [`docs/architecture.md`](docs/architecture.md) | Architecture and boundaries |
-| [`docs/roadmap.md`](docs/roadmap.md) | Milestones and gates |
-| [`docs/adr/`](docs/adr/) | Architecture decision records |
+| [`docs/adr/`](docs/adr) | Architecture decision records |
 | [`docs/security/threat-model.md`](docs/security/threat-model.md) | Threat model |
-| [`docs/benchmarks/`](docs/benchmarks/) | Benchmark method and results |
-| [`docs/design/`](docs/design/) | Design principles and tokens |
+| [`docs/benchmarks/`](docs/benchmarks) | Benchmark method and results |
+| [`docs/design/`](docs/design) | Design principles and tokens; [`ui-concepts.html`](ui-concepts.html) for early concepts |
+
+## Contributing
+
+Changes go through pull requests into `main`, reviewed by the founder, with CI green on
+Linux and Windows. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licensing
 
-The product (server, desktop apps, CLI) is licensed under **AGPL-3.0-only**. Shared contract
-crates intended for third-party clients and integrations (`domain`, `protocol`,
-`client-core`, and later SDKs) are licensed under **Apache-2.0 OR MIT**. Each crate's
-`Cargo.toml` states its license; license texts are in [`LICENSES/`](LICENSES/). See
+The product (server, desktop app, CLI) is licensed under **AGPL-3.0-only**. Shared contract
+crates for third-party clients and integrations (`domain`, `protocol`, `client-core`, and
+later SDKs) are licensed under **Apache-2.0 OR MIT**. Each crate's `Cargo.toml` states its
+license; license texts are in [`LICENSES/`](LICENSES/). See
 [ADR-0001](docs/adr/0001-licensing.md).

@@ -1,6 +1,5 @@
-//! Channel views kept across switches, as the Tauri prototype does (`commands.rs`
-//! `channel_open`): a revisited channel is refreshed, not rebuilt, so both prototypes pay
-//! the same cost in the channel-switch benchmark (ADR-0008).
+//! Channel views kept across switches: a revisited channel is refreshed, not rebuilt, so
+//! switching back is cheap (measured by the channel-switch benchmark, ADR-0008).
 
 use std::collections::HashMap;
 use std::hash::Hash;
