@@ -162,15 +162,21 @@ impl AppState {
 
     /// The workspaces or channels `users` can see changed: their devices resync, and
     /// anyone now in a voice channel they can't read leaves it.
-    /// What `users` can read only grew, by `gained`, or only their role changed: no
-    /// connection needs closing (see [`crate::hub::Hub::access_grew`]).
-    pub fn access_grew(&self, users: &[yapp_domain::UserId], gained: &[yapp_domain::ChannelId]) {
-        self.hub.access_grew(users, gained);
-    }
-
     pub async fn access_changed(&self, users: &[yapp_domain::UserId]) {
         self.hub.access_changed(users);
         crate::voice::recheck(self, users).await;
+    }
+
+    /// What `users` can read only grew, by `gained`, or only their role changed, as of
+    /// `as_of` (taken before the change): no connection needs closing (see
+    /// [`crate::hub::Hub::access_grew`]).
+    pub fn access_grew(
+        &self,
+        users: &[yapp_domain::UserId],
+        gained: &[yapp_domain::ChannelId],
+        as_of: std::time::Instant,
+    ) {
+        self.hub.access_grew(users, gained, as_of);
     }
 
     /// Count one `kind` of action by `user` against its limit; when over, record the hit

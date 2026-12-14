@@ -967,3 +967,44 @@ async fn a_profile_change_reaches_people_who_share_something_and_no_one_else(poo
         "carol shares nothing with alice"
     );
 }
+
+#[test]
+fn a_grant_older_than_a_loss_of_access_resyncs_instead_of_subscribing() {
+    // Added (grant read before) → removed (loss, hub told first) → the grant reaches the
+    // hub last: it must not subscribe the connection to the channel it no longer has.
+    use yapp_server::hub::{Hub, KillSwitch, Registration};
+    let hub = Hub::new(4);
+    let user = yapp_domain::UserId::new();
+    let channel = yapp_domain::ChannelId::new();
+    let grant_as_of = std::time::Instant::now();
+    hub.access_changed(&[user]); // the removal
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    let kill = KillSwitch::new();
+    hub.register(Registration {
+        conn: hub.next_conn_id(),
+        user,
+        session: yapp_domain::SessionId::new(),
+        channels: vec![],
+        channels_as_of: std::time::Instant::now(), // reconnected after the removal
+        tx,
+        kill: kill.clone(),
+        presence: Default::default(),
+        presence_rev: 0,
+        wants_presence: false,
+        wants_voice: false,
+        wants_typing: false,
+        wants_directory: true,
+    });
+    assert!(!kill.is_killed());
+    hub.access_grew(&[user], &[channel], grant_as_of);
+    assert!(kill.is_killed(), "resyncs from the database instead");
+    let stats = hub.publish(
+        channel,
+        &yapp_protocol::gateway::ServerFrame::ResyncRequired {},
+    );
+    assert_eq!(
+        stats.delivered, 0,
+        "not subscribed: nothing from the channel"
+    );
+    assert!(rx.try_recv().is_err());
+}

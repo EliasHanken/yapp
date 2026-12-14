@@ -133,6 +133,9 @@ struct Inner {
     /// When each user's access last changed, for the same window: a connection whose
     /// channel list was read before the change, but registers after it, resyncs.
     access_changed: HashMap<UserId, Instant>,
+    /// When each user last lost access (or might have), for the same window: a grant
+    /// read before a loss must not subscribe after it ([`Hub::access_grew`]).
+    access_lost: HashMap<UserId, Instant>,
     /// The status each connected user chose, with its change counter: an older value
     /// (read by a device that was connecting while the choice changed) never wins.
     chosen: HashMap<UserId, (Presence, i64)>,
@@ -460,8 +463,12 @@ impl Hub {
         inner
             .access_changed
             .retain(|_, at| now.duration_since(*at) < REVOCATION_MEMORY);
+        inner
+            .access_lost
+            .retain(|_, at| now.duration_since(*at) < REVOCATION_MEMORY);
         for user in users {
             inner.access_changed.insert(*user, now);
+            inner.access_lost.insert(*user, now);
         }
         for entry in inner.conns.values() {
             if users.contains(&entry.user) {
@@ -471,11 +478,13 @@ impl Hub {
     }
 
     /// What `users` can read grew by `gained` (or only their role changed, with nothing
-    /// gained): their connections that negotiated `directory.v1` are subscribed to the
-    /// gained channels and told to refetch their channel list; others are closed to
-    /// resync, as for any change. A connection that read its channel list before this
-    /// but registers after it resyncs too.
-    pub fn access_grew(&self, users: &[UserId], gained: &[ChannelId]) {
+    /// gained), as of `as_of`, taken before the change was made: their connections that
+    /// negotiated `directory.v1` are subscribed to the gained channels and told to
+    /// refetch their channel list; others are closed to resync, as for any change. So
+    /// are all of a user's connections if they lost access since `as_of` (a removal
+    /// that reached the hub first must win). A connection that read its channel list
+    /// before this but registers after it resyncs too.
+    pub fn access_grew(&self, users: &[UserId], gained: &[ChannelId], as_of: Instant) {
         let now = Instant::now();
         let Some(frame) = encode(&ServerFrame::DirectoryChanged) else {
             return self.access_changed(users);
@@ -492,8 +501,9 @@ impl Hub {
             let Some(conns) = inner.by_user.get(user) else {
                 continue;
             };
+            let lost_since = inner.access_lost.get(user).is_some_and(|at| *at >= as_of);
             for (id, conn) in conns {
-                if conn.directory {
+                if conn.directory && !lost_since {
                     told.push((*id, conn.clone()));
                 } else {
                     conn.kill.kill(KillReason::AccessChanged);

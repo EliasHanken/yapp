@@ -383,11 +383,13 @@ pub async fn open_direct(
 ) -> Result<Json<OpenDirectResponse>, AppError> {
     let Json(req) = body.map_err(json_error)?;
     let may_start = || state.limit(RateLimitKind::NewConversations, session.user.id);
+    // Taken before the change: the hub won't let it undo a loss of access after it.
+    let as_of = std::time::Instant::now();
     let (direct, created) =
         direct::open(&state.pool, session.user.id, &req.user_ids, may_start).await?;
     if created {
         let members: Vec<UserId> = direct.members.iter().map(|m| m.id).collect();
-        state.access_grew(&members, &[direct.id]);
+        state.access_grew(&members, &[direct.id], as_of);
     }
     Ok(Json(OpenDirectResponse { direct }))
 }
@@ -480,6 +482,8 @@ pub async fn create_channel(
     let Json(req) = body.map_err(json_error)?;
     let name =
         ChannelName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    // Taken before the change: the hub won't let it undo a loss of access after it.
+    let as_of = std::time::Instant::now();
     let (channel, can_see) = workspaces::create_channel(
         &state.pool,
         session.user.id,
@@ -489,7 +493,7 @@ pub async fn create_channel(
         req.medium,
     )
     .await?;
-    state.access_grew(&can_see, &[channel.id]);
+    state.access_grew(&can_see, &[channel.id], as_of);
     Ok(Json(CreateChannelResponse { channel }))
 }
 
@@ -512,10 +516,12 @@ pub async fn set_role(
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let target = parse_id::<UserId>(&user)?;
     let Json(req) = body.map_err(json_error)?;
+    // Taken before the change: the hub won't let it undo a loss of access after it.
+    let as_of = std::time::Instant::now();
     let changed =
         workspaces::set_role(&state.pool, session.user.id, workspace, target, req.role).await?;
     // Roles don't change what anyone can read: only the channel list's roles refresh.
-    state.access_grew(&[changed], &[]);
+    state.access_grew(&[changed], &[], as_of);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -610,8 +616,10 @@ pub async fn add_channel_member(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let target = parse_id::<UserId>(&user)?;
+    // Taken before the change: the hub won't let it undo a loss of access after it.
+    let as_of = std::time::Instant::now();
     let changed = channel_members::add(&state.pool, session.user.id, channel, target).await?;
-    state.access_grew(&[changed], &[channel]);
+    state.access_grew(&[changed], &[channel], as_of);
     Ok(StatusCode::NO_CONTENT)
 }
 
