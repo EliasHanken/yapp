@@ -89,13 +89,16 @@ impl Shell {
                     .iter()
                     .map(|m| {
                         let place = entries.iter().find(|e| e.id == m.channel_id);
-                        message_panel::saved_row(m, place, &tz)
+                        message_panel::server_row(m, place, &tz)
                     })
                     .collect()),
                 Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
                 Err(e) => Err(e.to_string()),
             }
         };
-        self.open_message_panel(ModalKind::Saved, SAVED, load, window, cx);
+        let unsave = |this: &mut Shell, channel, message, cx: &mut Context<Shell>| {
+            this.set_saved(channel, message, false, cx)
+        };
+        self.open_message_panel(ModalKind::Saved, SAVED, load, unsave, window, cx);
     }
 }

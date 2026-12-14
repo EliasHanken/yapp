@@ -1,0 +1,133 @@
+//! Pinned messages on the desktop: a Pin action on messages for those who may pin (owners
+//! and admins in a workspace's channels, anyone in a conversation), and a panel listing
+//! the open channel's pins, from the server. The open channel's pinned ids are kept to
+//! show Pin or Unpin, loaded when it opens.
+
+use std::collections::HashSet;
+
+use gpui::{Context, Window};
+use yapp_domain::{ChannelId, MessageId};
+
+use crate::errors;
+use crate::message_actions;
+use crate::message_panel::{self, PINNED, PanelKind};
+use crate::shell::{ModalKind, Shell};
+
+/// The pinned messages of one channel, as last heard from the server.
+pub(crate) struct PinnedHere {
+    channel: ChannelId,
+    ids: HashSet<MessageId>,
+}
+
+impl Shell {
+    /// May you pin in the open channel?
+    pub(crate) fn may_pin(&self) -> bool {
+        self.channel.is_some() && message_actions::may_pin(self.moderator_role())
+    }
+
+    /// Learn which messages are pinned in `channel`, if you may pin there (others
+    /// don't see the action, so they don't need to know).
+    pub(crate) fn load_pinned(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        self.pinned = None;
+        if !self.may_pin() {
+            return;
+        }
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move { client.pins(channel).await });
+        cx.spawn(async move |this, cx| {
+            let pins = job.await;
+            let _ = this.update(cx, |this, cx| match pins {
+                Ok(Ok(messages)) if this.channel == Some(channel) => {
+                    let ids = messages.iter().map(|m| m.id).collect();
+                    this.pinned = Some(PinnedHere { channel, ids });
+                    cx.notify();
+                }
+                Ok(Ok(_)) => {} // switched away meanwhile
+                Ok(Err(e)) => log::warn!("loading pinned messages: {e}"),
+                Err(e) => log::warn!("loading pinned messages: {e}"),
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn is_pinned(&self, channel: ChannelId, message: MessageId) -> bool {
+        self.pinned
+            .as_ref()
+            .is_some_and(|p| p.channel == channel && p.ids.contains(&message))
+    }
+
+    fn mark_pinned(&mut self, channel: ChannelId, message: MessageId, on: bool) {
+        let Some(p) = self.pinned.as_mut().filter(|p| p.channel == channel) else {
+            return;
+        };
+        if on {
+            p.ids.insert(message);
+        } else {
+            p.ids.remove(&message);
+        }
+    }
+
+    /// Pin or unpin: shown at once, undone if the server refuses.
+    pub(crate) fn set_pinned(
+        &mut self,
+        channel: ChannelId,
+        message: MessageId,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.mark_pinned(channel, message, on);
+        cx.notify();
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.pin_message(channel, message, on).await });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let error = match result {
+                    Ok(Ok(())) => return,
+                    Ok(Err(e)) => errors::user_message(&e, "the server"),
+                    Err(e) => e.to_string(),
+                };
+                this.mark_pinned(channel, message, !on);
+                let what = if on { "pinned" } else { "unpinned" };
+                this.composer_error = Some(format!("Not {what}: {error}"));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The open channel's pinned messages, listed from the server.
+    pub(crate) fn open_pins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_is(ModalKind::Pins) {
+            return self.close_modal(window, cx);
+        }
+        let Some(channel) = self.channel else {
+            return;
+        };
+        let (client, entries, tz) = (self.client.clone(), self.channel_entries(), self.tz.clone());
+        let job = self.rt.spawn(async move { client.pins(channel).await });
+        let load = async move {
+            match job.await {
+                Ok(Ok(messages)) => Ok(messages
+                    .iter()
+                    .map(|m| {
+                        let place = entries.iter().find(|e| e.id == m.channel_id);
+                        message_panel::server_row(m, place, &tz)
+                    })
+                    .collect()),
+                Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
+                Err(e) => Err(e.to_string()),
+            }
+        };
+        let kind = PanelKind {
+            removable: self.may_pin(),
+            ..PINNED
+        };
+        let unpin = |this: &mut Shell, channel, message, cx: &mut Context<Shell>| {
+            this.set_pinned(channel, message, false, cx)
+        };
+        self.open_message_panel(ModalKind::Pins, kind, load, unpin, window, cx);
+    }
+}

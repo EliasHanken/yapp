@@ -55,8 +55,8 @@ pub fn mention_row(mention: &Mention, place: Option<&ChannelEntry>, tz: &TimeZon
     }
 }
 
-/// The listed form of a saved message from the server.
-pub fn saved_row(m: &MessageDto, place: Option<&ChannelEntry>, tz: &TimeZone) -> PanelRow {
+/// The listed form of a message from the server (saved or pinned).
+pub fn server_row(m: &MessageDto, place: Option<&ChannelEntry>, tz: &TimeZone) -> PanelRow {
     PanelRow {
         channel: m.channel_id,
         target: Target::Remote {
@@ -75,20 +75,31 @@ pub fn saved_row(m: &MessageDto, place: Option<&ChannelEntry>, tz: &TimeZone) ->
 pub struct PanelKind {
     pub title: &'static str,
     pub empty: &'static str,
-    /// Rows have a button to take them off the list (unsave).
+    /// Rows have a button to take them off the list (unsave, unpin)...
     pub removable: bool,
+    /// ...labelled this.
+    pub remove_label: &'static str,
 }
 
 pub const MENTIONS: PanelKind = PanelKind {
     title: "Your mentions",
     empty: "Nobody has mentioned you in the messages this device holds.",
     removable: false,
+    remove_label: "",
 };
 
 pub const SAVED: PanelKind = PanelKind {
     title: "Saved messages",
     empty: "Nothing saved yet. Save a message from its actions to find it here.",
     removable: true,
+    remove_label: "Unsave",
+};
+
+pub const PINNED: PanelKind = PanelKind {
+    title: "Pinned messages",
+    empty: "Nothing is pinned in this channel.",
+    removable: false,
+    remove_label: "Unpin",
 };
 
 pub enum PanelEvent {
@@ -196,15 +207,22 @@ impl Render for MessagePanel {
                                         .child(row.when.clone()),
                                 )
                                 .children(remove.map(|message| {
-                                    icon_button(("panel-remove", i), Icon::Close, "Unsave", &t)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    icon_button(
+                                        ("panel-remove", i),
+                                        Icon::Close,
+                                        self.kind.remove_label,
+                                        &t,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             cx.stop_propagation();
                                             if let Some(Ok(rows)) = &mut this.rows {
                                                 rows.retain(|r| r.message != Some(message));
                                             }
                                             cx.emit(PanelEvent::Remove { channel, message });
                                             cx.notify();
-                                        }))
+                                        },
+                                    ))
                                 })),
                         )
                         .child(
@@ -266,12 +284,14 @@ impl Render for MessagePanel {
 }
 
 impl Shell {
-    /// Show a panel of `kind` as the `modal`, listing what `load` answers.
+    /// Show a panel of `kind` as the `modal`, listing what `load` answers; `remove`
+    /// takes a row off (for a removable kind).
     pub(crate) fn open_message_panel(
         &mut self,
         modal: ModalKind,
         kind: PanelKind,
         load: impl Future<Output = Result<Vec<PanelRow>, String>> + 'static,
+        remove: fn(&mut Shell, ChannelId, MessageId, &mut Context<Shell>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -280,7 +300,7 @@ impl Shell {
         let sub = cx.subscribe_in(
             &panel,
             window,
-            |this, _, ev: &PanelEvent, window, cx| match *ev {
+            move |this, _, ev: &PanelEvent, window, cx| match *ev {
                 PanelEvent::Open { channel, target } => {
                     this.close_modal(window, cx);
                     this.select_channel(channel, cx);
@@ -291,9 +311,7 @@ impl Shell {
                         }
                     }
                 }
-                PanelEvent::Remove { channel, message } => {
-                    this.set_saved(channel, message, false, cx)
-                }
+                PanelEvent::Remove { channel, message } => remove(this, channel, message, cx),
                 PanelEvent::Dismiss => this.close_modal(window, cx),
             },
         );
@@ -372,7 +390,7 @@ mod tests {
             reply_to: None,
             reactions: None,
         };
-        let row = saved_row(&m, None, &TimeZone::UTC);
+        let row = server_row(&m, None, &TimeZone::UTC);
         assert_eq!(
             row.target,
             Target::Remote {

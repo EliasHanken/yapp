@@ -54,6 +54,8 @@ icons! {
     Blocked => "ban",
     Save => "bookmark",
     Saved => "bookmark-check",
+    Pin => "pin",
+    Unpin => "pin-off",
     Channel => "hash",
     Check => "check",
     Close => "x",

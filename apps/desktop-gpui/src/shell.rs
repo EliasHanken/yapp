@@ -70,6 +70,7 @@ pub(crate) enum ModalKind {
     Members,
     Mentions,
     Saved,
+    Pins,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -146,6 +147,8 @@ pub struct Shell {
     pub(crate) replying_to: Option<crate::replies::ReplyTarget>,
     /// Which messages are saved (to show the Save action's state).
     pub(crate) saved_ids: crate::saved::SavedIds,
+    /// The open channel's pinned messages, if you may pin there.
+    pub(crate) pinned: Option<crate::pins::PinnedHere>,
     /// The message being edited in place.
     pub(crate) editing: Option<Editing>,
     /// Where you had read the open channel up to when you opened it (the "New
@@ -276,6 +279,7 @@ impl Shell {
             typing_ticker: None,
             replying_to: None,
             saved_ids: Default::default(),
+            pinned: None,
             editing: None,
             confirm_delete: None,
             reacting: None,
@@ -530,6 +534,7 @@ impl Shell {
             }
         }
         self.typing_changed(channel, cx);
+        self.load_pinned(channel, cx);
         cx.notify();
     }
 
@@ -818,13 +823,9 @@ impl Shell {
                 Err(e) => Err(e.to_string()),
             }
         };
-        self.open_message_panel(
-            ModalKind::Mentions,
-            message_panel::MENTIONS,
-            load,
-            window,
-            cx,
-        );
+        let keep = |_: &mut Shell, _, _, _: &mut Context<Shell>| {}; // not removable
+        let kind = message_panel::MENTIONS;
+        self.open_message_panel(ModalKind::Mentions, kind, load, keep, window, cx);
     }
 
     /// Open the one-to-one conversation with `user`, starting it if there is none.
@@ -866,6 +867,7 @@ impl Shell {
             Command::Members => self.open_members(window, cx),
             Command::Mentions => self.open_mentions(window, cx),
             Command::Saved => self.open_saved(window, cx),
+            Command::Pins => self.open_pins(window, cx),
             Command::ToggleMute => {
                 let mute = !client.voice_choice().self_mute;
                 self.voice_job(async move { client.set_self_mute(mute).await }, cx)
@@ -1280,6 +1282,7 @@ impl Shell {
                             react: reactable,
                             reply: reactable,
                             save: reactable,
+                            pin: reactable && self.may_pin(),
                             edit: editable,
                             delete: deletable,
                         };
@@ -1290,7 +1293,7 @@ impl Shell {
     }
 
     /// Your role where the open channel lives, for moderation; `None` in a conversation.
-    fn moderator_role(&self) -> Option<yapp_domain::Role> {
+    pub(crate) fn moderator_role(&self) -> Option<yapp_domain::Role> {
         let channel = self.channel?;
         self.workspaces
             .iter()
@@ -1357,6 +1360,23 @@ impl Shell {
                         move |this, _, _, cx| {
                             if let Some(channel) = this.channel {
                                 this.set_saved(channel, message, !saved, cx)
+                            }
+                        },
+                    )),
+                )
+            })
+            .when_some(row.id.filter(|_| can.pin), |d, message| {
+                let pinned = self.channel.is_some_and(|ch| self.is_pinned(ch, message));
+                let (glyph, label) = if pinned {
+                    (Icon::Unpin, "Unpin")
+                } else {
+                    (Icon::Pin, "Pin")
+                };
+                d.child(
+                    icon_button(("msg-pin", id), glyph, label, &t).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(channel) = this.channel {
+                                this.set_pinned(channel, message, !pinned, cx)
                             }
                         },
                     )),
@@ -1755,6 +1775,12 @@ impl Shell {
             .child(div().flex_1())
             .children(self.render_voice_join(cx))
             .children(self.render_block_toggle(cx))
+            .when(!self.fixture && self.channel.is_some(), |d| {
+                d.child(
+                    icon_button("open-pins", Icon::Pin, "Pinned messages", &t)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_pins(window, cx))),
+                )
+            })
             .when(!self.fixture && self.current_channel().is_some(), |d| {
                 d.child(
                     icon_button("open-members", Icon::Members, "Members", &t)
@@ -2097,6 +2123,7 @@ struct RowActions {
     react: bool,
     reply: bool,
     save: bool,
+    pin: bool,
     edit: bool,
     delete: bool,
 }

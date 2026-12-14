@@ -1,5 +1,6 @@
 //! What you may do to a message: edit your own sent messages; delete your own, or any in
-//! a workspace channel you own or administer. The server enforces the same rules.
+//! a workspace channel you own or administer; pin in a conversation, or in a workspace
+//! channel you own or administer. The server enforces the same rules.
 
 use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_domain::{Role, UserId};
@@ -27,9 +28,23 @@ pub fn last_editable(rows: &[MessageView], me: UserId) -> Option<&MessageView> {
     rows.iter().rev().find(|r| can_edit(r, me))
 }
 
+/// May you pin in the open channel? `moderator_role` as for [`can_delete`].
+pub fn may_pin(moderator_role: Option<Role>) -> bool {
+    moderator_role.is_none_or(|r| r.manages_channels())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owners_and_admins_pin_in_channels_and_anyone_in_a_conversation() {
+        assert!(may_pin(None), "a conversation");
+        assert!(may_pin(Some(Role::Owner)));
+        assert!(may_pin(Some(Role::Admin)));
+        assert!(!may_pin(Some(Role::Member)));
+    }
+
     use yapp_domain::MessageId;
     use yapp_protocol::http::UserDto;
 

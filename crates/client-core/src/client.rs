@@ -700,6 +700,22 @@ impl ClientHandle {
         Ok(self.shared.api.saved().await?)
     }
 
+    /// Pin `message` in `channel` (`on`) or unpin it: owners and admins in a workspace's
+    /// channels, anyone in a conversation. Needs a connection.
+    pub async fn pin_message(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        on: bool,
+    ) -> Result<()> {
+        Ok(self.shared.api.pin_message(channel, message, on).await?)
+    }
+
+    /// `channel`'s pinned messages, newest pinned first, from the server.
+    pub async fn pins(&self, channel: ChannelId) -> Result<Vec<yapp_protocol::http::MessageDto>> {
+        Ok(self.shared.api.pins(channel).await?)
+    }
+
     /// Messages that mention you across every channel this device holds, newest first,
     /// at most `limit`; not from people you've blocked.
     pub fn mentions(&self, limit: usize) -> Result<Vec<crate::cache::Mention>> {

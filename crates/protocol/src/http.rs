@@ -547,6 +547,14 @@ pub struct HistoryResponse {
     pub has_more: bool,
 }
 
+/// `GET /v1/channels/{id}/pins`: the channel's pinned messages, newest pinned first (at
+/// most 50). Pin with `PUT /v1/channels/{id}/messages/{message_id}/pin`, unpin with
+/// `DELETE` there: owners and admins in a workspace's channels, anyone in a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinsResponse {
+    pub messages: Vec<MessageDto>,
+}
+
 /// `GET /v1/account/saved`: your saved messages you can still read, newest saved first
 /// (at most 200). Save with `PUT /v1/channels/{id}/messages/{message_id}/saved`, unsave
 /// with `DELETE` there.

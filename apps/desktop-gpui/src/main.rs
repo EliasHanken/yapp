@@ -29,6 +29,7 @@ mod new_direct;
 mod new_item;
 mod palette;
 mod people;
+mod pins;
 mod profile_editor;
 mod push_to_talk;
 mod reactions;
