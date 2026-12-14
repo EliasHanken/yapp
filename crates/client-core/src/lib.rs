@@ -12,6 +12,7 @@ mod directory;
 pub mod emoji;
 mod engine;
 pub mod error;
+pub mod gifs;
 mod moderation;
 pub mod paths;
 mod presence;

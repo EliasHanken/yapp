@@ -587,7 +587,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 14);
+    assert_eq!(version, 15);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -710,6 +710,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              ALTER TABLE messages DROP COLUMN reactions_rev;
              ALTER TABLE messages DROP COLUMN reply_to;
              ALTER TABLE messages DROP COLUMN reply_to_seq;
+             ALTER TABLE messages DROP COLUMN gif;
              DROP TABLE prefs;
              ALTER TABLE users DROP COLUMN avatar_id;
              ALTER TABLE messages DROP COLUMN edited_at_ms;

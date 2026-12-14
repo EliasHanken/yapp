@@ -650,6 +650,12 @@ impl ClientHandle {
         Ok(())
     }
 
+    /// A message the server just answered with, sent by us: into the cache now rather
+    /// than waiting for the gateway to bring it.
+    pub(crate) async fn apply_sent(&self, message: MessageDto) -> Result<()> {
+        self.apply_change(message).await
+    }
+
     async fn apply_change(&self, message: MessageDto) -> Result<()> {
         let channel = message.channel_id;
         self.shared.cache.apply_messages(vec![message]).await?;

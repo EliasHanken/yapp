@@ -7798,6 +7798,7 @@ dependencies = [
 name = "yapp-client-core"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "apple-native-keyring-store",
  "emojis",
  "fastrand",

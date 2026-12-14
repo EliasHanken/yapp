@@ -32,7 +32,7 @@ pub use view::{ChannelView, DeliveryState, MessageView, Quote, Quoted};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -153,6 +153,16 @@ fn plain_snippet(body: &str) -> String {
     }
 }
 
+/// A message's GIF as stored in its `gif` column.
+fn gif_json(gif: Option<&yapp_protocol::http::GifDto>) -> Option<String> {
+    gif.and_then(|g| serde_json::to_string(g).ok())
+}
+
+/// A message's GIF from its `gif` column; one this app can't read shows as none.
+pub(crate) fn gif_from(json: Option<String>) -> Option<yapp_protocol::http::GifDto> {
+    json.and_then(|j| serde_json::from_str(&j).ok())
+}
+
 /// A message's files as stored in its `attachments` column.
 fn attachments_json(files: &[AttachmentDto]) -> String {
     serde_json::to_string(files).unwrap_or_else(|_| "[]".to_owned())
@@ -244,6 +254,16 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        14 => {
+            // v15: GIFs sent as messages (M1.5 slice 6).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN gif TEXT;
+                 PRAGMA user_version = 15;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         13 => {
@@ -1459,14 +1479,15 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             // Held already: take its state only if newer (updates may arrive out of order).
             let changed = tx.execute(
                 "UPDATE messages SET body = ?2, edited_at_ms = ?3, deleted = ?4, rev = ?5,
-                 attachments = ?6 WHERE id = ?1 AND rev < ?5",
+                 attachments = ?6, gif = ?7 WHERE id = ?1 AND rev < ?5",
                 params![
                     id,
                     m.body,
                     m.edited_at.map(unix_ms),
                     m.deleted,
                     m.rev as i64,
-                    attachments_json(&m.attachments)
+                    attachments_json(&m.attachments),
+                    gif_json(m.gif.as_ref())
                 ],
             )?;
             // Reactions have their own version: a copy that says what they are is the
@@ -1501,7 +1522,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 "UPDATE messages SET id = ?2, seq = ?3, created_at_ms = ?4, state = 'sent', fail_reason = NULL,
                  body = ?5, edited_at_ms = ?6, deleted = ?7, rev = ?8, attachments = ?9,
                  reactions = coalesce(?10, reactions), reactions_rev = ?8,
-                 reply_to = ?11, reply_to_seq = ?12
+                 reply_to = ?11, reply_to_seq = ?12, gif = ?13
                  WHERE local_id = ?1",
                 params![
                     local_id,
@@ -1515,7 +1536,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     attachments_json(&m.attachments),
                     reactions_json(m.reactions.as_ref()),
                     m.reply_to.map(|r| blob(r.id.as_uuid())),
-                    m.reply_to.map(|r| r.seq.get())
+                    m.reply_to.map(|r| r.seq.get()),
+                    gif_json(m.gif.as_ref())
                 ],
             )?;
             tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
@@ -1524,9 +1546,9 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 "INSERT OR IGNORE INTO messages
                  (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state,
                   edited_at_ms, deleted, rev, attachments, reactions, reactions_rev,
-                  reply_to, reply_to_seq)
+                  reply_to, reply_to_seq, gif)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9, ?10, ?11,
-                  coalesce(?12, '[]'), ?10, ?13, ?14)",
+                  coalesce(?12, '[]'), ?10, ?13, ?14, ?15)",
                 params![
                     id,
                     blob(m.channel_id.as_uuid()),
@@ -1541,7 +1563,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     attachments_json(&m.attachments),
                     reactions_json(m.reactions.as_ref()),
                     m.reply_to.map(|r| blob(r.id.as_uuid())),
-                    m.reply_to.map(|r| r.seq.get())
+                    m.reply_to.map(|r| r.seq.get()),
+                    gif_json(m.gif.as_ref())
                 ],
             )?;
             if n == 0 {

@@ -19,15 +19,15 @@ use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanDto, BanRequest, ChangePasswordRequest,
     CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
     CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse, CustomEmojiDto,
-    CustomEmojiListResponse, EditMessageRequest, ErrorBody, ErrorCode, HistoryResponse, InviteDto,
-    JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse,
+    CustomEmojiListResponse, EditMessageRequest, ErrorBody, ErrorCode, GifPageDto, HistoryResponse,
+    InviteDto, JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse,
     ListBansResponse, ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse,
     ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
     LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MemberDto, MessageDto,
     OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto,
-    RateLimitHitsResponse, ReactionsResponse, RegisterRequest, SearchResponse, SessionDto,
-    SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse,
-    UpdateProfileRequest, UpdateVoiceRequest, UserDto, WorkspaceDto,
+    RateLimitHitsResponse, ReactionsResponse, RegisterRequest, SearchResponse, SendGifRequest,
+    SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
+    StickerListResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto, WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -539,6 +539,44 @@ impl Api {
     }
 
     /// A fresh pass into the media room of this device's voice seat.
+    /// A page from `GET /v1/gifs/{what}`; `None` if the server has no GIF search.
+    pub(crate) async fn gifs(
+        &self,
+        what: &str,
+        query: Option<&str>,
+        page: u32,
+    ) -> Result<Option<GifPageDto>, ApiError> {
+        let mut url = join(&self.base, &format!("/v1/gifs/{what}"));
+        {
+            let mut q = url.query_pairs_mut();
+            if let Some(query) = query {
+                q.append_pair("q", query);
+            }
+            q.append_pair("page", &page.to_string());
+        }
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        check(resp).await?.json().await.map(Some).map_err(transport)
+    }
+
+    pub(crate) async fn send_gif(
+        &self,
+        channel: ChannelId,
+        req: &SendGifRequest,
+    ) -> Result<MessageDto, ApiError> {
+        let path = format!("/v1/channels/{channel}/gifs");
+        let resp = self.send_json(reqwest::Method::POST, &path, req).await?;
+        resp.json().await.map_err(transport)
+    }
+
     pub(crate) async fn voice_media_token(&self) -> Result<MediaGrantDto, ApiError> {
         let resp = self
             .http
