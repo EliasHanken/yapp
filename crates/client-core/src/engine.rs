@@ -296,6 +296,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 return Some(Outcome::AuthExpired);
             }
             *attempt = 0;
+            // First, so that a join begun from now on knows which seat snapshot is older.
+            sh.voice.connected();
             if let Some(limit) = ready.max_attachment_bytes {
                 sh.upload_limit
                     .store(limit, std::sync::atomic::Ordering::Relaxed);
