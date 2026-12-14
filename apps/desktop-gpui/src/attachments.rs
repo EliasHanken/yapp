@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, Context, FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    ObjectFit, ParentElement as _, PathPromptOptions, SharedString,
+    ObjectFit, ParentElement as _, PathPromptOptions, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
     prelude::FluentBuilder as _, px,
 };
@@ -412,7 +412,7 @@ impl Shell {
                         .child(
                             div()
                                 .id("undo-remove")
-                                .role(gpui::Role::Button)
+                                .role(Role::Button)
                                 .tab_stop(true)
                                 .text_color(c.accent)
                                 .cursor_pointer()
@@ -473,7 +473,10 @@ impl Shell {
             })
             .cursor_pointer();
         match (self.local_file(file, cx), self.local_files.get(&id)) {
+            // Clickable frames are buttons, so assistive technology can find and press them.
             (Some(path), _) => frame
+                .role(Role::Button)
+                .aria_label(format!("Open {}", file.name))
                 .on_click(cx.listener({
                     let path = path.clone();
                     move |_, _, _, cx| cx.open_with_system(&path)
@@ -486,6 +489,8 @@ impl Shell {
                 )
                 .into_any_element(),
             (None, Some(LocalFile::Failed)) => frame
+                .role(Role::Button)
+                .aria_label(format!("Couldn't load {}. Try again", file.name))
                 .flex()
                 .items_center()
                 .justify_center()

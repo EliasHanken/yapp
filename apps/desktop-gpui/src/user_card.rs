@@ -1,10 +1,12 @@
 //! The user card at the bottom of the sidebar (M1 slice 7b): your avatar with your status,
 //! your name, the settings gear, and a menu to choose your status.
 
+use std::rc::Rc;
+
 use gpui::{
-    Anchor, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, anchored,
-    deferred, div, point, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Toggled, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ConnectionState;
 use yapp_domain::{Presence, Status};
@@ -144,123 +146,29 @@ impl Shell {
 
     /// Above the card: the four statuses, the one you chose ticked, and Edit profile.
     fn render_status_menu(&self, connected: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let c = t.colors;
-        let mine = self.client.my_presence();
         let note = match (&self.presence_error, connected) {
-            (Some(e), _) => Some((e.clone(), c.danger)),
-            (None, false) => Some(("Connect to change your status.".to_owned(), c.ink_muted)),
+            (Some(e), _) => Some((e.clone(), self.theme.colors.danger)),
+            (None, false) => Some((
+                "Connect to change your status.".to_owned(),
+                self.theme.colors.ink_muted,
+            )),
             (None, true) => None,
         };
-        div()
-            .id("status-menu")
-            .role(Role::Menu)
-            .aria_label("Status")
-            .w(px(MENU_WIDTH))
-            .p(Theme::space(1))
-            .rounded(px(t.radius.md))
-            .border_1()
-            .border_color(c.line)
-            .bg(c.surface_base)
-            .shadow_lg()
-            .flex()
-            .flex_col()
-            .gap(px(1.0))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+        status_menu(
+            self.client.my_presence(),
+            connected,
+            note,
+            &self.theme,
+            cx.listener(|this, p: &Presence, _, cx| this.choose_presence(*p, cx)),
+            cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.status_menu = false;
-                cx.notify();
-            }))
-            .children(Presence::ALL.into_iter().enumerate().map(|(i, p)| {
-                let chosen = p == mine;
-                let shown = match p {
-                    Presence::Invisible => Status::Offline,
-                    p => p.shown(true),
-                };
-                div()
-                    .id(("status-choice", i))
-                    .role(Role::MenuItemRadio)
-                    .aria_label(status::choice_label(p))
-                    .tab_stop(connected)
-                    .px(Theme::space(2))
-                    .py(px(6.0))
-                    .rounded(px(t.radius.sm))
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(2))
-                    .when(!connected, |d| d.opacity(0.5))
-                    .when(connected, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.bg(c.surface_hover))
-                            .focus_visible(|s| s.bg(c.surface_hover))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.choose_presence(p, cx)),
-                            )
-                    })
-                    .child(
-                        div()
-                            .w(px(16.0))
-                            .flex()
-                            .justify_center()
-                            .child(status::badge(shown, 10.0, c.surface_base, &t)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(t.size.small))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(status::choice_label(p)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(t.size.caption))
-                                    .text_color(c.ink_muted)
-                                    .child(status::choice_hint(p)),
-                            ),
-                    )
-                    .when(chosen, |d| d.child(icon(Icon::Check, 14.0, c.accent)))
-            }))
-            .when_some(note, |d, (text, color)| {
-                d.child(
-                    div()
-                        .px(Theme::space(2))
-                        .py(px(4.0))
-                        .text_size(px(t.size.caption))
-                        .text_color(color)
-                        .child(text),
-                )
-            })
-            .child(div().my(px(3.0)).h(px(1.0)).bg(c.line))
-            .child(
-                div()
-                    .id("status-edit-profile")
-                    .role(Role::MenuItem)
-                    .tab_stop(true)
-                    .px(Theme::space(2))
-                    .py(px(6.0))
-                    .rounded(px(t.radius.sm))
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(2))
-                    .text_size(px(t.size.small))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c.surface_hover))
-                    .focus_visible(|s| s.bg(c.surface_hover))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.status_menu = false;
-                        this.toggle_settings(window, cx)
-                    }))
-                    .child(div().w(px(16.0)).flex().justify_center().child(icon(
-                        Icon::Edit,
-                        14.0,
-                        c.ink_muted,
-                    )))
-                    .child("Edit profile"),
-            )
+                this.toggle_settings(window, cx)
+            }),
+        )
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.status_menu = false;
+            cx.notify();
+        }))
     }
 
     fn choose_presence(&mut self, presence: Presence, cx: &mut Context<Self>) {
@@ -283,5 +191,200 @@ impl Shell {
             });
         })
         .detach();
+    }
+}
+
+/// The status menu: the four statuses, `mine` ticked, then `note` (a problem or a hint)
+/// and Edit profile. While not `connected` the statuses can't be chosen.
+fn status_menu(
+    mine: Presence,
+    connected: bool,
+    note: Option<(String, Hsla)>,
+    t: &Theme,
+    choose: impl Fn(&Presence, &mut Window, &mut App) + 'static,
+    edit_profile: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let c = t.colors;
+    let choose = Rc::new(choose);
+    div()
+        .id("status-menu")
+        .role(Role::Menu)
+        .aria_label("Status")
+        .w(px(MENU_WIDTH))
+        .p(Theme::space(1))
+        .rounded(px(t.radius.md))
+        .border_1()
+        .border_color(c.line)
+        .bg(c.surface_base)
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .gap(px(1.0))
+        .children(Presence::ALL.into_iter().enumerate().map(|(i, p)| {
+            let chosen = p == mine;
+            let shown = match p {
+                Presence::Invisible => Status::Offline,
+                p => p.shown(true),
+            };
+            div()
+                .id(("status-choice", i))
+                .role(Role::MenuItemRadio)
+                .aria_label(status::choice_label(p))
+                .aria_toggled(if chosen {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+                .tab_stop(connected)
+                .px(Theme::space(2))
+                .py(px(6.0))
+                .rounded(px(t.radius.sm))
+                .flex()
+                .items_center()
+                .gap(Theme::space(2))
+                .when(!connected, |d| {
+                    // GPUI has no disabled state for an element; AccessKit's lets screen
+                    // readers say the status can't be chosen yet rather than skip it.
+                    d.opacity(0.5)
+                        .a11y_synthetic_children(|b| b.parent_node().set_disabled())
+                })
+                .when(connected, |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.bg(c.surface_hover))
+                        .focus_visible(|s| s.bg(c.surface_hover))
+                        .on_click({
+                            let choose = choose.clone();
+                            move |_, window, cx| choose(&p, window, cx)
+                        })
+                })
+                .child(
+                    div()
+                        .w(px(16.0))
+                        .flex()
+                        .justify_center()
+                        .child(status::badge(shown, 10.0, c.surface_base, t)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(px(t.size.small))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(status::choice_label(p)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(t.size.caption))
+                                .text_color(c.ink_muted)
+                                .child(status::choice_hint(p)),
+                        ),
+                )
+                .when(chosen, |d| d.child(icon(Icon::Check, 14.0, c.accent)))
+        }))
+        .when_some(note, |d, (text, color)| {
+            d.child(
+                div()
+                    .px(Theme::space(2))
+                    .py(px(4.0))
+                    .text_size(px(t.size.caption))
+                    .text_color(color)
+                    .child(text),
+            )
+        })
+        .child(div().my(px(3.0)).h(px(1.0)).bg(c.line))
+        .child(
+            div()
+                .id("status-edit-profile")
+                .role(Role::MenuItem)
+                .aria_label("Edit profile")
+                .tab_stop(true)
+                .px(Theme::space(2))
+                .py(px(6.0))
+                .rounded(px(t.radius.sm))
+                .flex()
+                .items_center()
+                .gap(Theme::space(2))
+                .text_size(px(t.size.small))
+                .cursor_pointer()
+                .hover(|s| s.bg(c.surface_hover))
+                .focus_visible(|s| s.bg(c.surface_hover))
+                .on_click(edit_profile)
+                .child(div().w(px(16.0)).flex().justify_center().child(icon(
+                    Icon::Edit,
+                    14.0,
+                    c.ink_muted,
+                )))
+                .child("Edit profile"),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui::{Context, Render, TestAppContext};
+
+    use super::*;
+
+    struct Menu {
+        connected: bool,
+        chosen: Rc<Cell<Option<Presence>>>,
+    }
+
+    impl Render for Menu {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let chosen = self.chosen.clone();
+            div().size_full().child(status_menu(
+                Presence::Online,
+                self.connected,
+                None,
+                &Theme::load(true),
+                move |p, _, _| chosen.set(Some(*p)),
+                |_, _, _| {},
+            ))
+        }
+    }
+
+    fn menu(cx: &mut TestAppContext, connected: bool) -> crate::a11y_tree::A11yTree {
+        let (_, cx) = cx.add_window_view(|_, _| Menu {
+            connected,
+            chosen: Rc::default(),
+        });
+        crate::a11y_tree::tree(cx)
+    }
+
+    #[gpui::test]
+    fn every_status_menu_item_is_named_and_pressable(cx: &mut TestAppContext) {
+        let tree = menu(cx, true);
+        let items: Vec<_> = tree
+            .with_role("MenuItemRadio")
+            .into_iter()
+            .chain(tree.with_role("MenuItem"))
+            .collect();
+        let names: Vec<_> = items.iter().map(|i| i.label.as_deref()).collect();
+        assert_eq!(
+            names,
+            [
+                Some("Online"),
+                Some("Idle"),
+                Some("Do not disturb"),
+                Some("Invisible"),
+                Some("Edit profile"),
+            ]
+        );
+        for item in items {
+            assert!(item.accepts("Click"), "{item:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_chosen_status_is_checked(cx: &mut TestAppContext) {
+        let tree = menu(cx, true);
+        assert_eq!(tree.labelled("Online").toggled.as_deref(), Some("True"));
+        assert_eq!(tree.labelled("Idle").toggled.as_deref(), Some("False"));
     }
 }
