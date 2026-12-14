@@ -2,9 +2,9 @@
 //! your name, the settings gear, and a menu to choose your status.
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, anchored,
+    deferred, div, point, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ConnectionState;
 use yapp_domain::{Presence, Status};
@@ -15,6 +15,8 @@ use crate::status;
 use crate::theme::Theme;
 
 const AVATAR: f32 = 32.0;
+/// The status menu's width: wider than the sidebar can be, so its hints stay on one line.
+const MENU_WIDTH: f32 = 264.0;
 
 impl Shell {
     pub(crate) fn render_user_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -121,8 +123,21 @@ impl Shell {
                     ),
                 )
             })
+            // The menu floats above the window from the card's top-left corner, so the
+            // sidebar's width and edge don't box it in; it stays inside the window.
             .when(self.status_menu, |d| {
-                d.child(self.render_status_menu(connected, cx))
+                d.child(
+                    div().absolute().top_0().left(Theme::space(2)).child(
+                        deferred(
+                            anchored()
+                                .anchor(Anchor::BottomLeft)
+                                .offset(point(px(0.0), px(-6.0)))
+                                .snap_to_window_with_margin(px(8.0))
+                                .child(self.render_status_menu(connected, cx)),
+                        )
+                        .with_priority(1),
+                    ),
+                )
             })
             .into_any_element()
     }
@@ -141,10 +156,7 @@ impl Shell {
             .id("status-menu")
             .role(Role::Menu)
             .aria_label("Status")
-            .absolute()
-            .left(Theme::space(2))
-            .right(Theme::space(2))
-            .bottom(px(AVATAR + 24.0))
+            .w(px(MENU_WIDTH))
             .p(Theme::space(1))
             .rounded(px(t.radius.md))
             .border_1()
