@@ -116,7 +116,7 @@ async fn a_restarted_server_forgets_voice_and_so_does_the_client(pool: PgPool) {
     let forgotten = || async { alice.voice_in(lounge).is_empty() };
     assert!(eventually(T, forgotten).await, "unknown while disconnected");
     env.start_server().await;
-    online(&alice).await;
+    support::back_online(&[&alice]).await;
     // The new server holds no seats; the snapshot says so.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(alice.my_voice_channel(), None);
