@@ -174,6 +174,7 @@ pub struct Shell {
     pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
     /// Local copies of profile pictures and banners, as fetched.
     pub(crate) profile_images: ProfileImages,
+    pub(crate) channel_members: crate::details::ChannelMembers,
     /// GIF files, in memory only, shared with the picker.
     pub(crate) gif_images: Entity<crate::gif_images::GifImages>,
     /// Favorite GIFs, in memory for drawing.
@@ -323,6 +324,7 @@ impl Shell {
             uploading: false,
             local_files: HashMap::new(),
             profile_images: ProfileImages::default(),
+            channel_members: Default::default(),
             gif_images,
             gif_library,
             modal: None,
@@ -420,7 +422,10 @@ impl Shell {
             }
             Some(ClientEvent::ReadChanged { channel_id }) => self.refresh_unread(channel_id),
             // Names and pictures on messages come from the cache: re-read what's shown.
-            Some(ClientEvent::UserChanged { .. }) => self.refresh_list(),
+            Some(ClientEvent::UserChanged { .. }) => {
+                self.channel_members.forget();
+                self.refresh_list();
+            }
             // Statuses are read while rendering (the open panel redraws with us).
             Some(ClientEvent::PresenceChanged) => {}
             // Whose messages are hidden is read while rendering.
@@ -445,7 +450,11 @@ impl Shell {
                 }
                 self.connection = state;
             }
-            Some(ClientEvent::ChannelsChanged) | None => self.channels_changed(cx),
+            Some(ClientEvent::ChannelsChanged) | None => {
+                // Who can read a channel may have changed with it.
+                self.channel_members.forget();
+                self.channels_changed(cx);
+            }
         }
         cx.notify();
     }
@@ -2106,72 +2115,6 @@ impl Shell {
         }
     }
 
-    fn render_inspector(&self) -> impl IntoElement + use<> {
-        let t = self.theme;
-        let c = t.colors;
-        let ch = self.current_channel();
-        let row = |k: &str, v: String| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(t.size.caption))
-                        .text_color(c.ink_muted)
-                        .child(k.to_string()),
-                )
-                .child(div().text_size(px(t.size.small)).child(v))
-        };
-        div()
-            .id("inspector")
-            .role(Role::Complementary)
-            .aria_label("Channel details")
-            .flex_none()
-            .w(px(t.layout.inspector_width))
-            .h_full()
-            .bg(c.surface_side)
-            .border_l_1()
-            .border_color(c.line)
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .h(px(t.layout.header_height))
-                    .flex()
-                    .items_center()
-                    .px(Theme::space(4))
-                    .border_b_1()
-                    .border_color(c.line)
-                    .text_size(px(t.size.title))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Details"),
-            )
-            .child(
-                div()
-                    .p(Theme::space(4))
-                    .flex()
-                    .flex_col()
-                    .gap(Theme::space(4))
-                    .when_some(ch, |d, ch| {
-                        d.child(row("Channel", format!("# {}", ch.name)))
-                            .child(row("Type", format!("{:?}", ch.kind)))
-                            .child(row("Newest message", format!("#{}", ch.latest_seq.get())))
-                            .child(row(
-                                "Cached",
-                                format!(
-                                    "{} messages",
-                                    self.list.as_ref().map_or(0, MessageList::len)
-                                ),
-                            ))
-                    })
-                    .child(row(
-                        "Members",
-                        "Member lists are not in the M0 protocol".into(),
-                    )),
-            )
-    }
-
     fn render_banner(&self) -> Option<impl IntoElement + use<>> {
         let t = self.theme;
         let c = t.colors;
@@ -2273,7 +2216,7 @@ impl Render for Shell {
                             .child(body)
                             .child(composer),
                     )
-                    .when(self.inspector && wide, |d| d.child(self.render_inspector()))
+                    .when(self.inspector && wide, |d| d.child(self.render_details(cx)))
             }
         };
         root.when_some(self.modal.as_ref(), |d, modal| {

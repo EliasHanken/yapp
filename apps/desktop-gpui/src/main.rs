@@ -14,6 +14,7 @@ mod bridge;
 mod channel_editor;
 mod composer;
 mod custom_emoji;
+mod details;
 mod drafts;
 mod edit_gif;
 mod editing;
