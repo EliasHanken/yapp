@@ -69,11 +69,14 @@ async fn joining_muting_and_leaving_show_on_both_devices(pool: PgPool) {
         "bob's device learns who that is"
     );
 
+    // Who's in the channel reaches alice's own device from the server too.
+    let mine = || async { people_in(&alice, lounge) == vec![(a, false, false)] };
+    assert!(eventually(T, mine).await, "alice's device shows her");
     alice.set_self_deaf(true).await.unwrap();
     assert_eq!(
         people_in(&alice, lounge),
         vec![(a, true, true)],
-        "deafened is muted"
+        "deafened is muted, at once"
     );
     let shown = || async { people_in(&bob, lounge) == vec![(a, true, true)] };
     assert!(eventually(T, shown).await);

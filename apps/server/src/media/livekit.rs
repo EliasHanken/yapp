@@ -1,7 +1,9 @@
 //! The LiveKit adapter of the media port (ADR-0009). A pass becomes a LiveKit access
 //! token (an HS256 JWT with a `video` grant), and rooms are managed through LiveKit's
 //! Twirp `RoomService`, called with a short-lived admin token for the room concerned.
-//! Not yet tried against a real LiveKit server: that is the media stack spike's job.
+//! Tried against a real LiveKit 1.14 in the media stack spike
+//! (docs/research/livekit-spike.md). LiveKit must run with `token_revocation` on: taking
+//! someone out also voids the tokens they hold, which [`LiveKit::revokes_tokens`] checks.
 
 use std::fmt;
 use std::time::Duration;
@@ -65,6 +67,30 @@ impl LiveKit {
         // The admin token goes to the configured server only.
         let http = crate::tls::service_client(CALL_TIMEOUT)?;
         Ok(LiveKit { config, http })
+    }
+
+    /// Whether this LiveKit voids a removed person's tokens (`token_revocation` on).
+    /// Without it, someone taken out could rejoin with a token they still hold. Asked by
+    /// taking out someone who isn't there: LiveKit answers 404 when it ignores the
+    /// revocation, 200 when it records it.
+    pub async fn revokes_tokens(&self) -> anyhow::Result<bool> {
+        let nobody = Occupant {
+            room: "yapp-revocation-check".into(),
+            identity: "yapp-revocation-check".into(),
+        };
+        Ok(self.remove(&nobody).await?.is_some())
+    }
+
+    /// Take `who` out of their room and void the tokens they hold as of now, so neither
+    /// our pass nor the token LiveKit refreshed for them gets them back in. `None` if
+    /// they weren't there.
+    async fn remove(&self, who: &Occupant) -> anyhow::Result<Option<Value>> {
+        let body = json!({
+            "room": who.room,
+            "identity": who.identity,
+            "revokeTokenTs": OffsetDateTime::now_utc().unix_timestamp(),
+        });
+        self.call("RemoveParticipant", Some(&who.room), &body).await
     }
 
     /// Call `method` of LiveKit's room service, as an admin of `room` (or able to list
@@ -154,9 +180,7 @@ impl MediaBackend for LiveKit {
 
     fn evict<'a>(&'a self, who: &'a Occupant) -> BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async move {
-            let body = json!({ "room": who.room, "identity": who.identity });
-            self.call("RemoveParticipant", Some(&who.room), &body)
-                .await?;
+            self.remove(who).await?;
             Ok(())
         })
     }
@@ -188,6 +212,67 @@ fn sign(secret: &ApiSecret, claims: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::{Arc, Mutex};
+
+    use axum::Json;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+
+    /// A LiveKit room service that answers `RemoveParticipant` with `status` and keeps
+    /// the bodies it was sent.
+    async fn fake_livekit(status: StatusCode) -> (LiveKit, Arc<Mutex<Vec<Value>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let app = axum::Router::new().route(
+            "/twirp/livekit.RoomService/RemoveParticipant",
+            post(move |Json(body): Json<Value>| {
+                let log = log.clone();
+                async move {
+                    log.lock().unwrap_or_else(|e| e.into_inner()).push(body);
+                    (status, Json(json!({})))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let config = LiveKitConfig {
+            public_url: "ws://unused".into(),
+            api_url: format!("http://{addr}"),
+            api_key: "key".into(),
+            api_secret: ApiSecret::new("secret".into()),
+        };
+        (LiveKit::new(config).unwrap(), seen)
+    }
+
+    #[tokio::test]
+    async fn taking_someone_out_also_voids_the_tokens_they_hold() {
+        let (livekit, seen) = fake_livekit(StatusCode::OK).await;
+        let who = Occupant {
+            room: "room".into(),
+            identity: "someone".into(),
+        };
+        let before = OffsetDateTime::now_utc().unix_timestamp();
+        livekit.evict(&who).await.unwrap();
+        let after = OffsetDateTime::now_utc().unix_timestamp();
+        let body = seen.lock().unwrap()[0].clone();
+        assert_eq!(body["room"], "room");
+        assert_eq!(body["identity"], "someone");
+        let revoked = body["revokeTokenTs"]
+            .as_i64()
+            .expect("revokeTokenTs is sent");
+        assert!((before..=after).contains(&revoked), "revoked as of now");
+    }
+
+    #[tokio::test]
+    async fn a_livekit_that_doesnt_revoke_tokens_is_found_out() {
+        let (revoking, _) = fake_livekit(StatusCode::OK).await;
+        assert!(revoking.revokes_tokens().await.unwrap());
+        // With token_revocation off, LiveKit answers 404 for someone who isn't there.
+        let (not_revoking, _) = fake_livekit(StatusCode::NOT_FOUND).await;
+        assert!(!not_revoking.revokes_tokens().await.unwrap());
+    }
 
     #[test]
     fn a_secret_never_prints() {
