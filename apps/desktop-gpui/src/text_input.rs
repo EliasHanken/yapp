@@ -26,6 +26,8 @@ use gpui::{
 };
 use unicode_segmentation::*;
 
+mod a11y;
+
 use crate::text_layout::{
     LaidLine, Layout, MeasureKey, TextMetrics, lay_out, runs_for, selection_quads,
 };
@@ -170,6 +172,11 @@ pub struct TextInput {
     scroll_y: Pixels,
     /// Pasting images or files emits [`PastedFiles`] instead of inserting text.
     accepts_files: bool,
+    /// What assistive technology calls the field; its placeholder when `None`.
+    label: Option<SharedString>,
+    /// The text-run nodes of the last accessibility tree, to read positions a screen
+    /// reader sends back (see `a11y.rs`).
+    a11y_runs: a11y::RunIds,
 }
 
 impl TextInput {
@@ -518,6 +525,8 @@ impl TextInput {
             max_rows: 1,
             scroll_y: px(0.),
             accepts_files: false,
+            label: None,
+            a11y_runs: Default::default(),
         }
     }
 
@@ -998,8 +1007,10 @@ impl Element for TextElement {
     }
 }
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let element = div()
+            // An id makes the input its own node in the accessibility tree (see `a11y.rs`).
+            .id("text-input")
             .flex()
             .key_context(if self.multiline {
                 "TextInput multiline"
@@ -1034,7 +1045,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::select_up))
             .on_action(cx.listener(Self::select_down))
             .w_full()
-            .child(TextElement { input: cx.entity() })
+            .child(TextElement { input: cx.entity() });
+        self.accessible(element, window, cx)
     }
 }
 
@@ -1047,7 +1059,8 @@ impl Focusable for TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{ClipboardString, ExternalPaths, ImageFormat, TestAppContext};
+    use gpui::accesskit::{ActionData, TextPosition, TextSelection};
+    use gpui::{AccessibleAction, ClipboardString, ExternalPaths, ImageFormat, TestAppContext};
 
     struct Field14 {
         input: Entity<TextInput>,
@@ -1085,6 +1098,242 @@ mod tests {
         // 14 px text, GPUI's default line height (1.618), rounded: 23 px. Measuring with
         // the window's default 16 px text instead gave 26.
         assert_eq!(field.size.height, px(23.));
+    }
+
+    fn colors() -> InputColors {
+        InputColors {
+            text: gpui::black(),
+            placeholder: gpui::black(),
+            cursor: gpui::black(),
+            selection: gpui::black(),
+        }
+    }
+
+    struct Host {
+        input: Entity<TextInput>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.input.clone())
+        }
+    }
+
+    /// A window showing one input made by `build`.
+    fn show(
+        cx: &mut TestAppContext,
+        build: impl FnOnce(&mut Context<TextInput>) -> TextInput + 'static,
+    ) -> (Entity<TextInput>, &mut gpui::VisualTestContext) {
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            input: cx.new(build),
+        });
+        let input = host.read_with(cx, |h, _| h.input.clone());
+        (input, cx)
+    }
+
+    fn act(
+        input: &Entity<TextInput>,
+        cx: &mut gpui::VisualTestContext,
+        action: AccessibleAction,
+        data: ActionData,
+    ) {
+        input.update_in(cx, |i, window, cx| {
+            i.handle_accessible_action(action, Some(&data), window, cx)
+        });
+    }
+
+    #[gpui::test]
+    fn a_field_is_a_text_input_with_its_name_text_and_editing_actions(cx: &mut TestAppContext) {
+        let (_, cx) = show(cx, |cx| {
+            TextInput::new("Your name", colors(), cx).with_text("Ada")
+        });
+
+        let tree = crate::a11y_tree::tree(cx);
+        let field = tree.one("TextInput");
+        assert_eq!(
+            field.label.as_deref(),
+            Some("Your name"),
+            "named by its placeholder"
+        );
+        assert_eq!(field.placeholder.as_deref(), Some("Your name"));
+        assert_eq!(field.value.as_deref(), Some("Ada"));
+        for action in [
+            "Focus",
+            "SetValue",
+            "SetTextSelection",
+            "ReplaceSelectedText",
+        ] {
+            assert!(field.accepts(action), "{action} in {:?}", field.actions);
+        }
+        let runs = tree.children_of(field);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].role, "TextRun");
+        assert_eq!(runs[0].value.as_deref(), Some("Ada"));
+    }
+
+    #[gpui::test]
+    fn a_label_names_the_field_instead_of_its_placeholder(cx: &mut TestAppContext) {
+        let (input, cx) = show(cx, |cx| {
+            TextInput::new("At least 8 characters", colors(), cx)
+        });
+        input.update(cx, |i, cx| i.set_label("New password", cx));
+
+        let tree = crate::a11y_tree::tree(cx);
+        assert_eq!(tree.one("TextInput").label.as_deref(), Some("New password"));
+    }
+
+    #[gpui::test]
+    fn a_multiline_field_describes_each_line(cx: &mut TestAppContext) {
+        let (_, cx) = show(cx, |cx| {
+            TextInput::new("Bio", colors(), cx)
+                .multiline(4)
+                .with_text("one\ntwo")
+        });
+
+        let tree = crate::a11y_tree::tree(cx);
+        let field = tree.one("MultilineTextInput");
+        assert_eq!(field.value.as_deref(), Some("one\ntwo"));
+        let runs: Vec<_> = tree
+            .children_of(field)
+            .iter()
+            .map(|r| r.value.clone().unwrap_or_default())
+            .collect();
+        assert_eq!(runs, ["one\n", "two"]);
+    }
+
+    #[gpui::test]
+    fn a_password_field_never_tells_its_password(cx: &mut TestAppContext) {
+        let (_, cx) = show(cx, |cx| {
+            TextInput::new("Password", colors(), cx)
+                .masked()
+                .with_text("hunter2")
+        });
+
+        let tree = crate::a11y_tree::tree(cx);
+        let field = tree.one("PasswordInput");
+        assert_eq!(field.value.as_deref(), Some("•••••••"));
+        assert!(
+            tree.nodes
+                .iter()
+                .all(|n| !n.value.as_deref().unwrap_or("").contains("hunter2")),
+            "{:#?}",
+            tree.nodes
+        );
+    }
+
+    #[gpui::test]
+    fn the_focused_field_is_the_focused_node(cx: &mut TestAppContext) {
+        let (input, cx) = show(cx, |cx| TextInput::new("Message", colors(), cx));
+        cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
+
+        let tree = crate::a11y_tree::tree(cx);
+        assert_eq!(
+            tree.focus.as_deref(),
+            Some(tree.one("TextInput").key.as_str())
+        );
+    }
+
+    #[gpui::test]
+    fn setting_the_value_replaces_the_text_as_if_typed(cx: &mut TestAppContext) {
+        let (input, cx) = show(cx, |cx| {
+            TextInput::new("Message", colors(), cx).with_text("old")
+        });
+        act(
+            &input,
+            cx,
+            AccessibleAction::SetValue,
+            ActionData::Value("new text".into()),
+        );
+
+        input.read_with(cx, |i, _| {
+            assert_eq!(i.text(), "new text");
+            assert_eq!(i.cursor(), "new text".len(), "the caret goes to the end");
+        });
+    }
+
+    #[gpui::test]
+    fn a_single_line_field_set_to_several_lines_keeps_one(cx: &mut TestAppContext) {
+        let (input, cx) = show(cx, |cx| TextInput::new("Name", colors(), cx));
+        act(
+            &input,
+            cx,
+            AccessibleAction::SetValue,
+            ActionData::Value("a\nb".into()),
+        );
+
+        input.read_with(cx, |i, _| assert_eq!(i.text(), "a b"));
+    }
+
+    #[gpui::test]
+    fn replacing_the_selected_text_inserts_at_the_caret(cx: &mut TestAppContext) {
+        let (input, cx) = show(cx, |cx| {
+            TextInput::new("Message", colors(), cx).with_text("hi ")
+        });
+        act(
+            &input,
+            cx,
+            AccessibleAction::ReplaceSelectedText,
+            ActionData::Value("there".into()),
+        );
+
+        input.read_with(cx, |i, _| assert_eq!(i.text(), "hi there"));
+    }
+
+    #[gpui::test]
+    fn a_screen_reader_can_select_text(cx: &mut TestAppContext) {
+        let (input, cx) = show(cx, |cx| {
+            TextInput::new("Message", colors(), cx).with_text("hello world")
+        });
+        crate::a11y_tree::tree(cx);
+        let run = input.read_with(cx, |i, _| i.a11y_runs.borrow().clone());
+        let at = |character_index| TextPosition {
+            node: run[0],
+            character_index,
+        };
+        // Selected backwards: from the end of "world" to its start.
+        act(
+            &input,
+            cx,
+            AccessibleAction::SetTextSelection,
+            ActionData::SetTextSelection(TextSelection {
+                anchor: at(11),
+                focus: at(6),
+            }),
+        );
+
+        input.read_with(cx, |i, _| {
+            assert_eq!(i.selected_range, 6..11);
+            assert!(i.selection_reversed);
+            assert_eq!(i.cursor(), 6);
+        });
+    }
+
+    #[gpui::test]
+    fn a_screen_reader_doesnt_move_the_selection_mid_composition(cx: &mut TestAppContext) {
+        let (input, cx) = show(cx, |cx| {
+            TextInput::new("Message", colors(), cx).with_text("hello world")
+        });
+        crate::a11y_tree::tree(cx);
+        let run = input.read_with(cx, |i, _| i.a11y_runs.borrow().clone());
+        input.update(cx, |i, _| i.marked_range = Some(11..11));
+        let before = input.read_with(cx, |i, _| i.selected_range.clone());
+        act(
+            &input,
+            cx,
+            AccessibleAction::SetTextSelection,
+            ActionData::SetTextSelection(TextSelection {
+                anchor: TextPosition {
+                    node: run[0],
+                    character_index: 0,
+                },
+                focus: TextPosition {
+                    node: run[0],
+                    character_index: 5,
+                },
+            }),
+        );
+
+        input.read_with(cx, |i, _| assert_eq!(i.selected_range, before));
     }
 
     fn png() -> Image {

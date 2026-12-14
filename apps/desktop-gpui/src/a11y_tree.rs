@@ -1,0 +1,111 @@
+//! Test support: the accessibility tree GPUI last built for a window, as assistive
+//! technology would get it (roles, labels, values, the actions each node accepts).
+//!
+//! GPUI builds the tree only while a screen reader is connected, so [`tree`] first
+//! simulates one connecting.
+
+use gpui::VisualTestContext;
+use serde_json::Value;
+
+/// One node of the tree, with the fields the tests look at.
+#[derive(Debug, Clone)]
+pub struct A11yNode {
+    /// The short id GPUI gives the node in this dump (`a`, `b`, …).
+    pub key: String,
+    pub role: String,
+    pub label: Option<String>,
+    pub value: Option<String>,
+    pub placeholder: Option<String>,
+    pub toggled: Option<String>,
+    pub actions: Vec<String>,
+    pub children: Vec<String>,
+}
+
+impl A11yNode {
+    pub fn accepts(&self, action: &str) -> bool {
+        self.actions.iter().any(|a| a == action)
+    }
+}
+
+/// The window's accessibility tree, and which node it reports as focused.
+pub struct A11yTree {
+    pub nodes: Vec<A11yNode>,
+    pub focus: Option<String>,
+}
+
+impl A11yTree {
+    /// The nodes with `role` (AccessKit's name for it, such as `"MenuItem"`).
+    pub fn with_role(&self, role: &str) -> Vec<&A11yNode> {
+        self.nodes.iter().filter(|n| n.role == role).collect()
+    }
+
+    /// The only node with `role`; panics if there isn't exactly one.
+    pub fn one(&self, role: &str) -> &A11yNode {
+        let found = self.with_role(role);
+        assert_eq!(found.len(), 1, "one {role} node, in {:#?}", self.nodes);
+        found[0]
+    }
+
+    /// The node labelled `label`; panics if there is none.
+    pub fn labelled(&self, label: &str) -> &A11yNode {
+        self.nodes
+            .iter()
+            .find(|n| n.label.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("a node labelled {label:?} in {:#?}", self.nodes))
+    }
+
+    /// The children of `node`, in order.
+    pub fn children_of(&self, node: &A11yNode) -> Vec<&A11yNode> {
+        node.children
+            .iter()
+            .filter_map(|key| self.nodes.iter().find(|n| &n.key == key))
+            .collect()
+    }
+}
+
+/// Connects a simulated screen reader, draws, and returns the tree.
+pub fn tree(cx: &mut VisualTestContext) -> A11yTree {
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    let json = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .expect("GPUI built an accessibility tree");
+    parse(&json)
+}
+
+fn parse(json: &str) -> A11yTree {
+    let root: Value = serde_json::from_str(json).expect("GPUI's dump is JSON");
+    let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
+    let list = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let nodes = root["nodes"]
+        .as_object()
+        .expect("the dump has nodes")
+        .iter()
+        .map(|(key, node)| {
+            let aria = &node["aria"];
+            A11yNode {
+                key: key.clone(),
+                role: text(aria, "role").unwrap_or_default(),
+                label: text(aria, "label"),
+                value: text(aria, "value"),
+                placeholder: text(aria, "placeholder"),
+                toggled: text(aria, "toggled"),
+                actions: list(aria.get("on_action")),
+                children: list(node.get("children")),
+            }
+        })
+        .collect();
+    A11yTree {
+        nodes,
+        focus: text(&root, "gpui_focus"),
+    }
+}
