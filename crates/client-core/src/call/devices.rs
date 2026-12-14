@@ -1,11 +1,17 @@
 //! Which microphone and speakers calls use (M2a slice 3b).
 //!
 //! You pick a device, or none to follow the system's default. The pick is kept per
-//! device in the cache's preferences, by the engine's id and the device's name: ids can
-//! change when a device is plugged in again or the computer restarts (macOS numbers
-//! devices afresh), so a pick whose id is gone is found again by its name. A pick that
-//! isn't there at all is stood in for by the system default, and used again as soon as
-//! it's back; [`DeviceChoice::missing`] says so meanwhile.
+//! device in the cache's preferences, by the engine's id and the device's name. Ids
+//! aren't forever: macOS numbers devices afresh when they're plugged in again or the
+//! computer restarts, and Linux numbers them by position, so another device can take a
+//! pick's id. [`find_device`] is the one rule for finding a pick again (id with name,
+//! then name). A pick that isn't there is stood in for by the system default, and used
+//! again as soon as it's back; [`DeviceChoice::missing`] says so meanwhile.
+//!
+//! A call switches one device at a time, without holding up mute and the like. A
+//! switch that fails leaves the call on the device it had, says why
+//! ([`DeviceChoice::switch_failed`]), and isn't tried again until what the call should
+//! use changes.
 //!
 //! Lists come from the [`CallEngine`](super::CallEngine): when the app asks
 //! ([`ClientHandle::refresh_audio_devices`]), when a call starts, and while a call is up
@@ -52,17 +58,56 @@ pub struct AudioDeviceLists {
 }
 
 /// The microphone and speakers a call should use; `None` follows the system default.
+/// Each is the device as client-core last saw it listed: an engine finds it again in its
+/// own list with [`find_device`], as ids can move between listing and switching.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeviceSelection {
-    pub input: Option<AudioDeviceId>,
-    pub output: Option<AudioDeviceId>,
+    pub input: Option<ChosenDevice>,
+    pub output: Option<ChosenDevice>,
 }
 
-/// A device you picked, as it was when you picked it.
+impl DeviceSelection {
+    pub fn of(&self, kind: DeviceKind) -> Option<&ChosenDevice> {
+        match kind {
+            DeviceKind::Input => self.input.as_ref(),
+            DeviceKind::Output => self.output.as_ref(),
+        }
+    }
+
+    pub fn set(&mut self, kind: DeviceKind, device: Option<ChosenDevice>) {
+        match kind {
+            DeviceKind::Input => self.input = device,
+            DeviceKind::Output => self.output = device,
+        }
+    }
+}
+
+/// A device you picked (as it was when you picked it), or one a call should use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChosenDevice {
     pub id: AudioDeviceId,
     pub name: String,
+}
+
+/// Where `device` is among the devices `present`, if it's there.
+///
+/// The one rule for finding a device again, used by client-core and by engines. Ids
+/// can be reused (Linux numbers devices by position; macOS renumbers them), so the id
+/// counts only with the name: the same id and name first, then the same name under any
+/// id (a device plugged in again), then the id alone only for a device kept without a
+/// name.
+pub fn find_device<'a>(
+    device: &ChosenDevice,
+    present: &'a [AudioDevice],
+) -> Option<&'a AudioDevice> {
+    if device.name.is_empty() {
+        return present.iter().find(|d| d.id == device.id);
+    }
+    let same = |d: &&AudioDevice| d.id == device.id && d.name == device.name;
+    present
+        .iter()
+        .find(same)
+        .or_else(|| present.iter().find(|d| d.name == device.name))
 }
 
 /// Your pick for one kind of device, and what is used because of it.
@@ -75,6 +120,11 @@ pub struct DeviceChoice {
     pub using: Option<AudioDeviceId>,
     /// Your pick isn't there now, so the system default stands in until it's back.
     pub missing: bool,
+    /// The call couldn't move to `using`, and stays on the device it had: why, in words
+    /// the app can show. Cleared when a later switch works or the call ends. One case is
+    /// known ahead: with LiveKit on Windows, going back to the system default after
+    /// picking a device takes a restart of the app ([`super::CallError::RestartNeeded`]).
+    pub switch_failed: Option<String>,
 }
 
 /// The microphones and speakers last seen, and your picks: what a settings page and the
@@ -90,49 +140,50 @@ pub struct AudioDevices {
 
 /// Microphones or speakers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub enum DeviceKind {
     Input,
     Output,
 }
 
-impl Kind {
+impl DeviceKind {
     /// The preference that keeps the pick: a [`ChosenDevice`] as JSON, or empty for none.
     fn pref(self) -> &'static str {
         match self {
-            Kind::Input => "voice.input_device",
-            Kind::Output => "voice.output_device",
+            DeviceKind::Input => "voice.input_device",
+            DeviceKind::Output => "voice.output_device",
         }
     }
 
     fn of(self, lists: &AudioDeviceLists) -> &[AudioDevice] {
         match self {
-            Kind::Input => &lists.inputs,
-            Kind::Output => &lists.outputs,
+            DeviceKind::Input => &lists.inputs,
+            DeviceKind::Output => &lists.outputs,
         }
     }
 }
 
-/// What `chosen` comes to among the devices `present` (`None`: not listed yet).
-fn resolve(chosen: Option<ChosenDevice>, present: Option<&[AudioDevice]>) -> DeviceChoice {
-    let Some(pick) = &chosen else {
-        return DeviceChoice::default();
+/// The device to use for the pick `chosen` among the devices `present` (`None`: not
+/// listed yet), and whether the pick is missing.
+fn resolve(
+    chosen: Option<&ChosenDevice>,
+    present: Option<&[AudioDevice]>,
+) -> (Option<ChosenDevice>, bool) {
+    let Some(pick) = chosen else {
+        return (None, false);
     };
     // Not listed yet: trust the pick; the engine falls back if it's gone.
     let Some(present) = present else {
-        return DeviceChoice {
-            using: Some(pick.id.clone()),
-            chosen,
-            missing: false,
-        };
+        return (Some(pick.clone()), false);
     };
-    let found = present.iter().find(|d| d.id == pick.id).or_else(|| {
-        let named = |d: &&AudioDevice| !pick.name.is_empty() && d.name == pick.name;
-        present.iter().find(named)
-    });
-    DeviceChoice {
-        using: found.map(|d| d.id.clone()),
-        missing: found.is_none(),
-        chosen,
+    match find_device(pick, present) {
+        Some(found) => (
+            Some(ChosenDevice {
+                id: found.id.clone(),
+                name: found.name.clone(),
+            }),
+            false,
+        ),
+        None => (None, true),
     }
 }
 
@@ -145,7 +196,7 @@ impl ClientHandle {
 
     /// List the microphones and speakers now (a settings page asks when it opens; a call
     /// keeps the list current by itself). Never opens them, so it asks for no
-    /// permission. A list that can't be had counts as no devices.
+    /// permission. When listing fails, the last list stands.
     pub async fn refresh_audio_devices(&self) -> AudioDevices {
         if let Some(engine) = self.shared.calls.engine() {
             refresh(&self.shared, engine.as_ref()).await;
@@ -160,7 +211,7 @@ impl ClientHandle {
         &self,
         device: Option<&AudioDeviceId>,
     ) -> Result<(), ClientError> {
-        self.choose(Kind::Input, device).await
+        self.choose(DeviceKind::Input, device).await
     }
 
     /// Use `device` as the speakers from now on, switching a call that is up; `None`
@@ -170,10 +221,14 @@ impl ClientHandle {
         &self,
         device: Option<&AudioDeviceId>,
     ) -> Result<(), ClientError> {
-        self.choose(Kind::Output, device).await
+        self.choose(DeviceKind::Output, device).await
     }
 
-    async fn choose(&self, kind: Kind, device: Option<&AudioDeviceId>) -> Result<(), ClientError> {
+    async fn choose(
+        &self,
+        kind: DeviceKind,
+        device: Option<&AudioDeviceId>,
+    ) -> Result<(), ClientError> {
         let sh = &self.shared;
         let stored = match device {
             None => String::new(),
@@ -197,8 +252,17 @@ impl ClientHandle {
 
 pub(crate) fn audio_devices(sh: &Shared) -> AudioDevices {
     let lists = sh.calls.device_lists();
-    let choice = |kind: Kind| resolve(chosen(sh, kind), lists.as_ref().map(|l| kind.of(l)));
-    let (input, output) = (choice(Kind::Input), choice(Kind::Output));
+    let choice = |kind: DeviceKind| {
+        let chosen = chosen(sh, kind);
+        let (using, missing) = resolve(chosen.as_ref(), lists.as_ref().map(|l| kind.of(l)));
+        DeviceChoice {
+            chosen,
+            using: using.map(|d| d.id),
+            missing,
+            switch_failed: sh.calls.switch_failed(kind),
+        }
+    };
+    let (input, output) = (choice(DeviceKind::Input), choice(DeviceKind::Output));
     let lists = lists.unwrap_or_default();
     AudioDevices {
         inputs: lists.inputs,
@@ -210,23 +274,25 @@ pub(crate) fn audio_devices(sh: &Shared) -> AudioDevices {
 
 /// The devices a call should use now.
 pub(crate) fn selection(sh: &Shared) -> DeviceSelection {
-    let devices = audio_devices(sh);
+    let lists = sh.calls.device_lists();
+    let target = |kind: DeviceKind| {
+        let chosen = chosen(sh, kind);
+        resolve(chosen.as_ref(), lists.as_ref().map(|l| kind.of(l))).0
+    };
     DeviceSelection {
-        input: devices.input.using,
-        output: devices.output.using,
+        input: target(DeviceKind::Input),
+        output: target(DeviceKind::Output),
     }
 }
 
-/// Ask `engine` for the devices there are, and keep them.
+/// Ask `engine` for the devices there are, and keep them. A failed listing keeps the
+/// last list: taking it for "no devices" would call every pick missing and switch a
+/// call to the defaults until the next listing.
 pub(crate) async fn refresh(sh: &Shared, engine: &dyn super::CallEngine) {
-    let lists = match engine.audio_devices().await {
-        Ok(lists) => lists,
-        Err(e) => {
-            tracing::warn!(error = %e, "couldn't list the microphones and speakers");
-            AudioDeviceLists::default()
-        }
-    };
-    listed(sh, lists);
+    match engine.audio_devices().await {
+        Ok(lists) => listed(sh, lists),
+        Err(e) => tracing::warn!(error = %e, "couldn't list the microphones and speakers"),
+    }
 }
 
 /// Keep `lists` as the devices there are, and say so if that's news.
@@ -237,7 +303,7 @@ pub(crate) fn listed(sh: &Shared, lists: AudioDeviceLists) {
 }
 
 /// Your pick of `kind`, as kept.
-fn chosen(sh: &Shared, kind: Kind) -> Option<ChosenDevice> {
+fn chosen(sh: &Shared, kind: DeviceKind) -> Option<ChosenDevice> {
     let stored = sh.cache.pref(kind.pref()).ok().flatten()?;
     if stored.is_empty() {
         return None;
@@ -271,42 +337,66 @@ mod tests {
         })
     }
 
-    #[test]
-    fn a_pick_is_found_by_its_id_then_by_its_name() {
-        let present = [device("41", "USB Microphone"), device("7", "Built-in")];
-        let by_id = resolve(pick("41", "Old name"), Some(&present));
-        assert_eq!(by_id.using, Some(AudioDeviceId::new("41")));
-        assert!(!by_id.missing);
+    fn using(chosen: Option<ChosenDevice>, present: &[AudioDevice]) -> (Option<&str>, bool) {
+        let (found, missing) = resolve(chosen.as_ref(), Some(present));
+        let id = found.map(|d| present.iter().find(|p| p.id == d.id).unwrap().id.as_str());
+        (id, missing)
+    }
 
-        let replugged = resolve(pick("12", "USB Microphone"), Some(&present));
+    #[test]
+    fn a_pick_is_found_by_its_id_and_name_then_by_its_name() {
+        let present = [device("41", "USB Microphone"), device("7", "Built-in")];
         assert_eq!(
-            replugged.using,
-            Some(AudioDeviceId::new("41")),
+            using(pick("41", "USB Microphone"), &present),
+            (Some("41"), false)
+        );
+        assert_eq!(
+            using(pick("12", "USB Microphone"), &present),
+            (Some("41"), false),
             "a new id, the same name"
         );
-        assert!(!replugged.missing);
+    }
+
+    #[test]
+    fn an_id_reused_by_another_device_isnt_taken_for_the_pick() {
+        // Linux numbers by position: the headset left, the microphone moved up.
+        let present = [
+            device("index:1", "Built-in"),
+            device("index:2", "USB Microphone"),
+        ];
+        assert_eq!(
+            using(pick("index:2", "USB Headset"), &present),
+            (None, true)
+        );
+        let both = [
+            device("index:2", "USB Microphone"),
+            device("index:3", "USB Headset"),
+        ];
+        assert_eq!(
+            using(pick("index:2", "USB Headset"), &both),
+            (Some("index:3"), false),
+            "found by its name"
+        );
     }
 
     #[test]
     fn a_pick_thats_gone_leaves_the_default_and_says_so() {
         let present = [device("7", "Built-in")];
-        let gone = resolve(pick("41", "USB Microphone"), Some(&present));
-        assert_eq!(gone.using, None, "the system default");
-        assert!(gone.missing);
-        assert_eq!(gone.chosen, pick("41", "USB Microphone"), "kept");
+        assert_eq!(using(pick("41", "USB Microphone"), &present), (None, true));
     }
 
     #[test]
-    fn a_nameless_pick_is_found_only_by_its_id() {
-        let present = [device("7", "")];
-        assert!(resolve(pick("41", ""), Some(&present)).missing);
+    fn a_nameless_pick_is_found_by_its_id_alone() {
+        let present = [device("41", "USB Microphone")];
+        assert_eq!(using(pick("41", ""), &present), (Some("41"), false));
+        assert_eq!(using(pick("12", ""), &present), (None, true));
     }
 
     #[test]
     fn no_pick_follows_the_default_and_an_unlisted_pick_is_trusted() {
-        assert_eq!(resolve(None, Some(&[])), DeviceChoice::default());
-        let unlisted = resolve(pick("41", "USB Microphone"), None);
-        assert_eq!(unlisted.using, Some(AudioDeviceId::new("41")));
-        assert!(!unlisted.missing);
+        assert_eq!(resolve(None, Some(&[])), (None, false));
+        let (found, missing) = resolve(pick("41", "USB Microphone").as_ref(), None);
+        assert_eq!(found, pick("41", "USB Microphone"));
+        assert!(!missing);
     }
 }

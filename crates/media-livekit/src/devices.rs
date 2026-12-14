@@ -12,27 +12,37 @@
 //!   permission prompt comes from listing.
 //! - **macOS** lists the system default first, as a stand-in entry (id `default`, name
 //!   `default (<its name>)`), then every device under CoreAudio's number for it. That
-//!   number can change when a device is plugged in again, which is why client-core also
-//!   matches picks by name. With the stand-in selected, libwebrtc follows the system
+//!   number can change when a device is plugged in again, and can be reused by another
+//!   device; picks are found by client-core's rule (`find_device`: id with name, then
+//!   name), here as in client-core, so both agree on which device a pick is. With the stand-in selected, libwebrtc follows the system
 //!   default by itself; when a picked device is unplugged, it falls back to the default
 //!   by itself too.
 //! - **Linux** (PulseAudio) lists a stand-in first as well (`default: <name>`), and
 //!   numbers the others by position (`index:N`), which changes as devices come and go.
 //! - **Windows** lists no stand-in, and ids are the endpoints' own (stable). Until a
 //!   device is picked, libwebrtc uses the default communications device; once one is
-//!   picked, the SDK has no way back to "whatever the default is", so following the
-//!   system default again takes a restart of the app. Not built or tried on Windows.
+//!   picked, the SDK has no way back to "whatever the default is". Asking for the
+//!   default then fails with `CallError::RestartNeeded` instead of pretending, and
+//!   client-core shows it (`DeviceChoice::switch_failed`). Not built or tried on Windows.
 //! - libwebrtc does tell about device changes (`AudioDeviceObserver::OnDevicesUpdated`,
 //!   on macOS and Windows), but the SDK doesn't pass that on. So a call lists again every
 //!   [`POLL`] and reports what changed.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use livekit::prelude::{AudioError, PlatformAudio};
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
-    AudioDevice, AudioDeviceId, AudioDeviceLists, CallError, CallEvent, CallEvents, DeviceSelection,
+    AudioDevice, AudioDeviceId, AudioDeviceLists, CallError, CallEvent, CallEvents, ChosenDevice,
+    DeviceKind, find_device,
 };
+
+/// Whether a particular microphone, and speakers, were selected in this run of the app.
+/// Process-wide, like libwebrtc's device module, which outlives calls and keeps its
+/// selection. Where the SDK lists no default stand-in (Windows), there's then no way
+/// back to the system default until the app restarts.
+static PICKED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 
 /// How often a call lists the devices to notice one plugged in or out. A listing took
 /// 5.8 ms on the reference Mac (median of 50; 2 microphones and 5 outputs; the ignored
@@ -50,84 +60,89 @@ pub(crate) fn list() -> Result<AudioDeviceLists, CallError> {
 
 /// [`list`], with the device module already open.
 pub(crate) fn list_with(platform: &PlatformAudio) -> AudioDeviceLists {
-    let inputs = platform
-        .recording_devices()
-        .map(|d| (d.id.as_str().to_owned(), d.name))
-        .collect();
-    let outputs = platform
-        .playout_devices()
-        .map(|d| (d.id.as_str().to_owned(), d.name))
-        .collect();
+    let ours = |kind| {
+        let listed = sdk_list(platform, kind);
+        tidy(&listed).into_iter().map(|(_, d)| d).collect()
+    };
     AudioDeviceLists {
-        inputs: tidy(inputs),
-        outputs: tidy(outputs),
+        inputs: ours(DeviceKind::Input),
+        outputs: ours(DeviceKind::Output),
+    }
+}
+
+/// The SDK's list of `kind`, as `(id, name)`.
+fn sdk_list(platform: &PlatformAudio, kind: DeviceKind) -> Vec<(String, String)> {
+    match kind {
+        DeviceKind::Input => platform
+            .recording_devices()
+            .map(|d| (d.id.as_str().to_owned(), d.name))
+            .collect(),
+        DeviceKind::Output => platform
+            .playout_devices()
+            .map(|d| (d.id.as_str().to_owned(), d.name))
+            .collect(),
     }
 }
 
 /// What [`select`] does with a picked device that isn't there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IfGone {
-    /// Fail, changing nothing for that kind of device.
+    /// Fail, changing nothing.
     Fail,
-    /// Use the system default instead.
+    /// Use the system default instead (and still fail, saying so).
     UseDefault,
 }
 
-/// Use `selection`'s devices: now, or from the start if the call isn't sending or
-/// playing yet. Blocks while the sound card restarts.
+/// Use `device` as the microphone or speakers (`None`: the system default), found in
+/// the SDK's list by client-core's own rule ([`find_device`]): now, or from the start if
+/// the call isn't capturing or playing yet. Blocks while the sound card restarts.
 pub(crate) fn select(
     platform: &PlatformAudio,
-    selection: &DeviceSelection,
+    kind: DeviceKind,
+    device: Option<&ChosenDevice>,
     if_gone: IfGone,
 ) -> Result<(), CallError> {
-    let inputs: Vec<_> = platform.recording_devices().collect();
-    let listed: Vec<_> = inputs
-        .iter()
-        .map(|d| (d.id.as_str(), d.name.as_str()))
-        .collect();
-    if let Some(i) = target(
-        selection.input.as_ref(),
-        &listed,
-        if_gone,
-        "that microphone",
-    )? {
-        platform
-            .switch_recording_device(&inputs[i].id)
-            .map_err(devices_error)?;
+    let listed = sdk_list(platform, kind);
+    let picked_before = PICKED[kind as usize].load(Ordering::SeqCst);
+    let position = match pick(device, &listed, picked_before) {
+        Pick::Device(i) => i,
+        Pick::Leave => return Ok(()),
+        Pick::NoWayBack => return Err(CallError::RestartNeeded),
+        Pick::Gone => {
+            let gone = format!("{} isn't there now", what(kind));
+            if if_gone == IfGone::UseDefault {
+                select(platform, kind, None, IfGone::Fail)?;
+                return Err(CallError::Devices(format!(
+                    "{gone}; using the system default"
+                )));
+            }
+            return Err(CallError::Devices(gone));
+        }
+    };
+    let id = &listed[position].0;
+    let switched = match kind {
+        DeviceKind::Input => platform
+            .recording_devices()
+            .find(|d| d.id.as_str() == id)
+            .map(|d| platform.switch_recording_device(&d.id)),
+        DeviceKind::Output => platform
+            .playout_devices()
+            .find(|d| d.id.as_str() == id)
+            .map(|d| platform.switch_playout_device(&d.id)),
+    };
+    match switched {
+        Some(result) => result.map_err(devices_error)?,
+        None => return Err(CallError::Devices(format!("{} went away", what(kind)))),
     }
-    let outputs: Vec<_> = platform.playout_devices().collect();
-    let listed: Vec<_> = outputs
-        .iter()
-        .map(|d| (d.id.as_str(), d.name.as_str()))
-        .collect();
-    if let Some(i) = target(
-        selection.output.as_ref(),
-        &listed,
-        if_gone,
-        "those speakers",
-    )? {
-        platform
-            .switch_playout_device(&outputs[i].id)
-            .map_err(devices_error)?;
-    }
+    let (id, name) = &listed[position];
+    PICKED[kind as usize].store(stands_for(id, name).is_none(), Ordering::SeqCst);
     Ok(())
 }
 
-/// The position in `listed` to switch to, if any.
-fn target(
-    id: Option<&AudioDeviceId>,
-    listed: &[(&str, &str)],
-    if_gone: IfGone,
-    what: &str,
-) -> Result<Option<usize>, CallError> {
-    match (pick(id, listed), if_gone) {
-        (Pick::Device(i), _) => Ok(Some(i)),
-        (Pick::Leave, _) => Ok(None),
-        (Pick::Gone, IfGone::Fail) => Err(CallError::Devices(format!("{what} isn't there now"))),
-        (Pick::Gone, IfGone::UseDefault) => {
-            tracing::info!("{what} isn't there now: using the system default");
-            target(None, listed, if_gone, what)
-        }
+fn what(kind: DeviceKind) -> &'static str {
+    match kind {
+        DeviceKind::Input => "that microphone",
+        DeviceKind::Output => "those speakers",
     }
 }
 
@@ -163,41 +178,57 @@ pub(crate) fn devices_error(e: AudioError) -> CallError {
 /// What to switch to, among the devices `(id, name)` as the SDK lists them.
 #[derive(Debug, PartialEq, Eq)]
 enum Pick {
-    /// The device at this position.
+    /// The entry at this position.
     Device(usize),
     /// The picked device isn't there.
     Gone,
-    /// The system default, and no stand-in entry to select (Windows): leave libwebrtc's
-    /// own choice.
+    /// The system default, with no stand-in entry to select, and nothing picked in this
+    /// run (Windows): libwebrtc's own choice is the default.
     Leave,
+    /// The system default, with no stand-in entry, after a device was picked in this
+    /// run: the SDK can't go back to the default.
+    NoWayBack,
 }
 
-fn pick(id: Option<&AudioDeviceId>, listed: &[(&str, &str)]) -> Pick {
-    let mut listed = listed.iter().copied().enumerate();
-    let found = match id {
-        Some(id) => listed.find(|(_, (lid, _))| *lid == id.as_str()),
-        None => listed.find(|(_, (lid, name))| stands_for(lid, name).is_some()),
-    };
-    match (found, id) {
-        (Some((i, _)), _) => Pick::Device(i),
-        (None, Some(_)) => Pick::Gone,
-        (None, None) => Pick::Leave,
+fn pick(device: Option<&ChosenDevice>, listed: &[(String, String)], picked_before: bool) -> Pick {
+    match device {
+        Some(device) => {
+            let ours = tidy(listed);
+            let devices: Vec<_> = ours.iter().map(|(_, d)| d.clone()).collect();
+            match find_device(device, &devices) {
+                Some(found) => {
+                    let at = devices.iter().position(|d| d == found);
+                    at.map_or(Pick::Gone, |i| Pick::Device(ours[i].0))
+                }
+                None => Pick::Gone,
+            }
+        }
+        None => match listed
+            .iter()
+            .position(|(id, name)| stands_for(id, name).is_some())
+        {
+            Some(i) => Pick::Device(i),
+            None if picked_before => Pick::NoWayBack,
+            None => Pick::Leave,
+        },
     }
 }
 
-/// The SDK's list made ours: without the system-default stand-in, and with the device it
-/// stands for marked as the default.
-fn tidy(listed: Vec<(String, String)>) -> Vec<AudioDevice> {
-    let default = listed
-        .iter()
-        .find_map(|(id, name)| stands_for(id, name).map(str::to_owned));
+/// The SDK's list made ours, each with its position in the SDK's list: without the
+/// system-default stand-in, and with the device it stands for marked as the default.
+fn tidy(listed: &[(String, String)]) -> Vec<(usize, AudioDevice)> {
+    let default = listed.iter().find_map(|(id, name)| stands_for(id, name));
     listed
-        .into_iter()
-        .filter(|(id, name)| stands_for(id, name).is_none())
-        .map(|(id, name)| AudioDevice {
-            is_default: default.as_deref() == Some(name.as_str()),
-            id: AudioDeviceId::new(id),
-            name,
+        .iter()
+        .enumerate()
+        .filter(|(_, (id, name))| stands_for(id, name).is_none())
+        .map(|(i, (id, name))| {
+            let device = AudioDevice {
+                is_default: default == Some(name.as_str()),
+                id: AudioDeviceId::new(id.clone()),
+                name: name.clone(),
+            };
+            (i, device)
         })
         .collect()
 }
@@ -261,13 +292,24 @@ mod tests {
             .collect()
     }
 
+    fn ours(entries: &[(&str, &str)]) -> Vec<AudioDevice> {
+        tidy(&raw(entries)).into_iter().map(|(_, d)| d).collect()
+    }
+
+    fn chosen(id: &str, name: &str) -> ChosenDevice {
+        ChosenDevice {
+            id: AudioDeviceId::new(id),
+            name: name.into(),
+        }
+    }
+
     #[test]
     fn macos_default_stand_in_is_hidden_and_marks_the_device_it_stands_for() {
-        let listed = tidy(raw(&[
+        let listed = ours(&[
             ("default", "default (MacBook Pro Microphone)"),
             ("91", "USB Microphone"),
             ("73", "MacBook Pro Microphone"),
-        ]));
+        ]);
         let named: Vec<_> = listed
             .iter()
             .map(|d| (d.id.as_str(), d.name.as_str(), d.is_default))
@@ -283,44 +325,57 @@ mod tests {
 
     #[test]
     fn pulseaudio_default_stand_in_is_hidden_too() {
-        let listed = tidy(raw(&[
-            ("index:0", "default: Headset"),
-            ("index:1", "Headset"),
-        ]));
+        let listed = ours(&[("index:0", "default: Headset"), ("index:1", "Headset")]);
         assert_eq!(listed.len(), 1);
         assert!(listed[0].is_default);
     }
 
     #[test]
     fn windows_lists_are_kept_as_they_are() {
-        let listed = tidy(raw(&[("{0.0.1}.{a}", "Mic"), ("{0.0.1}.{b}", "Headset")]));
+        let listed = ours(&[("{0.0.1}.{a}", "Mic"), ("{0.0.1}.{b}", "Headset")]);
         assert_eq!(listed.len(), 2);
         assert!(listed.iter().all(|d| !d.is_default), "unknown, not guessed");
     }
 
     #[test]
     fn the_system_default_selects_the_stand_in_where_there_is_one() {
-        let mac = [("default", "default (Mic)"), ("73", "Mic")];
-        assert_eq!(pick(None, &mac), Pick::Device(0));
-        let windows = [("{a}", "Mic")];
-        assert_eq!(pick(None, &windows), Pick::Leave);
-    }
-
-    #[test]
-    fn a_picked_device_thats_gone_can_give_way_to_the_default() {
-        let mac = [("default", "default (Mic)"), ("73", "Mic")];
-        let usb = AudioDeviceId::new("91");
-        assert!(target(Some(&usb), &mac, IfGone::Fail, "it").is_err());
+        let mac = raw(&[("default", "default (Mic)"), ("73", "Mic")]);
+        assert_eq!(pick(None, &mac, true), Pick::Device(0));
+        let windows = raw(&[("{a}", "Mic")]);
         assert_eq!(
-            target(Some(&usb), &mac, IfGone::UseDefault, "it").unwrap(),
-            Some(0)
+            pick(None, &windows, false),
+            Pick::Leave,
+            "nothing picked yet"
+        );
+        assert_eq!(
+            pick(None, &windows, true),
+            Pick::NoWayBack,
+            "said, not pretended"
         );
     }
 
     #[test]
-    fn a_picked_device_is_selected_by_id_or_reported_gone() {
-        let mac = [("default", "default (Mic)"), ("73", "Mic"), ("91", "USB")];
-        assert_eq!(pick(Some(&AudioDeviceId::new("91")), &mac), Pick::Device(2));
-        assert_eq!(pick(Some(&AudioDeviceId::new("12")), &mac), Pick::Gone);
+    fn a_picked_device_is_found_by_client_cores_rule() {
+        let mac = raw(&[("default", "default (Mic)"), ("73", "Mic"), ("91", "USB")]);
+        assert_eq!(
+            pick(Some(&chosen("91", "USB")), &mac, false),
+            Pick::Device(2)
+        );
+        assert_eq!(
+            pick(Some(&chosen("12", "USB")), &mac, false),
+            Pick::Device(2),
+            "renumbered: found by name"
+        );
+        assert_eq!(pick(Some(&chosen("12", "Gone")), &mac, false), Pick::Gone);
+        let linux = raw(&[
+            ("index:0", "default: Mic"),
+            ("index:1", "Mic"),
+            ("index:2", "USB Mic"),
+        ]);
+        assert_eq!(
+            pick(Some(&chosen("index:2", "USB Headset")), &linux, false),
+            Pick::Gone,
+            "a reused number isn't the headset"
+        );
     }
 }

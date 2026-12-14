@@ -14,9 +14,11 @@
 //!   are functions ([`Headless`]); nothing here touches a microphone, so no OS permission
 //!   prompt appears.
 //!
-//! Devices ([`devices`]): listed without opening them, switched during a call, and
-//! listed again every couple of seconds while a call is up, since the SDK doesn't pass on
-//! libwebrtc's own device-change notice. When the devices won't open (permission denied,
+//! Devices ([`devices`]): listed without opening them, switched during a call (a switch
+//! finishing late leaves the microphone as mute and hang-up left it), and listed again
+//! every couple of seconds while a call is up, since the SDK doesn't pass on libwebrtc's
+//! own device-change notice. On Windows, going back to the system default after a pick
+//! takes a restart of the app, and says so (`CallError::RestartNeeded`). When the devices won't open (permission denied,
 //! none there), the connect fails with [`CallError::Devices`] and the call waits in
 //! `CallState::NoDevices` instead of reopening them every few seconds.
 //!
@@ -33,7 +35,7 @@ mod headless;
 use std::fmt;
 
 use yapp_client_core::call::{
-    AudioDeviceLists, BoxFuture, Call, CallControls, CallEngine, CallError, CallEvents,
+    AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, Connected,
     DeviceSelection, MediaPass,
 };
 use yapp_protocol::http::MediaEngine;
@@ -104,12 +106,16 @@ impl CallEngine for LiveKitEngine {
         controls: CallControls,
         devices: DeviceSelection,
         events: CallEvents,
-    ) -> BoxFuture<'_, Result<Box<dyn Call>, CallError>> {
+    ) -> BoxFuture<'_, Result<Connected, CallError>> {
         let audio = self.audio.clone();
         Box::pin(async move {
-            let call = call::LiveKitCall::connect(audio, pass, controls, devices, events).await?;
-            let call: Box<dyn Call> = Box::new(call);
-            Ok(call)
+            let (call, (input, output)) =
+                call::LiveKitCall::connect(audio, pass, controls, devices, events).await?;
+            Ok(Connected {
+                call: Box::new(call),
+                input,
+                output,
+            })
         })
     }
 }

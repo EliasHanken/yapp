@@ -20,7 +20,7 @@ use yapp_protocol::http::MediaEngine;
 
 pub use devices::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, AudioDevices, ChosenDevice, DeviceChoice,
-    DeviceSelection,
+    DeviceKind, DeviceSelection, find_device,
 };
 pub(crate) use driver::run;
 
@@ -41,8 +41,10 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
 
     /// Join the room `pass` lets you into, publish the microphone, and play what others
     /// send. `controls` and `devices` hold from the first moment: a muted join never
-    /// sends a sound, and a picked microphone is the first one opened. What happens to
-    /// the call afterwards arrives on `events` until it ends; that includes
+    /// sends a sound, and a picked microphone is the first one opened. A device that
+    /// can't be used doesn't fail the call: [`Connected`] says which, and the call uses
+    /// what it can (a picked device that is gone gives way to the system default). What
+    /// happens to the call afterwards arrives on `events` until it ends; that includes
     /// [`CallEvent::DevicesChanged`] whenever the devices there are change.
     fn connect(
         &self,
@@ -50,7 +52,14 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
         controls: CallControls,
         devices: DeviceSelection,
         events: CallEvents,
-    ) -> BoxFuture<'_, Result<Box<dyn Call>, CallError>>;
+    ) -> BoxFuture<'_, Result<Connected, CallError>>;
+}
+
+/// A call that came up, and whether each of the devices asked for is the one it uses.
+pub struct Connected {
+    pub call: Box<dyn Call>,
+    pub input: Result<(), CallError>,
+    pub output: Result<(), CallError>,
 }
 
 /// A connected call. Dropping it without [`Call::hang_up`] may leave the media server
@@ -59,9 +68,16 @@ pub trait Call: Send {
     /// Start or stop sending and hearing. Takes effect at once, without reconnecting.
     fn apply(&self, controls: CallControls);
 
-    /// Switch to other devices without reconnecting. Fails when one of them can't be
-    /// opened (gone since it was listed); the call then keeps what it had.
-    fn use_devices(&self, devices: DeviceSelection) -> BoxFuture<'static, Result<(), CallError>>;
+    /// Switch the microphone or the speakers to `device` (`None`: the system default)
+    /// without reconnecting. On an error the call keeps the device it had. May run long
+    /// (the sound card restarts) and is given up on after a while; an engine must make
+    /// sure that a switch finishing late, after a mute or a hang-up, leaves the
+    /// microphone as those left it.
+    fn use_device(
+        &self,
+        kind: DeviceKind,
+        device: Option<ChosenDevice>,
+    ) -> BoxFuture<'static, Result<(), CallError>>;
 
     /// Leave the room and release the microphone and speakers.
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()>;
@@ -158,6 +174,10 @@ pub enum CallError {
     /// The microphone or speakers couldn't be opened.
     #[error("couldn't open the microphone or speakers: {0}")]
     Devices(String),
+    /// That device change takes effect only after restarting the app (LiveKit on
+    /// Windows can't go back to the system default once a device was picked).
+    #[error("this takes effect after restarting YAPP")]
+    RestartNeeded,
 }
 
 /// The audio connection for the voice seat this device holds.
@@ -205,6 +225,8 @@ struct CallsInner {
     speakers: Vec<Speaker>,
     /// As last listed; `None` until then.
     devices: Option<AudioDeviceLists>,
+    /// Why the call couldn't switch the microphone, and the speakers.
+    switch_failed: [Option<String>; 2],
 }
 
 impl Calls {
@@ -231,6 +253,17 @@ impl Calls {
 
     pub(crate) fn device_lists(&self) -> Option<AudioDeviceLists> {
         self.lock().devices.clone()
+    }
+
+    /// Returns whether it changed.
+    pub(crate) fn set_switch_failed(&self, kind: DeviceKind, why: Option<String>) -> bool {
+        let mut inner = self.lock();
+        let slot = &mut inner.switch_failed[kind as usize];
+        std::mem::replace(slot, why.clone()) != why
+    }
+
+    pub(crate) fn switch_failed(&self, kind: DeviceKind) -> Option<String> {
+        self.lock().switch_failed[kind as usize].clone()
     }
 
     pub(crate) fn set_engine(&self, engine: Arc<dyn CallEngine>) {

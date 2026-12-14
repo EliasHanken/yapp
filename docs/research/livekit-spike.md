@@ -236,7 +236,19 @@ Read from libwebrtc's source at the commit our prebuilt is built from
   picked, libwebrtc uses the default communications device; once one is picked, the SDK
   has no call that goes back to "the default" (libwebrtc's `kDefaultCommunicationDevice`
   isn't exposed), so "System default" after a pick only takes effect at the next start of
-  the app. Which device is the default isn't listed either. Not built or tried here.
+  the app. The adapter says so instead of pretending: the switch fails with
+  `CallError::RestartNeeded`, and `DeviceChoice::switch_failed` carries it to the app.
+  Which device is the default isn't listed either. Not built or tried here.
+- **Ids are reused.** PulseAudio's `index:N` follow position, and CoreAudio's numbers can
+  be handed to another device. So a pick is found by its id and name together, then by
+  its name, and by its id alone only when it was kept without a name
+  (`yapp_client_core::call::find_device`), the one rule both client-core and the adapter
+  use.
+- **Late switches.** The SDK's switch stops, re-selects and restarts capture. If it
+  finishes after client-core stopped waiting (2 s), after a mute it would leave the
+  microphone capturing: the adapter stops capture again if muted by then. After a
+  hang-up, the switch holds the last handle on the device module, and dropping it stops
+  capture and playout. Read from source; not tried with real devices.
 
 ## 9. Microphone indicator: mute or unpublish (slice 3b)
 
