@@ -2,8 +2,8 @@
 //! and which microphone and speakers calls use (slice 3b).
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    AnyElement, Context, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::VoiceInput;
@@ -159,7 +159,7 @@ impl SettingsPanel {
                             .flex_none()
                             .rounded_full()
                             .border_1()
-                            .border_color(if row.selected { c.accent } else { c.line })
+                            .border_color(if row.selected { c.accent } else { c.ink_muted })
                             .flex()
                             .items_center()
                             .justify_center()
@@ -189,13 +189,7 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .child(
-                div()
-                    .text_size(px(t.size.small))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .pb(px(2.0))
-                    .child(title),
-            )
+            .child(div().pb(px(2.0)).child(form::section_heading(title, &t)))
             .children(rows)
             .children(choice.switch_failed.clone().map(|why| {
                 div()
