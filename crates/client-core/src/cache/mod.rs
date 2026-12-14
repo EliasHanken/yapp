@@ -4,6 +4,7 @@
 //! connections so a UI can fetch a viewport window inside a frame budget.
 
 mod codec;
+mod drafts;
 mod prefs;
 mod read;
 mod read_state;
@@ -31,7 +32,7 @@ pub use view::{ChannelView, DeliveryState, MessageView, Quote, Quoted};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -243,6 +244,16 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        13 => {
+            // v14: composer drafts.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE channels ADD COLUMN draft TEXT NOT NULL DEFAULT '';
+                 PRAGMA user_version = 14;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         12 => {

@@ -601,6 +601,16 @@ impl ClientHandle {
         Ok(())
     }
 
+    /// What you typed in `channel`'s composer and haven't sent, on this device.
+    pub fn draft(&self, channel: ChannelId) -> Result<String> {
+        self.shared.cache.draft(channel)
+    }
+
+    /// Keep `text` as `channel`'s unsent draft on this device ('' drops it).
+    pub async fn save_draft(&self, channel: ChannelId, text: &str) -> Result<()> {
+        self.shared.cache.save_draft(channel, text).await
+    }
+
     /// Others' messages in `channel` you haven't read (as in the sidebar lists).
     pub fn unread(&self, channel: ChannelId) -> Result<u32> {
         self.shared.cache.unread(channel, self.shared.user.id)

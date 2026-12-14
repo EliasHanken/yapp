@@ -635,6 +635,9 @@ impl Shell {
                 .update(cx, |c, cx| c.replace(range, typed, cx));
             return;
         }
+        if !self.keep_draft(&text, cx) {
+            return;
+        }
         self.tell_typing(&text);
         self.suggest(&text, cursor, cx);
     }

@@ -586,7 +586,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 13);
+    assert_eq!(version, 14);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -964,4 +964,35 @@ async fn device_preferences_are_kept_across_restarts() {
         cache.pref("emoji.recent").unwrap().as_deref(),
         Some("[\"🎉\",\"👍\"]")
     );
+}
+
+#[tokio::test]
+async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
+    let f = fixture().await;
+    f.cache.save_draft(f.x, "half a thought").await.unwrap();
+    assert_eq!(f.cache.draft(f.x).unwrap(), "half a thought");
+    assert_eq!(f.cache.draft(f.y).unwrap(), "", "per channel");
+    f.cache.save_draft(f.x, "").await.unwrap();
+    assert_eq!(f.cache.draft(f.x).unwrap(), "", "cleared");
+
+    f.cache.save_draft(f.y, "about y").await.unwrap();
+    let only_x = ChannelDto {
+        id: f.x,
+        workspace_id: f.ws,
+        name: "x".into(),
+        kind: ChannelKind::Public,
+        medium: Default::default(),
+        latest_seq: Seq::ZERO,
+        last_read_seq: Seq::ZERO,
+        topic: String::new(),
+        muted: false,
+    };
+    let ws = WorkspaceDto {
+        id: f.ws,
+        name: "W".into(),
+        role: Role::Member,
+        channels: vec![only_x],
+    };
+    f.cache.upsert_directory(vec![ws], vec![]).await.unwrap();
+    assert_eq!(f.cache.draft(f.y).unwrap(), "", "y is gone, and its draft");
 }

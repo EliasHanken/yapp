@@ -27,6 +27,8 @@ CREATE TABLE channels (
     topic          TEXT NOT NULL DEFAULT '',
     -- 1 if you muted it (your own setting, from the server).
     muted          INTEGER NOT NULL DEFAULT 0,
+    -- What you typed in its composer and haven't sent (this device only).
+    draft          TEXT NOT NULL DEFAULT '',
     position       INTEGER NOT NULL,
     latest_seq     INTEGER NOT NULL DEFAULT 0,
     -- Seqs at or below base_seq are history (fetched on scroll), never auto-filled holes.

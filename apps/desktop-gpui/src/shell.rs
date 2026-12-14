@@ -141,6 +141,10 @@ pub struct Shell {
     /// Text selected by mouse, possibly across several messages.
     text_selection: Option<TextSelection>,
     pub(crate) composer: Entity<TextInput>,
+    /// A draft just put in the composer, so its change isn't taken for typing.
+    pub(crate) restored_draft: Option<String>,
+    /// Saves the draft after a pause in typing.
+    pub(crate) _draft_save: Option<Task<()>>,
     pub(crate) composer_error: Option<String>,
     /// Redraws while someone in the open channel is typing, so they drop off in time.
     pub(crate) typing_ticker: Option<Task<()>>,
@@ -276,6 +280,8 @@ impl Shell {
             shown_anyway: HashSet::new(),
             text_selection: None,
             composer,
+            restored_draft: None,
+            _draft_save: None,
             composer_error: None,
             typing_ticker: None,
             replying_to: None,
@@ -477,6 +483,9 @@ impl Shell {
     }
 
     pub(crate) fn select_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        if self.channel != Some(channel) {
+            self.swap_drafts(self.channel, channel, cx);
+        }
         if let Some(ws) = self.workspace_of(channel) {
             self.ensure_custom_emoji(ws, cx);
         }
