@@ -550,6 +550,32 @@ impl TextInput {
         &self.content
     }
 
+    /// Where the cursor is, as a byte offset into [`TextInput::text`].
+    pub fn cursor(&self) -> usize {
+        self.cursor_offset()
+    }
+
+    /// Type `text` at the cursor, replacing any selection.
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.replace(self.selected_range.clone(), text, cx)
+    }
+
+    /// Replace `range` (byte offsets) with `text`, cursor after it, as if typed. Not
+    /// while the IME composes, nor for a range that isn't in the text.
+    pub fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        if self.marked_range.is_some() {
+            return;
+        }
+        let Some((content, cursor)) = crate::text_model::splice(&self.content, range, text) else {
+            return;
+        };
+        self.content = content.into();
+        self.selected_range = cursor..cursor;
+        self.selection_reversed = false;
+        cx.emit(Changed);
+        cx.notify();
+    }
+
     /// Empty the input (also tells the IME, which may hold composition state).
     pub fn clear(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.reset(window, cx);

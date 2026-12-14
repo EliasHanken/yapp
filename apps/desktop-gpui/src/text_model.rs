@@ -9,6 +9,16 @@ pub fn normalize_pasted(text: &str, multiline: bool) -> String {
 }
 
 /// Byte offset where each hard (`\n`-separated) line starts. Always starts with 0.
+/// `text` with `range` (byte offsets) replaced by `new`, and the offset just after it;
+/// `None` for a range that isn't in the text or cuts a character.
+pub fn splice(text: &str, range: std::ops::Range<usize>, new: &str) -> Option<(String, usize)> {
+    let (before, after) = (text.get(..range.start)?, text.get(range.end..)?);
+    if range.start > range.end {
+        return None;
+    }
+    Some((format!("{before}{new}{after}"), range.start + new.len()))
+}
+
 pub fn line_starts(text: &str) -> Vec<usize> {
     std::iter::once(0)
         .chain(text.match_indices('\n').map(|(i, _)| i + 1))
@@ -90,6 +100,20 @@ impl Mask {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splicing_replaces_a_range_and_puts_the_cursor_after() {
+        assert_eq!(
+            splice("see :piz", 4..8, "🍕"),
+            Some(("see 🍕".to_owned(), 8))
+        );
+        assert_eq!(splice("ab", 1..1, "x"), Some(("axb".to_owned(), 2)));
+        assert_eq!(splice("é", 1..2, "x"), None, "inside a character");
+        #[allow(clippy::reversed_empty_ranges)]
+        let backwards = 2..1;
+        assert_eq!(splice("ab", backwards, "x"), None, "backwards");
+        assert_eq!(splice("ab", 1..9, "x"), None, "past the end");
+    }
 
     #[test]
     fn masked_text_shows_one_bullet_per_character_and_maps_offsets_both_ways() {

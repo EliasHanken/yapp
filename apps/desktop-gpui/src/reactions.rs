@@ -11,6 +11,7 @@ use yapp_client_core::cache::MessageView;
 use yapp_domain::{ChannelId, MessageId, ReactionEmoji};
 use yapp_protocol::http::ReactionDto;
 
+use crate::emoji_picker::EmojiTarget;
 use crate::errors;
 use crate::icons::{Icon, icon_button};
 use crate::shell::Shell;
@@ -148,6 +149,19 @@ impl Shell {
                 .children(choices)
                 .child(
                     icon_button(
+                        SharedString::from(format!("quick-more-{local_id}")),
+                        Icon::Emoji,
+                        "More emoji",
+                        &t,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.reacting = None;
+                        let target = EmojiTarget::Reaction { channel, message };
+                        this.open_emoji_picker(target, window, cx)
+                    })),
+                )
+                .child(
+                    icon_button(
                         SharedString::from(format!("quick-close-{local_id}")),
                         Icon::Close,
                         "Close",
@@ -168,7 +182,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn react(
+    pub(crate) fn react(
         &mut self,
         channel: ChannelId,
         message: MessageId,

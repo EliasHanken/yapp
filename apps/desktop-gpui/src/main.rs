@@ -13,6 +13,7 @@ mod blocking;
 mod bridge;
 mod composer;
 mod editing;
+mod emoji_picker;
 mod errors;
 mod form;
 mod icons;

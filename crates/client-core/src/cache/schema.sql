@@ -96,3 +96,6 @@ CREATE TRIGGER messages_au AFTER UPDATE OF body ON messages BEGIN
     INSERT INTO messages_fts (messages_fts, rowid, body) VALUES ('delete', old.local_id, old.body);
     INSERT INTO messages_fts (rowid, body) VALUES (new.local_id, new.body);
 END;
+
+-- This device's preferences for the account (M1.5), such as recently used emoji.
+CREATE TABLE prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;

@@ -7,6 +7,7 @@
 mod api;
 pub mod cache;
 mod client;
+pub mod emoji;
 mod engine;
 pub mod error;
 mod moderation;

@@ -38,7 +38,7 @@ use crate::selectable_text::{SelectEvent, SelectableText};
 use crate::selection::{TextPoint, TextSelection};
 use crate::settings::{SettingsEvent, SettingsPanel};
 use crate::status;
-use crate::text_input::{EmptyUp, InputColors, PastedFiles, Submit, TextInput};
+use crate::text_input::{Changed, EmptyUp, InputColors, PastedFiles, Submit, TextInput};
 use crate::theme::Theme;
 use crate::unread;
 use crate::voice;
@@ -57,7 +57,8 @@ actions!(
 );
 
 #[derive(Clone, Copy, PartialEq)]
-enum ModalKind {
+pub(crate) enum ModalKind {
+    Emoji,
     Search,
     Settings,
     NewItem,
@@ -152,6 +153,8 @@ pub struct Shell {
     pub(crate) confirm_delete: Option<i64>,
     /// The row (local id) whose quick reactions are open.
     pub(crate) reacting: Option<i64>,
+    /// Emoji matching the `:shortcode` being typed in the composer.
+    pub(crate) shortcode: Option<crate::emoji_picker::ShortcodeMatches>,
     modal: Option<Modal>,
     pub(crate) connection: ConnectionState,
     inspector: bool,
@@ -208,6 +211,9 @@ impl Shell {
             cx.subscribe(&composer, |this, _, pasted: &PastedFiles, cx| {
                 this.add_pasted(pasted.0.clone(), cx)
             }),
+            cx.subscribe(&composer, |this, _, _: &Changed, cx| {
+                this.composer_typed(cx)
+            }),
         ];
         let mut shell = Shell {
             theme,
@@ -234,6 +240,7 @@ impl Shell {
             editing: None,
             confirm_delete: None,
             reacting: None,
+            shortcode: None,
             new_after: None,
             window_active: window.is_window_active(),
             pending_files: Vec::new(),
@@ -542,14 +549,14 @@ impl Shell {
         window.focus(&handle, cx);
     }
 
-    fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.modal = None;
         self.focus_composer(window, cx);
         cx.notify();
     }
 
     /// Show `view` as the modal, focused. `kind` lets the same key close it again.
-    fn open_modal<V: Focusable + Render>(
+    pub(crate) fn open_modal<V: Focusable + Render>(
         &mut self,
         kind: ModalKind,
         view: Entity<V>,
@@ -566,7 +573,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn modal_is(&self, kind: ModalKind) -> bool {
+    pub(crate) fn modal_is(&self, kind: ModalKind) -> bool {
         self.modal.as_ref().is_some_and(|m| m.kind == kind)
     }
 

@@ -578,7 +578,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
     assert!(cache.workspaces(UserId::new()).unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -699,6 +699,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              ALTER TABLE messages DROP COLUMN attachments;
              ALTER TABLE messages DROP COLUMN reactions;
              ALTER TABLE messages DROP COLUMN reactions_rev;
+             DROP TABLE prefs;
              ALTER TABLE users DROP COLUMN avatar_id;
              ALTER TABLE messages DROP COLUMN edited_at_ms;
              ALTER TABLE messages DROP COLUMN deleted;
@@ -932,4 +933,25 @@ async fn a_newer_copy_with_no_reactions_clears_held_ones() {
     f.cache.apply_messages(vec![newer]).await.unwrap();
     let v = f.cache.open_channel(f.x).unwrap();
     assert!(v.rows(0..1).unwrap()[0].reactions.is_empty());
+}
+
+#[tokio::test]
+async fn device_preferences_are_kept_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.sqlite3");
+    {
+        let cache = Cache::open(&path).unwrap();
+        assert_eq!(cache.pref("emoji.recent").unwrap(), None);
+        cache.set_pref("emoji.recent", "[\"👍\"]").await.unwrap();
+        cache
+            .set_pref("emoji.recent", "[\"🎉\",\"👍\"]")
+            .await
+            .unwrap();
+        cache.close().await;
+    }
+    let cache = Cache::open(&path).unwrap();
+    assert_eq!(
+        cache.pref("emoji.recent").unwrap().as_deref(),
+        Some("[\"🎉\",\"👍\"]")
+    );
 }

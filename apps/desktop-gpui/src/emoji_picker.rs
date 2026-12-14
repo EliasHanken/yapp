@@ -1,0 +1,483 @@
+//! The emoji picker (M1.5 slice 2), for reactions and the composer: search by name or
+//! shortcode, browse by category, your recent emoji first, and a skin tone that sticks.
+//! Enter picks the first match; Escape closes.
+
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+use std::ops::Range;
+
+use yapp_client_core::ClientHandle;
+use yapp_client_core::emoji::{self, Emoji, Group, SkinTone, TONES};
+use yapp_domain::{ChannelId, MessageId, ReactionEmoji};
+
+use crate::shell::{ModalKind, Shell};
+use crate::text_input::{Cancel, Changed, Submit, TextInput};
+use crate::theme::Theme;
+
+/// Search shows at most this many matches.
+const MAX_RESULTS: usize = 80;
+const CELL: f32 = 36.0;
+
+pub enum EmojiEvent {
+    /// An emoji was picked (in your skin tone, where it has tones).
+    Picked(String),
+    Dismiss,
+}
+
+/// What the grid shows when the search is empty.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shelf {
+    Recent,
+    Group(Group),
+}
+
+pub struct EmojiPicker {
+    input: Entity<TextInput>,
+    client: ClientHandle,
+    rt: tokio::runtime::Handle,
+    theme: Theme,
+    tone: SkinTone,
+    recent: Vec<&'static Emoji>,
+    shelf: Shelf,
+    results: Vec<&'static Emoji>,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<EmojiEvent> for EmojiPicker {}
+
+impl Focusable for EmojiPicker {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
+    }
+}
+
+/// A category's name, as read out and shown.
+pub fn group_name(group: Group) -> &'static str {
+    match group {
+        Group::SmileysAndEmotion => "Smileys and emotion",
+        Group::PeopleAndBody => "People and body",
+        Group::AnimalsAndNature => "Animals and nature",
+        Group::FoodAndDrink => "Food and drink",
+        Group::TravelAndPlaces => "Travel and places",
+        Group::Activities => "Activities",
+        Group::Objects => "Objects",
+        Group::Symbols => "Symbols",
+        Group::Flags => "Flags",
+    }
+}
+
+impl EmojiPicker {
+    pub fn new(
+        client: ClientHandle,
+        rt: tokio::runtime::Handle,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input =
+            cx.new(|cx| TextInput::new("Search emoji", crate::shell::input_colors(&theme), cx));
+        let subs = vec![
+            cx.subscribe_in(&input, window, |this, _, _: &Changed, _, cx| {
+                this.update_query(cx)
+            }),
+            cx.subscribe_in(&input, window, |this, _, _: &Submit, _, cx| {
+                if let Some(first) = this.results.first().copied() {
+                    this.pick(first, cx)
+                }
+            }),
+            cx.subscribe_in(&input, window, |_, _, _: &Cancel, _, cx| {
+                cx.emit(EmojiEvent::Dismiss)
+            }),
+        ];
+        let recent = client.recent_emoji();
+        let shelf = match recent.is_empty() {
+            true => Shelf::Group(Group::SmileysAndEmotion),
+            false => Shelf::Recent,
+        };
+        EmojiPicker {
+            input,
+            tone: client.skin_tone(),
+            client,
+            rt,
+            theme,
+            recent,
+            shelf,
+            results: Vec::new(),
+            _subs: subs,
+        }
+    }
+
+    fn update_query(&mut self, cx: &mut Context<Self>) {
+        let query = self.input.read(cx).text().to_owned();
+        self.results = emoji::search(&query, MAX_RESULTS);
+        cx.notify();
+    }
+
+    fn pick(&mut self, picked: &'static Emoji, cx: &mut Context<Self>) {
+        let chosen = emoji::in_tone(picked, self.tone).as_str().to_owned();
+        let (client, used) = (self.client.clone(), chosen.clone());
+        // Recents are a convenience: a failed write only loses this one.
+        self.rt.spawn(async move {
+            let _ = client.note_emoji_used(&used).await;
+        });
+        cx.emit(EmojiEvent::Picked(chosen));
+    }
+
+    fn set_tone(&mut self, tone: SkinTone, cx: &mut Context<Self>) {
+        self.tone = tone;
+        let client = self.client.clone();
+        self.rt.spawn(async move {
+            let _ = client.set_skin_tone(tone).await;
+        });
+        cx.notify();
+    }
+
+    fn shown(&self, searching: bool) -> Vec<&'static Emoji> {
+        match (searching, self.shelf) {
+            (true, _) => self.results.clone(),
+            (false, Shelf::Recent) => self.recent.clone(),
+            (false, Shelf::Group(g)) => g.emojis().collect(),
+        }
+    }
+
+    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let recent = (!self.recent.is_empty()).then_some((Shelf::Recent, "🕘", "Recent"));
+        let groups = Group::iter().map(|g| {
+            let face = g.emojis().next().map_or("?", |e| e.as_str());
+            (Shelf::Group(g), face, group_name(g))
+        });
+        let tabs = recent
+            .into_iter()
+            .chain(groups)
+            .enumerate()
+            .map(|(i, (shelf, face, name))| {
+                let active = self.shelf == shelf;
+                div()
+                    .id(("emoji-tab", i))
+                    .role(Role::Tab)
+                    .aria_label(name)
+                    .aria_selected(active)
+                    .tab_stop(true)
+                    .size(px(30.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(t.radius.sm))
+                    .text_size(px(t.size.body))
+                    .cursor_pointer()
+                    .when(active, |d| d.bg(c.surface_hover))
+                    .hover(|s| s.bg(c.surface_hover))
+                    .focus_visible(|s| s.border_1().border_color(c.focus_ring))
+                    .child(face)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.shelf = shelf;
+                        cx.notify();
+                    }))
+            });
+        div()
+            .id("emoji-tabs")
+            .role(Role::TabList)
+            .aria_label("Categories")
+            .flex()
+            .gap(px(2.0))
+            .px(Theme::space(2))
+            .py(Theme::space(1))
+            .border_b_1()
+            .border_color(c.line)
+            .children(tabs)
+    }
+
+    fn render_tones(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let hand = emoji::get("✋").expect("in the table");
+        let choices = TONES.iter().enumerate().map(|(i, (tone, name))| {
+            let (tone, active) = (*tone, self.tone == *tone);
+            div()
+                .id(("emoji-tone", i))
+                .role(Role::RadioButton)
+                .aria_label(SharedString::from(format!("Skin tone: {name}")))
+                .aria_selected(active)
+                .tab_stop(true)
+                .size(px(26.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(t.radius.sm))
+                .border_1()
+                .border_color(if active {
+                    c.accent
+                } else {
+                    gpui::transparent_black()
+                })
+                .cursor_pointer()
+                .hover(|s| s.bg(c.surface_hover))
+                .focus_visible(|s| s.border_color(c.focus_ring))
+                .child(emoji::in_tone(hand, tone).as_str())
+                .on_click(cx.listener(move |this, _, _, cx| this.set_tone(tone, cx)))
+        });
+        div()
+            .id("emoji-tones")
+            .role(Role::RadioGroup)
+            .aria_label("Skin tone")
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .px(Theme::space(2))
+            .py(Theme::space(1))
+            .border_t_1()
+            .border_color(c.line)
+            .child(
+                div()
+                    .text_size(px(t.size.caption))
+                    .text_color(c.ink_muted)
+                    .mr(Theme::space(1))
+                    .child("Skin tone"),
+            )
+            .children(choices)
+    }
+}
+
+impl Render for EmojiPicker {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let c = t.colors;
+        let searching = !self.input.read(cx).text().trim().is_empty();
+        let shown = self.shown(searching);
+        let heading = match (searching, self.shelf) {
+            (true, _) if shown.is_empty() => "No matching emoji".to_owned(),
+            (true, _) => "Matches".to_owned(),
+            (false, Shelf::Recent) => "Recent".to_owned(),
+            (false, Shelf::Group(g)) => group_name(g).to_owned(),
+        };
+        let tabs = (!searching).then(|| self.render_tabs(cx));
+        let tones = self.render_tones(cx);
+        let tone = self.tone;
+        let cells = shown.into_iter().enumerate().map(|(i, e)| {
+            let face = emoji::in_tone(e, tone);
+            div()
+                .id(("emoji", i))
+                .role(Role::Button)
+                .aria_label(SharedString::from(e.name().to_owned()))
+                .tab_stop(true)
+                .size(px(CELL))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(t.radius.sm))
+                .text_size(px(22.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(c.surface_hover))
+                .focus_visible(|s| s.border_1().border_color(c.focus_ring))
+                .child(face.as_str())
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(e, cx)))
+        });
+        div()
+            .id("emoji-picker")
+            .role(Role::Dialog)
+            .aria_label("Emoji")
+            .w(px(CELL * 9.0 + 26.0))
+            .h(px(420.0))
+            .flex()
+            .flex_col()
+            .bg(c.surface_base)
+            .border_1()
+            .border_color(c.line)
+            .rounded(px(t.radius.md))
+            .shadow_lg()
+            .overflow_hidden()
+            .child(
+                div()
+                    .px(Theme::space(3))
+                    .py(Theme::space(2))
+                    .border_b_1()
+                    .border_color(c.line)
+                    .text_size(px(t.size.body))
+                    .child(self.input.clone()),
+            )
+            .children(tabs)
+            .child(
+                div()
+                    .px(Theme::space(3))
+                    .pt(Theme::space(2))
+                    .text_size(px(t.size.caption))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.ink_muted)
+                    .child(heading),
+            )
+            .child(
+                div()
+                    .id("emoji-grid")
+                    .role(Role::Grid)
+                    .aria_label("Emoji")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(Theme::space(2))
+                    .py(Theme::space(1))
+                    .flex()
+                    .flex_wrap()
+                    .content_start()
+                    .children(cells),
+            )
+            .child(tones)
+    }
+}
+
+/// Where a picked emoji goes.
+#[derive(Clone, Copy)]
+pub(crate) enum EmojiTarget {
+    Composer,
+    Reaction {
+        channel: ChannelId,
+        message: MessageId,
+    },
+}
+
+/// Emoji matching the `:shortcode` being typed, and where it is in the composer.
+pub(crate) struct ShortcodeMatches {
+    range: Range<usize>,
+    found: Vec<&'static Emoji>,
+}
+
+/// How many matches show above the composer.
+const SHORTCODE_MATCHES: usize = 8;
+
+impl Shell {
+    pub(crate) fn open_emoji_picker(
+        &mut self,
+        target: EmojiTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.fixture {
+            return;
+        }
+        let (client, rt, theme) = (self.client.clone(), self.rt.clone(), self.theme);
+        let picker = cx.new(|cx| EmojiPicker::new(client, rt, theme, window, cx));
+        let sub = cx.subscribe_in(
+            &picker,
+            window,
+            move |this, _, ev: &EmojiEvent, window, cx| {
+                if let EmojiEvent::Picked(picked) = ev {
+                    this.emoji_picked(target, picked, cx);
+                }
+                this.close_modal(window, cx);
+            },
+        );
+        self.open_modal(ModalKind::Emoji, picker, sub, window, cx);
+    }
+
+    fn emoji_picked(&mut self, target: EmojiTarget, picked: &str, cx: &mut Context<Self>) {
+        match target {
+            EmojiTarget::Composer => {
+                self.composer.update(cx, |c, cx| c.insert(picked, cx));
+            }
+            EmojiTarget::Reaction { channel, message } => {
+                if let Ok(emoji) = ReactionEmoji::parse(picked) {
+                    self.react(channel, message, emoji, true, cx);
+                }
+            }
+        }
+    }
+
+    /// After each change in the composer: a just-closed `:shortcode:` becomes its emoji,
+    /// and one being typed shows its matches.
+    pub(crate) fn composer_typed(&mut self, cx: &mut Context<Self>) {
+        let (text, cursor) = {
+            let input = self.composer.read(cx);
+            (input.text().to_owned(), input.cursor())
+        };
+        if let Some((range, found)) = emoji::closed_shortcode_at(&text, cursor) {
+            let typed = emoji::in_tone(found, self.client.skin_tone()).as_str();
+            self.shortcode = None;
+            self.composer
+                .update(cx, |c, cx| c.replace(range, typed, cx));
+            return;
+        }
+        let shortcode = emoji::shortcode_at(&text, cursor).and_then(|(range, code)| {
+            let found = emoji::search(code, SHORTCODE_MATCHES);
+            (!found.is_empty()).then_some(ShortcodeMatches { range, found })
+        });
+        if shortcode.is_some() || self.shortcode.is_some() {
+            self.shortcode = shortcode;
+            cx.notify();
+        }
+    }
+
+    /// The matches for the `:shortcode` being typed, above the composer; click one to use it.
+    pub(crate) fn render_shortcode_matches(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let matches = self.shortcode.as_ref()?;
+        let t = self.theme;
+        let c = t.colors;
+        let tone = self.client.skin_tone();
+        let choices = matches.found.iter().enumerate().map(|(i, e)| {
+            let face = emoji::in_tone(e, tone).as_str();
+            let code = e.shortcode().unwrap_or_else(|| e.name());
+            let range = matches.range.clone();
+            div()
+                .id(("shortcode-match", i))
+                .role(Role::ListBoxOption)
+                .aria_label(SharedString::from(e.name().to_owned()))
+                .tab_stop(true)
+                .flex()
+                .items_center()
+                .gap(Theme::space(1))
+                .px(Theme::space(2))
+                .py(px(2.0))
+                .rounded(px(t.radius.sm))
+                .cursor_pointer()
+                .hover(|s| s.bg(c.surface_hover))
+                .focus_visible(|s| s.border_1().border_color(c.focus_ring))
+                .child(div().text_size(px(t.size.body)).child(face))
+                .child(
+                    div()
+                        .text_size(px(t.size.caption))
+                        .text_color(c.ink_muted)
+                        .child(format!(":{code}:")),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.shortcode = None;
+                    this.composer
+                        .update(cx, |c, cx| c.replace(range.clone(), face, cx));
+                    this.focus_composer(window, cx);
+                }))
+        });
+        Some(
+            div()
+                .id("shortcode-matches")
+                .role(Role::ListBox)
+                .aria_label("Matching emoji")
+                .flex()
+                .flex_wrap()
+                .gap(px(2.0))
+                .mb(Theme::space(1))
+                .p(px(2.0))
+                .rounded(px(t.radius.md))
+                .border_1()
+                .border_color(c.line)
+                .bg(c.surface_base)
+                .children(choices)
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_category_has_a_name_and_emoji() {
+        for g in Group::iter() {
+            assert!(!group_name(g).is_empty());
+            assert!(g.emojis().next().is_some(), "{}", group_name(g));
+        }
+    }
+}

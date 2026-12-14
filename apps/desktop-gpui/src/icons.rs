@@ -73,6 +73,7 @@ icons! {
     RateLimits => "gauge",
     Profile => "user",
     React => "smile-plus",
+    Emoji => "smile",
     Retry => "rotate-cw",
     Search => "search",
     Send => "send-horizontal",
