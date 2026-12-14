@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use url::Url;
-use yapp_client_core::{ClientConfig, ClientHandle};
+use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::auth::hash_password;
 use yapp_server::testing::{Seeded, seed_basic_with_hash};
@@ -61,8 +61,9 @@ impl Env {
         ClientConfig {
             server_origin: origin,
             data_dir: self.dir.path().join(name),
-            // Generous: logins hash a password, slow on small CI machines.
-            request_timeout: Duration::from_secs(10),
+            // Generous: logins hash a password, and a Windows CI runner once took over
+            // 10 s to answer one request (#33). Only a failing test waits this long.
+            request_timeout: Duration::from_secs(30),
             token_store: yapp_client_core::TokenStore::File,
             client_name: "YAPP test".into(),
             extra_root_certs: Vec::new(),
@@ -91,6 +92,21 @@ impl Env {
         .unwrap();
         self.srv = Some(srv);
     }
+}
+
+/// How long a client may take to be back after the test server was down: past the
+/// client's reconnect cap (30 s), since each attempt that failed meanwhile doubled its
+/// wait (#33). Only a failing test waits this long.
+pub const BACK_ONLINE: Duration = Duration::from_secs(35);
+
+/// Wait until every one of `clients` is connected again after `Env::start_server`.
+pub async fn back_online(clients: &[&ClientHandle]) {
+    let all = || async {
+        clients
+            .iter()
+            .all(|c| c.connection() == ConnectionState::Online)
+    };
+    assert!(eventually(BACK_ONLINE, all).await, "back online");
 }
 
 /// Poll `check` until it returns true or `timeout` elapses.
