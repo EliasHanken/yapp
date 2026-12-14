@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, img,
-    prelude::FluentBuilder as _, px,
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, div, img, prelude::FluentBuilder as _, px,
 };
 use yapp_domain::{ChannelId, WorkspaceId};
 use yapp_protocol::http::CustomEmojiDto;
@@ -31,6 +31,32 @@ impl EmojiSet {
 pub(crate) struct CustomEmoji {
     sets: HashMap<WorkspaceId, EmojiSet>,
     loading: HashSet<WorkspaceId>,
+    /// Changed while loading: what's on the way is out of date.
+    stale: HashSet<WorkspaceId>,
+}
+
+impl CustomEmoji {
+    /// `workspace` changed: drop its set; one on the way will be out of date. Returns
+    /// whether it was in use (to load again).
+    fn changed(&mut self, workspace: WorkspaceId) -> bool {
+        if self.loading.contains(&workspace) {
+            self.stale.insert(workspace);
+        }
+        self.sets.remove(&workspace).is_some()
+    }
+
+    /// A load of `workspace` finished: keep `set` unless it went stale meanwhile, in
+    /// which case `false` (load again).
+    fn finished(&mut self, workspace: WorkspaceId, set: Option<EmojiSet>) -> bool {
+        self.loading.remove(&workspace);
+        if self.stale.remove(&workspace) {
+            return false;
+        }
+        if let Some(set) = set {
+            self.sets.insert(workspace, set);
+        }
+        true
+    }
 }
 
 /// A run of a message line: plain text, or a custom emoji's name.
@@ -105,13 +131,19 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
-                this.custom_emoji.loading.remove(&workspace);
-                match result {
-                    Ok(Ok(set)) => {
-                        this.custom_emoji.sets.insert(workspace, set);
+                let set = match result {
+                    Ok(Ok(set)) => Some(set),
+                    Ok(Err(e)) => {
+                        log::warn!("loading custom emoji: {e}");
+                        None
                     }
-                    Ok(Err(e)) => log::warn!("loading custom emoji: {e}"),
-                    Err(e) => log::warn!("loading custom emoji: {e}"),
+                    Err(e) => {
+                        log::warn!("loading custom emoji: {e}");
+                        None
+                    }
+                };
+                if !this.custom_emoji.finished(workspace, set) {
+                    this.ensure_custom_emoji(workspace, cx);
                 }
                 cx.notify();
             });
@@ -122,7 +154,7 @@ impl Shell {
     /// `workspace`'s custom emoji changed: load them again if they're in use.
     pub(crate) fn custom_emoji_changed(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
         let here = self.channel.and_then(|c| self.workspace_of(c)) == Some(workspace);
-        if self.custom_emoji.sets.remove(&workspace).is_some() || here {
+        if self.custom_emoji.changed(workspace) || here {
             self.ensure_custom_emoji(workspace, cx);
         }
     }
@@ -146,21 +178,26 @@ impl Shell {
             matches!(p, Piece::Emoji(_)) || matches!(p, Piece::Text(s) if s.trim().is_empty())
         });
         let size = if only_emoji { 40.0 } else { t.size.body * 1.35 };
-        let rows = lines.into_iter().map(|line| {
-            let parts = line.into_iter().flat_map(|piece| match piece {
-                Piece::Emoji(name) => {
-                    let label = SharedString::from(format!(":{name}:"));
-                    let element = match set.image(name) {
-                        Some(path) => img(path).size(px(size)).into_any_element(),
-                        None => div().child(label).into_any_element(),
-                    };
-                    vec![element]
-                }
-                Piece::Text(text) => text
-                    .split_whitespace()
-                    .map(|word| div().child(word.to_owned()).into_any_element())
-                    .collect(),
-            });
+        let rows = lines.into_iter().enumerate().map(|(row, line)| {
+            let parts = line
+                .into_iter()
+                .enumerate()
+                .flat_map(|(col, piece)| match piece {
+                    Piece::Emoji(name) => {
+                        let label = SharedString::from(format!(":{name}:"));
+                        // An id lets an animated emoji play (GPUI keeps its frame there).
+                        let id = SharedString::from(format!("emoji-{row}-{col}"));
+                        let element = match set.image(name) {
+                            Some(path) => img(path).id(id).size(px(size)).into_any_element(),
+                            None => div().child(label).into_any_element(),
+                        };
+                        vec![element]
+                    }
+                    Piece::Text(text) => text
+                        .split_whitespace()
+                        .map(|word| div().child(word.to_owned()).into_any_element())
+                        .collect(),
+                });
             div()
                 .flex()
                 .flex_wrap()
@@ -185,6 +222,20 @@ mod tests {
 
     fn known(name: &str) -> bool {
         matches!(name, "blob_wave" | "ok2")
+    }
+
+    #[test]
+    fn a_change_while_loading_drops_what_was_on_the_way() {
+        let ws = WorkspaceId::new();
+        let mut store = CustomEmoji::default();
+        store.loading.insert(ws);
+        store.changed(ws);
+        assert!(!store.finished(ws, Some(EmojiSet::default())), "load again");
+        assert!(!store.sets.contains_key(&ws));
+        store.loading.insert(ws);
+        assert!(store.finished(ws, Some(EmojiSet::default())));
+        assert!(store.sets.contains_key(&ws));
+        assert!(store.changed(ws), "in use: reload");
     }
 
     #[test]

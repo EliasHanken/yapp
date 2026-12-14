@@ -455,7 +455,12 @@ impl Shell {
                     let path = path.clone();
                     move |_, _, _, cx| cx.open_with_system(&path)
                 }))
-                .child(img(path).size_full())
+                // An id lets an animated image play (GPUI keeps its frame there).
+                .child(
+                    img(path)
+                        .id(SharedString::from(format!("att-img-{id}")))
+                        .size_full(),
+                )
                 .into_any_element(),
             (None, Some(LocalFile::Failed)) => frame
                 .flex()

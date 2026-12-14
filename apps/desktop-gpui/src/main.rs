@@ -22,6 +22,7 @@ mod idle;
 mod members;
 mod message_actions;
 mod message_list;
+mod motion;
 mod new_direct;
 mod new_item;
 mod people;

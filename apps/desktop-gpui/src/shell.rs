@@ -153,6 +153,8 @@ pub struct Shell {
     pub(crate) confirm_delete: Option<i64>,
     /// The row (local id) whose quick reactions are open.
     pub(crate) reacting: Option<i64>,
+    /// When the system's reduced-motion setting was last read.
+    motion_checked: Option<Instant>,
     /// Workspaces' custom emoji, as loaded.
     pub(crate) custom_emoji: crate::custom_emoji::CustomEmoji,
     /// Emoji matching the `:shortcode` being typed in the composer.
@@ -205,6 +207,9 @@ impl Shell {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
+                if this.window_active {
+                    crate::motion::refresh(&mut this.motion_checked, cx);
+                }
                 this.mark_seen_if_watching(cx);
             }),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
@@ -246,6 +251,7 @@ impl Shell {
             custom_emoji: Default::default(),
             new_after: None,
             window_active: window.is_window_active(),
+            motion_checked: None,
             pending_files: Vec::new(),
             uploading: false,
             local_files: HashMap::new(),
@@ -284,6 +290,7 @@ impl Shell {
                 }
             },
         );
+        crate::motion::refresh(&mut shell.motion_checked, cx);
         shell
     }
 

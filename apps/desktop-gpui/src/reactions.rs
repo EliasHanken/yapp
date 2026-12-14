@@ -78,7 +78,10 @@ impl Shell {
                 }))
                 .child(
                     match r.emoji.custom_name().and_then(|n| custom_image(n.as_str())) {
-                        Some(path) => img(path).size(px(16.0)).into_any_element(),
+                        Some(path) => img(path)
+                            .id("reaction-img")
+                            .size(px(16.0))
+                            .into_any_element(),
                         None => div().child(r.emoji.to_string()).into_any_element(),
                     },
                 )

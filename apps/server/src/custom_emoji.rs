@@ -166,13 +166,14 @@ async fn record(
     )
     .await?;
     tx.commit().await?;
-    announce(state, workspace).await?;
-    dto(
-        id.as_uuid(),
-        workspace,
-        name.as_str(),
-        Some(actor.as_uuid()),
-    )
+    // Recorded: from here nothing may fail, or the caller would delete a kept image.
+    announce(state, workspace).await;
+    Ok(CustomEmojiDto {
+        id,
+        workspace_id: workspace,
+        name: name.clone(),
+        created_by: Some(actor),
+    })
 }
 
 /// Remove the custom emoji `id` from `workspace`.
@@ -206,7 +207,8 @@ pub async fn remove(
     if let Err(e) = state.objects.delete(&id.to_string()).await {
         tracing::warn!(error = %e, emoji = %id, "deleting a removed custom emoji's image failed");
     }
-    announce(state, workspace).await
+    announce(state, workspace).await;
+    Ok(())
 }
 
 /// A custom emoji's image, for its workspace's members.
@@ -255,15 +257,24 @@ pub(crate) async fn exists(
     .await?)
 }
 
-/// Tell `workspace`'s members its custom emoji changed.
-async fn announce(state: &AppState, workspace: WorkspaceId) -> Result<(), AppError> {
-    let mut conn = state.pool.acquire().await?;
-    let members = workspaces::member_ids(&mut conn, workspace).await?;
+/// Tell `workspace`'s members its custom emoji changed. Best effort: the change is
+/// already made, and clients fetch the list again after reconnecting anyway.
+async fn announce(state: &AppState, workspace: WorkspaceId) {
+    let members = match state.pool.acquire().await {
+        Ok(mut conn) => workspaces::member_ids(&mut conn, workspace).await,
+        Err(e) => Err(e.into()),
+    };
+    let members = match members {
+        Ok(members) => members,
+        Err(e) => {
+            tracing::warn!(error = %e, %workspace, "announcing a custom emoji change failed");
+            return;
+        }
+    };
     let frame = ServerFrame::EmojiChanged {
         workspace_id: workspace,
     };
     for user in members {
         state.hub.send_to_user(user, &frame);
     }
-    Ok(())
 }

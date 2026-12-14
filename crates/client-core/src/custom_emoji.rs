@@ -22,25 +22,49 @@ pub type CustomEmojiList = Arc<Vec<CustomEmojiDto>>;
 /// The lists fetched so far.
 #[derive(Default)]
 pub(crate) struct CustomEmojis {
-    lists: Mutex<HashMap<WorkspaceId, CustomEmojiList>>,
+    inner: Mutex<Lists>,
+}
+
+#[derive(Default)]
+struct Lists {
+    by_workspace: HashMap<WorkspaceId, CustomEmojiList>,
+    /// Bumped whenever lists are dropped: a fetch begun before then is out of date.
+    generation: u64,
 }
 
 impl CustomEmojis {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<WorkspaceId, CustomEmojiList>> {
-        self.lists.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> std::sync::MutexGuard<'_, Lists> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn get(&self, workspace: WorkspaceId) -> Option<CustomEmojiList> {
-        self.lock().get(&workspace).cloned()
+        self.lock().by_workspace.get(&workspace).cloned()
+    }
+
+    /// The generation to hand back to [`CustomEmojis::keep`] with what a fetch returns.
+    fn generation(&self) -> u64 {
+        self.lock().generation
+    }
+
+    /// Keep `list`, fetched since `generation`, unless lists were dropped meanwhile.
+    fn keep(&self, workspace: WorkspaceId, generation: u64, list: CustomEmojiList) {
+        let mut lists = self.lock();
+        if lists.generation == generation {
+            lists.by_workspace.insert(workspace, list);
+        }
     }
 
     /// Drop every list (they may have changed unseen); returns the workspaces that had one.
     pub(crate) fn forget_all(&self) -> Vec<WorkspaceId> {
-        self.lock().drain().map(|(ws, _)| ws).collect()
+        let mut lists = self.lock();
+        lists.generation += 1;
+        lists.by_workspace.drain().map(|(ws, _)| ws).collect()
     }
 
     fn forget(&self, workspace: WorkspaceId) {
-        self.lock().remove(&workspace);
+        let mut lists = self.lock();
+        lists.generation += 1;
+        lists.by_workspace.remove(&workspace);
     }
 }
 
@@ -58,11 +82,11 @@ impl ClientHandle {
         if let Some(list) = self.shared.custom_emoji.get(workspace) {
             return Ok(list);
         }
+        let generation = self.shared.custom_emoji.generation();
         let list = Arc::new(self.shared.api.custom_emoji(workspace).await?);
         self.shared
             .custom_emoji
-            .lock()
-            .insert(workspace, list.clone());
+            .keep(workspace, generation, list.clone());
         Ok(list)
     }
 
@@ -123,5 +147,26 @@ impl ClientHandle {
         tokio::fs::write(&partial, &bytes).await?;
         tokio::fs::rename(&partial, &path).await?;
         Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_fetched_before_a_change_is_not_kept() {
+        let store = CustomEmojis::default();
+        let ws = WorkspaceId::new();
+        let started = store.generation();
+        store.forget(ws); // emoji.changed while the fetch was out
+        store.keep(ws, started, Arc::new(Vec::new()));
+        assert!(store.get(ws).is_none(), "out of date");
+
+        let started = store.generation();
+        store.keep(ws, started, Arc::new(Vec::new()));
+        assert!(store.get(ws).is_some());
+        store.forget_all();
+        assert!(store.get(ws).is_none());
     }
 }
