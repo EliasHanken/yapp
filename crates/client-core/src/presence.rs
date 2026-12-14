@@ -13,7 +13,11 @@ use crate::error::ClientError;
 
 impl ClientHandle {
     /// How `user` is shown right now; offline when unknown or while we're disconnected.
+    /// You are shown as others see you ([`my_status`](Self::my_status)).
     pub fn status_of(&self, user: UserId) -> Status {
+        if user == self.shared.user.id {
+            return self.my_status();
+        }
         self.shared.presence.status(user)
     }
 

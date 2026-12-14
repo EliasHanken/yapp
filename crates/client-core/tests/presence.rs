@@ -13,6 +13,30 @@ use yapp_domain::{Presence, Status};
 const T: Duration = Duration::from_secs(5);
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn your_own_status_is_shown_like_anyone_elses(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    let me = alice.user_id();
+    assert!(
+        eventually(T, || async {
+            alice.connection() == ConnectionState::Online
+        })
+        .await
+    );
+    assert_eq!(
+        alice.status_of(me),
+        Status::Online,
+        "in member lists, as yourself"
+    );
+    alice.set_presence(Presence::DoNotDisturb).await.unwrap();
+    assert_eq!(
+        alice.status_of(me),
+        Status::DoNotDisturb,
+        "your choice, at once"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn colleagues_see_your_status_and_when_you_leave(pool: PgPool) {
     let env = Env::new(pool).await;
     let (alice, bob) = (env.client("alice").await, env.client("bob").await);
