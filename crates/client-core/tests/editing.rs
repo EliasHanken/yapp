@@ -15,6 +15,12 @@ use yapp_domain::ChannelId;
 const T: Duration = Duration::from_secs(5);
 
 /// (body, edited) of every visible row; empty until the channel is known.
+/// The server ids of `c`'s rows in `ch`, once every row has one (sent and answered).
+fn sent_ids(c: &ClientHandle, ch: ChannelId) -> Option<Vec<yapp_domain::MessageId>> {
+    let v = c.open_channel(ch).ok()?;
+    v.rows(0..v.len()).ok()?.into_iter().map(|r| r.id).collect()
+}
+
 fn shown(c: &ClientHandle, ch: ChannelId) -> Vec<(String, bool)> {
     let Ok(v) = c.open_channel(ch) else {
         return Vec::new();
@@ -45,14 +51,9 @@ async fn edits_and_deletes_show_here_at_once_and_live_elsewhere(pool: PgPool) {
         })
         .await
     );
-    let ids: Vec<_> = {
-        let v = alice.open_channel(ch).unwrap();
-        v.rows(0..2)
-            .unwrap()
-            .into_iter()
-            .map(|r| r.id.unwrap())
-            .collect()
-    };
+    // Bob may see them before alice's device has the server's answers.
+    assert!(eventually(T, || async { sent_ids(&alice, ch).is_some() }).await);
+    let ids = sent_ids(&alice, ch).unwrap();
 
     alice.edit_message(ch, ids[0], "hello").await.unwrap();
     alice.delete_message(ch, ids[1]).await.unwrap();
@@ -99,14 +100,9 @@ async fn a_client_that_was_offline_catches_up_on_edits_and_deletes(pool: PgPool)
     alice.send_message(ch, "first").await.unwrap();
     alice.send_message(ch, "second").await.unwrap();
     assert!(eventually(T, || async { shown(&bob, ch).len() == 2 }).await);
-    let ids: Vec<_> = {
-        let v = alice.open_channel(ch).unwrap();
-        v.rows(0..2)
-            .unwrap()
-            .into_iter()
-            .map(|r| r.id.unwrap())
-            .collect()
-    };
+    // Bob may see them before alice's device has the server's answers.
+    assert!(eventually(T, || async { sent_ids(&alice, ch).is_some() }).await);
+    let ids = sent_ids(&alice, ch).unwrap();
 
     proxy.set_accepting(false);
     proxy.cut_all().await;

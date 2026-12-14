@@ -98,12 +98,12 @@ async fn replying_reads_what_came_before_and_deleted_messages_dont_count(pool: P
     assert!(eventually(T, || async { unread(&bob, ch) == Some(0) }).await);
 
     alice.send_message(ch, "great").await.unwrap();
-    alice.send_message(ch, "typo").await.unwrap();
+    let key = alice.send_message(ch, "typo").await.unwrap();
     assert!(eventually(T, || async { unread(&bob, ch) == Some(2) }).await);
-    let typo = {
-        let v = alice.open_channel(ch).unwrap();
-        v.rows(v.len() - 1..v.len()).unwrap()[0].id.unwrap()
-    };
+    // Bob may see it before alice's device has the server's answer: wait for her id.
+    let id = || alice.sent_message(key).unwrap().and_then(|m| m.id);
+    assert!(eventually(T, || async { id().is_some() }).await);
+    let typo = id().unwrap();
     alice.delete_message(ch, typo).await.unwrap();
     assert!(eventually(T, || async { unread(&bob, ch) == Some(1) }).await);
 }
