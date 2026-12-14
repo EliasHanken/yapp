@@ -601,6 +601,15 @@ impl Cell {
 const SHORTCODE_MATCHES: usize = 8;
 
 impl Shell {
+    /// Where the composer's emoji button writes: into the message being edited while
+    /// that's where you were typing, else the composer.
+    pub(crate) fn writing_target(&self) -> EmojiTarget {
+        match &self.editing {
+            Some(e) if e.typing_here => EmojiTarget::Edit,
+            _ => EmojiTarget::Composer,
+        }
+    }
+
     pub(crate) fn open_emoji_picker(
         &mut self,
         target: EmojiTarget,

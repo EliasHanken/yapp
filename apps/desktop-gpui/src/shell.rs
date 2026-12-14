@@ -272,6 +272,11 @@ impl Shell {
             cx.subscribe_in(&composer, window, |this, _, _: &Cancel, window, cx| {
                 this.escape(window, cx);
             }),
+            cx.on_focus(&composer.focus_handle(cx), window, |this, _, _| {
+                if let Some(e) = this.editing.as_mut() {
+                    e.typing_here = false;
+                }
+            }),
         ];
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let mut shell = Shell {

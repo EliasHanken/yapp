@@ -9,7 +9,6 @@ use yapp_domain::MessageBody;
 
 use std::time::Duration;
 
-use crate::emoji_picker::EmojiTarget;
 use crate::icons::{Icon, icon_button};
 use crate::message_list::PENDING_GRACE_MS;
 use crate::shell::Shell;
@@ -129,9 +128,13 @@ impl Shell {
                             .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
                     )
                     .child(div().flex_1().min_w_0().child(self.composer.clone()))
-                    .child(crate::gif_shelf::gif_button("composer-gifs", &t).on_click(
-                        cx.listener(|this, _, window, cx| this.open_gif_picker(window, cx)),
-                    ))
+                    .child(
+                        icon_button("composer-gifs", Icon::Gif, "GIFs", &t)
+                            .size(px(22.0))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_gif_picker(window, cx)),
+                            ),
+                    )
                     .child(
                         icon_button("composer-stickers", Icon::Sticker, "Stickers", &t)
                             .size(px(22.0))
@@ -143,7 +146,8 @@ impl Shell {
                         icon_button("composer-emoji", Icon::Emoji, "Emoji", &t)
                             .size(px(22.0))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_emoji_picker(EmojiTarget::Composer, window, cx)
+                                let target = this.writing_target();
+                                this.open_emoji_picker(target, window, cx)
                             })),
                     )
                     .child(

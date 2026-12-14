@@ -12,7 +12,9 @@ use gpui::{
 use yapp_client_core::cache::MessageView;
 use yapp_domain::{AttachmentId, ChannelId, MessageBody, MessageId};
 
+use crate::emoji_picker::EmojiTarget;
 use crate::errors;
+use crate::icons::{Icon, icon_button};
 use crate::message_actions::last_editable;
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{Cancel, Submit, TextInput};
@@ -32,7 +34,10 @@ pub struct Editing {
     /// Why the last save failed, or why it can't be saved.
     pub error: Option<String>,
     pub saving: bool,
-    _subs: [Subscription; 2],
+    /// Whether the edit box, not the composer, is where you were last typing: the
+    /// composer's emoji button then writes here.
+    pub typing_here: bool,
+    _subs: [Subscription; 3],
 }
 
 impl Editing {
@@ -69,6 +74,11 @@ impl Shell {
             cx.subscribe_in(&input, window, |this, _, _: &Cancel, window, cx| {
                 this.cancel_edit(window, cx)
             }),
+            cx.on_focus(&input.focus_handle(cx), window, |this, _, _| {
+                if let Some(e) = this.editing.as_mut() {
+                    e.typing_here = true;
+                }
+            }),
         ];
         window.focus(&input.focus_handle(cx), cx);
         self.editing = Some(Editing {
@@ -80,6 +90,7 @@ impl Shell {
             gif: crate::edit_gif::EditGif::new(row.gif.clone()),
             error: None,
             saving: false,
+            typing_here: true,
             _subs: subs,
         });
         self.confirm_delete = None;
@@ -226,7 +237,24 @@ impl Shell {
                     .border_color(c.accent)
                     .bg(c.surface_base)
                     .text_size(px(t.size.body))
-                    .child(editing.input.clone()),
+                    .flex()
+                    .items_start()
+                    .gap(Theme::space(2))
+                    .child(div().flex_1().min_w_0().child(editing.input.clone()))
+                    .child(
+                        icon_button("edit-gifs", Icon::Gif, "Add or swap the GIF", &t)
+                            .size(px(22.0))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_gif_picker_for(EmojiTarget::Edit, window, cx)
+                            })),
+                    )
+                    .child(
+                        icon_button("edit-emoji", Icon::Emoji, "Emoji", &t)
+                            .size(px(22.0))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_emoji_picker(EmojiTarget::Edit, window, cx)
+                            })),
+                    ),
             )
             .child(
                 div()

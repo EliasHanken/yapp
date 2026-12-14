@@ -82,6 +82,7 @@ icons! {
     React => "smile-plus",
     Emoji => "smile",
     Sticker => "sticker",
+    Gif => "gif",
     Reply => "reply",
     Retry => "rotate-cw",
     Search => "search",

@@ -120,7 +120,8 @@ impl Shell {
                         cx.listener(|this, _, _, cx| this.change_edit_gif(EditGif::undo, cx)),
                     ))
             }
-            (None, false) => actions.child(swap("Add a GIF")),
+            // The edit box's GIF button adds one.
+            (None, false) => return div().into_any_element(),
         };
         let shown = edit.shown().map(|g| self.render_gif(g, local_id, cx));
         div()

@@ -560,32 +560,6 @@ impl Render for GifShelf {
     }
 }
 
-/// The composer's GIF button: the word, as no icon says "GIF" as plainly.
-pub(crate) fn gif_button(id: &'static str, t: &Theme) -> gpui::Stateful<gpui::Div> {
-    let c = t.colors;
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label("GIFs")
-        .tab_stop(true)
-        .h(px(22.0))
-        .px(px(4.0))
-        .flex_none()
-        .flex()
-        .items_center()
-        .rounded(px(t.radius.sm))
-        .border_1()
-        .border_color(c.ink_muted)
-        .text_size(px(10.0))
-        .font_weight(FontWeight::BOLD)
-        .text_color(c.ink_muted)
-        .cursor_pointer()
-        .hover(|s| s.bg(c.surface_hover).text_color(c.ink).border_color(c.ink))
-        .focus_visible(|s| s.border_color(c.focus_ring))
-        .tooltip(crate::icons::Tooltip::builder("GIFs", *t))
-        .child("GIF")
-}
-
 impl Shell {
     /// The GIFs the composer can send in the open channel. `None` with no channel open.
     pub(crate) fn gif_shelf(&self, cx: &mut Context<Self>) -> Option<Entity<GifShelf>> {
