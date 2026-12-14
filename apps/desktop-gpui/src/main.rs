@@ -20,6 +20,7 @@ mod form;
 mod icons;
 mod idle;
 mod members;
+mod mentions;
 mod message_actions;
 mod message_list;
 mod motion;

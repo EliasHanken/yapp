@@ -65,6 +65,8 @@ pub struct ChannelSummary {
     pub contiguous_seq: Seq,
     /// Others' messages you haven't read (see [`read_state::UNREAD_COUNT_CAP`]).
     pub unread: u32,
+    /// Those of them that mention you (`@username`), as far as this cache holds them.
+    pub mentions: u32,
 }
 
 /// A direct-message conversation, named by its other members.
@@ -745,7 +747,8 @@ impl Cache {
 
     // ---- reads --------------------------------------------------------------------
 
-    pub fn workspaces(&self, me: UserId) -> Result<Vec<WorkspaceView>> {
+    /// Your workspaces and their channels; `username` is yours, for counting mentions.
+    pub fn workspaces(&self, me: UserId, username: &str) -> Result<Vec<WorkspaceView>> {
         let me = blob(me.as_uuid());
         self.inner.reads.with(|conn| {
             let mut ws_stmt =
@@ -780,6 +783,10 @@ impl Cache {
             for row in rows {
                 let (id, ws, name, kind, latest, contiguous, mark, base, medium) = row?;
                 let unread = read_state::unread_count(conn, &blob(id), &me, mark, base)?;
+                let mentions = match unread {
+                    0 => 0,
+                    _ => read_state::unread_mentions(conn, &blob(id), &me, username, mark)?,
+                };
                 let summary = ChannelSummary {
                     id: ChannelId::from_uuid(id),
                     workspace_id: WorkspaceId::from_uuid(ws),
@@ -789,6 +796,7 @@ impl Cache {
                     latest_seq: seq(latest)?,
                     contiguous_seq: seq(contiguous)?,
                     unread,
+                    mentions,
                 };
                 if let Some(w) = out.iter_mut().find(|w| w.id == summary.workspace_id) {
                     w.channels.push(summary);

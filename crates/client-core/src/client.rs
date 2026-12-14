@@ -410,6 +410,11 @@ impl ClientHandle {
         self.shared.user.id
     }
 
+    /// Your username (it never changes), which mentions of you use.
+    pub fn username(&self) -> &str {
+        &self.shared.user.username
+    }
+
     /// You, as others see you now (your name and picture follow your changes).
     pub fn user(&self) -> UserDto {
         match self.shared.cache.user(self.shared.user.id) {
@@ -419,7 +424,8 @@ impl ClientHandle {
     }
 
     pub fn workspaces(&self) -> Result<Vec<WorkspaceView>> {
-        self.shared.cache.workspaces(self.shared.user.id)
+        let me = &self.shared.user;
+        self.shared.cache.workspaces(me.id, &me.username)
     }
 
     pub fn open_channel(&self, channel: ChannelId) -> Result<ChannelView> {

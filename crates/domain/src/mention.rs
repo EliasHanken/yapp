@@ -1,0 +1,72 @@
+//! Mentions: `@username` in a message's text names that person. Matched where the text is
+//! read (the client), against the reader's own username, so nothing new is stored or sent.
+//! Usernames are lowercase `[a-z0-9_.-]`; a mention may be typed in any case, and a
+//! sentence's full stop after it doesn't count as part of the name.
+
+fn name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')
+}
+
+/// The names `text` mentions, as typed (any case, sentence punctuation trimmed). An `@`
+/// right after a name character (as in an e-mail address) isn't a mention.
+fn mentioned(text: &str) -> impl Iterator<Item = &str> {
+    text.match_indices('@').filter_map(move |(at, _)| {
+        if text[..at].chars().next_back().is_some_and(name_char) {
+            return None;
+        }
+        let rest = &text[at + 1..];
+        let end = rest.find(|c: char| !name_char(c)).unwrap_or(rest.len());
+        let name = rest[..end].trim_end_matches(['.', '-']);
+        (!name.is_empty()).then_some(name)
+    })
+}
+
+/// Whether `text` mentions `username`.
+pub fn mentions(text: &str, username: &str) -> bool {
+    mentioned(text).any(|name| name.eq_ignore_ascii_case(username))
+}
+
+/// The name being typed after an `@` at the end of `before` (the text before the caret),
+/// for suggesting people: `Some("")` right after the `@`.
+pub fn mention_being_typed(before: &str) -> Option<&str> {
+    let at = before.rfind('@')?;
+    let typed = &before[at + 1..];
+    let starts_word = !before[..at].chars().next_back().is_some_and(name_char);
+    (starts_word && typed.chars().all(name_char)).then_some(typed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mention_is_at_and_the_whole_name() {
+        assert!(mentions("@alice hi", "alice"));
+        assert!(mentions("hi @Alice!", "alice"), "any case");
+        assert!(
+            mentions("thanks, @alice.", "alice"),
+            "a full stop ends the sentence"
+        );
+        assert!(mentions("(@alice)", "alice"));
+        assert!(mentions("@bob @alice", "alice"));
+        assert!(mentions("ping @a.b", "a.b"), "dots inside a name");
+        assert!(!mentions("@alicex", "alice"), "another name");
+        assert!(!mentions("@ali", "alice"));
+        assert!(
+            !mentions("mail alice@example.org", "example.org"),
+            "an address"
+        );
+        assert!(!mentions("alice", "alice"), "no @");
+        assert!(!mentions("@", "alice"));
+    }
+
+    #[test]
+    fn the_name_after_a_trailing_at_is_being_typed() {
+        assert_eq!(mention_being_typed("hey @"), Some(""));
+        assert_eq!(mention_being_typed("hey @Al"), Some("Al"));
+        assert_eq!(mention_being_typed("@bo"), Some("bo"));
+        assert_eq!(mention_being_typed("hey @al "), None, "finished");
+        assert_eq!(mention_being_typed("mail me@ex"), None, "an address");
+        assert_eq!(mention_being_typed("hey"), None);
+    }
+}

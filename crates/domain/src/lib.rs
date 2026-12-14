@@ -4,6 +4,7 @@
 
 mod custom_emoji;
 mod ids;
+mod mention;
 mod model;
 mod presence;
 mod reaction;
@@ -17,6 +18,7 @@ pub use ids::{
     AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, IdParseError, InviteId, MessageId,
     ProfileImageId, SessionId, StickerId, UserId, WorkspaceId,
 };
+pub use mention::{mention_being_typed, mentions};
 pub use model::{
     ChannelKind, ChannelMedium, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DIRECT_MEMBERS,
     MAX_VOICE_PARTICIPANTS, Message, Role, Seq, SeqError,

@@ -638,6 +638,7 @@ impl Shell {
                 .update(cx, |c, cx| c.replace(range, typed, cx));
             return;
         }
+        self.update_mention(&text, cursor, cx);
         let shortcode = emoji::shortcode_at(&text, cursor).and_then(|(range, code)| {
             let custom: Vec<Cell> = self
                 .emoji_here()
@@ -666,6 +667,9 @@ impl Shell {
 
     /// Tab in the composer: use the first match for the `:shortcode` being typed.
     pub(crate) fn accept_first_match(&mut self, cx: &mut Context<Self>) {
+        if self.accept_first_mention(cx) {
+            return;
+        }
         let Some(matches) = self.shortcode.take() else {
             return;
         };

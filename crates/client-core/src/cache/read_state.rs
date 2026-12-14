@@ -105,6 +105,33 @@ fn read_position(conn: &Connection, channel: &[u8], me: &[u8], mark: i64) -> Res
     Ok(mark.max(own.unwrap_or(0)))
 }
 
+/// Unread messages in a channel that mention `username` (`me`'s): others' messages after
+/// the read position, among the last [`UNREAD_COUNT_CAP`] unread ones the cache holds.
+pub(super) fn unread_mentions(
+    conn: &Connection,
+    channel: &[u8],
+    me: &[u8],
+    username: &str,
+    mark: i64,
+) -> Result<u32> {
+    let read = read_position(conn, channel, me, mark)?;
+    let needle = format!("@{}", username.to_lowercase());
+    let mut stmt = conn.prepare_cached(
+        "SELECT body FROM messages WHERE channel_id = ?1 AND seq > ?2 AND NOT deleted
+         AND author_id <> ?3 AND instr(lower(body), ?4) > 0 ORDER BY seq DESC LIMIT ?5",
+    )?;
+    let bodies = stmt.query_map(params![channel, read, me, needle, UNREAD_COUNT_CAP], |r| {
+        r.get::<_, String>(0)
+    })?;
+    let mut count = 0;
+    for body in bodies {
+        if yapp_domain::mentions(&body?, username) {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 /// Unread messages in a channel for `me`: others' messages after the read position that
 /// aren't deleted, counted up to [`UNREAD_COUNT_CAP`] in the cache, plus any history
 /// after the read position that this cache never held.

@@ -145,7 +145,7 @@ impl Shell {
     /// Stickers matching the composer's text, above it; click one to send it in place
     /// of the text.
     pub(crate) fn render_sticker_suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.shortcode.is_some() {
+        if self.shortcode.is_some() || self.mention.is_some() {
             return None;
         }
         let channel = self.channel?;

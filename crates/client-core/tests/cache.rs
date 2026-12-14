@@ -419,7 +419,10 @@ async fn upsert_removing_channel_purges_its_messages() {
         .unwrap();
     assert!(f.cache.open_channel(f.y).unwrap().is_empty());
     assert!(f.cache.search("secret", 10).unwrap().is_empty());
-    assert_eq!(f.cache.workspaces(f.me.id).unwrap()[0].channels.len(), 1);
+    assert_eq!(
+        f.cache.workspaces(f.me.id, "me").unwrap()[0].channels.len(),
+        1
+    );
 }
 
 #[test]
@@ -579,7 +582,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(version, 10);
-    assert!(cache.workspaces(UserId::new()).unwrap().is_empty());
+    assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
 

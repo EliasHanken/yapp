@@ -163,6 +163,10 @@ pub struct Shell {
     pub(crate) known_stickers: crate::sticker_suggestions::KnownStickers,
     /// Emoji matching the `:shortcode` being typed in the composer.
     pub(crate) shortcode: Option<crate::emoji_picker::ShortcodeMatches>,
+    /// People suggested for the `@name` being typed.
+    pub(crate) mention: Option<crate::mentions::MentionMatches>,
+    /// Who can read each channel opened, for `@` suggestions.
+    pub(crate) channel_people: HashMap<ChannelId, Vec<yapp_protocol::http::UserDto>>,
     modal: Option<Modal>,
     pub(crate) connection: ConnectionState,
     inspector: bool,
@@ -257,6 +261,8 @@ impl Shell {
             confirm_delete: None,
             reacting: None,
             shortcode: None,
+            mention: None,
+            channel_people: HashMap::new(),
             custom_emoji: Default::default(),
             known_stickers: Default::default(),
             new_after: None,
@@ -449,6 +455,7 @@ impl Shell {
             self.ensure_custom_emoji(ws, cx);
         }
         self.ensure_stickers_for(channel, cx);
+        self.load_channel_people(channel, cx);
         let client = &self.client;
         if let Some(ws) = self
             .workspaces
@@ -869,6 +876,8 @@ impl Shell {
             .new_after
             .is_some_and(|after| unread::starts_new(prev.as_ref(), &row, after, me));
         let highlighted = self.highlighted == Some(row.local_id);
+        let mentions_me =
+            row.author.id != me && yapp_domain::mentions(&row.body, self.client.username());
         let time = time_label(row.created_at_ms, &self.tz);
         let name: SharedString = if row.author.display_name.is_empty() {
             row.author.username.clone().into()
@@ -993,6 +1002,18 @@ impl Shell {
                     .relative()
                     .group(group.clone())
                     .when(highlighted || being_edited, |d| d.bg(c.surface_hover))
+                    // A message mentioning you: tinted, with a bar at its edge.
+                    .when(mentions_me && !collapsed, |d| {
+                        d.bg(c.accent.opacity(0.10)).child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(px(2.0))
+                                .bg(c.accent),
+                        )
+                    })
                     .hover(|s| s.bg(c.surface_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.highlighted = None;
@@ -1358,6 +1379,7 @@ impl Shell {
                                         },
                                         label: ch.name.clone(),
                                         unread: ch.unread,
+                                        mentions: ch.mentions,
                                     },
                                     cx,
                                 );
@@ -1409,6 +1431,8 @@ impl Shell {
                                     aria,
                                     label: name,
                                     unread: d.unread,
+                                    // Everything in a conversation is to you already.
+                                    mentions: 0,
                                 },
                                 cx,
                             )
@@ -1446,14 +1470,21 @@ impl Shell {
             aria,
             label,
             unread,
+            mentions,
         } = item;
         let t = self.theme;
         let c = t.colors;
         let active = self.channel == Some(channel);
         let badge = unread::badge(unread);
-        let aria = match &badge {
-            Some(n) => format!("{aria}, {n} unread"),
-            None => aria,
+        let aria = match (&badge, unread::badge(mentions)) {
+            (Some(n), Some(m)) => format!("{aria}, {n} unread, {m} mentioning you"),
+            (Some(n), None) => format!("{aria}, {n} unread"),
+            _ => aria,
+        };
+        // Mentions of you show instead of the plain count, in the warning colour.
+        let (badge, badge_bg) = match unread::mention_badge(mentions) {
+            Some(m) => (Some(m), c.danger),
+            None => (badge, c.accent),
         };
         div()
             .id(id)
@@ -1503,7 +1534,7 @@ impl Shell {
                         .flex_none()
                         .px(Theme::space(2))
                         .rounded(px(t.radius.md))
-                        .bg(c.accent)
+                        .bg(badge_bg)
                         .text_color(c.surface_base)
                         .text_size(px(t.size.caption))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -1879,6 +1910,8 @@ struct SidebarItem {
     aria: String,
     label: String,
     unread: u32,
+    /// Unread messages that mention you.
+    mentions: u32,
 }
 
 /// What starts a sidebar row.

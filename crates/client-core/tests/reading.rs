@@ -145,3 +145,46 @@ async fn reading_while_offline_reaches_other_devices_after_reconnecting(pool: Pg
         "the read was kept and sent once back online"
     );
 }
+
+/// Unread messages in `ch` that mention `c`'s person; `None` until the channel is known.
+fn mentions(c: &ClientHandle, ch: ChannelId) -> Option<u32> {
+    let channel = c
+        .workspaces()
+        .ok()?
+        .into_iter()
+        .flat_map(|w| w.channels)
+        .find(|x| x.id == ch)?;
+    Some(channel.mentions)
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn unread_mentions_of_you_are_counted_apart(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let ch = env.s.a_general;
+    // Your own message, sent first (posting reads what came before it).
+    let before = bob.read_up_to(ch).unwrap();
+    bob.send_message(ch, "note to self, @bob").await.unwrap();
+    let sent = || async { bob.read_up_to(ch).unwrap() > before };
+    assert!(eventually(T, sent).await, "the server took it");
+    let texts = [
+        "morning",
+        "@bob can you look?",
+        "thanks @Bob.",
+        "mail bob@example.org",
+    ];
+    for text in texts {
+        alice.send_message(ch, text).await.unwrap();
+    }
+    assert!(eventually(T, || async { unread(&bob, ch) == Some(4) }).await);
+    assert_eq!(
+        mentions(&bob, ch),
+        Some(2),
+        "only others', and real mentions"
+    );
+    assert_eq!(mentions(&alice, ch), Some(0));
+    bob.mark_read(ch).await.unwrap();
+    assert_eq!(mentions(&bob, ch), Some(0), "read: no longer new");
+}

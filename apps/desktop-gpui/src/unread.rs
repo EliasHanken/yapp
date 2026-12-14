@@ -16,6 +16,12 @@ pub fn badge(n: u32) -> Option<String> {
     }
 }
 
+/// The sidebar badge for `n` unread messages that mention you, shown instead of the
+/// plain count; none without any.
+pub fn mention_badge(n: u32) -> Option<String> {
+    badge(n).map(|n| format!("@{n}"))
+}
+
 /// Does the "New messages" line go above `row`? Above the first message from someone
 /// else after `new_after`, where you had read up to when you opened the channel.
 pub fn starts_new(
@@ -126,6 +132,13 @@ mod tests {
             attachments: Vec::new(),
             reactions: Vec::new(),
         }
+    }
+
+    #[test]
+    fn mentions_of_you_take_over_the_badge() {
+        assert_eq!(mention_badge(0).as_deref(), None);
+        assert_eq!(mention_badge(2).as_deref(), Some("@2"));
+        assert_eq!(mention_badge(120).as_deref(), Some("@99+"));
     }
 
     #[test]

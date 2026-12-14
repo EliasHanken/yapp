@@ -95,6 +95,7 @@ impl Shell {
                 d.child(self.render_pending_files(cx))
             })
             .children(self.render_shortcode_matches(cx))
+            .children(self.render_mention_matches(cx))
             .children(self.render_sticker_suggestions(cx))
             .child(
                 div()
