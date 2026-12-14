@@ -109,9 +109,11 @@ impl Shell {
             .children(self.render_mention_matches(cx))
             .children(self.render_sticker_suggestions(cx))
             .child(
+                // A group: the message input inside is the text field assistive technology
+                // edits, between the attach and GIF buttons.
                 div()
                     .id("composer")
-                    .role(Role::TextInput)
+                    .role(Role::Group)
                     .aria_label("Message composer")
                     .px(Theme::space(3))
                     .py(Theme::space(2))
