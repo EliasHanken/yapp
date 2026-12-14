@@ -23,6 +23,7 @@ use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
 
 mod safety;
+mod voice;
 
 /// The settings window's tabs, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +32,7 @@ pub enum SettingsTab {
     Account,
     Devices,
     Blocked,
+    Voice,
     Invites,
     RateLimits,
 }
@@ -56,6 +58,10 @@ impl SettingsTab {
                 ],
             },
             TabGroup {
+                title: "This device",
+                tabs: vec![SettingsTab::Voice],
+            },
+            TabGroup {
                 title: "This server",
                 tabs: if instance_admin {
                     vec![SettingsTab::Invites, SettingsTab::RateLimits]
@@ -73,6 +79,7 @@ impl SettingsTab {
             SettingsTab::Account => Icon::Account,
             SettingsTab::Devices => Icon::Devices,
             SettingsTab::Blocked => Icon::Blocked,
+            SettingsTab::Voice => Icon::Mic,
             SettingsTab::Invites => Icon::Invites,
             SettingsTab::RateLimits => Icon::RateLimits,
         }
@@ -84,6 +91,7 @@ impl SettingsTab {
             SettingsTab::Account => "Account",
             SettingsTab::Devices => "Devices",
             SettingsTab::Blocked => "Blocked",
+            SettingsTab::Voice => "Voice",
             SettingsTab::Invites => "Invites",
             SettingsTab::RateLimits => "Rate limits",
         }
@@ -124,6 +132,10 @@ pub struct SettingsPanel {
     /// Outcome of the last password change: a confirmation or an error.
     password_result: Option<Result<String, String>>,
     changing: bool,
+    /// Waiting for the push-to-talk key to be pressed.
+    capturing_talk_key: bool,
+    /// Why the last voice setting didn't save.
+    voice_result: Option<String>,
     tab: SettingsTab,
     profile: Entity<ProfileEditor>,
     focus: FocusHandle,
@@ -175,6 +187,8 @@ impl SettingsPanel {
             confirm,
             password_result: None,
             changing: false,
+            capturing_talk_key: false,
+            voice_result: None,
             tab: SettingsTab::Profile,
             profile,
             focus: cx.focus_handle(),
@@ -693,6 +707,7 @@ impl Render for SettingsPanel {
             SettingsTab::Account => self.render_password(window, cx).into_any_element(),
             SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
             SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),
+            SettingsTab::Voice => self.render_voice(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits().into_any_element(),
             SettingsTab::Invites => match self.render_invites(cx) {
                 Some(invites) => invites.into_any_element(),
@@ -703,6 +718,7 @@ impl Render for SettingsPanel {
             .id("settings")
             .key_context(form::KEY_CONTEXT)
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|this, ev, _, cx| this.capture_talk_key(ev, cx)))
             .role(Role::Dialog)
             .aria_label("Settings")
             .on_action(cx.listener(|this, _: &FocusNextField, window, cx| {
@@ -769,11 +785,19 @@ mod tests {
             title: "You",
             tabs: vec![Profile, Account, Devices, Blocked],
         };
-        assert_eq!(SettingsTab::groups(false), vec![you.clone()]);
+        let device = TabGroup {
+            title: "This device",
+            tabs: vec![Voice],
+        };
+        assert_eq!(
+            SettingsTab::groups(false),
+            vec![you.clone(), device.clone()]
+        );
         assert_eq!(
             SettingsTab::groups(true),
             vec![
                 you,
+                device,
                 TabGroup {
                     title: "This server",
                     tabs: vec![Invites, RateLimits],

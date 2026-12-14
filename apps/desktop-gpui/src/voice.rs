@@ -10,8 +10,8 @@ use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
-use yapp_client_core::ClientError;
 use yapp_client_core::cache::ChannelSummary;
+use yapp_client_core::{ClientError, VoiceInput};
 use yapp_domain::{ChannelId, ChannelMedium};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
@@ -155,9 +155,19 @@ impl Shell {
             .map(|ch| ch.name.clone())
             .unwrap_or_default();
         let choice = self.client.voice_choice();
-        let heading = match self.client.voice_here() == Some(channel) {
+        let here = self.client.voice_here() == Some(channel);
+        let heading = match here {
             true => "In voice",
             false => "In voice on another device",
+        };
+        // With push-to-talk, the line under the heading says how to talk instead.
+        let detail = match (here, self.client.voice_input()) {
+            (true, VoiceInput::PushToTalk) => match self.client.push_to_talk_key() {
+                _ if self.client.mic_open() => "Talking".to_owned(),
+                Some(key) => format!("Hold {} to talk", crate::push_to_talk::key_label(&key)),
+                None => "Set a push-to-talk key in Settings".to_owned(),
+            },
+            _ => name.clone(),
         };
         let (mic, mic_label) = match choice.self_mute {
             true => (Icon::Muted, "Unmute"),
@@ -199,7 +209,7 @@ impl Shell {
                                 .text_size(px(t.size.caption))
                                 .text_color(c.ink_muted)
                                 .truncate()
-                                .child(name),
+                                .child(detail),
                         ),
                 )
                 .child(

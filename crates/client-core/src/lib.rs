@@ -31,4 +31,4 @@ pub use profiles::ProfileImage;
 pub use search::{MAX_REVEAL_PAGES, Revealed, SearchScope};
 pub use session::TokenStore;
 pub use stickers::Stickers;
-pub use voice::VoiceChoice;
+pub use voice::{VoiceChoice, VoiceInput};

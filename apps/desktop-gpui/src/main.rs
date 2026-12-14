@@ -27,6 +27,7 @@ mod new_direct;
 mod new_item;
 mod people;
 mod profile_editor;
+mod push_to_talk;
 mod reactions;
 mod remote;
 mod root;

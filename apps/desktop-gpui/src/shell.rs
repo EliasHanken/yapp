@@ -213,6 +213,8 @@ impl Shell {
                 this.window_active = window.is_window_active();
                 if this.window_active {
                     crate::motion::refresh(&mut this.motion_checked, cx);
+                } else {
+                    this.let_go_of_talk_key();
                 }
                 this.mark_seen_if_watching(cx);
             }),
@@ -1745,6 +1747,8 @@ impl Render for Shell {
         let root = div()
             .key_context("Shell")
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|this, ev, _, cx| this.talk_key_down(ev, cx)))
+            .capture_key_up(cx.listener(|this, ev, _, cx| this.talk_key_up(ev, cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleSearch, window, cx| this.toggle_search(window, cx)),
             )

@@ -208,3 +208,32 @@ async fn a_device_knows_when_your_seat_moves_to_another(pool: PgPool) {
     desktop.leave_voice().await.unwrap();
     assert_eq!(desktop.voice_here(), None);
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn push_to_talk_is_kept_on_this_device_and_gates_the_microphone(pool: PgPool) {
+    use yapp_client_core::VoiceInput;
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    assert_eq!(alice.voice_input(), VoiceInput::Open, "open mic by default");
+    assert_eq!(alice.push_to_talk_key(), None);
+    alice.set_voice_input(VoiceInput::PushToTalk).await.unwrap();
+    alice.set_push_to_talk_key(Some("f13")).await.unwrap();
+    assert_eq!(alice.voice_input(), VoiceInput::PushToTalk);
+    assert_eq!(alice.push_to_talk_key().as_deref(), Some("f13"));
+
+    let lounge = voice_channel(&env, &alice, "lounge").await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(!alice.mic_open(), "nothing held");
+    let mut events = alice.events();
+    alice.set_talking(true);
+    assert!(alice.mic_open());
+    let told = tokio::time::timeout(T, async {
+        while events.recv().await.unwrap() != ClientEvent::VoiceChanged {}
+    });
+    told.await.expect("the change is announced");
+    alice.leave_voice().await.unwrap();
+    assert!(!alice.mic_open(), "out of voice");
+    alice.join_voice(lounge).await.unwrap();
+    assert!(!alice.mic_open(), "leaving let go of the key");
+}

@@ -16,6 +16,40 @@ use crate::error::ClientError;
 /// (passes last a minute).
 const PASS_MARGIN: time::Duration = time::Duration::seconds(10);
 
+/// The preferences behind push-to-talk, kept per device.
+const INPUT_KEY: &str = "voice.input";
+const TALK_KEY_KEY: &str = "voice.push_to_talk_key";
+
+/// When your microphone sends while you hold a seat on this device and aren't muted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VoiceInput {
+    /// Always.
+    #[default]
+    Open,
+    /// Only while the push-to-talk key is held.
+    PushToTalk,
+}
+
+impl VoiceInput {
+    fn name(self) -> &'static str {
+        match self {
+            VoiceInput::Open => "open",
+            VoiceInput::PushToTalk => "push_to_talk",
+        }
+    }
+}
+
+/// Whether the microphone sends: the seat is on this device (`here`), you aren't muted
+/// or deafened, and the mode allows it (push-to-talk needs the key `held`).
+pub(crate) fn mic_open(here: bool, choice: VoiceChoice, input: VoiceInput, held: bool) -> bool {
+    let unmuted = !choice.self_mute && !choice.self_deaf;
+    let allowed = match input {
+        VoiceInput::Open => true,
+        VoiceInput::PushToTalk => held,
+    };
+    here && unmuted && allowed
+}
+
 /// Your mute and deafen choice. It's kept while you're out of voice and applies when you
 /// join; deafened also shows you as muted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -52,6 +86,49 @@ impl ClientHandle {
     /// is on any). Kept through a dropped connection, as the server holds the seat.
     pub fn voice_here(&self) -> Option<ChannelId> {
         self.shared.voice.here()
+    }
+
+    /// When the microphone sends, as chosen on this device.
+    pub fn voice_input(&self) -> VoiceInput {
+        let stored = self.shared.cache.pref(INPUT_KEY).ok().flatten();
+        match stored.as_deref() {
+            Some(name) if name == VoiceInput::PushToTalk.name() => VoiceInput::PushToTalk,
+            _ => VoiceInput::Open,
+        }
+    }
+
+    pub async fn set_voice_input(&self, input: VoiceInput) -> Result<(), ClientError> {
+        self.shared.cache.set_pref(INPUT_KEY, input.name()).await?;
+        self.voice_changed();
+        Ok(())
+    }
+
+    /// The push-to-talk key, in the app's own notation (the client only keeps it).
+    pub fn push_to_talk_key(&self) -> Option<String> {
+        let stored = self.shared.cache.pref(TALK_KEY_KEY).ok().flatten();
+        stored.filter(|k| !k.is_empty())
+    }
+
+    /// Set the push-to-talk key, or clear it with `None`.
+    pub async fn set_push_to_talk_key(&self, key: Option<&str>) -> Result<(), ClientError> {
+        let key = key.unwrap_or_default();
+        self.shared.cache.set_pref(TALK_KEY_KEY, key).await?;
+        self.voice_changed();
+        Ok(())
+    }
+
+    /// The push-to-talk key went down (`true`) or up.
+    pub fn set_talking(&self, held: bool) {
+        if self.shared.voice.set_talking(held) {
+            self.voice_changed();
+        }
+    }
+
+    /// Whether the microphone should send now: the audio connection follows this.
+    pub fn mic_open(&self) -> bool {
+        let here = self.voice_here().is_some();
+        let held = self.shared.voice.talking();
+        mic_open(here, self.voice_choice(), self.voice_input(), held)
     }
 
     pub fn voice_choice(&self) -> VoiceChoice {
@@ -107,6 +184,7 @@ impl ClientHandle {
         self.shared.api.leave_voice().await?;
         self.shared.voice.keep_pass(None);
         self.shared.voice.set_here(None);
+        self.shared.voice.set_talking(false);
         self.shared.voice.left(self.shared.user.id);
         self.voice_changed();
         Ok(())
@@ -206,9 +284,20 @@ struct State {
     pass: Option<MediaGrantDto>,
     /// The voice channel whose seat this device holds.
     here: Option<ChannelId>,
+    /// The push-to-talk key is held.
+    talking: bool,
 }
 
 impl Voices {
+    pub(crate) fn talking(&self) -> bool {
+        self.lock().talking
+    }
+
+    /// Returns whether it changed.
+    pub(crate) fn set_talking(&self, held: bool) -> bool {
+        std::mem::replace(&mut self.lock().talking, held) != held
+    }
+
     pub(crate) fn here(&self) -> Option<ChannelId> {
         self.lock().here
     }
@@ -374,6 +463,27 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_microphone_opens_only_here_unmuted_and_when_the_mode_says() {
+        let open = VoiceChoice::default();
+        let muted = VoiceChoice {
+            self_mute: true,
+            self_deaf: false,
+        };
+        let deaf = VoiceChoice {
+            self_mute: false,
+            self_deaf: true,
+        };
+        use VoiceInput::{Open, PushToTalk};
+        assert!(mic_open(true, open, Open, false));
+        assert!(!mic_open(false, open, Open, true), "the seat is elsewhere");
+        assert!(!mic_open(true, muted, Open, true));
+        assert!(!mic_open(true, deaf, Open, true), "deafened mutes too");
+        assert!(!mic_open(true, open, PushToTalk, false), "key up");
+        assert!(mic_open(true, open, PushToTalk, true), "key held");
+        assert!(!mic_open(true, muted, PushToTalk, true), "mute wins");
+    }
 
     fn seat(user: UserId, channel: ChannelId, mute: bool, deaf: bool) -> VoiceStateDto {
         VoiceStateDto {
