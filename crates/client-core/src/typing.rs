@@ -84,6 +84,15 @@ impl Typists {
         true
     }
 
+    /// Sending typing in `channel` noted at `at` failed: forget it, so the next keystroke
+    /// tries again (unless a later send has been noted since).
+    fn unsend(&self, channel: ChannelId, at: Instant) {
+        let mut inner = self.lock();
+        if inner.sent.get(&channel) == Some(&at) {
+            inner.sent.remove(&channel);
+        }
+    }
+
     /// Off the gateway: nobody is known to be typing. Returns the channels that had
     /// someone.
     pub(crate) fn forget(&self) -> Vec<ChannelId> {
@@ -98,10 +107,14 @@ impl ClientHandle {
     /// once every few seconds; not sent while offline.
     pub async fn typing(&self, channel: ChannelId) -> Result<()> {
         let sh = &self.shared;
-        if sh.offline || !sh.typists.should_send(channel, Instant::now()) {
+        let now = Instant::now();
+        if sh.offline || !sh.typists.should_send(channel, now) {
             return Ok(());
         }
-        Ok(sh.api.typing(channel).await?)
+        sh.api.typing(channel).await.map_err(|e| {
+            sh.typists.unsend(channel, now);
+            e.into()
+        })
     }
 
     /// Who else is typing in `channel` now, first to start first; not people you've
@@ -139,6 +152,24 @@ mod tests {
         assert!(!t.stopped(ch, bob));
         assert_eq!(t.in_channel(ch, now + Duration::from_secs(2)), [alice]);
         assert!(t.in_channel(ChannelId::new(), now).is_empty());
+    }
+
+    #[test]
+    fn a_failed_send_is_retried_on_the_next_keystroke() {
+        let t = Typists::default();
+        let ch = ChannelId::new();
+        let t0 = Instant::now();
+        assert!(t.should_send(ch, t0));
+        t.unsend(ch, t0);
+        assert!(
+            t.should_send(ch, t0 + Duration::from_secs(1)),
+            "tries again"
+        );
+        t.unsend(ch, t0);
+        assert!(
+            !t.should_send(ch, t0 + Duration::from_secs(2)),
+            "an older failure doesn't undo a later send"
+        );
     }
 
     #[test]
