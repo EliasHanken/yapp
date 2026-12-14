@@ -176,7 +176,9 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
             .await
             .map_err(|_| close::BAD_FRAME)?;
         }
-        if wants_voice {
+        // A connection killed while resuming (its access changed) gets no snapshot of
+        // channels it may no longer read; it reconnects and gets a fresh one.
+        if wants_voice && !kill.is_killed() {
             // Like presence: fresh, with changes since registering queued behind it.
             let channels: Vec<ChannelId> = readable.keys().copied().collect();
             let states = hub.voice_states(&channels);

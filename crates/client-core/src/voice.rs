@@ -2,8 +2,7 @@
 //! your own seat and mute/deafen choice. Held in memory only, like presence: it is
 //! ephemeral, and unknown while disconnected (a reconnect brings a fresh snapshot).
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use yapp_domain::{ChannelId, UserId};
@@ -38,6 +37,9 @@ impl ClientHandle {
     /// A person's name and picture, if this device knows them. Someone in voice who
     /// isn't known yet is looked up; [`ClientEvent::VoiceChanged`] follows.
     pub fn known_user(&self, user: UserId) -> Option<yapp_protocol::http::UserDto> {
+        if user == self.shared.user.id {
+            return Some(self.user());
+        }
         self.shared.cache.user(user).ok().flatten()
     }
 
@@ -107,42 +109,58 @@ impl ClientHandle {
 /// Look up the people among `users` this device doesn't know yet, in the background:
 /// their names and pictures go into the cache, then [`ClientEvent::VoiceChanged`]. Voice
 /// channels are workspace channels, so everyone in one is among the people you can
-/// message. One lookup at a time.
+/// message. One lookup at a time; someone who turns up meanwhile gets a second round.
+/// Each person is tried once per connection, so someone the lookup doesn't return
+/// can't cause a request per frame.
 pub(crate) fn learn_unknown(sh: &Arc<Shared>, users: impl IntoIterator<Item = UserId>) {
-    let unknown = users
+    let unknown: Vec<UserId> = users
         .into_iter()
-        .any(|u| matches!(sh.cache.user(u), Ok(None)));
-    if !unknown || sh.voice.looking_up.swap(true, Ordering::AcqRel) {
+        .filter(|u| *u != sh.user.id && matches!(sh.cache.user(*u), Ok(None)))
+        .collect();
+    if !sh.voice.want_lookup(&unknown) {
         return;
     }
     let sh = sh.clone();
     tokio::spawn(async move {
-        match sh.api.people().await {
-            Ok(people) => {
-                for person in people {
-                    if let Err(e) = sh.cache.store_user(person).await {
-                        tracing::warn!(error = %e, "storing a person failed");
+        loop {
+            match sh.api.people().await {
+                Ok(people) => {
+                    for person in people {
+                        if let Err(e) = sh.cache.store_user(person).await {
+                            tracing::warn!(error = %e, "storing a person failed");
+                        }
                     }
                 }
+                Err(e) => tracing::warn!(error = %e, "looking up people in voice failed"),
             }
-            Err(e) => tracing::warn!(error = %e, "looking up people in voice failed"),
+            let again = sh.voice.lookup_done();
+            let _ = sh.events.send(ClientEvent::VoiceChanged);
+            if !again {
+                break;
+            }
         }
-        sh.voice.looking_up.store(false, Ordering::Release);
-        let _ = sh.events.send(ClientEvent::VoiceChanged);
     });
 }
 
 #[derive(Default)]
 pub(crate) struct Voices {
     inner: Mutex<State>,
-    /// A lookup of unknown people is running ([`learn_unknown`]).
-    looking_up: AtomicBool,
+}
+
+/// The lookup of unknown people ([`learn_unknown`]).
+#[derive(Default)]
+struct Lookup {
+    running: bool,
+    /// Someone new turned up while it ran.
+    again: bool,
+    tried: HashSet<UserId>,
 }
 
 #[derive(Default)]
 struct State {
     seats: HashMap<UserId, VoiceStateDto>,
     choice: VoiceChoice,
+    lookup: Lookup,
 }
 
 impl Voices {
@@ -218,8 +236,41 @@ impl Voices {
     }
 
     /// Disconnected: we no longer know who is where. Returns whether anything changed.
+    /// Whether to start a lookup for `unknown`: not for people already tried, and not
+    /// while one runs (that one goes again instead).
+    pub(crate) fn want_lookup(&self, unknown: &[UserId]) -> bool {
+        let mut state = self.lock();
+        let lookup = &mut state.lookup;
+        let mut new = false;
+        for user in unknown {
+            new |= lookup.tried.insert(*user);
+        }
+        if !new {
+            return false;
+        }
+        if lookup.running {
+            lookup.again = true;
+            return false;
+        }
+        lookup.running = true;
+        true
+    }
+
+    /// A lookup finished: returns whether to go again.
+    pub(crate) fn lookup_done(&self) -> bool {
+        let mut state = self.lock();
+        let lookup = &mut state.lookup;
+        if std::mem::take(&mut lookup.again) {
+            return true;
+        }
+        lookup.running = false;
+        false
+    }
+
     pub(crate) fn forget(&self) -> bool {
         let mut state = self.lock();
+        // A new connection may bring people we couldn't find before.
+        state.lookup.tried.clear();
         let had = !state.seats.is_empty();
         state.seats.clear();
         had
@@ -305,5 +356,25 @@ mod tests {
         voices.joined_room(me, b, vec![seat(me, b, false, false)]);
         voices.left_channel(me, a);
         assert_eq!(voices.of(me).map(|s| s.channel_id), Some(b));
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    #[test]
+    fn each_unknown_person_is_looked_up_once_and_latecomers_get_a_second_round() {
+        let (a, b) = (UserId::new(), UserId::new());
+        let voices = Voices::default();
+        assert!(voices.want_lookup(&[a]), "first: start");
+        assert!(
+            !voices.want_lookup(&[b]),
+            "while running: queued, not started"
+        );
+        assert!(voices.lookup_done(), "b arrived meanwhile: go again");
+        assert!(!voices.lookup_done(), "then stop");
+        assert!(!voices.want_lookup(&[a, b]), "tried already: no new lookup");
+        assert!(!voices.want_lookup(&[]));
     }
 }
