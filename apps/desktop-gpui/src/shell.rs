@@ -58,6 +58,8 @@ actions!(
         ToggleInspector,
         CopyMessage,
         OpenSettings,
+        /// Escape: close the topmost open thing (see `escape.rs`).
+        CloseTopmost,
         Quit
     ]
 );
@@ -262,8 +264,8 @@ impl Shell {
             cx.subscribe(&composer, |this, _, _: &TabPressed, cx| {
                 this.accept_first_match(cx)
             }),
-            cx.subscribe(&composer, |this, _, _: &Cancel, cx| {
-                this.cancel_reply(cx);
+            cx.subscribe_in(&composer, window, |this, _, _: &Cancel, window, cx| {
+                this.escape(window, cx);
             }),
         ];
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
@@ -661,6 +663,30 @@ impl Shell {
     pub(crate) fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.composer.focus_handle(cx);
         window.focus(&handle, cx);
+    }
+
+    /// Whether `layer` is open (for Escape).
+    pub(crate) fn is_open(&self, layer: crate::escape::Layer) -> bool {
+        use crate::escape::Layer;
+        match layer {
+            Layer::Panel => self.modal.is_some(),
+            Layer::StatusMenu => self.status_menu,
+            Layer::Edit => self.editing.is_some(),
+            Layer::QuickReactions => self.reacting.is_some(),
+            Layer::PendingDelete => self.confirm_delete.is_some(),
+            Layer::Suggestions => self.shortcode.is_some() || self.mention.is_some(),
+            Layer::Reply => self.replying_to.is_some(),
+            Layer::Selection => self.text_selection.is_some(),
+            Layer::Highlight => self.highlighted.is_some(),
+        }
+    }
+
+    pub(crate) fn clear_text_selection(&mut self) {
+        self.text_selection = None;
+    }
+
+    pub(crate) fn clear_highlight(&mut self) {
+        self.highlighted = None;
     }
 
     pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2179,6 +2205,9 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_settings(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &CloseTopmost, window, cx| {
+                this.escape(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &NextChannel, _, cx| this.step_channel(1, cx)))
             .on_action(cx.listener(|this, _: &PrevChannel, _, cx| this.step_channel(-1, cx)))
             .on_action(cx.listener(|this, _: &NextUnread, _, cx| this.step_unread(true, cx)))

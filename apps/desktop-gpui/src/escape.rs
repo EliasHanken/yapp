@@ -1,0 +1,88 @@
+//! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
+//! press (a panel, a menu, an edit, quick reactions, a pending delete, suggestions, a
+//! reply, a text selection, a highlight). Text boxes see Escape first; the composer and
+//! the edit box hand it here, so it works the same from them.
+
+use gpui::{Context, Window};
+
+use crate::shell::Shell;
+
+/// What can be open, topmost first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layer {
+    Panel,
+    StatusMenu,
+    Edit,
+    QuickReactions,
+    PendingDelete,
+    Suggestions,
+    Reply,
+    Selection,
+    Highlight,
+}
+
+impl Layer {
+    const TOP_FIRST: [Layer; 9] = [
+        Layer::Panel,
+        Layer::StatusMenu,
+        Layer::Edit,
+        Layer::QuickReactions,
+        Layer::PendingDelete,
+        Layer::Suggestions,
+        Layer::Reply,
+        Layer::Selection,
+        Layer::Highlight,
+    ];
+}
+
+/// The topmost open layer, by `open`.
+pub(crate) fn topmost(open: impl Fn(Layer) -> bool) -> Option<Layer> {
+    Layer::TOP_FIRST.into_iter().find(|l| open(*l))
+}
+
+impl Shell {
+    /// Close the topmost open thing. Returns whether there was one.
+    pub(crate) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(layer) = topmost(|l| self.is_open(l)) else {
+            return false;
+        };
+        match layer {
+            Layer::Panel => self.close_modal(window, cx),
+            Layer::StatusMenu => self.status_menu = false,
+            Layer::Edit => self.cancel_edit(window, cx),
+            Layer::QuickReactions => self.reacting = None,
+            Layer::PendingDelete => self.confirm_delete = None,
+            Layer::Suggestions => {
+                self.shortcode = None;
+                self.mention = None;
+            }
+            Layer::Reply => {
+                self.cancel_reply(cx);
+            }
+            Layer::Selection => self.clear_text_selection(),
+            Layer::Highlight => self.clear_highlight(),
+        }
+        cx.notify();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_topmost_open_layer_goes_first() {
+        assert_eq!(topmost(|_| false), None);
+        assert_eq!(topmost(|_| true), Some(Layer::Panel));
+        let open = [Layer::Highlight, Layer::Selection, Layer::Edit];
+        assert_eq!(topmost(|l| open.contains(&l)), Some(Layer::Edit));
+        let open = [Layer::Highlight, Layer::Reply, Layer::Suggestions];
+        assert_eq!(
+            topmost(|l| open.contains(&l)),
+            Some(Layer::Suggestions),
+            "suggestions above the reply they're typed under"
+        );
+        assert_eq!(topmost(|l| l == Layer::Highlight), Some(Layer::Highlight));
+    }
+}

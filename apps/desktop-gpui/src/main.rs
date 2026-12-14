@@ -18,6 +18,7 @@ mod drafts;
 mod editing;
 mod emoji_picker;
 mod errors;
+mod escape;
 mod form;
 mod gif_images;
 mod gif_shelf;
@@ -68,8 +69,8 @@ use gpui::{App, AppContext as _, Bounds, KeyBinding, WindowBounds, WindowOptions
 
 use crate::root::Root;
 use crate::shell::{
-    CopyMessage, NextChannel, NextUnread, OpenSettings, PrevChannel, PrevUnread, Quit,
-    SwitchWorkspace, ToggleInspector, ToggleSearch,
+    CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings, PrevChannel, PrevUnread,
+    Quit, SwitchWorkspace, ToggleInspector, ToggleSearch,
 };
 
 fn main() {
@@ -149,6 +150,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", search::SelectPrev, Some("Search")),
         KeyBinding::new("down", search::SelectNext, Some("Search")),
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("escape", CloseTopmost, shell),
     ];
     const WORKSPACE_KEYS: [(&str, &str); 9] = [
         ("cmd-1", "ctrl-1"),
