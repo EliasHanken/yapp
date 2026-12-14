@@ -325,6 +325,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::VoiceChanged
                         | ClientEvent::CallChanged
                         | ClientEvent::SpeakingChanged
+                        | ClientEvent::AudioDevicesChanged
                         | ClientEvent::CustomEmojiChanged { .. }
                         | ClientEvent::StickersChanged(_)
                         | ClientEvent::TypingChanged { .. },

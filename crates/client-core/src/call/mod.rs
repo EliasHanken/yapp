@@ -5,18 +5,23 @@
 //! WebRTC stack: an app hands one in ([`crate::ClientConfig::call_engine`]); without
 //! one, voice works as before, silently. The adapter for LiveKit (ADR-0009) is the
 //! `yapp-media-livekit` crate. [`driver`] makes the call follow the seat, your mute and
-//! deafen choice, and push-to-talk.
+//! deafen choice, push-to-talk, and the microphone and speakers you pick ([`devices`]).
 
+mod devices;
 mod driver;
 
 use std::fmt;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::{Notify, mpsc};
 use yapp_domain::UserId;
 use yapp_protocol::http::MediaEngine;
 
+pub use devices::{
+    AudioDevice, AudioDeviceId, AudioDeviceLists, AudioDevices, ChosenDevice, DeviceChoice,
+    DeviceKind, DeviceSelection, find_device,
+};
 pub(crate) use driver::run;
 
 use crate::client::ClientHandle;
@@ -30,15 +35,31 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
     /// The media server this engine speaks to; passes for any other kind aren't tried.
     fn kind(&self) -> MediaEngine;
 
+    /// The microphones and speakers there are now. Must not open them: listing happens
+    /// outside calls too, and must never start the microphone or ask for permission.
+    fn audio_devices(&self) -> BoxFuture<'_, Result<AudioDeviceLists, CallError>>;
+
     /// Join the room `pass` lets you into, publish the microphone, and play what others
-    /// send. `controls` hold from the first moment: a muted join never sends a sound.
-    /// What happens to the call afterwards arrives on `events` until it ends.
+    /// send. `controls` and `devices` hold from the first moment: a muted join never
+    /// sends a sound, and a picked microphone is the first one opened. A device that
+    /// can't be used doesn't fail the call: [`Connected`] says which, and the call uses
+    /// what it can (a picked device that is gone gives way to the system default). What
+    /// happens to the call afterwards arrives on `events` until it ends; that includes
+    /// [`CallEvent::DevicesChanged`] whenever the devices there are change.
     fn connect(
         &self,
         pass: MediaPass,
         controls: CallControls,
+        devices: DeviceSelection,
         events: CallEvents,
-    ) -> BoxFuture<'_, Result<Box<dyn Call>, CallError>>;
+    ) -> BoxFuture<'_, Result<Connected, CallError>>;
+}
+
+/// A call that came up, and whether each of the devices asked for is the one it uses.
+pub struct Connected {
+    pub call: Box<dyn Call>,
+    pub input: Result<(), CallError>,
+    pub output: Result<(), CallError>,
 }
 
 /// A connected call. Dropping it without [`Call::hang_up`] may leave the media server
@@ -46,6 +67,17 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
 pub trait Call: Send {
     /// Start or stop sending and hearing. Takes effect at once, without reconnecting.
     fn apply(&self, controls: CallControls);
+
+    /// Switch the microphone or the speakers to `device` (`None`: the system default)
+    /// without reconnecting. On an error the call keeps the device it had. May run long
+    /// (the sound card restarts) and is given up on after a while; an engine must make
+    /// sure that a switch finishing late, after a mute or a hang-up, leaves the
+    /// microphone as those left it.
+    fn use_device(
+        &self,
+        kind: DeviceKind,
+        device: Option<ChosenDevice>,
+    ) -> BoxFuture<'static, Result<(), CallError>>;
 
     /// Leave the room and release the microphone and speakers.
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()>;
@@ -72,7 +104,7 @@ impl fmt::Debug for MediaPass {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallControls {
     /// Send the microphone. Off is a muted track, not a torn-down one, so it comes
-    /// back at once (push-to-talk depends on that).
+    /// back quickly (push-to-talk depends on that).
     pub send: bool,
     /// Hear nobody: others' audio is neither played nor fetched.
     pub deafened: bool,
@@ -100,6 +132,10 @@ pub enum CallEvent {
     Ended(CallEnd),
     /// Everyone speaking now (yourself included), by the media server's name for them.
     Speakers(Vec<HeardSpeaker>),
+    /// The microphones and speakers there are changed (one was plugged in or out, or
+    /// the system's default moved): all of them now. Client-core switches the call if
+    /// that changes what it should use.
+    DevicesChanged(AudioDeviceLists),
 }
 
 /// Someone speaking, as the engine names them: for our rooms the identity is a user id.
@@ -138,6 +174,10 @@ pub enum CallError {
     /// The microphone or speakers couldn't be opened.
     #[error("couldn't open the microphone or speakers: {0}")]
     Devices(String),
+    /// That device change takes effect only after restarting the app (LiveKit on
+    /// Windows can't go back to the system default once a device was picked).
+    #[error("this takes effect after restarting YAPP")]
+    RestartNeeded,
 }
 
 /// The audio connection for the voice seat this device holds.
@@ -169,18 +209,24 @@ pub struct Speaker {
     pub level: f32,
 }
 
-/// The call's state and who is speaking, for the UI.
+/// The call's state, who is speaking, and the devices there are, for the UI.
 #[derive(Debug, Default)]
 pub(crate) struct Calls {
     inner: Mutex<CallsInner>,
     /// Asks the driver to try connecting now, whatever it was waiting for.
     retry: Notify,
+    /// The app's engine, if it gave one; set once at start.
+    engine: OnceLock<Arc<dyn CallEngine>>,
 }
 
 #[derive(Debug, Default)]
 struct CallsInner {
     state: CallState,
     speakers: Vec<Speaker>,
+    /// As last listed; `None` until then.
+    devices: Option<AudioDeviceLists>,
+    /// Why the call couldn't switch the microphone, and the speakers.
+    switch_failed: [Option<String>; 2],
 }
 
 impl Calls {
@@ -195,6 +241,37 @@ impl Calls {
         let changed = inner.speakers != speakers;
         inner.speakers = speakers;
         changed
+    }
+
+    /// Returns whether they changed.
+    pub(crate) fn set_device_lists(&self, lists: AudioDeviceLists) -> bool {
+        let mut inner = self.lock();
+        let changed = inner.devices.as_ref() != Some(&lists);
+        inner.devices = Some(lists);
+        changed
+    }
+
+    pub(crate) fn device_lists(&self) -> Option<AudioDeviceLists> {
+        self.lock().devices.clone()
+    }
+
+    /// Returns whether it changed.
+    pub(crate) fn set_switch_failed(&self, kind: DeviceKind, why: Option<String>) -> bool {
+        let mut inner = self.lock();
+        let slot = &mut inner.switch_failed[kind as usize];
+        std::mem::replace(slot, why.clone()) != why
+    }
+
+    pub(crate) fn switch_failed(&self, kind: DeviceKind) -> Option<String> {
+        self.lock().switch_failed[kind as usize].clone()
+    }
+
+    pub(crate) fn set_engine(&self, engine: Arc<dyn CallEngine>) {
+        let _ = self.engine.set(engine);
+    }
+
+    pub(crate) fn engine(&self) -> Option<&Arc<dyn CallEngine>> {
+        self.engine.get()
     }
 
     pub(crate) fn want_retry(&self) {
