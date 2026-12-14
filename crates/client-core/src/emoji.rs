@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-pub use emojis::{Emoji, Group, SkinTone, get};
+pub use emojis::{Emoji, Group, SkinTone, UnicodeVersion, get};
 
 use crate::client::ClientHandle;
 use crate::error::Result;
@@ -13,6 +13,11 @@ use crate::error::Result;
 pub const RECENT_LIMIT: usize = 24;
 /// A shortcode needs this many characters after the colon before it's looked up.
 pub const SHORTCODE_MIN: usize = 2;
+
+/// The newest emoji a picker offers. The `emojis` table runs ahead of the system emoji
+/// fonts, which draw anything newer as a "?" box: Unicode 17 is what macOS 27 draws.
+/// Emoji in messages from elsewhere are still shown as they are.
+pub const NEWEST: UnicodeVersion = UnicodeVersion::new(17, 0);
 
 const RECENT_KEY: &str = "emoji.recent";
 const TONE_KEY: &str = "emoji.skin_tone";
@@ -36,6 +41,7 @@ pub fn search(query: &str, limit: usize) -> Vec<&'static Emoji> {
         return Vec::new();
     }
     let mut ranked: Vec<(u8, &'static Emoji)> = emojis::iter()
+        .filter(|e| drawable(e))
         .filter_map(|e| rank(e, &q).map(|r| (r, e)))
         .collect();
     ranked.sort_by_key(|(r, _)| *r);
@@ -83,8 +89,17 @@ pub fn closed_shortcode_at(text: &str, cursor: usize) -> Option<(Range<usize>, &
         return None;
     }
     let (range, code) = shortcode_at(text, inner)?;
-    let emoji = emojis::get_by_shortcode(code)?;
+    let emoji = emojis::get_by_shortcode(code).filter(|e| drawable(e))?;
     Some((range.start..cursor, emoji))
+}
+
+/// A category's emoji, in table order.
+pub fn in_group(group: Group) -> impl Iterator<Item = &'static Emoji> {
+    group.emojis().filter(|e| drawable(e))
+}
+
+fn drawable(e: &Emoji) -> bool {
+    e.unicode_version() <= NEWEST
 }
 
 /// `emoji` in `tone`, where it has skin tones; otherwise as it is.
@@ -144,6 +159,22 @@ impl ClientHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emoji_newer_than_the_system_fonts_are_not_offered() {
+        let cracking = emojis::get("🫫").unwrap(); // Unicode 18
+        let melting = emojis::get("🫠").unwrap(); // Unicode 14
+        assert!(!search("cracking", 10).contains(&cracking));
+        assert!(search("melting", 10).contains(&melting));
+        let smileys: Vec<_> = in_group(Group::SmileysAndEmotion).collect();
+        assert!(!smileys.contains(&cracking));
+        assert!(smileys.contains(&melting));
+        assert_eq!(
+            closed_shortcode_at(":pickle:", 8),
+            None,
+            "pickle is Unicode 18"
+        );
+    }
 
     fn strs(found: &[&Emoji]) -> Vec<String> {
         found.iter().map(|e| e.as_str().to_owned()).collect()
