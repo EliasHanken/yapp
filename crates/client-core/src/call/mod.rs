@@ -13,7 +13,7 @@ use std::fmt;
 use std::pin::Pin;
 use std::sync::Mutex;
 
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use yapp_domain::UserId;
 use yapp_protocol::http::MediaEngine;
 
@@ -127,7 +127,8 @@ impl CallEvents {
     }
 }
 
-/// An engine couldn't connect a call. Client-core tries again with a fresh pass.
+/// An engine couldn't connect a call. Client-core tries again with a fresh pass, except
+/// after [`CallError::Devices`] ([`CallState::NoDevices`]).
 #[derive(Debug, thiserror::Error)]
 pub enum CallError {
     /// The media server couldn't be reached, turned the pass down, or the connection
@@ -153,6 +154,11 @@ pub enum CallState {
     /// You hold a seat but there's no audio for it: the server has no media service,
     /// or one this app can't speak to. Checked again now and then.
     Unavailable,
+    /// The microphone or speakers couldn't be opened: no permission, none there, or
+    /// taken. Not tried again by itself (each try would reopen the devices, and could
+    /// ask for permission again); joining again or [`ClientHandle::retry_call`] does,
+    /// once something changed. Slice 3b shows this and offers the fix.
+    NoDevices,
 }
 
 /// Someone speaking in your call now.
@@ -167,6 +173,8 @@ pub struct Speaker {
 #[derive(Debug, Default)]
 pub(crate) struct Calls {
     inner: Mutex<CallsInner>,
+    /// Asks the driver to try connecting now, whatever it was waiting for.
+    retry: Notify,
 }
 
 #[derive(Debug, Default)]
@@ -189,6 +197,14 @@ impl Calls {
         changed
     }
 
+    pub(crate) fn want_retry(&self) {
+        self.retry.notify_one();
+    }
+
+    pub(crate) async fn retry_wanted(&self) {
+        self.retry.notified().await;
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, CallsInner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -205,6 +221,13 @@ impl ClientHandle {
     /// come with [`crate::ClientEvent::SpeakingChanged`].
     pub fn speakers(&self) -> Vec<Speaker> {
         self.shared.calls.lock().speakers.clone()
+    }
+
+    /// Try connecting the call again now: after the microphone couldn't be opened
+    /// ([`CallState::NoDevices`]) and you've fixed that (granted permission, plugged one
+    /// in, picked another), or to skip a wait between attempts.
+    pub fn retry_call(&self) {
+        self.shared.calls.want_retry();
     }
 
     /// Whether `user` is speaking in your call now.

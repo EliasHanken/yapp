@@ -12,8 +12,8 @@ use tokio::time::Instant;
 use yapp_domain::{ChannelId, UserId};
 
 use super::{
-    Call, CallControls, CallEngine, CallEvent, CallEvents, CallState, HeardSpeaker, MediaPass,
-    Speaker,
+    Call, CallControls, CallEngine, CallError, CallEvent, CallEvents, CallState, HeardSpeaker,
+    MediaPass, Speaker,
 };
 use crate::client::ClientEvent;
 use crate::engine::Shared;
@@ -27,6 +27,10 @@ const RETRY_FIRST: Duration = Duration::from_millis(500);
 const RETRY_CAP: Duration = Duration::from_secs(15);
 /// Without a media service the answer won't change soon: ask again rarely.
 const UNAVAILABLE_RETRY: Duration = Duration::from_secs(30);
+/// Hanging up tells the media server we've gone; on a dead network that never finishes.
+/// Past this we stop waiting (the media server notices by itself), so leaving, moving
+/// and shutting down never hang on it.
+const HANG_UP_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A call that is up, and what it was last told.
 struct Live {
@@ -44,6 +48,8 @@ enum NoCall {
     Moved,
     /// A join from this device is on its way, with a pass: its answer wakes us.
     Joining,
+    /// The microphone or speakers wouldn't open: waits for you to act.
+    NoDevices,
     /// Worth trying again soon.
     Failed,
 }
@@ -54,6 +60,7 @@ pub(crate) async fn run(sh: Arc<Shared>, engine: Arc<dyn CallEngine>) {
         sh,
         engine,
         live: None,
+        wanted: None,
         retry: Retry::default(),
     };
     loop {
@@ -72,6 +79,8 @@ struct Driver {
     engine: Arc<dyn CallEngine>,
     wake: broadcast::Receiver<ClientEvent>,
     live: Option<Live>,
+    /// The room last wanted; a new one starts the attempts afresh.
+    wanted: Option<ChannelId>,
     retry: Retry,
 }
 
@@ -89,6 +98,10 @@ impl Driver {
         let sh = &self.sh;
         loop {
             let want = sh.voice.here();
+            if want != self.wanted {
+                self.wanted = want;
+                self.retry.reset();
+            }
             if self.live.as_ref().is_some_and(|l| Some(l.room) != want) {
                 hang_up(sh, self.live.take()).await;
                 self.retry.reset();
@@ -108,8 +121,12 @@ impl Driver {
                         CallState::Connecting
                     };
                     set_state(sh, state);
+                    // Leaving or moving while connecting gives the connect up (dropping
+                    // it closes what it opened); mute and the like are applied once it's
+                    // up, below.
                     let attempt = tokio::select! {
                         _ = sh.cancel.cancelled() => return Next::Stop,
+                        () = seat_leaves(&mut self.wake, sh, room) => continue,
                         attempt = connect(sh, self.engine.as_ref(), room) => attempt,
                     };
                     match attempt {
@@ -124,6 +141,10 @@ impl Driver {
                         Err(NoCall::Unavailable) => {
                             set_state(sh, CallState::Unavailable);
                             self.retry.wait(UNAVAILABLE_RETRY);
+                        }
+                        Err(NoCall::NoDevices) => {
+                            set_state(sh, CallState::NoDevices);
+                            self.retry.hold();
                         }
                         Err(NoCall::Failed) => {
                             set_state(sh, CallState::Reconnecting);
@@ -173,6 +194,10 @@ impl Driver {
                     return Next::Continue;
                 }
                 _ = self.retry.sleep() => return Next::Continue,
+                () = self.sh.calls.retry_wanted() => {
+                    self.retry.reset();
+                    return Next::Continue;
+                }
             }
         }
     }
@@ -220,6 +245,10 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
             events: receiver,
             controls,
         }),
+        Ok(Err(e @ CallError::Devices(_))) => {
+            tracing::warn!(error = %e, "couldn't open the microphone or speakers");
+            Err(NoCall::NoDevices)
+        }
         Ok(Err(e)) => {
             tracing::warn!(error = %e, "couldn't connect the call");
             Err(NoCall::Failed)
@@ -232,10 +261,31 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
 }
 
 async fn hang_up(sh: &Shared, live: Option<Live>) {
-    if let Some(live) = live {
-        live.call.hang_up().await;
+    if let Some(live) = live
+        && tokio::time::timeout(HANG_UP_TIMEOUT, live.call.hang_up())
+            .await
+            .is_err()
+    {
+        tracing::warn!("hanging up took too long; left to the media server");
     }
     set_speakers(sh, &[]);
+}
+
+/// Returns once the seat is no longer in `room` on this device.
+async fn seat_leaves(wake: &mut broadcast::Receiver<ClientEvent>, sh: &Shared, room: ChannelId) {
+    loop {
+        match wake.recv().await {
+            Ok(ClientEvent::VoiceChanged | ClientEvent::Connection(_))
+            | Err(broadcast::error::RecvError::Lagged(_)) => {
+                if sh.voice.here() != Some(room) {
+                    return;
+                }
+            }
+            Ok(_) => {}
+            // Shutting down: the cancel token says so.
+            Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
+        }
+    }
 }
 
 async fn next_event(live: Option<&mut Live>) -> Option<CallEvent> {
@@ -282,11 +332,19 @@ struct Retry {
     at: Option<Instant>,
     /// Failed attempts in a row.
     attempts: u32,
+    /// Not until asked (a new room, or [`crate::ClientHandle::retry_call`]).
+    held: bool,
 }
 
 impl Retry {
     fn due(&self) -> bool {
-        self.at.is_none_or(|at| at <= Instant::now())
+        !self.held && self.at.is_none_or(|at| at <= Instant::now())
+    }
+
+    fn hold(&mut self) {
+        self.attempts += 1;
+        self.at = None;
+        self.held = true;
     }
 
     fn reset(&mut self) {

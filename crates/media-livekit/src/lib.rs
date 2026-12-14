@@ -17,6 +17,12 @@
 //! For slice 3b: device choice belongs on [`LiveKitEngine`] (`PlatformAudio` lists
 //! devices and switches them while running), and per-person volume on the call. The SDK
 //! has no per-person volume: see "Per-person volume" in docs/research/livekit-spike.md.
+//! When the devices won't open (permission denied, none there), the connect fails with
+//! [`CallError::Devices`] and the call waits in `CallState::NoDevices` instead of
+//! reopening them every few seconds: 3b shows why, and calls `ClientHandle::retry_call`
+//! once the user granted permission or picked a device. And while muted the track stays
+//! published, so the OS's "microphone in use" indicator stays on; whether muting should
+//! unpublish instead (indicator off, unmuting takes a moment) is 3b's call.
 
 mod call;
 mod headless;

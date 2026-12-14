@@ -10,12 +10,15 @@
 
 mod support;
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sqlx::PgPool;
+use support::proxy::FaultProxy;
 use support::{Env, PW, eventually};
+use tokio::sync::Notify;
+use url::Url;
 use yapp_client_core::call::{
     BoxFuture, Call, CallControls, CallEnd, CallEngine, CallError, CallEvent, CallEvents,
     CallState, HeardSpeaker, MediaPass, Speaker,
@@ -70,10 +73,32 @@ struct Placed {
 }
 
 /// The app's side: connects every call at once (or refuses the next few), and records it.
+/// It can also hold connects until released, fail to open the devices, and hang up
+/// forever.
 #[derive(Debug, Default)]
 struct FakeEngine {
     calls: Arc<Mutex<Vec<Placed>>>,
     refuse: AtomicU32,
+    /// Connects started, including refused and abandoned ones.
+    attempts: AtomicU32,
+    /// While set, connects wait for [`FakeEngine::release`].
+    hold: AtomicBool,
+    released: Notify,
+    /// Connects given up on (their future dropped) before finishing.
+    abandoned: Arc<AtomicU32>,
+    no_devices: AtomicBool,
+    hang_up_forever: Arc<AtomicBool>,
+}
+
+/// Counts a connect dropped before it finished.
+struct Abandon(Option<Arc<AtomicU32>>);
+
+impl Drop for Abandon {
+    fn drop(&mut self) {
+        if let Some(abandoned) = self.0.take() {
+            abandoned.fetch_add(1, Ordering::SeqCst);
+        }
+    }
 }
 
 impl CallEngine for FakeEngine {
@@ -88,6 +113,19 @@ impl CallEngine for FakeEngine {
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Box<dyn Call>, CallError>> {
         Box::pin(async move {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            let mut abandon = Abandon(Some(self.abandoned.clone()));
+            while self.hold.load(Ordering::SeqCst) {
+                let released = self.released.notified();
+                if !self.hold.load(Ordering::SeqCst) {
+                    break;
+                }
+                released.await;
+            }
+            abandon.0 = None;
+            if self.no_devices.load(Ordering::SeqCst) {
+                return Err(CallError::Devices("the fake has no microphone".into()));
+            }
             let refused = self
                 .refuse
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
@@ -105,6 +143,7 @@ impl CallEngine for FakeEngine {
             let call: Box<dyn Call> = Box::new(FakeCall {
                 calls: self.calls.clone(),
                 index: calls.len() - 1,
+                hang_up_forever: self.hang_up_forever.clone(),
             });
             Ok(call)
         })
@@ -114,6 +153,7 @@ impl CallEngine for FakeEngine {
 struct FakeCall {
     calls: Arc<Mutex<Vec<Placed>>>,
     index: usize,
+    hang_up_forever: Arc<AtomicBool>,
 }
 
 impl Call for FakeCall {
@@ -125,11 +165,25 @@ impl Call for FakeCall {
 
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()> {
         self.calls.lock().unwrap()[self.index].hung_up = true;
-        Box::pin(async {})
+        let forever = self.hang_up_forever.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if forever {
+                std::future::pending::<()>().await;
+            }
+        })
     }
 }
 
 impl FakeEngine {
+    fn release(&self) {
+        self.hold.store(false, Ordering::SeqCst);
+        self.released.notify_waiters();
+    }
+
+    fn attempts(&self) -> u32 {
+        self.attempts.load(Ordering::SeqCst)
+    }
+
     fn placed(&self) -> usize {
         self.calls.lock().unwrap().len()
     }
@@ -170,9 +224,20 @@ async fn env_with_media(pool: PgPool) -> (Env, Arc<FakeMediaServer>) {
 
 /// `user` signed in on a device called `device`, whose calls go to `engine`.
 async fn device(env: &Env, user: &str, device: &str, engine: &Arc<FakeEngine>) -> ClientHandle {
+    device_via(env, env.origin(), user, device, engine).await
+}
+
+/// [`device`], talking to our server at `origin` (a [`FaultProxy`] in front of it).
+async fn device_via(
+    env: &Env,
+    origin: Url,
+    user: &str,
+    device: &str,
+    engine: &Arc<FakeEngine>,
+) -> ClientHandle {
     let config = ClientConfig {
         call_engine: Some(engine.clone()),
-        ..env.config(env.origin(), device)
+        ..env.config(origin, device)
     };
     let c = ClientHandle::login(config, user, PW).await.unwrap();
     let up = || async { c.connection() == ConnectionState::Online };
@@ -439,4 +504,169 @@ async fn shutting_the_client_down_hangs_up(pool: PgPool) {
     alice.shutdown().await;
     assert!(engine.call(0).unwrap().2, "hung up before shutdown returns");
     assert_eq!(engine.controls_applied(0), applied);
+}
+
+/// Our server stops answering (down, overloaded, or a network that eats its replies)
+/// while the media server is fine: what you do to your call still happens at once.
+async fn unanswered(pool: PgPool) -> (Env, FaultProxy, Arc<FakeEngine>, ClientHandle) {
+    let (env, _) = env_with_media(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device_via(&env, origin, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    proxy.set_blackhole_downstream(true);
+    (env, proxy, engine, alice)
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn leaving_hangs_up_before_the_server_answers(pool: PgPool) {
+    let (_env, _proxy, engine, alice) = unanswered(pool).await;
+    let leaving = tokio::spawn({
+        let alice = alice.clone();
+        async move { alice.leave_voice().await }
+    });
+    let hung_up = || async { engine.call(0).unwrap().2 };
+    assert!(eventually(T, hung_up).await, "the microphone stops at once");
+    assert!(state_becomes(&alice, CallState::Idle).await);
+    assert!(
+        !leaving.is_finished(),
+        "while the server still hasn't answered"
+    );
+    leaving.abort();
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn muting_acts_before_the_server_answers_and_unmuting_waits_for_it(pool: PgPool) {
+    let (_env, _proxy, engine, alice) = unanswered(pool).await;
+    let muting = tokio::spawn({
+        let alice = alice.clone();
+        async move { alice.set_self_mute(true).await }
+    });
+    let now = |want: CallControls| {
+        let engine = engine.clone();
+        move || {
+            let engine = engine.clone();
+            async move { engine.call(0).is_some_and(|(_, c, _)| c == want) }
+        }
+    };
+    assert!(eventually(T, now(MUTED)).await, "muted at once");
+    assert!(
+        !muting.is_finished(),
+        "while the server still hasn't answered"
+    );
+    muting.abort();
+
+    let deafening = tokio::spawn({
+        let alice = alice.clone();
+        async move { alice.set_self_deaf(true).await }
+    });
+    let deaf = CallControls {
+        send: false,
+        deafened: true,
+    };
+    assert!(eventually(T, now(deaf)).await, "deafened at once");
+    deafening.abort();
+
+    let unmuting = tokio::spawn({
+        let alice = alice.clone();
+        async move {
+            alice.set_self_deaf(false).await?;
+            alice.set_self_mute(false).await
+        }
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        engine.call(0).unwrap().1,
+        deaf,
+        "louder waits for the server: others' view of you is never quieter than you are"
+    );
+    unmuting.abort();
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn leaving_while_connecting_gives_the_connect_up(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.hold.store(true, Ordering::SeqCst);
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(eventually(T, || async { engine.attempts() == 1 }).await);
+    assert_eq!(alice.call_state(), CallState::Connecting);
+
+    alice.leave_voice().await.unwrap();
+    assert!(
+        state_becomes(&alice, CallState::Idle).await,
+        "without waiting for the media server"
+    );
+    assert_eq!(
+        engine.abandoned.load(Ordering::SeqCst),
+        1,
+        "the connect was dropped"
+    );
+    engine.release();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(engine.placed(), 0, "no call came of it");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn muting_while_connecting_holds_once_connected(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.hold.store(true, Ordering::SeqCst);
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(eventually(T, || async { engine.attempts() == 1 }).await);
+    alice.set_self_mute(true).await.unwrap();
+    engine.release();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let muted = || async { engine.call(0).is_some_and(|(_, c, _)| c == MUTED) };
+    assert!(eventually(T, muted).await);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_microphone_that_wont_open_waits_for_you_to_act(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.no_devices.store(true, Ordering::SeqCst);
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::NoDevices).await);
+    // Past the first few retries' waits: no new attempt (each would reopen the device).
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(engine.attempts(), 1, "not tried again by itself");
+
+    alice.retry_call();
+    assert!(
+        eventually(T, || async { engine.attempts() == 2 }).await,
+        "asked: tried"
+    );
+    assert!(state_becomes(&alice, CallState::NoDevices).await);
+
+    engine.no_devices.store(false, Ordering::SeqCst);
+    alice.join_voice(lounge).await.unwrap();
+    assert!(
+        state_becomes(&alice, CallState::Connected).await,
+        "joining again tries again"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_hang_up_that_never_finishes_doesnt_hold_up_shutting_down(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.hang_up_forever.store(true, Ordering::SeqCst);
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    tokio::time::timeout(Duration::from_secs(4), alice.shutdown())
+        .await
+        .expect("shutdown gives up on the hang-up");
+    assert!(engine.call(0).unwrap().2, "it was asked to hang up");
 }

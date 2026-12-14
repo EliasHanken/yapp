@@ -43,16 +43,11 @@ impl LiveKitCall {
     ) -> Result<Self, CallError> {
         let (source, devices, headless) = match audio {
             Audio::Devices => {
-                let devices = PlatformAudio::new().map_err(devices_error)?;
-                // On by default already; said here because the product depends on it.
-                devices
-                    .configure_audio_processing(AudioProcessingOptions {
-                        echo_cancellation: true,
-                        noise_suppression: true,
-                        auto_gain_control: true,
-                        prefer_hardware_processing: false,
-                    })
-                    .map_err(devices_error)?;
+                // Opening the devices blocks (and may wait on a permission prompt): not on
+                // an async worker.
+                let devices = tokio::task::spawn_blocking(open_devices)
+                    .await
+                    .map_err(|e| CallError::Devices(format!("opening them stopped: {e}")))??;
                 (devices.rtc_source(), Some(devices), None)
             }
             Audio::Headless(headless) => {
@@ -162,8 +157,11 @@ impl Call for LiveKitCall {
             if let Err(e) = self.room.close().await {
                 tracing::debug!(error = %e, "closing the call's room");
             }
-            // The room is gone; now the device module may close the microphone.
-            drop(self.devices.take());
+            // The room is gone; now the device module may close the microphone, which
+            // blocks too.
+            if let Some(devices) = self.devices.take() {
+                let _ = tokio::task::spawn_blocking(move || drop(devices)).await;
+            }
         })
     }
 }
@@ -233,6 +231,22 @@ fn end_of(reason: DisconnectReason) -> CallEnd {
         DisconnectReason::DuplicateIdentity => CallEnd::Replaced,
         _ => CallEnd::Lost,
     }
+}
+
+/// The platform's microphone and speakers, with echo cancellation, noise suppression and
+/// automatic gain on.
+fn open_devices() -> Result<PlatformAudio, CallError> {
+    let devices = PlatformAudio::new().map_err(devices_error)?;
+    // On by default already; said here because the product depends on it.
+    devices
+        .configure_audio_processing(AudioProcessingOptions {
+            echo_cancellation: true,
+            noise_suppression: true,
+            auto_gain_control: true,
+            prefer_hardware_processing: false,
+        })
+        .map_err(devices_error)?;
+    Ok(devices)
 }
 
 fn devices_error(e: AudioError) -> CallError {
