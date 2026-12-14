@@ -32,6 +32,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>YAPP sends your voice to the people in your voice channel.</string>
 </dict>
 </plist>
 PLIST

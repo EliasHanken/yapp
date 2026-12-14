@@ -42,101 +42,154 @@ enum NoCall {
     Unavailable,
     /// The seat moved while we fetched the pass.
     Moved,
+    /// A join from this device is on its way, with a pass: its answer wakes us.
+    Joining,
     /// Worth trying again soon.
     Failed,
 }
 
 pub(crate) async fn run(sh: Arc<Shared>, engine: Arc<dyn CallEngine>) {
-    let mut wake = sh.events.subscribe();
-    let mut live: Option<Live> = None;
-    let mut retry = Retry::default();
+    let mut driver = Driver {
+        wake: sh.events.subscribe(),
+        sh,
+        engine,
+        live: None,
+        retry: Retry::default(),
+    };
     loop {
-        let want = sh.voice.here();
-        if live.as_ref().is_some_and(|l| Some(l.room) != want) {
-            hang_up(&sh, live.take()).await;
-            retry.reset();
+        if driver.follow_seat().await == Next::Stop {
+            break;
         }
-        match (live.as_mut(), want) {
-            (Some(l), Some(_)) => {
-                let controls = controls(&sh);
-                if controls != l.controls {
-                    l.call.apply(controls);
-                    l.controls = controls;
-                }
+        if driver.wait().await == Next::Stop {
+            break;
+        }
+    }
+    hang_up(&driver.sh, driver.live.take()).await;
+}
+
+struct Driver {
+    sh: Arc<Shared>,
+    engine: Arc<dyn CallEngine>,
+    wake: broadcast::Receiver<ClientEvent>,
+    live: Option<Live>,
+    retry: Retry,
+}
+
+#[derive(PartialEq, Eq)]
+enum Next {
+    Continue,
+    /// The client is shutting down.
+    Stop,
+}
+
+impl Driver {
+    /// Bring the call in line with the seat and the controls: hang up, connect or
+    /// apply, as needed.
+    async fn follow_seat(&mut self) -> Next {
+        let sh = &self.sh;
+        loop {
+            let want = sh.voice.here();
+            if self.live.as_ref().is_some_and(|l| Some(l.room) != want) {
+                hang_up(sh, self.live.take()).await;
+                self.retry.reset();
             }
-            (None, Some(room)) if retry.due() => {
-                let reconnecting = retry.attempts > 0;
-                set_state(
-                    &sh,
-                    if reconnecting {
+            match (self.live.as_mut(), want) {
+                (Some(live), Some(_)) => {
+                    let controls = controls(sh);
+                    if controls != live.controls {
+                        live.call.apply(controls);
+                        live.controls = controls;
+                    }
+                }
+                (None, Some(room)) if self.retry.due() => {
+                    let state = if self.retry.attempts > 0 {
                         CallState::Reconnecting
                     } else {
                         CallState::Connecting
-                    },
-                );
-                let attempt = tokio::select! {
-                    _ = sh.cancel.cancelled() => return,
-                    attempt = connect(&sh, engine.as_ref(), room) => attempt,
-                };
-                match attempt {
-                    Ok(l) => {
-                        live = Some(l);
-                        retry.reset();
-                        set_state(&sh, CallState::Connected);
+                    };
+                    set_state(sh, state);
+                    let attempt = tokio::select! {
+                        _ = sh.cancel.cancelled() => return Next::Stop,
+                        attempt = connect(sh, self.engine.as_ref(), room) => attempt,
+                    };
+                    match attempt {
+                        Ok(live) => {
+                            self.live = Some(live);
+                            self.retry.reset();
+                            set_state(sh, CallState::Connected);
+                        }
+                        // The frame saying where the seat went is on its way; it wakes us.
+                        Err(NoCall::Moved) => self.retry.back_off(),
+                        Err(NoCall::Joining) => return Next::Continue,
+                        Err(NoCall::Unavailable) => {
+                            set_state(sh, CallState::Unavailable);
+                            self.retry.wait(UNAVAILABLE_RETRY);
+                        }
+                        Err(NoCall::Failed) => {
+                            set_state(sh, CallState::Reconnecting);
+                            self.retry.back_off();
+                        }
                     }
-                    // The frame saying where the seat went is on its way; it wakes us.
-                    Err(NoCall::Moved) => retry.back_off(),
-                    Err(NoCall::Unavailable) => {
-                        set_state(&sh, CallState::Unavailable);
-                        retry.wait(UNAVAILABLE_RETRY);
-                    }
-                    Err(NoCall::Failed) => {
-                        set_state(&sh, CallState::Reconnecting);
-                        retry.back_off();
-                    }
+                    // Look again: the seat or the controls may have changed meanwhile.
+                    continue;
                 }
-                // Look again: the seat or the controls may have changed meanwhile.
-                continue;
+                (None, None) => {
+                    self.retry.reset();
+                    set_state(sh, CallState::Idle);
+                }
+                // A retry is due later; or a call without a seat, hung up above.
+                (None, Some(_)) | (Some(_), None) => {}
             }
-            (None, None) => {
-                retry.reset();
-                set_state(&sh, CallState::Idle);
-            }
-            _ => {}
+            return Next::Continue;
         }
+    }
 
-        tokio::select! {
-            _ = sh.cancel.cancelled() => {
-                hang_up(&sh, live.take()).await;
-                return;
+    /// Wait until voice state changes, the call reports something, or a retry is due.
+    async fn wait(&mut self) -> Next {
+        loop {
+            tokio::select! {
+                _ = self.sh.cancel.cancelled() => return Next::Stop,
+                woke = self.wake.recv() => match woke {
+                    Ok(ClientEvent::VoiceChanged | ClientEvent::Connection(_))
+                    | Err(broadcast::error::RecvError::Lagged(_)) => return Next::Continue,
+                    // Messages and the like: nothing for the call.
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Closed) => return Next::Stop,
+                },
+                event = next_event(self.live.as_mut()) => {
+                    match event {
+                        Some(CallEvent::Speakers(heard)) => set_speakers(&self.sh, &heard),
+                        Some(CallEvent::Reconnecting) => {
+                            set_state(&self.sh, CallState::Reconnecting);
+                        }
+                        Some(CallEvent::Reconnected) => set_state(&self.sh, CallState::Connected),
+                        Some(CallEvent::Ended(why)) => {
+                            tracing::info!(?why, "the call ended; connecting again if still seated");
+                            self.call_ended().await;
+                        }
+                        // The engine dropped its sender without saying why: the same.
+                        None => self.call_ended().await,
+                    }
+                    return Next::Continue;
+                }
+                _ = self.retry.sleep() => return Next::Continue,
             }
-            woke = wake.recv() => match woke {
-                Ok(ClientEvent::VoiceChanged | ClientEvent::Connection(_))
-                | Err(broadcast::error::RecvError::Lagged(_)) => {}
-                Ok(_) => continue,
-                Err(broadcast::error::RecvError::Closed) => {
-                    hang_up(&sh, live.take()).await;
-                    return;
-                }
-            },
-            event = next_event(live.as_mut()) => match event {
-                Some(CallEvent::Speakers(heard)) => set_speakers(&sh, &heard),
-                Some(CallEvent::Reconnecting) => set_state(&sh, CallState::Reconnecting),
-                Some(CallEvent::Reconnected) => set_state(&sh, CallState::Connected),
-                Some(CallEvent::Ended(why)) => {
-                    tracing::info!(?why, "the call ended; connecting again if still seated");
-                    call_ended(&sh, &mut live, &mut retry).await;
-                }
-                // The engine dropped its sender without saying why: the same.
-                None => call_ended(&sh, &mut live, &mut retry).await,
-            },
-            _ = retry.sleep() => {}
         }
+    }
+
+    /// The engine ended the call: forget it, and come back soon if still seated here.
+    async fn call_ended(&mut self) {
+        hang_up(&self.sh, self.live.take()).await;
+        set_state(&self.sh, CallState::Reconnecting);
+        self.retry.back_off();
     }
 }
 
 /// Fetch a pass for `room` and connect with it.
 async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Result<Live, NoCall> {
+    if sh.voice.joining() == Some(room) {
+        return Err(NoCall::Joining);
+    }
     let pass = match voice::media_grant(sh).await {
         Ok(Some(pass)) => pass,
         // No seat here any more (the frame saying so is on its way), or no media service.
@@ -176,13 +229,6 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
             Err(NoCall::Failed)
         }
     }
-}
-
-/// The engine ended the call: forget it, and come back soon if still seated here.
-async fn call_ended(sh: &Shared, live: &mut Option<Live>, retry: &mut Retry) {
-    hang_up(sh, live.take()).await;
-    set_state(sh, CallState::Reconnecting);
-    retry.back_off();
 }
 
 async fn hang_up(sh: &Shared, live: Option<Live>) {

@@ -104,13 +104,15 @@ lines and run `serve --bind 127.0.0.1:7171`. The proxy must pass WebSocket upgra
 so the per-address login limit applies to everyone at once. It doesn't read forwarded
 headers yet. The per-account limits still work.
 
-### Voice audio (optional, not yet usable)
+### Voice audio (optional, early)
 
-Voice channels work without this: people see who is in them. Audio will come from a
-separate media server (LiveKit, ADR-0009). The app server already hands out passes into
-voice rooms and removes people from rooms when they leave or lose access; that much was
-tried against LiveKit 1.14 (docs/research/livekit-spike.md). **No client plays audio
-yet**, so skip this section for now. To configure it anyway, add to `/etc/yapp/yapp.env`:
+Voice channels work without this: people see who is in them. Audio comes from a separate
+media server (LiveKit, ADR-0009). The app server hands out passes into voice rooms and
+removes people from rooms when they leave or lose access, and the desktop app connects
+audio when you join (M2a slice 3a). So far that is tested with synthetic audio between
+two clients and a LiveKit on one machine, not yet with microphones across a real
+network; device choice and per-person volume aren't in the app yet. To configure it, add
+to `/etc/yapp/yapp.env`:
 
 ```sh
 YAPP_MEDIA_URL=wss://media.example.org        # where clients will connect
