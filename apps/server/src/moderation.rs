@@ -31,6 +31,8 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::InviteRevoked => "invite_revoked",
         AuditAction::EmojiAdded => "emoji_added",
         AuditAction::EmojiRemoved => "emoji_removed",
+        AuditAction::StickerAdded => "sticker_added",
+        AuditAction::StickerRemoved => "sticker_removed",
         AuditAction::Unknown => "unknown",
     }
 }

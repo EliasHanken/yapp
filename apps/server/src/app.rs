@@ -210,6 +210,24 @@ pub fn router(state: AppState) -> Router {
             delete(http::remove_custom_emoji),
         )
         .route("/v1/custom-emoji/{id}", get(http::custom_emoji_image))
+        .route(
+            "/v1/workspaces/{id}/stickers",
+            get(http::list_workspace_stickers),
+        )
+        .route(
+            "/v1/workspaces/{id}/stickers/{sticker}",
+            delete(http::remove_workspace_sticker),
+        )
+        .route("/v1/account/stickers", get(http::list_my_stickers))
+        .route(
+            "/v1/account/stickers/{sticker}",
+            delete(http::remove_my_sticker),
+        )
+        .route("/v1/stickers/{id}", get(http::sticker_image))
+        .route(
+            "/v1/channels/{id}/stickers/{sticker}",
+            post(http::attach_sticker),
+        )
         .route("/v1/accounts", post(http::register))
         .route(
             "/v1/invites",
@@ -301,6 +319,11 @@ pub fn router(state: AppState) -> Router {
             "/v1/workspaces/{id}/emoji/{emoji}",
             axum::routing::put(http::add_custom_emoji),
         )
+        .route(
+            "/v1/workspaces/{id}/stickers",
+            post(http::add_workspace_sticker),
+        )
+        .route("/v1/account/stickers", post(http::add_my_sticker))
         .layer(DefaultBodyLimit::disable())
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,

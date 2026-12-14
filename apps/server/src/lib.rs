@@ -28,6 +28,7 @@ pub mod reactions;
 pub mod reading;
 pub mod search;
 pub mod seed;
+pub mod stickers;
 pub mod storage;
 #[cfg(feature = "testing")]
 pub mod testing;

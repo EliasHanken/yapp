@@ -142,24 +142,28 @@ pub async fn upload(
         user,
         name,
         screened,
+        false,
     ));
     record
         .await
         .map_err(|e| AppError::Internal(anyhow::anyhow!("recording an upload: {e}")))?
 }
 
-async fn record_upload(
+/// Record the stored file `id` as `user`'s unsent upload to `channel`; on failure the
+/// stored file is deleted.
+pub(crate) async fn record_upload(
     state: AppState,
     id: AttachmentId,
     channel: ChannelId,
     user: UserId,
     name: String,
     screened: Screened,
+    sticker: bool,
 ) -> Result<AttachmentDto, AppError> {
     let key = id.to_string();
     let stored = sqlx::query(
-        "INSERT INTO attachments (id, channel_id, uploader_id, name, size, content_type, width, height) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        "INSERT INTO attachments (id, channel_id, uploader_id, name, size, content_type, width, height, sticker) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(id.as_uuid())
     .bind(channel.as_uuid())
@@ -169,6 +173,7 @@ async fn record_upload(
     .bind(screened.content_type)
     .bind(screened.image.map(|i| i.width as i32))
     .bind(screened.image.map(|i| i.height as i32))
+    .bind(sticker)
     .execute(&state.pool)
     .await;
     if let Err(e) = stored {
@@ -181,6 +186,7 @@ async fn record_upload(
         size: screened.size,
         content_type: screened.content_type.to_owned(),
         image: screened.image,
+        sticker,
     })
 }
 

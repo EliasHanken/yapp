@@ -12,7 +12,7 @@ use yapp_protocol::http::CustomEmojiDto;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::ClientError;
-use crate::paths::attachments_dir;
+use crate::paths::{attachments_dir, keep_file};
 
 type Result<T> = std::result::Result<T, ClientError>;
 
@@ -140,12 +140,7 @@ impl ClientHandle {
             return Ok(path);
         }
         let bytes = self.shared.api.custom_emoji_image(emoji.id).await?;
-        if let Some(dir) = path.parent() {
-            tokio::fs::create_dir_all(dir).await?;
-        }
-        let partial = path.with_extension(format!("part-{}", fastrand::u64(..)));
-        tokio::fs::write(&partial, &bytes).await?;
-        tokio::fs::rename(&partial, &path).await?;
+        keep_file(&path, &bytes).await?;
         Ok(path)
     }
 }

@@ -13,7 +13,7 @@ use uuid::Uuid;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
     CustomEmojiName, InviteId, MessageId, Presence, ProfileImageId, ReactionEmoji, Role, Seq,
-    SessionId, Status, UserId, WorkspaceId,
+    SessionId, Status, StickerId, StickerName, UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::{
     ClientFrame, Hello, PresenceEntry, ReactionChange, Ready, ServerFrame,
@@ -643,6 +643,7 @@ fn attachment_types() {
             width: 800,
             height: 600,
         }),
+        sticker: false,
     };
     let file = AttachmentDto {
         id: AttachmentId::from_uuid(uid(9)),
@@ -650,6 +651,7 @@ fn attachment_types() {
         size: 12,
         content_type: "application/octet-stream".into(),
         image: None,
+        sticker: false,
     };
     let mut with_files = message();
     with_files.attachments = vec![photo.clone(), file];
@@ -864,5 +866,43 @@ fn custom_emoji_types() {
     check(
         "reaction_custom",
         &ReactionEmoji::parse(":party_parrot:").unwrap(),
+    );
+}
+
+#[test]
+fn sticker_types() {
+    let image = ImageInfo {
+        width: 160,
+        height: 160,
+    };
+    check(
+        "sticker_list",
+        &StickerListResponse {
+            stickers: vec![
+                StickerDto {
+                    id: StickerId::from_uuid(uid(10)),
+                    name: StickerName::parse("Thumbs up").unwrap(),
+                    workspace_id: Some(WorkspaceId::from_uuid(uid(2))),
+                    image,
+                },
+                StickerDto {
+                    id: StickerId::from_uuid(uid(11)),
+                    name: StickerName::parse("Mine").unwrap(),
+                    workspace_id: None,
+                    image,
+                },
+            ],
+        },
+    );
+    check(
+        "sticker_attachment",
+        &AttachmentDto {
+            id: AttachmentId::from_uuid(uid(12)),
+            name: "Thumbs up.png".into(),
+            size: 2048,
+            content_type: "image/png".into(),
+            image: Some(image),
+            sticker: true,
+        },
     );
 }

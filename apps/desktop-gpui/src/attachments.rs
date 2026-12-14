@@ -23,6 +23,8 @@ use crate::theme::Theme;
 /// The largest an inline image is drawn; smaller images keep their size.
 pub const IMAGE_MAX_W: f32 = 360.0;
 pub const IMAGE_MAX_H: f32 = 280.0;
+/// A sent sticker is shown at most this big, without a frame.
+pub const STICKER_MAX: f32 = 160.0;
 
 /// The size to draw a `w`×`h` image at: scaled down to fit `max_w`×`max_h` keeping its
 /// shape, never scaled up, at least 1×1.
@@ -328,13 +330,7 @@ impl Shell {
         let t = self.theme;
         let items: Vec<AnyElement> = files
             .iter()
-            .map(|f| match f.image {
-                Some(info) => {
-                    let (w, h) = fit_within(info.width, info.height, IMAGE_MAX_W, IMAGE_MAX_H);
-                    self.render_image(f, w, h, cx)
-                }
-                None => self.render_file(f, &t, cx),
-            })
+            .map(|f| self.render_attachment(f, &t, cx))
             .collect();
         div()
             .flex()
@@ -363,13 +359,7 @@ impl Shell {
             if removed.contains(&f.id) {
                 continue;
             }
-            let item = match f.image {
-                Some(info) => {
-                    let (w, h) = fit_within(info.width, info.height, IMAGE_MAX_W, IMAGE_MAX_H);
-                    self.render_image(f, w, h, cx)
-                }
-                None => self.render_file(f, &t, cx),
-            };
+            let item = self.render_attachment(f, &t, cx);
             let id = f.id;
             items.push(
                 div()
@@ -431,11 +421,34 @@ impl Shell {
             .into_any_element()
     }
 
+    /// One file: an image at its fitted size (a sticker smaller, without a frame), or
+    /// anything else as a name, size and "Save…".
+    fn render_attachment(
+        &mut self,
+        file: &AttachmentDto,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match file.image {
+            Some(info) if file.sticker => {
+                let (w, h) = fit_within(info.width, info.height, STICKER_MAX, STICKER_MAX);
+                self.render_image(file, w, h, false, cx)
+            }
+            Some(info) => {
+                let (w, h) = fit_within(info.width, info.height, IMAGE_MAX_W, IMAGE_MAX_H);
+                self.render_image(file, w, h, true, cx)
+            }
+            None => self.render_file(file, t, cx),
+        }
+    }
+
+    /// An image, `framed` (rounded, on a backdrop while it loads) unless it's a sticker.
     fn render_image(
         &mut self,
         file: &AttachmentDto,
         w: f32,
         h: f32,
+        framed: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
@@ -445,9 +458,11 @@ impl Shell {
             .id(SharedString::from(format!("att-{id}")))
             .w(px(w))
             .h(px(h))
-            .rounded(px(t.radius.md))
-            .overflow_hidden()
-            .bg(c.surface_hover)
+            .when(framed, |d| {
+                d.rounded(px(t.radius.md))
+                    .overflow_hidden()
+                    .bg(c.surface_hover)
+            })
             .cursor_pointer();
         match (self.local_file(file, cx), self.local_files.get(&id)) {
             (Some(path), _) => frame

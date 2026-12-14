@@ -18,6 +18,7 @@ mod profiles;
 mod reads;
 mod search;
 mod session;
+mod stickers;
 mod tls;
 mod voice;
 
@@ -29,4 +30,5 @@ pub use error::ClientError;
 pub use profiles::ProfileImage;
 pub use search::{MAX_REVEAL_PAGES, Revealed, SearchScope};
 pub use session::TokenStore;
+pub use stickers::Stickers;
 pub use voice::VoiceChoice;

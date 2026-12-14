@@ -7,6 +7,7 @@ mod ids;
 mod model;
 mod presence;
 mod reaction;
+mod sticker;
 mod text;
 
 pub use custom_emoji::{
@@ -14,7 +15,7 @@ pub use custom_emoji::{
 };
 pub use ids::{
     AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, IdParseError, InviteId, MessageId,
-    ProfileImageId, SessionId, UserId, WorkspaceId,
+    ProfileImageId, SessionId, StickerId, UserId, WorkspaceId,
 };
 pub use model::{
     ChannelKind, ChannelMedium, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DIRECT_MEMBERS,
@@ -22,6 +23,10 @@ pub use model::{
 };
 pub use presence::{Presence, Status};
 pub use reaction::{MAX_REACTIONS_PER_MESSAGE, ReactionEmoji, ReactionError};
+pub use sticker::{
+    MAX_PERSONAL_STICKERS, MAX_STICKER_BYTES, MAX_STICKERS_PER_WORKSPACE, StickerName,
+    StickerNameError,
+};
 pub use text::{
     Bio, BioError, BodyError, ChannelName, ChannelNameError, DisplayName, DisplayNameError,
     MAX_BIO_CHARS, MAX_BIO_LINES, MAX_BODY_BYTES, MAX_BODY_CHARS, MAX_CHANNEL_NAME_CHARS,

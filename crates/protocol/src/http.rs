@@ -5,7 +5,7 @@ use time::OffsetDateTime;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
     CustomEmojiName, InviteId, MessageId, Presence, ProfileImageId, ReactionEmoji, Role, Seq,
-    SessionId, UserId, WorkspaceId,
+    SessionId, StickerId, StickerName, UserId, WorkspaceId,
 };
 
 /// Writes `<redacted>` in place of a secret field in `Debug` output.
@@ -398,6 +398,9 @@ pub struct AttachmentDto {
     /// size limits); its pixel size lets them reserve space before it loads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageInfo>,
+    /// Sent as a sticker (M1.5): shown on its own, without a frame.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sticker: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -472,6 +475,28 @@ pub struct CustomEmojiDto {
     /// Who added it (missing once their account is gone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<UserId>,
+}
+
+/// A sticker (M1.5 slice 5): a workspace's (`workspace_id`) or your own. Its image is
+/// `GET /v1/stickers/{id}`. To send one, `POST /v1/channels/{id}/stickers/{sticker_id}`
+/// makes it an unsent attachment of yours there (an [`AttachmentDto`] with `sticker`),
+/// to send like any file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StickerDto {
+    pub id: StickerId,
+    pub name: StickerName,
+    /// The workspace it belongs to; missing for your own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<WorkspaceId>,
+    pub image: ImageInfo,
+}
+
+/// `GET /v1/workspaces/{id}/stickers` (members) and `GET /v1/account/stickers` (yours).
+/// Add one with `POST` to the same path, the image as the body and `?name=`; remove one
+/// with `DELETE …/stickers/{sticker_id}`. A workspace's are kept by its owner and admins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StickerListResponse {
+    pub stickers: Vec<StickerDto>,
 }
 
 /// `GET /v1/workspaces/{id}/emoji`: the workspace's custom emoji, by name.
@@ -575,6 +600,10 @@ pub enum AuditAction {
     EmojiAdded,
     /// `detail` is the emoji's `:name:`.
     EmojiRemoved,
+    /// `detail` is the sticker's name.
+    StickerAdded,
+    /// `detail` is the sticker's name.
+    StickerRemoved,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

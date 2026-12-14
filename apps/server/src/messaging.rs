@@ -91,7 +91,8 @@ macro_rules! select_messages {
          m.edited_at, m.deleted_at, m.rev, m.author_id, u.username, u.display_name, u.avatar_id, \
          coalesce((SELECT json_agg(json_build_object('id', a.id, 'name', a.name, \
              'size', a.size, 'content_type', a.content_type, 'image', CASE WHEN a.width IS NULL \
-             THEN NULL ELSE json_build_object('width', a.width, 'height', a.height) END) \
+             THEN NULL ELSE json_build_object('width', a.width, 'height', a.height) END, \
+             'sticker', a.sticker) \
              ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments \
          FROM messages m JOIN users u ON u.id = m.author_id "
     };

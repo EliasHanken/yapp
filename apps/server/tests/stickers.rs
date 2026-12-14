@@ -1,0 +1,282 @@
+//! Stickers (M1.5 slice 5): a workspace's, kept by its owner and admins and usable by its
+//! members in its channels; your own, seen and used only by you, anywhere you can post.
+//! Sending one makes it an attachment of yours, sent like any file.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use reqwest::StatusCode;
+use serde_json::json;
+use sqlx::PgPool;
+use support::Ctx;
+use yapp_domain::{ChannelId, StickerId, WorkspaceId};
+use yapp_protocol::http::{
+    AttachmentDto, AuditAction, AuditLogResponse, HistoryResponse, StickerDto, StickerListResponse,
+};
+use yapp_server::testing::add_member;
+
+/// A valid 1×1 PNG.
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+/// Where a sticker lives.
+#[derive(Clone, Copy)]
+enum Home {
+    Workspace(WorkspaceId),
+    Mine,
+}
+
+impl Home {
+    fn path(self) -> String {
+        match self {
+            Home::Workspace(ws) => format!("/v1/workspaces/{ws}/stickers"),
+            Home::Mine => "/v1/account/stickers".into(),
+        }
+    }
+}
+
+impl Ctx {
+    async fn add_sticker(
+        &self,
+        token: &str,
+        home: Home,
+        name: &str,
+        image: &[u8],
+    ) -> reqwest::Response {
+        self.http
+            .post(self.url(&home.path()))
+            .query(&[("name", name)])
+            .bearer_auth(token)
+            .body(image.to_vec())
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn stickers(&self, token: &str, home: Home) -> reqwest::Response {
+        self.get(token, &home.path()).await
+    }
+
+    async fn remove_sticker(&self, token: &str, home: Home, id: StickerId) -> reqwest::Response {
+        self.http
+            .delete(self.url(&format!("{}/{id}", home.path())))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn sticker_image(&self, token: &str, id: StickerId) -> reqwest::Response {
+        self.get(token, &format!("/v1/stickers/{id}")).await
+    }
+
+    async fn use_sticker(
+        &self,
+        token: &str,
+        channel: ChannelId,
+        id: StickerId,
+    ) -> reqwest::Response {
+        self.http
+            .post(self.url(&format!("/v1/channels/{channel}/stickers/{id}")))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+    }
+}
+
+async fn added(resp: reqwest::Response) -> StickerDto {
+    let status = resp.status();
+    if status != StatusCode::OK {
+        panic!("{status}: {}", resp.text().await.unwrap());
+    }
+    resp.json().await.unwrap()
+}
+
+async fn names(resp: reqwest::Response) -> Vec<String> {
+    assert_eq!(resp.status(), StatusCode::OK);
+    let list: StickerListResponse = resp.json().await.unwrap();
+    list.stickers
+        .into_iter()
+        .map(|s| s.name.to_string())
+        .collect()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn workspace_stickers_are_kept_by_admins_and_seen_by_members(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let ws = Home::Workspace(c.s.ws_a);
+    let thumbs = added(c.add_sticker(&alice, ws, "Thumbs up", PNG).await).await;
+    assert_eq!(thumbs.workspace_id, Some(c.s.ws_a));
+    assert_eq!((thumbs.image.width, thumbs.image.height), (1, 1));
+
+    assert_eq!(names(c.stickers(&bob, ws).await).await, vec!["Thumbs up"]);
+    assert_eq!(
+        c.sticker_image(&bob, thumbs.id).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(c.stickers(&carol, ws).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        c.sticker_image(&carol, thumbs.id).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        c.add_sticker(&bob, ws, "Mine", PNG).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        c.remove_sticker(&bob, ws, thumbs.id).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        c.add_sticker(&alice, ws, "   ", PNG).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        c.add_sticker(&alice, ws, "Text", b"not an image")
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let huge = vec![0u8; 600 * 1024];
+    assert_eq!(
+        c.add_sticker(&alice, ws, "Huge", &huge).await.status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+
+    assert_eq!(
+        c.remove_sticker(&alice, ws, thumbs.id).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(names(c.stickers(&bob, ws).await).await.is_empty());
+    let log: AuditLogResponse = c
+        .get(&alice, &format!("/v1/workspaces/{}/audit", c.s.ws_a))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let actions: Vec<_> = log.entries.iter().map(|e| e.action).collect();
+    assert_eq!(
+        actions[..2],
+        [AuditAction::StickerRemoved, AuditAction::StickerAdded]
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn your_own_stickers_are_only_yours(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let mine = added(c.add_sticker(&alice, Home::Mine, "Wave", PNG).await).await;
+    assert_eq!(mine.workspace_id, None);
+    assert_eq!(
+        names(c.stickers(&alice, Home::Mine).await).await,
+        vec!["Wave"]
+    );
+    assert!(names(c.stickers(&bob, Home::Mine).await).await.is_empty());
+    assert_eq!(
+        c.remove_sticker(&bob, Home::Mine, mine.id).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        c.sticker_image(&bob, mine.id).await.status(),
+        StatusCode::NOT_FOUND,
+        "the sticker itself stays yours; what you send is an attachment"
+    );
+    assert_eq!(
+        c.use_sticker(&bob, c.s.a_general, mine.id).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_sent_sticker_is_an_attachment_readers_see(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let mine = added(c.add_sticker(&alice, Home::Mine, "Wave", PNG).await).await;
+    let team = added(
+        c.add_sticker(&alice, Home::Workspace(c.s.ws_a), "Team", PNG)
+            .await,
+    )
+    .await;
+
+    let resp = c.use_sticker(&alice, c.s.a_general, mine.id).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let file: AttachmentDto = resp.json().await.unwrap();
+    assert!(file.sticker);
+    assert_eq!(file.content_type, "image/png");
+    let body = json!({
+        "client_message_id": uuid::Uuid::now_v7(),
+        "body": "",
+        "attachment_ids": [file.id],
+    });
+    assert!(
+        c.post(&alice, c.s.a_general, body)
+            .await
+            .status()
+            .is_success()
+    );
+    let page: HistoryResponse = c
+        .get(&bob, &format!("/v1/channels/{}/messages", c.s.a_general))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let sent = &page.messages.last().unwrap().attachments[0];
+    assert!(sent.sticker, "readers see it as a sticker");
+    let bytes = c
+        .get(&bob, &format!("/v1/attachments/{}", sent.id))
+        .await
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(bytes.as_ref(), PNG);
+
+    // A workspace's stickers only in its own channels, and only for its members.
+    assert_eq!(
+        c.use_sticker(&carol, c.s.b_general, team.id).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let carols = added(
+        c.add_sticker(&carol, Home::Workspace(c.s.ws_b), "B", PNG)
+            .await,
+    )
+    .await;
+    assert_eq!(
+        c.use_sticker(&alice, c.s.a_general, carols.id)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    add_member(&c.pool, c.s.ws_a, c.s.carol, "member").await;
+    assert_eq!(
+        c.use_sticker(&carol, c.s.a_general, carols.id)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND,
+        "a member of both can't take one workspace's sticker into the other"
+    );
+    // Not where you can't post, even your own.
+    let bobs = added(c.add_sticker(&bob, Home::Mine, "Bob", PNG).await).await;
+    assert_eq!(
+        c.use_sticker(&bob, c.s.a_private, bobs.id).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        c.use_sticker(&bob, c.s.a_general, team.id).await.status(),
+        StatusCode::OK
+    );
+}

@@ -13,7 +13,7 @@ use url::Url;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
     CustomEmojiName, InviteId, MessageId, ProfileImageId, ReactionEmoji, Role, Seq, SessionId,
-    UserId, WorkspaceId,
+    StickerId, StickerName, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanDto, BanRequest, ChangePasswordRequest,
@@ -26,8 +26,8 @@ use yapp_protocol::http::{
     LoginRequest, LoginResponse, MarkReadRequest, MemberDto, MessageDto, OpenDirectRequest,
     OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse,
     ReactionsResponse, RegisterRequest, SearchResponse, SessionDto, SetActivityRequest,
-    SetPresenceRequest, SetRoleRequest, UpdateProfileRequest, UpdateVoiceRequest, UserDto,
-    VoiceStateDto, WorkspaceDto,
+    SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse, UpdateProfileRequest,
+    UpdateVoiceRequest, UserDto, VoiceStateDto, WorkspaceDto,
 };
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -898,9 +898,68 @@ impl Api {
     }
 
     pub(crate) async fn custom_emoji_image(&self, id: CustomEmojiId) -> Result<Vec<u8>, ApiError> {
+        self.get_bytes(&format!("/v1/custom-emoji/{id}")).await
+    }
+
+    /// A sticker collection's stickers; `path` is the collection's.
+    pub(crate) async fn stickers(&self, path: &str) -> Result<Vec<StickerDto>, ApiError> {
+        let r: StickerListResponse = self.get_json(path).await?;
+        Ok(r.stickers)
+    }
+
+    pub(crate) async fn add_sticker(
+        &self,
+        path: &str,
+        name: &StickerName,
+        image: Vec<u8>,
+    ) -> Result<StickerDto, ApiError> {
         let resp = self
             .http
-            .get(join(&self.base, &format!("/v1/custom-emoji/{id}")))
+            .post(join(&self.base, path))
+            .query(&[("name", name.as_str())])
+            .body(image)
+            .timeout(TRANSFER_TIMEOUT)
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn remove_sticker(&self, path: &str, id: StickerId) -> Result<(), ApiError> {
+        self.send(reqwest::Method::DELETE, &format!("{path}/{id}"))
+            .await
+    }
+
+    pub(crate) async fn sticker_image(&self, id: StickerId) -> Result<Vec<u8>, ApiError> {
+        self.get_bytes(&format!("/v1/stickers/{id}")).await
+    }
+
+    /// The sticker as an unsent attachment of yours in `channel`.
+    pub(crate) async fn attach_sticker(
+        &self,
+        channel: ChannelId,
+        id: StickerId,
+    ) -> Result<AttachmentDto, ApiError> {
+        let resp = self
+            .http
+            .post(join(
+                &self.base,
+                &format!("/v1/channels/{channel}/stickers/{id}"),
+            ))
+            .timeout(TRANSFER_TIMEOUT)
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    /// A file's bytes, such as an image.
+    async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+        let resp = self
+            .http
+            .get(join(&self.base, path))
             .bearer_auth(self.token.expose())
             .timeout(TRANSFER_TIMEOUT)
             .send()

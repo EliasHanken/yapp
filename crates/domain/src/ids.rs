@@ -90,6 +90,10 @@ id_type!(
     CustomEmojiId
 );
 id_type!(
+    /// A sticker, a workspace's or someone's own.
+    StickerId
+);
+id_type!(
     /// Client-generated idempotency key for a message send (ADR-0004).
     ClientMessageId
 );

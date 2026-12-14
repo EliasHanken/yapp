@@ -15,7 +15,7 @@ use serde::Deserialize;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelName, CustomEmojiId, DisplayName, InviteId,
     MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, ProfileImageId,
-    ReactionEmoji, Seq, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
+    ReactionEmoji, Seq, SessionId, StickerId, UserId, Username, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::gateway::{ReactionChange, ServerFrame};
 use yapp_protocol::http::{
@@ -29,7 +29,7 @@ use yapp_protocol::http::{
     MarkReadRequest, MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest,
     ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind, ReactionsResponse,
     RegisterRequest, SearchResponse, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
-    UpdateProfileRequest, UpdateVoiceRequest,
+    StickerDto, StickerListResponse, UpdateProfileRequest, UpdateVoiceRequest,
 };
 
 use crate::invites::{self, Registration};
@@ -40,9 +40,10 @@ use crate::error::AppError;
 use crate::messaging::{self, Page, PostOutcome};
 use crate::presence;
 use crate::profiles::{self, ProfileImage};
+use crate::stickers::Collection;
 use crate::{
     attachments, blocks, channel_members, custom_emoji, direct, moderation, reactions, reading,
-    search, voice, workspaces,
+    search, stickers, voice, workspaces,
 };
 
 impl FromRequestParts<AppState> for AuthedSession {
@@ -933,6 +934,120 @@ pub async fn custom_emoji_image(
 ) -> Result<(HeaderMap, Body), AppError> {
     let id = parse_id::<CustomEmojiId>(&id)?;
     custom_emoji::image(&state, session.user.id, id).await
+}
+
+/// `GET /v1/workspaces/{id}/stickers`.
+pub async fn list_workspace_stickers(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(workspace): Path<String>,
+) -> Result<Json<StickerListResponse>, AppError> {
+    let ws = parse_id::<WorkspaceId>(&workspace)?;
+    list_stickers(&state, &session, Collection::Workspace(ws)).await
+}
+
+/// `GET /v1/account/stickers`.
+pub async fn list_my_stickers(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<StickerListResponse>, AppError> {
+    list_stickers(&state, &session, Collection::Mine).await
+}
+
+async fn list_stickers(
+    state: &AppState,
+    session: &AuthedSession,
+    collection: Collection,
+) -> Result<Json<StickerListResponse>, AppError> {
+    let stickers = stickers::list(state, session.user.id, collection).await?;
+    Ok(Json(StickerListResponse { stickers }))
+}
+
+/// `POST /v1/workspaces/{id}/stickers?name=...`: the image as the body.
+pub async fn add_workspace_sticker(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(workspace): Path<String>,
+    Query(params): Query<UploadParams>,
+    body: Body,
+) -> Result<Json<StickerDto>, AppError> {
+    let ws = parse_id::<WorkspaceId>(&workspace)?;
+    add_sticker(
+        &state,
+        &session,
+        Collection::Workspace(ws),
+        &params.name,
+        body,
+    )
+    .await
+}
+
+/// `POST /v1/account/stickers?name=...`: the image as the body.
+pub async fn add_my_sticker(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Query(params): Query<UploadParams>,
+    body: Body,
+) -> Result<Json<StickerDto>, AppError> {
+    add_sticker(&state, &session, Collection::Mine, &params.name, body).await
+}
+
+async fn add_sticker(
+    state: &AppState,
+    session: &AuthedSession,
+    collection: Collection,
+    name: &str,
+    body: Body,
+) -> Result<Json<StickerDto>, AppError> {
+    state.limit(RateLimitKind::Uploads, session.user.id)?;
+    let sticker = stickers::add(state, session.user.id, collection, name, body).await?;
+    Ok(Json(sticker))
+}
+
+/// `DELETE /v1/workspaces/{id}/stickers/{sticker_id}`.
+pub async fn remove_workspace_sticker(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((workspace, id)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let ws = parse_id::<WorkspaceId>(&workspace)?;
+    let id = parse_id::<StickerId>(&id)?;
+    stickers::remove(&state, session.user.id, Collection::Workspace(ws), id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /v1/account/stickers/{sticker_id}`.
+pub async fn remove_my_sticker(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let id = parse_id::<StickerId>(&id)?;
+    stickers::remove(&state, session.user.id, Collection::Mine, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /v1/stickers/{id}`.
+pub async fn sticker_image(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+) -> Result<(HeaderMap, Body), AppError> {
+    let id = parse_id::<StickerId>(&id)?;
+    stickers::image(&state, session.user.id, id).await
+}
+
+/// `POST /v1/channels/{id}/stickers/{sticker_id}`: the sticker as an unsent attachment.
+pub async fn attach_sticker(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, id)): Path<(String, String)>,
+) -> Result<Json<AttachmentDto>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let id = parse_id::<StickerId>(&id)?;
+    state.limit(RateLimitKind::Uploads, session.user.id)?;
+    let file = stickers::attach(&state, session.user.id, channel, id).await?;
+    Ok(Json(file))
 }
 
 /// An id from the path; a malformed one names nothing, so it is `NotFound`.

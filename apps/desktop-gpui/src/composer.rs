@@ -117,6 +117,13 @@ impl Shell {
                     )
                     .child(div().flex_1().min_w_0().child(self.composer.clone()))
                     .child(
+                        icon_button("composer-stickers", Icon::Sticker, "Stickers", &t)
+                            .size(px(22.0))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_sticker_picker(window, cx)
+                            })),
+                    )
+                    .child(
                         icon_button("composer-emoji", Icon::Emoji, "Emoji", &t)
                             .size(px(22.0))
                             .on_click(cx.listener(|this, _, window, cx| {
