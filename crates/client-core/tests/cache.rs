@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use time::macros::datetime;
 use url::Url;
-use yapp_client_core::cache::{Cache, DeliveryState};
+use yapp_client_core::cache::{Cache, DeliveryState, Timeline};
 use yapp_client_core::paths::cache_path;
 use yapp_domain::{
     ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, ReactionEmoji, Role, Seq,
@@ -191,7 +191,10 @@ async fn adopting_a_latest_page_does_not_create_holes_below_it() {
         .unwrap();
     // Far behind: server says reset; client adopts the newest page 551..=600.
     f.cache
-        .adopt_latest_page(f.x, (551..=600).map(|n| msg(f.x, n, &a, "new")).collect())
+        .adopt_latest_page(
+            Timeline::Channel(f.x),
+            (551..=600).map(|n| msg(f.x, n, &a, "new")).collect(),
+        )
         .await
         .unwrap();
     assert!(
@@ -549,10 +552,12 @@ async fn a_v16_cache_gains_the_live_rows_index() {
     drop(cache);
     {
         let c = rusqlite::Connection::open(&path).unwrap();
-        // Back to the v16 shape: no live-rows index, and no threads (v18).
+        // Back to the v16 shape: no live-rows index, and no threads (v18, v19).
         c.execute_batch(
             "DROP INDEX messages_live;
+             DROP TABLE thread_drafts;
              DROP TABLE threads;
+             DROP INDEX messages_thread_author;
              DROP INDEX messages_thread;
              ALTER TABLE messages DROP COLUMN thread_root;
              ALTER TABLE messages DROP COLUMN thread_seq;
@@ -663,7 +668,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 19);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -782,7 +787,9 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              DROP TABLE direct_members;
              DROP INDEX messages_author;
              DROP INDEX messages_live;
+             DROP TABLE thread_drafts;
              DROP TABLE threads;
+             DROP INDEX messages_thread_author;
              DROP INDEX messages_thread;
              ALTER TABLE messages DROP COLUMN thread_root;
              ALTER TABLE messages DROP COLUMN thread_seq;
@@ -1054,13 +1061,33 @@ async fn device_preferences_are_kept_across_restarts() {
 #[tokio::test]
 async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
     let f = fixture().await;
-    f.cache.save_draft(f.x, "half a thought").await.unwrap();
-    assert_eq!(f.cache.draft(f.x).unwrap(), "half a thought");
-    assert_eq!(f.cache.draft(f.y).unwrap(), "", "per channel");
-    f.cache.save_draft(f.x, "").await.unwrap();
-    assert_eq!(f.cache.draft(f.x).unwrap(), "", "cleared");
+    f.cache
+        .save_draft(Timeline::Channel(f.x), "half a thought")
+        .await
+        .unwrap();
+    assert_eq!(
+        f.cache.draft(Timeline::Channel(f.x)).unwrap(),
+        "half a thought"
+    );
+    assert_eq!(
+        f.cache.draft(Timeline::Channel(f.y)).unwrap(),
+        "",
+        "per channel"
+    );
+    f.cache
+        .save_draft(Timeline::Channel(f.x), "")
+        .await
+        .unwrap();
+    assert_eq!(
+        f.cache.draft(Timeline::Channel(f.x)).unwrap(),
+        "",
+        "cleared"
+    );
 
-    f.cache.save_draft(f.y, "about y").await.unwrap();
+    f.cache
+        .save_draft(Timeline::Channel(f.y), "about y")
+        .await
+        .unwrap();
     let only_x = ChannelDto {
         id: f.x,
         workspace_id: f.ws,
@@ -1079,7 +1106,11 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         channels: vec![only_x],
     };
     f.cache.upsert_directory(vec![ws], vec![]).await.unwrap();
-    assert_eq!(f.cache.draft(f.y).unwrap(), "", "y is gone, and its draft");
+    assert_eq!(
+        f.cache.draft(Timeline::Channel(f.y)).unwrap(),
+        "",
+        "y is gone, and its draft"
+    );
 }
 
 #[tokio::test]

@@ -8,6 +8,7 @@ mod drafts;
 mod prefs;
 mod read;
 mod read_state;
+mod threads;
 mod view;
 mod writer;
 
@@ -32,7 +33,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -270,6 +271,33 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        18 => {
+            // v19: each thread's resume cursor, counted from the replies held, and drafts
+            // per thread (threads plan, slice 3).
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "ALTER TABLE threads ADD COLUMN contiguous_seq INTEGER NOT NULL DEFAULT 0;
+                 CREATE INDEX threads_behind ON threads (last_reply_at_ms)
+                     WHERE contiguous_seq < last_seq;
+                 CREATE INDEX messages_thread_author ON messages (thread_root, author_id)
+                     WHERE thread_root IS NOT NULL;
+                 CREATE TABLE thread_drafts (
+                     root_id    BLOB PRIMARY KEY,
+                     channel_id BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+                     text       TEXT NOT NULL
+                 );",
+            )?;
+            let roots: Vec<Vec<u8>> = tx
+                .prepare("SELECT root_id FROM threads")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for root in roots {
+                advance_thread(&tx, &root)?;
+            }
+            tx.pragma_update(None, "user_version", 19)?;
+            tx.commit()?;
             Ok(())
         }
         16 => {
@@ -629,26 +657,53 @@ impl Cache {
             .await
     }
 
-    /// Store the newest page of a channel fetched after a reset or on first sync.
-    /// History below the page becomes "older history" rather than a hole to fill.
+    /// Store the newest page of a channel fetched after a reset or on first sync, or of
+    /// a thread too far behind to page through (with its root, which carries the
+    /// summary). History below the page becomes "older history" rather than a hole to
+    /// fill.
     pub async fn adopt_latest_page(
         &self,
-        channel: ChannelId,
+        timeline: Timeline,
         page: Vec<MessageDto>,
     ) -> Result<AppliedDelta> {
         self.inner
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
-                if let Some(first) = page.iter().filter_map(|m| m.seq).map(Seq::get).min() {
-                    let new_base = first - 1;
-                    tx.execute(
-                        "UPDATE channels SET base_seq = ?2, contiguous_seq = ?2
-                         WHERE id = ?1 AND contiguous_seq < ?2",
-                        params![blob(channel.as_uuid()), new_base],
-                    )?;
-                }
-                let delta = apply_in_tx(&tx, &page)?;
+                let delta = match timeline {
+                    Timeline::Channel(channel) => {
+                        if let Some(first) = page.iter().filter_map(|m| m.seq).map(Seq::get).min() {
+                            let new_base = first - 1;
+                            tx.execute(
+                                "UPDATE channels SET base_seq = ?2, contiguous_seq = ?2
+                                 WHERE id = ?1 AND contiguous_seq < ?2",
+                                params![blob(channel.as_uuid()), new_base],
+                            )?;
+                        }
+                        apply_in_tx(&tx, &page)?
+                    }
+                    Timeline::Thread { root, .. } => {
+                        // The summary comes with the page: store it first, then move the
+                        // cursor up to the page.
+                        let delta = apply_in_tx(&tx, &page)?;
+                        let first = page
+                            .iter()
+                            .filter(|m| m.thread_root == Some(root))
+                            .filter_map(|m| m.thread_seq)
+                            .map(Seq::get)
+                            .min();
+                        if let Some(first) = first {
+                            let root = blob(root.as_uuid());
+                            tx.execute(
+                                "UPDATE threads SET contiguous_seq = ?2
+                                 WHERE root_id = ?1 AND contiguous_seq < ?2",
+                                params![root, first - 1],
+                            )?;
+                            advance_thread(&tx, &root)?;
+                        }
+                        delta
+                    }
+                };
                 tx.commit()?;
                 Ok(delta)
             })
@@ -708,6 +763,13 @@ impl Cache {
                 }
                 for (channel, top) in max {
                     advance_contiguous(&tx, channel, top)?;
+                }
+                let roots: Vec<Vec<u8>> = tx
+                    .prepare("SELECT root_id FROM threads")?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                for root in roots {
+                    advance_thread(&tx, &root)?;
                 }
                 tx.commit()?;
                 Ok(())
@@ -1644,6 +1706,10 @@ fn apply_thread_in(conn: &Connection, thread: &ThreadDto) -> Result<bool> {
             thread.rev as i64
         ],
     )?;
+    if changed == 1 {
+        // Replies may have arrived before their summary.
+        advance_thread(conn, &blob(thread.root_id.as_uuid()))?;
+    }
     Ok(changed == 1)
 }
 
@@ -1793,10 +1859,65 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
     for (channel, max_seq) in &touched {
         advance_contiguous(tx, *channel, *max_seq)?;
     }
+    for (_, root) in &threads {
+        advance_thread(tx, &blob(root.as_uuid()))?;
+    }
     revised.extend(touched.into_keys());
     delta.channels = revised.into_iter().collect();
     delta.threads = threads.into_iter().collect();
     Ok(delta)
+}
+
+/// Walk a thread's cursor forward over the replies held. A thread whose summary isn't
+/// held has no cursor; its replies are counted when the summary comes.
+fn advance_thread(conn: &Connection, root: &[u8]) -> Result<()> {
+    let held: Option<i64> = conn
+        .query_row(
+            "SELECT contiguous_seq FROM threads WHERE root_id = ?1",
+            [root],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(held) = held else {
+        return Ok(());
+    };
+    let c = walk_held(
+        conn,
+        "SELECT thread_seq FROM messages WHERE thread_root = ?1 AND thread_seq > ?2
+         ORDER BY thread_seq LIMIT 1000",
+        root,
+        held,
+    )?;
+    if c > held {
+        conn.execute(
+            "UPDATE threads SET contiguous_seq = ?2 WHERE root_id = ?1",
+            params![root, c],
+        )?;
+    }
+    Ok(())
+}
+
+/// The highest `n` from `from` with every key in `(from, n]` held, where `keys_after`
+/// lists the keys of `?1` (a channel or a thread root) above `?2`, ascending, at most
+/// 1000 at a time.
+fn walk_held(conn: &Connection, keys_after: &str, scope: &[u8], from: i64) -> Result<i64> {
+    let mut stmt = conn.prepare_cached(keys_after)?;
+    let mut c = from;
+    loop {
+        let batch: Vec<i64> = stmt
+            .query_map(params![scope, c], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for s in &batch {
+            if *s == c + 1 {
+                c = *s;
+            } else {
+                return Ok(c);
+            }
+        }
+        if batch.len() < 1000 {
+            return Ok(c);
+        }
+    }
 }
 
 /// Walk the contiguous cursor forward over newly present seqs; raise latest_seq.
@@ -1807,28 +1928,12 @@ fn advance_contiguous(tx: &Transaction<'_>, channel: ChannelId, max_seq: i64) ->
         [&id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    c = c.max(base);
-    let mut stmt = tx.prepare_cached(
+    c = walk_held(
+        tx,
         "SELECT seq FROM messages WHERE channel_id = ?1 AND seq > ?2 ORDER BY seq LIMIT 1000",
+        &id,
+        c.max(base),
     )?;
-    'walk: loop {
-        let batch: Vec<i64> = stmt
-            .query_map(params![&id, c], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        if batch.is_empty() {
-            break;
-        }
-        for s in &batch {
-            if *s == c + 1 {
-                c = *s;
-            } else {
-                break 'walk;
-            }
-        }
-        if batch.len() < 1000 {
-            break;
-        }
-    }
     tx.execute(
         "UPDATE channels SET contiguous_seq = ?2, latest_seq = max(latest_seq, ?3) WHERE id = ?1",
         params![&id, c, max_seq],

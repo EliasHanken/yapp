@@ -30,7 +30,9 @@ use crate::form;
 use crate::icons::{Icon, icon, icon_button};
 use crate::members::{MembersEvent, MembersPanel, MembersTarget};
 use crate::message_actions::{can_delete, can_edit};
-use crate::message_list::{MessageList, Refreshed, layout_for, now_ms, shows_pending, time_label};
+use crate::message_list::{
+    MessageList, Refreshed, layout_for, now_ms, row_before, shows_pending, time_label,
+};
 use crate::message_panel;
 use crate::new_direct::{NewDirectDialog, NewDirectEvent};
 use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
@@ -161,10 +163,6 @@ pub struct Shell {
     pub(crate) thread: Option<crate::thread_panel::ThreadPanel>,
     /// The composer focused last, which Escape and the emoji button act on.
     pub(crate) writing_in: crate::composer::ComposeTarget,
-    /// A draft just put in the composer, so its change isn't taken for typing.
-    pub(crate) restored_draft: Option<String>,
-    /// Saves the draft after a pause in typing.
-    pub(crate) _draft_save: Option<Task<()>>,
     pub(crate) drafts: crate::drafts::DraftStore,
     pub(crate) composer_error: Option<String>,
     /// Redraws while someone in the open channel is typing, so they drop off in time.
@@ -331,8 +329,6 @@ impl Shell {
             composer: crate::composer::ComposerState::new(composer),
             writing_in: ComposeTarget::Channel,
             thread: None,
-            restored_draft: None,
-            _draft_save: None,
             drafts,
             composer_error: None,
             typing_ticker: None,
@@ -615,7 +611,6 @@ impl Shell {
         }
         self.ensure_stickers_for(channel, cx);
         self.load_channel_people(channel, cx);
-        let client = &self.client;
         if let Some(ws) = self
             .workspaces
             .iter()
@@ -627,11 +622,12 @@ impl Shell {
         if self.channel != Some(channel) {
             // A reply answers a message in its own channel, and a thread is under one.
             self.composer.replying_to = None;
-            self.thread = None;
+            self.leave_thread(cx);
             self.writing_in = ComposeTarget::Channel;
             self.hovered_row = None;
             self.over_toolbar = None;
         }
+        let client = &self.client;
         // Keep the view being left, so a revisit refreshes instead of rebuilding.
         if let (Some(prev), Some(list)) = (self.channel, self.list.take()) {
             self.views.insert(prev, list.view);
@@ -1243,6 +1239,10 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let in_channel = pane == ComposeTarget::Channel;
+        let head = match pane {
+            ComposeTarget::Channel => None,
+            ComposeTarget::Thread => self.thread.as_ref().and_then(|t| t.root_row.clone()),
+        };
         let list = match pane {
             ComposeTarget::Channel => self.list.as_mut(),
             ComposeTarget::Thread => self.thread.as_mut().map(|t| &mut t.list),
@@ -1257,7 +1257,7 @@ impl Shell {
             let time = time_label(row.created_at_ms, &self.tz);
             return self.render_call_record(&row, &call, time.into());
         }
-        let prev = ix.checked_sub(1).and_then(|p| list.row(p));
+        let prev = row_before(ix, head.as_ref(), |p| list.row(p));
         let layout = layout_for(prev.as_ref(), &row, &self.tz);
         let me = self.client.user_id();
         let new_line = in_channel

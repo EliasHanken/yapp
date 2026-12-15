@@ -4,8 +4,9 @@
 
 use gpui::{
     Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
+use yapp_client_core::cache::Timeline;
 use yapp_domain::{ChannelId, MessageBody, MessageId};
 
 use std::path::PathBuf;
@@ -51,6 +52,10 @@ pub(crate) struct ComposerState {
     pub(crate) mention: Option<MentionMatches>,
     /// Emoji matching the `:shortcode` being typed.
     pub(crate) shortcode: Option<ShortcodeMatches>,
+    /// A draft just put in it, so its change isn't taken for typing.
+    pub(crate) restored_draft: Option<String>,
+    /// Saves its draft after a pause in typing.
+    pub(crate) draft_save: Option<Task<()>>,
 }
 
 impl ComposerState {
@@ -60,6 +65,8 @@ impl ComposerState {
             replying_to: None,
             mention: None,
             shortcode: None,
+            restored_draft: None,
+            draft_save: None,
         }
     }
 
@@ -109,6 +116,17 @@ impl Shell {
         match target {
             ComposeTarget::Channel => Some(&mut self.composer),
             ComposeTarget::Thread => self.thread.as_mut().map(|t| &mut t.composer),
+        }
+    }
+
+    /// The timeline `target`'s composer writes in, if it's open.
+    pub(crate) fn timeline_of(&self, target: ComposeTarget) -> Option<Timeline> {
+        match target {
+            ComposeTarget::Channel => self.channel.map(Timeline::Channel),
+            ComposeTarget::Thread => self.thread.as_ref().map(|t| Timeline::Thread {
+                channel: t.channel,
+                root: t.root,
+            }),
         }
     }
 
