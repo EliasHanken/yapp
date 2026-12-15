@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, ChannelMedium, SessionId, UserId};
+use yapp_protocol::http::RateLimitKind;
 use yapp_protocol::http::{JoinVoiceRequest, JoinVoiceResponse, MediaGrantDto, UpdateVoiceRequest};
 use yapp_protocol::share::StartShareRequest;
 
@@ -41,15 +42,18 @@ pub async fn join(
             .map_err(refused)?,
     };
     // Access may have gone between the check and taking the seat, with the recheck that
-    // follows a change running before the seat existed. Looking again closes that gap.
-    if !can_read(state, user, channel).await? {
+    // follows a change running before the seat existed. Looking again closes that gap,
+    // and says what the pass may send.
+    let rights = media_rights(state, user, channel).await?;
+    if !rights.join {
         state.hub.leave_voice_in(user, channel);
         return Err(AppError::NotFound);
     }
-    let media = match &state.media {
-        Some(media) => Some(grant(state, media.as_ref(), user, channel).await?),
-        None => None,
-    };
+    let now = OffsetDateTime::now_utc();
+    let media = state
+        .media
+        .as_ref()
+        .map(|m| crate::media::grant(m.as_ref(), user, channel, rights, now));
     Ok(JoinVoiceResponse { states, media })
 }
 
@@ -76,19 +80,18 @@ pub async fn media_grant(
         .hub
         .voice_seat_here(user, session)
         .ok_or(AppError::NotFound)?;
-    grant(state, media.as_ref(), user, channel).await
-}
-
-/// A pass for `user` into `channel`'s room, sending what they may send there now.
-async fn grant(
-    state: &AppState,
-    media: &dyn crate::media::MediaBackend,
-    user: UserId,
-    channel: ChannelId,
-) -> Result<MediaGrantDto, AppError> {
     let rights = media_rights(state, user, channel).await?;
+    if !rights.join {
+        return Err(AppError::NotFound);
+    }
     let now = OffsetDateTime::now_utc();
-    Ok(crate::media::grant(media, user, channel, rights, now))
+    Ok(crate::media::grant(
+        media.as_ref(),
+        user,
+        channel,
+        rights,
+        now,
+    ))
 }
 
 /// `session`'s device started sharing (M2b), or switched what it shares: others in its
@@ -101,6 +104,7 @@ pub async fn start_share(
     session: SessionId,
     req: StartShareRequest,
 ) -> Result<(), AppError> {
+    state.limit(RateLimitKind::Voice, user)?;
     let channel = state
         .hub
         .voice_seat_here(user, session)
@@ -126,7 +130,12 @@ pub fn stop_share(state: &AppState, user: UserId, session: SessionId) {
 }
 
 /// Change mute or deafen. Not found if `user` isn't in voice.
+/// Unmuting or undeafening shows you louder to everyone in the channel, so it counts
+/// against a limit; muting and deafening never do.
 pub fn update(state: &AppState, user: UserId, req: UpdateVoiceRequest) -> Result<(), AppError> {
+    if req.self_mute == Some(false) || req.self_deaf == Some(false) {
+        state.limit(RateLimitKind::Voice, user)?;
+    }
     if state.hub.update_voice(user, req.self_mute, req.self_deaf) {
         Ok(())
     } else {
@@ -215,7 +224,7 @@ async fn media_rights(
     channel: ChannelId,
 ) -> Result<authz::MediaRights, AppError> {
     let mut conn = state.pool.acquire().await?;
-    Ok(authz::media_rights(&mut conn, user, channel).await?)
+    authz::media_rights(&mut conn, user, channel).await
 }
 
 pub(crate) async fn can_read(

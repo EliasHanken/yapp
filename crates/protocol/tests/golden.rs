@@ -956,7 +956,7 @@ fn share_types() {
         },
     );
     check(
-        "start_share_request_kind_unknown",
+        "start_share_request_without_kind",
         &StartShareRequest::default(),
     );
     check(
@@ -987,6 +987,11 @@ fn share_types() {
             ],
         },
     );
+}
+
+#[test]
+fn voice_rate_limit() {
+    check("rate_limit_voice", &RateLimitKind::Voice);
 }
 
 #[test]
@@ -1021,12 +1026,18 @@ fn what_older_servers_send_reads_as_no_sharing() {
 
 #[test]
 fn sources_and_kinds_this_app_does_not_know_still_read() {
-    use yapp_protocol::share::{MediaSource, ShareDto, ShareKind};
+    use yapp_protocol::share::{MediaSource, ShareDto, ShareKind, StartShareRequest};
     let sources: Vec<MediaSource> = serde_json::from_str(r#"["microphone","hologram"]"#).unwrap();
     assert_eq!(sources, vec![MediaSource::Microphone, MediaSource::Unknown]);
     let share: ShareDto =
         serde_json::from_str(r#"{"kind":"application","since":"2026-12-15T18:30:00Z"}"#).unwrap();
     assert_eq!(share.kind, Some(ShareKind::Other));
+    let start: StartShareRequest = serde_json::from_str(r#"{"kind":"application"}"#).unwrap();
+    assert_eq!(
+        start.kind,
+        Some(ShareKind::Other),
+        "a kind from a newer app reads as other"
+    );
 }
 
 #[test]

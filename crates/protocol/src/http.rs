@@ -822,6 +822,9 @@ pub enum RateLimitKind {
     Gifs,
     /// Starting calls in conversations (M2a slice 8); joining one going on is free.
     Calls,
+    /// Showing yourself louder in voice (M2b): unmuting, undeafening, starting or
+    /// switching a share.
+    Voice,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

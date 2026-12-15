@@ -638,9 +638,11 @@ async fn only_the_device_in_the_call_shares_and_only_in_that_room(pool: PgPool) 
     c.join_voice(&alice, lounge).await;
     assert_eq!(
         next_state(&mut bob_ws, c.s.alice).await.sharing,
-        share,
-        "joining again from the same device keeps the share"
+        None,
+        "joining again starts not sharing: the app says again if it still is"
     );
+    c.share(&alice, json!({"kind": "window"})).await;
+    assert!(next_state(&mut bob_ws, c.s.alice).await.sharing.is_some());
 
     c.join_voice(&alice, den).await;
     expect(
@@ -725,5 +727,92 @@ async fn a_removed_or_signed_out_person_cant_start_sharing(pool: PgPool) {
         c.share(&alice, json!({"kind": "screen"})).await,
         StatusCode::UNAUTHORIZED,
         "a signed-out device can't"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_device_back_from_a_dropped_connection_starts_not_sharing(pool: PgPool) {
+    let config = Config {
+        voice_grace: Duration::from_secs(5),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let lounge = c.voice_channel(&alice, c.s.ws_a, "lounge", "public").await;
+    let (mut bob_ws, _) = connect(&c, &bob).await;
+    let (alice_ws, _) = connect(&c, &alice).await;
+    c.join_voice(&alice, lounge).await;
+    next_state(&mut bob_ws, c.s.alice).await;
+    c.share(&alice, json!({"kind": "screen"})).await;
+    assert!(next_state(&mut bob_ws, c.s.alice).await.sharing.is_some());
+
+    drop(alice_ws);
+    expect_quiet(&mut bob_ws, "a blip isn't leaving").await;
+    let (_again, snapshot) = connect(&c, &alice).await;
+    let not_sharing = state(c.s.alice, lounge, false, false);
+    assert_eq!(
+        next_state(&mut bob_ws, c.s.alice).await,
+        not_sharing,
+        "back, still seated, no longer shown sharing"
+    );
+    assert_eq!(snapshot, vec![not_sharing]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn showing_yourself_louder_is_rate_limited_but_going_quieter_never_is(pool: PgPool) {
+    let config = Config {
+        voice_changes_per_user: (3, Duration::from_secs(60)),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let lounge = c.voice_channel(&alice, c.s.ws_a, "lounge", "public").await;
+    let (mut bob_ws, _) = connect(&c, &bob).await;
+    let (_alice_ws, _) = connect(&c, &alice).await;
+    c.join_voice(&alice, lounge).await;
+    next_state(&mut bob_ws, c.s.alice).await;
+
+    let mute = |on: bool| json!({ "self_mute": on });
+    assert_eq!(
+        c.share(&alice, json!({"kind": "window"})).await,
+        StatusCode::NO_CONTENT
+    );
+    next_state(&mut bob_ws, c.s.alice).await;
+    assert_eq!(
+        c.update_voice(&alice, mute(true)).await,
+        StatusCode::NO_CONTENT
+    );
+    next_state(&mut bob_ws, c.s.alice).await;
+    assert_eq!(
+        c.update_voice(&alice, mute(false)).await,
+        StatusCode::NO_CONTENT
+    );
+    next_state(&mut bob_ws, c.s.alice).await;
+    assert_eq!(
+        c.share(&alice, json!({"kind": "screen"})).await,
+        StatusCode::NO_CONTENT
+    );
+    next_state(&mut bob_ws, c.s.alice).await;
+
+    assert_eq!(
+        c.share(&alice, json!({"kind": "window"})).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "a fourth louder change within the minute"
+    );
+    assert_eq!(
+        c.update_voice(&alice, mute(false)).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    expect_quiet(&mut bob_ws, "refused changes reach no one").await;
+
+    assert_eq!(c.stop_sharing(&alice).await, StatusCode::NO_CONTENT);
+    assert_eq!(next_state(&mut bob_ws, c.s.alice).await.sharing, None);
+    assert_eq!(
+        c.update_voice(&alice, json!({"self_deaf": true})).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        next_state(&mut bob_ws, c.s.alice).await.self_deaf,
+        "going quieter always works"
     );
 }

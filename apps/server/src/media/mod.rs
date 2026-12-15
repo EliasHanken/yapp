@@ -224,6 +224,7 @@ mod tests {
     fn a_pass_sends_what_the_rights_allow() {
         use MediaSource::*;
         let rights = |speak, share_screen| MediaRights {
+            join: true,
             speak,
             share_screen,
         };

@@ -164,11 +164,18 @@ impl Outbox {
 
 impl Inner {
     /// A connection of `session` registered: if its seat was waiting out a drop, keep it.
-    pub(super) fn voice_reconnected(&mut self, user: UserId, session: SessionId) {
-        if let Some(seat) = self.seats.by_user.get_mut(&user)
-            && seat.session == session
-        {
-            seat.dropped = None;
+    /// What it shared went with the connection, as for a rejoin: an app still sharing
+    /// says so again.
+    pub(super) fn voice_reconnected(&mut self, user: UserId, session: SessionId, out: &mut Outbox) {
+        let Some(seat) = self.seats.by_user.get_mut(&user) else {
+            return;
+        };
+        if seat.session != session || seat.dropped.take().is_none() {
+            return;
+        }
+        if seat.sharing.take().is_some() {
+            let (now, channel) = (seat.state(user), seat.channel);
+            out.tell(self, channel, &ServerFrame::VoiceJoined(now));
         }
     }
 }
@@ -214,19 +221,14 @@ impl Hub {
                 return Err(JoinRefused::Full);
             }
             allow(&inner)?;
-            // Joining again from the same device (to retry the microphone) keeps its share.
-            let sharing = inner
-                .seats
-                .by_user
-                .get(&user)
-                .filter(|s| s.channel == channel && s.session == session)
-                .and_then(|s| s.sharing);
+            // Joining, even again from the same device, starts not sharing: an app still
+            // sharing says so again.
             let seat = Seat {
                 channel,
                 session,
                 self_mute,
                 self_deaf,
-                sharing,
+                sharing: None,
                 dropped: None,
             };
             inner.seats.by_user.insert(user, seat);

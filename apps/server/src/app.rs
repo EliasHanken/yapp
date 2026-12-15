@@ -75,6 +75,10 @@ pub struct Config {
     /// Calls a user may start in conversations (joining one going on doesn't count):
     /// each rings every device of everyone else in the conversation.
     pub calls_per_user: (usize, Duration),
+    /// Changes per user that show them louder to others in voice: unmuting, undeafening,
+    /// starting or switching a share. Each tells every reader of the channel. Going
+    /// quieter is never limited.
+    pub voice_changes_per_user: (usize, Duration),
     /// How long a call rings someone who doesn't answer or decline.
     pub ring_timeout: Duration,
     /// Tests only: holds joins of conversations' calls between their checks and the hub.
@@ -106,6 +110,7 @@ impl Default for Config {
             // Five in five minutes: retrying someone who doesn't pick up a few times
             // stays free, while ringing anyone over and over is held to one a minute.
             calls_per_user: (5, Duration::from_secs(5 * 60)),
+            voice_changes_per_user: (20, Duration::from_secs(10)),
             ring_timeout: crate::calls::RING_TIMEOUT,
             call_join_pause: None,
         }
@@ -127,6 +132,7 @@ pub struct AppState {
     pub conversation_limiter: Arc<LoginLimiter>,
     pub gif_limiter: Arc<LoginLimiter>,
     pub call_limiter: Arc<LoginLimiter>,
+    pub voice_limiter: Arc<LoginLimiter>,
     /// Who hit a per-user limit lately, for instance admins.
     pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
@@ -181,6 +187,10 @@ impl AppState {
                 config.calls_per_user.0,
                 config.calls_per_user.1,
             )),
+            voice_limiter: Arc::new(LoginLimiter::new(
+                config.voice_changes_per_user.0,
+                config.voice_changes_per_user.1,
+            )),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
             media: config.media.clone(),
@@ -231,6 +241,7 @@ impl AppState {
             RateLimitKind::NewConversations => &self.conversation_limiter,
             RateLimitKind::Gifs => &self.gif_limiter,
             RateLimitKind::Calls => &self.call_limiter,
+            RateLimitKind::Voice => &self.voice_limiter,
             _ => &self.send_limiter,
         };
         let key = format!("{}:{user}", crate::limits::key_prefix(kind));
