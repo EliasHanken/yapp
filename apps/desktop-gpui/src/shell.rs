@@ -190,6 +190,8 @@ pub struct Shell {
     pub(crate) confirm_delete: Option<i64>,
     /// The row (local id) whose quick reactions are open.
     pub(crate) reacting: Option<i64>,
+    /// The row (local id) whose toolbar the pointer is on.
+    pub(crate) over_toolbar: Option<i64>,
     /// When the system's reduced-motion setting was last read.
     motion_checked: Option<Instant>,
     /// Workspaces' custom emoji, as loaded.
@@ -321,6 +323,7 @@ impl Shell {
             pinned: None,
             editing: None,
             confirm_delete: None,
+            over_toolbar: None,
             reacting: None,
             shortcode: None,
             mention: None,
@@ -1307,7 +1310,12 @@ impl Shell {
                     .pb(px(1.0))
                     .relative()
                     .group(group.clone())
-                    .when(highlighted || being_edited, |d| d.bg(c.surface_hover))
+                    // Lit while the pointer is on it, or on its toolbar (which blocks the
+                    // row's own hover beneath it).
+                    .when(
+                        highlighted || being_edited || self.over_toolbar == Some(row.local_id),
+                        |d| d.bg(c.surface_hover),
+                    )
                     // A message mentioning you: tinted, with a bar at its edge.
                     .when(mentions_me && !collapsed, |d| {
                         d.bg(c.accent.opacity(0.10)).child(
@@ -1501,7 +1509,25 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let id = row.local_id as u64 as usize;
+        let local_id = row.local_id;
+        let held =
+            crate::message_actions::toolbar_held(local_id, self.over_toolbar, self.confirm_delete);
         div()
+            // It reaches above its row, over the one before: it blocks that row's hover
+            // and keeps itself shown while the pointer is on it (docs/design/hover.md).
+            .id(("msg-actions", id))
+            .occlude()
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                let now = if *over {
+                    Some(local_id)
+                } else {
+                    this.over_toolbar.filter(|&r| r != local_id)
+                };
+                if now != this.over_toolbar {
+                    this.over_toolbar = now;
+                    cx.notify();
+                }
+            }))
             .absolute()
             .top(px(-14.0))
             .right(Theme::space(4))
@@ -1514,9 +1540,7 @@ impl Shell {
             .border_color(c.line)
             .bg(c.surface_base)
             .text_size(px(t.size.caption))
-            .when(!confirming, |d| {
-                d.invisible().group_hover(group, |s| s.visible())
-            })
+            .when(!held, |d| d.invisible().group_hover(group, |s| s.visible()))
             .when(can.react, |d| {
                 let local_id = row.local_id;
                 d.child(

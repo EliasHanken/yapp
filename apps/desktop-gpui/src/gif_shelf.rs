@@ -569,16 +569,22 @@ impl Shell {
         Some(cx.new(|cx| GifShelf::new(client, rt, theme, images, library, cx)))
     }
 
-    /// Send `gif` (found by `query`) in the open channel; a failure shows under the
-    /// composer.
+    /// Send `gif` (found by `query`) in the open channel, as the answer to the message
+    /// you're replying to, if any, like a typed message; a failure shows under the
+    /// composer and keeps the reply open.
     pub(crate) fn send_gif(&mut self, gif: GifDto, query: Option<String>, cx: &mut Context<Self>) {
         let Some(channel) = self.channel else {
             return;
         };
         let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.send_gif(channel, &gif, query.as_deref()).await });
+        let replying_to = self.replying_to.take();
+        let reply_to = replying_to.as_ref().map(|r| r.id);
+        let job = self.rt.spawn(async move {
+            client
+                .send_gif(channel, &gif, query.as_deref(), reply_to)
+                .await
+        });
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -587,6 +593,10 @@ impl Shell {
                     Ok(Err(e)) => Some(errors::user_message(&e, "the server")),
                     Err(e) => Some(e.to_string()),
                 };
+                // Keep answering, unless another reply was begun meanwhile.
+                if this.composer_error.is_some() && this.replying_to.is_none() {
+                    this.replying_to = replying_to;
+                }
                 cx.notify();
             });
         })

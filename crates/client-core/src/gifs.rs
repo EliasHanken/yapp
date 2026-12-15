@@ -10,7 +10,7 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use yapp_domain::{ChannelId, ClientMessageId};
+use yapp_domain::{ChannelId, ClientMessageId, MessageId};
 use yapp_protocol::http::{GifDto, GifFileDto, GifPageDto, SendGifRequest};
 
 use crate::client::ClientHandle;
@@ -37,19 +37,21 @@ impl ClientHandle {
         Ok(self.shared.api.gifs("trending", None, page).await?)
     }
 
-    /// Send `gif` in `channel`, found by `query` (none from trending). Needs a
-    /// connection: the server looks the GIF up with its provider when it's sent.
+    /// Send `gif` in `channel`, found by `query` (none from trending), answering the
+    /// message `reply_to` if given. Needs a connection: the server looks the GIF up with
+    /// its provider when it's sent.
     pub async fn send_gif(
         &self,
         channel: ChannelId,
         gif: &GifDto,
         query: Option<&str>,
+        reply_to: Option<MessageId>,
     ) -> Result<()> {
         let req = SendGifRequest {
             client_message_id: ClientMessageId::new(),
             gif_id: gif.id.clone(),
             query: query.map(str::to_owned),
-            reply_to: None,
+            reply_to,
         };
         let message = self.shared.api.send_gif(channel, &req).await?;
         let sent = message.gif.clone();
