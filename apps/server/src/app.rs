@@ -447,13 +447,30 @@ pub struct RunningServer {
     pub addr: SocketAddr,
     state: AppState,
     join: JoinHandle<std::io::Result<()>>,
+    /// Writes call records; once `recorder_stop` is cancelled, those of the calls still
+    /// going, and then it finishes.
+    recorder: JoinHandle<()>,
+    recorder_stop: CancellationToken,
 }
 
 impl RunningServer {
     /// Stop accepting, signal open connections, and wait up to 10 s for in-flight work.
+    /// Then, with no request left to start or answer a call, the calls still going end
+    /// and their records are written ([`crate::calls`]), within 5 s.
     pub async fn shutdown(self) -> anyhow::Result<()> {
         self.state.shutdown.cancel();
-        match tokio::time::timeout(Duration::from_secs(10), self.join).await {
+        let served = tokio::time::timeout(Duration::from_secs(10), self.join).await;
+        self.recorder_stop.cancel();
+        let mut recorder = self.recorder;
+        match tokio::time::timeout(Duration::from_secs(5), &mut recorder).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!(error = %e, "call recorder failed"),
+            Err(_) => {
+                recorder.abort();
+                tracing::warn!("call records not all written after 5 s");
+            }
+        }
+        match served {
             Ok(joined) => joined
                 .context("server task panicked")?
                 .context("server error"),
@@ -497,7 +514,8 @@ async fn spawn_inner(
     let token = state.shutdown.clone();
     crate::attachments::spawn_sweeper(state.clone());
     crate::media::spawn_revoker(state.clone());
-    crate::calls::spawn_recorder(state.clone());
+    let recorder_stop = CancellationToken::new();
+    let recorder = crate::calls::spawn_recorder(state.clone(), recorder_stop.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
         None => tokio::spawn(async move {
@@ -517,7 +535,13 @@ async fn spawn_inner(
         }
     };
     tracing::info!(%addr, tls = tls.is_some(), "listening");
-    Ok(RunningServer { addr, state, join })
+    Ok(RunningServer {
+        addr,
+        state,
+        join,
+        recorder,
+        recorder_stop,
+    })
 }
 
 /// Serve until Ctrl-C, then shut down gracefully; over TLS when `tls` is given.
