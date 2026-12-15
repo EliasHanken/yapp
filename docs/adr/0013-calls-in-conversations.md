@@ -122,8 +122,11 @@ and a `body` that summarises it in plain words ("Missed call", "Call, 45 s",
   server has it, so all your devices agree.
 - A call in progress doesn't survive a server restart (as voice seats don't). A graceful
   shutdown ends each call going on and writes its record before the server stops, as if
-  everyone had left then ("Missed call" if nobody answered); it waits up to 5 s for
-  them, so shutdown can't hang on the database. A crash still loses the calls going on
+  everyone had left then ("Missed call" if nobody answered). That happens once the
+  server has drained its requests (so none can still start or answer a call), when the
+  connections are already closed: rings end without a frame, and apps learn it on
+  reconnecting. It waits up to 5 s for the records, so shutdown can't hang on the
+  database. A crash still loses the calls going on
   and their records; nothing half-written is left behind.
 - The caller isn't told who declined; a later slice can add that if the UI wants it.
 - The ring sound and OS notifications are the app's (later). The 30 s ring timeout and

@@ -702,15 +702,30 @@ async fn a_graceful_shutdown_records_the_calls_still_going(pool: PgPool) {
     let (_alice_ws, _) = c.device(&alice).await;
     let (_bob_ws, _) = c.device(&bob).await;
     let (_carol_ws, _) = c.device(&carol).await;
+    let dave_t = c.login("dave").await;
+    let (mut dave_ws, _) = c.device(&dave_t).await;
     assert_eq!(c.join(&alice, answered).await.status(), StatusCode::OK);
     assert_eq!(c.join(&bob, answered).await.status(), StatusCode::OK);
     assert_eq!(c.join(&carol, missed).await.status(), StatusCode::OK);
+    expect_ring(&mut dave_ws, missed, c.s.carol).await;
     let before = time::OffsetDateTime::now_utc();
+
+    // While the server drains its requests (one may still start or answer a call), the
+    // calls go on: they end only once it's done.
+    let hub = c.srv.state().hub.clone();
+    c.srv.state().shutdown.cancel();
+    tokio::time::sleep(QUIET).await;
+    assert!(hub.call_going(answered) && hub.call_going(missed));
 
     let (alice_id, carol_id) = (c.s.alice, c.s.carol);
     let Ctx { srv, pool, .. } = c;
     srv.shutdown().await.unwrap();
     let after = time::OffsetDateTime::now_utc();
+    assert!(!hub.call_going(answered) && !hub.call_going(missed));
+    assert!(
+        hub.rings_of(dave).is_empty(),
+        "the ring ended with its call"
+    );
 
     // Written before shutdown finished, as if everyone had left just then.
     let records: Vec<(Uuid, Uuid, String, sqlx::types::Json<CallRecordDto>)> = sqlx::query_as(

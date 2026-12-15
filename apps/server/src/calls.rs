@@ -217,17 +217,21 @@ pub(crate) async fn recheck_rings(state: &AppState, users: &[UserId]) {
 }
 
 /// Write each call that ends into its conversation, as the caller's message carrying
-/// the record, and send it to the conversation's people. When the server shuts down
-/// gracefully, every call still going ends then and is written too, before the task
+/// the record, and send it to the conversation's people. When `stop` is cancelled (the
+/// server is shutting down and has drained its requests, so none can start or answer a
+/// call any more), every call still going ends then and is written too, before the task
 /// finishes ([`crate::app::RunningServer::shutdown`] waits for it, a while). A crash
 /// still loses the calls going on, and their records.
-pub fn spawn_recorder(state: AppState) -> tokio::task::JoinHandle<()> {
+pub fn spawn_recorder(
+    state: AppState,
+    stop: tokio_util::sync::CancellationToken,
+) -> tokio::task::JoinHandle<()> {
     let (tx, mut ended) = tokio::sync::mpsc::unbounded_channel();
     state.hub.on_call_end(tx);
     tokio::spawn(async move {
         loop {
             tokio::select! {
-                () = state.shutdown.cancelled() => break,
+                () = stop.cancelled() => break,
                 next = ended.recv() => match next {
                     Some(call) => write(&state, &call).await,
                     None => return,
