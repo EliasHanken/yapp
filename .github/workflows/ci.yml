@@ -1,19 +1,15 @@
 # Windows and Linux checks (founder decision 2026-12-13: hosted CI for Windows and Linux;
-# macOS stays local because its runner minutes cost 10x). macOS is covered by
-# scripts/check.sh on the dev Mac.
+# macOS stays local, checked by scripts/check.sh on the dev Mac).
 #
-# Minutes: private-repo Actions minutes are counted with Windows at 2x, so Windows runs
-# only once a pull request is ready for review (drafts get Linux). Docs-only changes
-# skip the build (a pull request's jobs then report "skipped", which branch protection
-# counts as passing), and a newer push to the same branch cancels the running one.
+# The repository is public (founder, 2026-12-15), so GitHub's standard runners cost
+# nothing. Docs-only changes still skip the build (a pull request's jobs then report
+# "skipped", which branch protection counts as passing), and a newer push to the same
+# branch cancels the running one.
 name: ci
 
-# CI minutes cost money (founder, 2026-12-15: a $25 monthly limit), so:
-# - Pull requests run Linux once they're out of draft. The pull request is what's tested,
-#   so main isn't built again after each merge.
-# - Windows (about twice the price per minute) runs nightly on main if it changed, and
-#   by hand (`gh workflow run ci.yml --ref <branch>`) for a pull request whose code
-#   touches the platform: audio, files and paths, the keychain.
+# - Pull requests run Linux and Windows once they're out of draft. The pull request is
+#   what's tested, so main isn't built again after each merge.
+# - Nightly, both run on main if it changed: a safety net for what merged together.
 on:
   # No paths filter here: required checks must report on every pull request, so the
   # `changes` job decides instead.
@@ -197,11 +193,7 @@ jobs:
   windows:
     name: Windows (clippy, test)
     needs: changes
-    # Nightly or by hand. On a pull request it's skipped, which counts as passed for
-    # the required check.
-    if: >-
-      needs.changes.outputs.code == 'true' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: windows-2025
     timeout-minutes: 60
     steps:

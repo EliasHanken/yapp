@@ -518,6 +518,8 @@ impl Shell {
                 }
             }
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
+            // Sharing has no UI yet (M2b slice 3).
+            Some(ClientEvent::ShareChanged | ClientEvent::ShareFrame { .. }) => {}
             Some(ClientEvent::CustomEmojiChanged { workspace_id }) => {
                 self.custom_emoji_changed(workspace_id, cx)
             }

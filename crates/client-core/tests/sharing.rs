@@ -1,0 +1,542 @@
+//! Screen sharing rides on the call (M2b slice 2): you share into the call this device
+//! holds, the server shows others that you share for as long as the call carries it, and
+//! the share stops when you stop it, leave, move, lose the call or close the window.
+//! Others' shares are received only once watched, and their frames reach the UI one
+//! waiting frame at a time.
+//!
+//! Both ends of the media server are fakes, as in tests/calls.rs: [`FakeMediaServer`]
+//! mints passes, and [`FakeEngine`] records what client-core asks of each call.
+//! crates/media-livekit's tests carry real shares through a real LiveKit.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use sqlx::PgPool;
+use support::proxy::FaultProxy;
+use support::{Env, eventually};
+use url::Url;
+use yapp_client_core::call::{
+    AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallEngine, CallError, CallEvent,
+    CallEvents, CallState, Connected, DeviceKind, DeviceSelection, MeasuredStats, MediaPass,
+    Picture, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames, ShareStop, ShareTarget,
+};
+use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
+use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
+use yapp_protocol::http::MediaEngine;
+use yapp_protocol::share::ShareKind;
+use yapp_server::media::{Credential, MediaBackend, Occupant, Pass};
+
+const T: Duration = Duration::from_secs(10);
+const WINDOW: ShareTarget = ShareTarget::Window(7);
+
+#[derive(Debug, Default)]
+struct FakeMediaServer;
+
+impl MediaBackend for FakeMediaServer {
+    fn engine(&self) -> MediaEngine {
+        MediaEngine::LiveKit
+    }
+
+    fn admit(&self, pass: &Pass) -> Credential {
+        Credential {
+            url: "wss://media.example.test".into(),
+            token: format!("pass-for-{}", pass.user),
+        }
+    }
+
+    fn occupants(&self) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<Occupant>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn evict<'a>(
+        &'a self,
+        _: &'a Occupant,
+    ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// What client-core asked of one call.
+#[derive(Debug, Default)]
+struct Placed {
+    /// Each share started, in order.
+    shared: Vec<ShareTarget>,
+    /// Times sharing was stopped.
+    stops: u32,
+    /// The shares it receives now, by identity.
+    watching: HashMap<String, ShareFrames>,
+    hung_up: bool,
+    events: Option<CallEvents>,
+}
+
+/// Connects every call at once and records what each is asked; while `refuse_shares` is
+/// set, a share fails to start as when the window is already gone.
+#[derive(Debug, Default)]
+struct FakeEngine {
+    calls: Arc<Mutex<Vec<Placed>>>,
+    refuse_shares: Arc<AtomicBool>,
+}
+
+impl CallEngine for FakeEngine {
+    fn kind(&self) -> MediaEngine {
+        MediaEngine::LiveKit
+    }
+
+    fn audio_devices(&self) -> BoxFuture<'_, Result<AudioDeviceLists, CallError>> {
+        Box::pin(async { Ok(AudioDeviceLists::default()) })
+    }
+
+    fn connect(
+        &self,
+        _: MediaPass,
+        _: CallControls,
+        _: DeviceSelection,
+        events: CallEvents,
+    ) -> BoxFuture<'_, Result<Connected, CallError>> {
+        Box::pin(async move {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(Placed {
+                events: Some(events),
+                ..Placed::default()
+            });
+            Ok(Connected {
+                call: Box::new(FakeCall {
+                    calls: self.calls.clone(),
+                    index: calls.len() - 1,
+                    refuse_shares: self.refuse_shares.clone(),
+                }),
+                input: Ok(()),
+                output: Ok(()),
+            })
+        })
+    }
+}
+
+struct FakeCall {
+    calls: Arc<Mutex<Vec<Placed>>>,
+    index: usize,
+    refuse_shares: Arc<AtomicBool>,
+}
+
+impl FakeCall {
+    fn with<R>(&self, f: impl FnOnce(&mut Placed) -> R) -> R {
+        f(&mut self.calls.lock().unwrap()[self.index])
+    }
+}
+
+impl Call for FakeCall {
+    fn apply(&self, _: CallControls) {}
+
+    fn use_device(
+        &self,
+        _: DeviceKind,
+        _: Option<yapp_client_core::call::ChosenDevice>,
+    ) -> BoxFuture<'static, Result<(), CallError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn stats(&self) -> BoxFuture<'static, Result<MeasuredStats, CallError>> {
+        Box::pin(async { Ok(MeasuredStats::default()) })
+    }
+
+    fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()> {
+        self.with(|c| c.hung_up = true);
+        Box::pin(async {})
+    }
+
+    fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<(), CallError>> {
+        let refused = self.refuse_shares.load(Ordering::SeqCst);
+        if !refused {
+            self.with(|c| c.shared.push(target));
+        }
+        Box::pin(async move {
+            if refused {
+                return Err(CallError::Share("that window is gone".into()));
+            }
+            Ok(())
+        })
+    }
+
+    fn stop_sharing(&self) -> BoxFuture<'static, ()> {
+        self.with(|c| c.stops += 1);
+        Box::pin(async {})
+    }
+
+    fn watch(&self, identity: &str, frames: ShareFrames) {
+        self.with(|c| c.watching.insert(identity.to_owned(), frames));
+    }
+
+    fn unwatch(&self, identity: &str) {
+        self.with(|c| c.watching.remove(identity));
+    }
+}
+
+impl FakeEngine {
+    fn placed(&self) -> usize {
+        self.calls.lock().unwrap().len()
+    }
+
+    fn with<R>(&self, i: usize, f: impl FnOnce(&Placed) -> R) -> R {
+        f(&self.calls.lock().unwrap()[i])
+    }
+
+    fn report(&self, i: usize, event: CallEvent) {
+        self.with(i, |c| c.events.as_ref().unwrap().send(event));
+    }
+
+    /// Call `i` receives `user`'s share now.
+    fn watches(&self, i: usize, user: UserId) -> bool {
+        self.with(i, |c| c.watching.contains_key(&user.to_string()))
+    }
+
+    /// Send a frame `width` wide of `user`'s share, as the engine would on receiving it.
+    fn send_frame(&self, i: usize, user: UserId, width: u32) {
+        let frames = self.with(i, |c| c.watching.get(&user.to_string()).cloned());
+        frames.expect("watched").send(ShareFrame {
+            width,
+            height: 2,
+            picture: Picture::Bgra(Arc::from(vec![0u8; width as usize * 8])),
+        });
+    }
+}
+
+async fn env(pool: PgPool) -> Env {
+    let config = yapp_server::app::Config {
+        media: Some(Arc::new(FakeMediaServer)),
+        ..support::server_config()
+    };
+    Env::with_config(pool, config).await
+}
+
+/// `user` signed in on a device called `device`, through `origin`, whose calls go to
+/// `engine`.
+async fn device(
+    env: &Env,
+    origin: Url,
+    user: &str,
+    device: &str,
+    engine: &Arc<FakeEngine>,
+) -> ClientHandle {
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(origin, device)
+    };
+    let c = ClientHandle::login(config, user, support::PW)
+        .await
+        .unwrap();
+    let up = || async { c.connection() == ConnectionState::Online };
+    assert!(eventually(T, up).await);
+    c
+}
+
+async fn voice_channel(env: &Env, c: &ClientHandle) -> ChannelId {
+    c.create_channel(
+        env.s.ws_a,
+        "lounge",
+        ChannelKind::Public,
+        ChannelMedium::Voice,
+    )
+    .await
+    .unwrap()
+}
+
+/// Join `lounge` once `c` can see it (a new channel reaches others' devices a moment
+/// later), and wait for the call.
+async fn join(c: &ClientHandle, lounge: ChannelId) {
+    let joined = || async { c.join_voice(lounge).await.is_ok() };
+    assert!(eventually(T, joined).await, "joined");
+    let up = || async { c.call_state() == CallState::Connected };
+    assert!(eventually(T, up).await, "the call is up");
+}
+
+/// What `c` shows `user` sharing in `lounge`.
+fn shown(c: &ClientHandle, lounge: ChannelId, user: UserId) -> Option<Option<ShareKind>> {
+    c.voice_in(lounge)
+        .into_iter()
+        .find(|s| s.user_id == user)?
+        .sharing
+        .map(|s| s.kind)
+}
+
+async fn shows(c: &ClientHandle, lounge: ChannelId, user: UserId, want: Option<ShareKind>) -> bool {
+    let want = want.map(Some);
+    eventually(T, || async { shown(c, lounge, user) == want }).await
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_goes_into_your_call_and_others_see_it_until_you_stop(pool: PgPool) {
+    let env = env(pool).await;
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, env.origin(), "alice", "alice", &on_alice).await;
+    let bob = device(&env, env.origin(), "bob", "bob", &on_bob).await;
+    let lounge = voice_channel(&env, &alice).await;
+    assert_eq!(
+        alice.share_screen(WINDOW).await,
+        Err(ShareError::NotInCall),
+        "no call to share into"
+    );
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+
+    let mut events = alice.events();
+    alice.share_screen(WINDOW).await.unwrap();
+    assert_eq!(alice.screen_share(), ScreenShare::On(WINDOW));
+    on_alice.with(0, |c| assert_eq!(c.shared, [WINDOW], "captured once"));
+    let told = async { while events.recv().await.unwrap() != ClientEvent::ShareChanged {} };
+    tokio::time::timeout(T, told).await.expect("announced");
+    assert!(
+        shows(&bob, lounge, env.s.alice, Some(ShareKind::Window)).await,
+        "bob sees alice share a window"
+    );
+
+    alice.stop_screen_share().await;
+    assert_eq!(alice.screen_share(), ScreenShare::Stopped(ShareStop::You));
+    on_alice.with(0, |c| assert_eq!(c.stops, 1, "capture stopped"));
+    assert!(
+        shows(&bob, lounge, env.s.alice, None).await,
+        "and bob sees it end"
+    );
+    assert_eq!(alice.call_state(), CallState::Connected, "the call goes on");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_that_cant_start_says_why_and_shows_nothing(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    engine.refuse_shares.store(true, Ordering::SeqCst);
+
+    let refused = alice.share_screen(WINDOW).await;
+    assert!(
+        matches!(&refused, Err(ShareError::Failed(why)) if why.contains("gone")),
+        "{refused:?}"
+    );
+    assert!(matches!(
+        alice.screen_share(),
+        ScreenShare::Stopped(ShareStop::Failed(_))
+    ));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(shown(&alice, lounge, env.s.alice), None, "never shown");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_stops_when_the_window_closes(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&alice, lounge, env.s.alice, Some(ShareKind::Window)).await);
+
+    engine.report(0, CallEvent::ShareEnded(ShareEnd::SourceClosed));
+    let closed = || async { alice.screen_share() == ScreenShare::Stopped(ShareStop::SourceClosed) };
+    assert!(eventually(T, closed).await);
+    engine.with(0, |c| assert_eq!(c.stops, 1, "the share is taken out"));
+    assert!(
+        shows(&alice, lounge, env.s.alice, None).await,
+        "and the server told"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_stops_when_you_leave(pool: PgPool) {
+    let env = env(pool).await;
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, env.origin(), "alice", "alice", &on_alice).await;
+    let bob = device(&env, env.origin(), "bob", "bob", &on_bob).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, env.s.alice, Some(ShareKind::Window)).await);
+
+    alice.leave_voice().await.unwrap();
+    let left = || async { alice.screen_share() == ScreenShare::Stopped(ShareStop::Left) };
+    assert!(eventually(T, left).await);
+    on_alice.with(0, |c| assert!(c.hung_up, "with the call"));
+
+    // Back in the same channel: a new call, and nothing shared until you share again.
+    join(&alice, lounge).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(on_alice.placed(), 2);
+    on_alice.with(1, |c| assert!(c.shared.is_empty(), "not started again"));
+    assert_eq!(shown(&bob, lounge, env.s.alice), None);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_stops_when_the_seat_moves_to_another_device(pool: PgPool) {
+    let env = env(pool).await;
+    let (on_laptop, on_desktop) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let laptop = device(&env, env.origin(), "alice", "laptop", &on_laptop).await;
+    let desktop = device(&env, env.origin(), "alice", "desktop", &on_desktop).await;
+    let lounge = voice_channel(&env, &laptop).await;
+    join(&laptop, lounge).await;
+    laptop.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&desktop, lounge, env.s.alice, Some(ShareKind::Window)).await);
+
+    join(&desktop, lounge).await;
+    let moved = || async { laptop.screen_share() == ScreenShare::Stopped(ShareStop::Left) };
+    assert!(eventually(T, moved).await, "the laptop's share stops");
+    on_laptop.with(0, |c| assert!(c.hung_up));
+    assert!(shows(&desktop, lounge, env.s.alice, None).await);
+
+    // The desktop shares now; the laptop's late word on its own share doesn't end it.
+    desktop.share_screen(ShareTarget::Screen(1)).await.unwrap();
+    assert!(shows(&laptop, lounge, env.s.alice, Some(ShareKind::Screen)).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        shown(&laptop, lounge, env.s.alice),
+        Some(Some(ShareKind::Screen))
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_dropped_call_ends_the_share_and_it_isnt_started_again(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&alice, lounge, env.s.alice, Some(ShareKind::Window)).await);
+
+    // The engine's own reconnect keeps it.
+    engine.report(0, CallEvent::Reconnecting);
+    engine.report(0, CallEvent::Reconnected);
+    let up = || async { alice.call_state() == CallState::Connected };
+    assert!(eventually(T, up).await);
+    assert_eq!(alice.screen_share(), ScreenShare::On(WINDOW));
+
+    engine.report(0, CallEvent::Ended(CallEnd::Lost));
+    let again = || async { engine.placed() == 2 && alice.call_state() == CallState::Connected };
+    assert!(eventually(T, again).await, "the call is back");
+    assert_eq!(
+        alice.screen_share(),
+        ScreenShare::Stopped(ShareStop::CallLost)
+    );
+    engine.with(1, |c| assert!(c.shared.is_empty(), "not resumed by itself"));
+    assert!(
+        shows(&alice, lounge, env.s.alice, None).await,
+        "and not shown"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_the_server_forgot_on_reconnecting_is_told_again(pool: PgPool) {
+    let env = env(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let via_proxy = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, via_proxy, "alice", "alice", &on_alice).await;
+    let bob = device(&env, env.origin(), "bob", "bob", &on_bob).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, env.s.alice, Some(ShareKind::Window)).await);
+
+    // Alice's connection to our server drops and comes back; the media call doesn't.
+    // The server starts her not sharing, and her app, still sharing, says so again.
+    let forgot = Arc::new(AtomicU32::new(0));
+    let watcher = {
+        let (bob, forgot) = (bob.clone(), forgot.clone());
+        let alice_id = env.s.alice;
+        tokio::spawn(async move {
+            let mut events = bob.events();
+            while events.recv().await.is_ok() {
+                if shown(&bob, lounge, alice_id).is_none() {
+                    forgot.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        })
+    };
+    proxy.cut_all().await;
+    let back = || async {
+        alice.connection() == ConnectionState::Online
+            && shown(&bob, lounge, env.s.alice) == Some(Some(ShareKind::Window))
+            && forgot.load(Ordering::SeqCst) > 0
+    };
+    assert!(
+        eventually(T, back).await,
+        "forgotten, then shown again (forgotten {} times)",
+        forgot.load(Ordering::SeqCst)
+    );
+    watcher.abort();
+    assert_eq!(alice.screen_share(), ScreenShare::On(WINDOW));
+    on_alice.with(0, |c| {
+        assert_eq!(c.shared.len(), 1, "capture never restarted")
+    });
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_is_received_only_once_watched_and_frames_wait_to_be_taken(pool: PgPool) {
+    let env = env(pool).await;
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, env.origin(), "alice", "alice", &on_alice).await;
+    let bob = device(&env, env.origin(), "bob", "bob", &on_bob).await;
+    let a = env.s.alice;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!on_bob.watches(0, a), "not received until bob opens it");
+
+    let mut events = bob.events();
+    bob.watch_share(a);
+    assert!(
+        eventually(T, || async { on_bob.watches(0, a) }).await,
+        "now it is"
+    );
+    on_bob.send_frame(0, a, 4);
+    on_bob.send_frame(0, a, 6);
+    let waiting = async {
+        loop {
+            if let ClientEvent::ShareFrame { user_id } = events.recv().await.unwrap() {
+                return user_id;
+            }
+        }
+    };
+    assert_eq!(tokio::time::timeout(T, waiting).await.unwrap(), a);
+    let frame = bob.share_frame(a).expect("a frame waits");
+    assert_eq!(frame.width, 6, "the newest");
+    assert!(bob.share_frame(a).is_none(), "taken");
+
+    bob.unwatch_share(a);
+    assert!(eventually(T, || async { !on_bob.watches(0, a) }).await);
+
+    // Watching again, then the share ends: the watch is forgotten with it.
+    bob.watch_share(a);
+    assert!(eventually(T, || async { on_bob.watches(0, a) }).await);
+    alice.stop_screen_share().await;
+    let forgotten = || async { !on_bob.watches(0, a) && bob.watched_shares().is_empty() };
+    assert!(eventually(T, forgotten).await, "the share ended");
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!on_bob.watches(0, a), "a new share waits to be opened");
+}
