@@ -5,6 +5,7 @@
 #include <string>
 
 #include "absl/strings/match.h"
+#include "api/video_codecs/h264_profile_level_id.h"
 #include "absl/types/optional.h"
 #include "api/video/video_codec_constants.h"
 #include "api/video_codecs/scalability_mode.h"
@@ -39,9 +40,10 @@ VAAPIH264EncoderWrapper::VAAPIH264EncoderWrapper(const webrtc::Environment& env,
       packetization_mode_(
           H264EncoderSettings::Parse(format).packetization_mode),
       format_(format) {
-  std::string hexString = format_.parameters.at("profile-level-id");
+  // A remote SDP may leave profile-level-id out; .at() would then throw and
+  // crash the app. This applies the RFC 6184 default instead (YAPP patch).
   std::optional<webrtc::H264ProfileLevelId> profile_level_id =
-      webrtc::ParseH264ProfileLevelId(hexString.c_str());
+      webrtc::ParseSdpForH264ProfileLevelId(format_.parameters);
   if (profile_level_id.has_value()) {
     profile_ = profile_level_id->profile;
     level_ = profile_level_id->level;

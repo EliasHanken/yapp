@@ -46,6 +46,16 @@ libwebrtc (safe Rust API):
 
 Nothing changes for code that doesn't use these: an empty slot leaves audio as it is.
 
+A fix to upstream code, to offer to LiveKit as its own PR:
+- `src/vaapi/h264_encoder_impl.cpp` and `src/nvidia/h264_encoder_impl.cpp` read the
+  remote SDP's `profile-level-id` with `parameters.at(...)`, which throws (and, uncaught,
+  crashes the app) when a peer's SDP leaves it out. Both now use
+  `webrtc::ParseSdpForH264ProfileLevelId`, which applies RFC 6184's default (as
+  `src/jetson/h264_encoder_impl.cpp` already does with `find`). Linux only (VA-API,
+  CUDA): not compiled on macOS, so not built here; CI's Linux job compiles the VA-API
+  one when libva is installed. No other encoder or decoder in the crate uses `.at()` on
+  SDP parameters.
+
 ### Offering it upstream
 
 The change is generic ("process captured audio before encoding", "change a track's
