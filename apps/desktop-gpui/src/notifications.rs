@@ -18,8 +18,8 @@ use rules::{ANSWER, DECLINE, Post, Tag};
 pub const APP_ID: &str = "YAPP.Desktop";
 pub const APP_NAME: &str = "YAPP";
 
-/// Whether the system's notification server reads markup in what it shows: the
-/// freedesktop ones may, in the body and (some) in the summary. Windows gets text nodes
+/// Whether the system's notification server reads markup in a notification's body: the
+/// freedesktop ones may (the summary is plain text). Windows gets text nodes
 /// (GPUI builds the toast's XML with `SetInnerText`) and macOS plain strings.
 const READS_MARKUP: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
 
@@ -62,17 +62,15 @@ fn system_notification(notice: rules::Notice, reads_markup: bool) -> SystemNotif
             .collect(),
         Tag::Message(_) => Vec::new(),
     };
-    // Names and message text are other people's: they must stay text.
-    let (title, body) = match reads_markup {
-        true => (
-            text::escape_markup(&notice.title),
-            text::escape_markup(&notice.body),
-        ),
-        false => (notice.title, notice.body),
+    // Message text is other people's: it must stay text. (The summary is plain text
+    // to a freedesktop server already.)
+    let body = match reads_markup {
+        true => text::escape_markup(&notice.body),
+        false => notice.body,
     };
     SystemNotification {
         tag: notice.tag.encode().into(),
-        title: title.into(),
+        title: notice.title.into(),
         body: body.into(),
         actions,
     }
@@ -81,7 +79,7 @@ fn system_notification(notice: rules::Notice, reads_markup: bool) -> SystemNotif
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rules::Notice;
+    use rules::{Notice, RingId};
     use yapp_domain::ChannelId;
 
     #[derive(Default)]
@@ -129,7 +127,13 @@ mod tests {
         let ch = ChannelId::new();
         let mut out = Fake::default();
         deliver(
-            vec![Post::Show(notice(Tag::Call(ch), "Voice call"))],
+            vec![Post::Show(notice(
+                Tag::Call(RingId {
+                    channel: ch,
+                    since_ms: 1,
+                }),
+                "Voice call",
+            ))],
             &mut out,
         );
         let ids: Vec<&str> = out.shown[0].actions.iter().map(|a| a.id.as_ref()).collect();
@@ -144,8 +148,21 @@ mod tests {
     fn taking_one_away_names_its_tag() {
         let ch = ChannelId::new();
         let mut out = Fake::default();
-        deliver(vec![Post::Dismiss(Tag::Call(ch))], &mut out);
-        assert_eq!(out.dismissed, [Tag::Call(ch).encode()]);
+        deliver(
+            vec![Post::Dismiss(Tag::Call(RingId {
+                channel: ch,
+                since_ms: 1,
+            }))],
+            &mut out,
+        );
+        assert_eq!(
+            out.dismissed,
+            [Tag::Call(RingId {
+                channel: ch,
+                since_ms: 1
+            })
+            .encode()]
+        );
         assert!(out.shown.is_empty());
     }
 
@@ -158,12 +175,10 @@ mod tests {
     }
 
     #[test]
-    fn for_a_server_that_reads_markup_names_and_text_stay_text() {
+    fn for_a_server_that_reads_markup_message_text_stays_text() {
         let n = system_notification(crafted(), true);
-        assert_eq!(
-            n.title.as_ref(),
-            "&lt;image src=&quot;x&quot;/&gt;Bob &amp; co"
-        );
+        // The freedesktop summary is plain text already: escaping it would show `&amp;`.
+        assert_eq!(n.title.as_ref(), r#"<image src="x"/>Bob & co"#);
         assert_eq!(
             n.body.as_ref(),
             "&lt;/text&gt;&lt;action content=&apos;x&apos;/&gt;"

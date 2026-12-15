@@ -10,7 +10,8 @@ them (`text.rs`); GPUI 0.3's own notification support posts them.
 | Arrives | Notifies |
 |---|---|
 | A message in a direct or group conversation you haven't muted | yes |
-| A mention of you anywhere (it gets through a mute, as its badge does) | yes |
+| A mention of you in a workspace channel, muted or not (as its badge does) | yes |
+| Anything in a direct or group conversation you muted, mentions included | no |
 | Other messages in a workspace channel | no |
 | A call ringing you | yes, while YAPP isn't the focused window (in front, its ring card shows) |
 
@@ -21,11 +22,14 @@ Never:
 - for your own messages (from another device), people you blocked, or the record a call
   leaves (the ring was its notification);
 - under Do Not Disturb, or with the setting off;
-- for what the app catches up on when it connects: a message the server took before
-  this connection came online is a baseline, not news, after launch and after every
-  reconnect alike. (Compared with the local clock: a clock that is off by some seconds
-  lets a few backlog messages through, or holds back a few live ones, for that long.)
-  A call ringing you when the app connects does notify: you can still answer it.
+- for what the app catches up on when it connects, after launch and after every
+  reconnect alike. Coming online, client-core marks the newest message the server has
+  in each channel (`ClientHandle::caught_up_to`, from the directory fetched on `ready`,
+  before the replay starts); only messages past the mark notify. Sequence numbers, not
+  clocks, so a device's clock being off changes nothing. A channel that appeared after
+  connecting has no backlog. Messages outside a channel's sequence (thread replies)
+  never notify here. A call ringing you when the app connects does notify: you can
+  still answer it.
 
 What was silenced stays silent: messages that arrived under Do Not Disturb, or while you
 were looking, don't notify later.
@@ -49,6 +53,10 @@ were looking, don't notify later.
   (macOS, Windows; not Linux, where GPUI's freedesktop support can't).
 - Clicking brings YAPP to the front and opens the conversation, or shows the ring card.
   Answer joins the call; Decline declines it without bringing YAPP forward.
+- A call notification's tag names the ring (conversation and when it started ringing).
+  An old one left behind (Linux can't take them away; macOS keeps them after a quit)
+  never answers or declines: unless that very ring is ringing you now, Answer or a
+  click only opens the conversation, and Decline does nothing.
 - Reading the conversation (here or on another device) takes its notification away; a
   ring that stops takes its call notification away (not on Linux, as above).
 
@@ -68,9 +76,9 @@ message text in notifications, calls. All on by default.
   sounds.
 - **Windows:** toast notifications under the AppUserModelID `YAPP.Desktop`, which the app
   registers for its unpackaged exe (`HKCU\Software\Classes\AppUserModelId`). Silent.
-- **Linux:** the freedesktop notification service over D-Bus. Names and message text
-  are escaped (`& < > " '`) in the summary and the body, so nobody can use the service's
-  markup (links, remote images). Windows needs no escaping: GPUI builds the toast's XML
+- **Linux:** the freedesktop notification service over D-Bus. Message text is escaped
+  (`& < > " '`) in the body, so nobody can use the service's markup (links, remote
+  images); the summary is plain text by the spec, so names go out as they are. Windows needs no escaping: GPUI builds the toast's XML
   node by node (`SetInnerText`); macOS takes plain strings.
 
 No new crates: GPUI 0.3 already carries all three (`objc2-user-notifications`, the

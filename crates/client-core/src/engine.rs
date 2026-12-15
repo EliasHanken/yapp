@@ -73,6 +73,7 @@ pub(crate) struct Shared {
     pub(crate) typists: crate::typing::Typists,
     /// Keeps an older workspace list from replacing a newer one.
     pub(crate) directory_order: crate::directory::FetchOrder,
+    pub(crate) backlog: crate::backlog::Backlog,
 }
 
 impl Shared {
@@ -325,6 +326,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                     tracing::warn!(error = %e, "storing workspaces failed");
                     return Some(Outcome::Retry);
                 }
+            }
+            // The directory just fetched knows the server's newest messages: what the
+            // server replays next is up to there (see `backlog.rs`).
+            match sh.cache.latest_seqs() {
+                Ok(mark) => sh.backlog.set(mark),
+                Err(e) => tracing::warn!(error = %e, "reading the backlog mark failed"),
             }
             sh.set_state(ConnectionState::Online);
             // Every device starts out active on the server: say so if this one isn't.

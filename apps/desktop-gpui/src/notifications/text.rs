@@ -83,9 +83,8 @@ pub fn ring(caller: &str, group: Option<&str>) -> (String, String) {
     (format!("{caller} is calling you"), body)
 }
 
-/// Text as sent to a freedesktop notification server, which may read `<b>`, `<a>` and
-/// `<img>` in it (in the body, and with some servers the summary): names and message
-/// text must stay text.
+/// A body as sent to a freedesktop notification server, which may read `<b>`, `<a>` and
+/// `<img>` in it: message text must stay text.
 pub fn escape_markup(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {

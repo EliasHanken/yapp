@@ -411,6 +411,7 @@ impl ClientHandle {
             upload_limit: Default::default(),
             typists: Default::default(),
             directory_order: Default::default(),
+            backlog: Default::default(),
         })
     }
 

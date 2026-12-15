@@ -1043,6 +1043,20 @@ impl Cache {
         })
     }
 
+    /// The newest message known in each channel, held or announced by the directory.
+    pub fn latest_seqs(&self) -> Result<BTreeMap<ChannelId, Seq>> {
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached("SELECT id, latest_seq FROM channels")?;
+            let rows = stmt.query_map([], |r| Ok((uuid_at(r, 0)?, r.get::<_, i64>(1)?)))?;
+            let mut out = BTreeMap::new();
+            for row in rows {
+                let (id, latest) = row?;
+                out.insert(ChannelId::from_uuid(id), seq(latest)?);
+            }
+            Ok(out)
+        })
+    }
+
     /// The revision each channel's edits and deletes are caught up to, for the gateway
     /// hello.
     pub fn revisions(&self) -> Result<BTreeMap<ChannelId, u64>> {

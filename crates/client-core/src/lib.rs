@@ -5,6 +5,7 @@
 //! wire protocol or storage directly.
 
 mod api;
+mod backlog;
 pub mod cache;
 pub mod call;
 mod client;

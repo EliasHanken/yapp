@@ -4,11 +4,11 @@
 use std::time::Instant;
 
 use gpui::Context;
-use yapp_client_core::ConnectionState;
 use yapp_client_core::cache::MessageView;
+use yapp_client_core::{ConnectionState, IncomingCall};
 use yapp_domain::{ChannelId, Seq, Status};
 
-use super::rules::{Arrival, Click, Place, Ring, Situation};
+use super::rules::{Arrival, Click, Place, Ring, RingId, Situation};
 use super::text::{Content, Where};
 use super::{deliver, rules};
 use crate::calls::person_name;
@@ -32,6 +32,14 @@ impl Shell {
             let Some(click) = rules::clicked(&response.tag, response.action_id.as_deref()) else {
                 return;
             };
+            // An old notification may outlive its ring: never answer or decline a call
+            // that isn't ringing you now.
+            let current = this.read_with(cx, |shell, _| {
+                rules::still_current(click, &ring_ids(&shell.client.incoming_calls()))
+            });
+            let Ok(Some(click)) = current else {
+                return;
+            };
             if click.brings_back() {
                 crate::lifecycle::bring_back(cx);
             }
@@ -46,7 +54,10 @@ impl Shell {
             return;
         };
         match state {
-            ConnectionState::Online => notices.online(crate::message_list::now_ms()),
+            ConnectionState::Online => {
+                let caught_up = self.client.caught_up_to().into_iter();
+                notices.online(caught_up.map(|(ch, seq)| (ch, seq.get())).collect());
+            }
             _ => notices.offline(),
         }
     }
@@ -76,7 +87,7 @@ impl Shell {
         }
         let username = self.client.username().to_owned();
         let arrivals: Vec<Arrival> = (new.iter())
-            .filter_map(|m| arrival(m, &username, self.client.is_blocked(m.author.id)))
+            .map(|m| arrival(m, &username, self.client.is_blocked(m.author.id)))
             .collect();
         let situation = self.notice_situation();
         let Some(notices) = self.notifications.as_mut() else {
@@ -95,7 +106,7 @@ impl Shell {
             .map(|call| {
                 let direct = self.directs.iter().find(|d| d.id == call.channel);
                 Ring {
-                    channel: call.channel,
+                    id: ring_id(&call),
                     caller: person_name(self.client.known_user(call.from).as_ref()),
                     blocked: self.client.is_blocked(call.from),
                     group: (direct.filter(|d| d.others.len() > 1))
@@ -130,9 +141,10 @@ impl Shell {
             }
             // Its ring card shows over whatever is open.
             Click::ShowCall(_) => {}
-            Click::Answer(channel) => self.join_voice(channel, cx),
-            Click::Decline(channel) => {
+            Click::Answer(ring) => self.join_voice(ring.channel, cx),
+            Click::Decline(ring) => {
                 let client = self.client.clone();
+                let channel = ring.channel;
                 self.voice_job(async move { client.decline_call(channel).await }, cx);
             }
         }
@@ -176,15 +188,27 @@ impl Shell {
     }
 }
 
-/// A held message as the rules see it; `None` until the server has sequenced it.
-fn arrival(m: &MessageView, username: &str, blocked: bool) -> Option<Arrival> {
-    Some(Arrival {
-        seq: m.seq?.get(),
+/// Which call a ring is: its conversation and when it started ringing.
+fn ring_id(call: &IncomingCall) -> RingId {
+    let since_ms = call.since.unix_timestamp_nanos() / 1_000_000;
+    RingId {
+        channel: call.channel,
+        since_ms: i64::try_from(since_ms).unwrap_or_default(),
+    }
+}
+
+fn ring_ids(calls: &[IncomingCall]) -> Vec<RingId> {
+    calls.iter().map(ring_id).collect()
+}
+
+/// A held message as the rules see it.
+fn arrival(m: &MessageView, username: &str, blocked: bool) -> Arrival {
+    Arrival {
+        seq: m.seq.map(Seq::get),
         author: m.author.id,
         sender: person_name(Some(&m.author)),
         blocked,
         mentions_you: yapp_domain::mentions(&m.body, username),
-        created_at_ms: m.created_at_ms,
         call_record: m.call.is_some(),
         content: Content {
             text: m.body.clone(),
@@ -192,5 +216,5 @@ fn arrival(m: &MessageView, username: &str, blocked: bool) -> Option<Arrival> {
             files: m.attachments.len(),
             sticker: m.attachments.iter().any(|a| a.sticker),
         },
-    })
+    }
 }
