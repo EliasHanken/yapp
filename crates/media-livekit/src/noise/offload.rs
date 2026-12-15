@@ -295,15 +295,17 @@ mod tests {
 
     use super::*;
 
-    /// Negates; waits as long as it's told to first.
+    /// Negates, after computing for as long as it's told, as a model does. Not sleeping:
+    /// a sleep lasts as long as the system's timer makes it (on Windows, a millisecond
+    /// can be two or more), so it would measure the timer, not the hand-over.
     struct Negate(Arc<Mutex<Duration>>);
 
     impl Suppressor for Negate {
         fn process(&mut self, input: &[f32], output: &mut [f32]) {
-            let wait = *self.0.lock().unwrap_or_else(|p| p.into_inner());
-            // Not for no time: on Windows that gives the thread's turn away.
-            if !wait.is_zero() {
-                thread::sleep(wait);
+            let cost = *self.0.lock().unwrap_or_else(|p| p.into_inner());
+            let start = Instant::now();
+            while start.elapsed() < cost {
+                std::hint::spin_loop();
             }
             for (o, i) in output.iter_mut().zip(input) {
                 *o = -i;
@@ -449,15 +451,18 @@ mod tests {
         let wait = Arc::new(Mutex::new(Duration::from_millis(1)));
         let mut offloaded = Offloaded::start(move || Ok(Box::new(Negate(wait)))).unwrap();
         let _ = paced(&mut offloaded, 0..5);
-        // Capture caught up after a hiccup: three frames back to back.
-        let mut out = vec![0.0; FRAME];
-        let burst: Vec<Timely> = (5..8)
-            .map(|n| offloaded.process(&frame(n), &mut out))
-            .collect();
-        assert!(burst.contains(&Timely::Burst), "{burst:?}");
-        assert!(!burst.contains(&Timely::Late), "{burst:?}");
-        let want: Vec<f32> = frame(6).iter().map(|s| -s).collect();
-        assert_eq!(out, want, "waited for, the results go out in a burst too");
+        // Capture caught up after a hiccup: three frames back to back. Each result
+        // takes a millisecond (DFN3's p99 is 0.6 ms), so each is waited for.
+        for n in 5..8 {
+            let mut out = vec![0.0; FRAME];
+            let timely = offloaded.process(&frame(n), &mut out);
+            assert_eq!(timely, Timely::Burst, "frame {n}");
+            let want: Vec<f32> = frame(n - 1).iter().map(|s| -s).collect();
+            assert_eq!(
+                out, want,
+                "frame {n}: waited for, the result goes out in a burst too"
+            );
+        }
         // And it's back in step at the next frame.
         let next = paced(&mut offloaded, 8..10);
         let (samples, timely) = next.last().unwrap();
