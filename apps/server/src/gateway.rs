@@ -329,7 +329,9 @@ async fn resume(
 /// Send the edits and deletes a client missed in `channel`, then `channel.revised`
 /// (ADR-0004 amendment). A client with nothing cached (`fresh`) fetches current state
 /// anyway, so it only gets the marker. Changes to thread-only replies go only to a
-/// client that speaks threads (`threads`), as `thread.reply_updated`.
+/// client that speaks threads (`threads`), as `thread.reply_updated`, and so do the
+/// thread summaries that changed, as `thread.updated`, after them: a summary says how
+/// far its thread goes, so the client knows which replies it lacks (ADR-0015).
 async fn send_revisions(
     socket: &mut WebSocket,
     state: &AppState,
@@ -367,6 +369,9 @@ async fn send_revisions(
                 break;
             }
         }
+        if threads {
+            send_thread_changes(socket, state, channel, since, up_to).await?;
+        }
     }
     send_frame(
         socket,
@@ -378,6 +383,35 @@ async fn send_revisions(
     )
     .await
     .map_err(|_| close::BAD_FRAME)
+}
+
+/// `thread.updated` for each of `channel`'s summaries that changed in `(since, up_to]`.
+async fn send_thread_changes(
+    socket: &mut WebSocket,
+    state: &AppState,
+    channel: ChannelId,
+    since: u64,
+    up_to: u64,
+) -> Result<(), u16> {
+    let mut after = since;
+    loop {
+        let (page, more) = crate::threads::changed(&state.pool, channel, after, up_to, MAX_PAGE)
+            .await
+            .map_err(|_| close::SERVER_RESTART)?;
+        for thread in page {
+            after = thread.rev;
+            send_frame(
+                socket,
+                &ServerFrame::ThreadUpdated { thread },
+                state.config.send_timeout,
+            )
+            .await
+            .map_err(|_| close::BAD_FRAME)?;
+        }
+        if !more {
+            return Ok(());
+        }
+    }
 }
 
 async fn kill_close(socket: &mut WebSocket, reason: KillReason, limit: Duration) -> u16 {

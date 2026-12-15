@@ -145,6 +145,38 @@ pub async fn summary(
     row.map(SummaryRow::into_dto).transpose()
 }
 
+/// The summaries in `channel` that changed after revision `after`, up to `up_to`, by
+/// revision, at most `limit`, and whether more remain: what a reconnecting app missed
+/// (ADR-0015), replayed before `channel.revised` as edits are.
+pub async fn changed(
+    pool: &PgPool,
+    channel: ChannelId,
+    after: u64,
+    up_to: u64,
+    limit: u16,
+) -> Result<(Vec<ThreadDto>, bool), AppError> {
+    let limit = i64::from(limit.clamp(1, MAX_PAGE));
+    let mut rows: Vec<SummaryRow> = sqlx::query_as(concat!(
+        "SELECT ",
+        summary_columns!(),
+        "FROM threads t WHERE t.channel_id = $1 AND t.rev > $2 AND t.rev <= $3 \
+         ORDER BY t.rev LIMIT $4"
+    ))
+    .bind(channel.as_uuid())
+    .bind(after as i64)
+    .bind(up_to as i64)
+    .bind(limit + 1)
+    .fetch_all(pool)
+    .await?;
+    let more = rows.len() as i64 > limit;
+    rows.truncate(limit as usize);
+    let threads = rows
+        .into_iter()
+        .map(SummaryRow::into_dto)
+        .collect::<Result<_, _>>()?;
+    Ok((threads, more))
+}
+
 /// A reply in the thread under `root` was deleted, at channel revision `rev`: one reply
 /// fewer. `last_seq` stays, as the thread's cursor.
 pub(crate) async fn reply_deleted(
