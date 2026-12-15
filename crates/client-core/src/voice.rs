@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
 
-use crate::client::{ClientEvent, ClientHandle};
+use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::engine::Shared;
 use crate::error::ClientError;
 
@@ -87,6 +87,12 @@ impl ClientHandle {
     /// is on any). Kept through a dropped connection, as the server holds the seat.
     pub fn voice_here(&self) -> Option<ChannelId> {
         self.shared.voice.here()
+    }
+
+    /// Whether who is in voice ([`Self::voice_in`]) is known: online, with the seat
+    /// snapshot of this connection in. While it isn't, nobody appears to be anywhere.
+    pub fn voice_known(&self) -> bool {
+        self.connection() == ConnectionState::Online && self.shared.voice.seats_known()
     }
 
     /// When the microphone sends, as chosen on this device.
@@ -404,6 +410,9 @@ struct State {
     joined_before_snapshot: bool,
     /// The push-to-talk key is held.
     talking: bool,
+    /// `seats` came from a snapshot and has been kept up to date since; off while
+    /// disconnected and until the next connection's snapshot.
+    seats_known: bool,
 }
 
 impl Voices {
@@ -520,6 +529,7 @@ impl Voices {
     pub(crate) fn replace(&self, me: UserId, states: Vec<VoiceStateDto>) {
         let mut state = self.lock();
         state.seats = states.into_iter().map(|s| (s.user_id, s)).collect();
+        state.seats_known = true;
         state.adopt_mine(me);
     }
 
@@ -626,12 +636,19 @@ impl Voices {
         false
     }
 
+    /// Whether the seats held are the server's word: a snapshot came since the
+    /// connection last dropped.
+    pub(crate) fn seats_known(&self) -> bool {
+        self.lock().seats_known
+    }
+
     pub(crate) fn forget(&self) -> bool {
         let mut state = self.lock();
         // A new connection may bring people we couldn't find before.
         state.lookup.tried.clear();
         let had = !state.seats.is_empty();
         state.seats.clear();
+        state.seats_known = false;
         had
     }
 
@@ -788,6 +805,22 @@ mod tests {
         let ticket = voices.begin_join(room);
         voices.joined_room(me, room, Vec::new(), None, ticket);
         assert_eq!(voices.here(), Some(room));
+    }
+
+    #[test]
+    fn who_is_in_voice_is_known_from_a_snapshot_until_the_connection_drops() {
+        let me = UserId::new();
+        let voices = Voices::default();
+        assert!(!voices.seats_known(), "not before the first snapshot");
+        voices.connected();
+        assert!(!voices.seats_known(), "`ready` alone isn't the snapshot");
+        voices.replace(me, Vec::new());
+        assert!(voices.seats_known());
+        voices.forget();
+        assert!(!voices.seats_known(), "forgotten while disconnected");
+        voices.connected();
+        voices.replace(me, Vec::new());
+        assert!(voices.seats_known(), "the reconnect's snapshot");
     }
 
     #[test]

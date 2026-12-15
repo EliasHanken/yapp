@@ -22,6 +22,9 @@ yapp-domain = { path = "../../crates/domain" }
 yapp-marks = { path = "../../crates/marks" }
 yapp-media-livekit = { path = "../../crates/media-livekit" }
 yapp-protocol = { path = "../../crates/protocol" }
+# Plays the app's sounds (src/sounds/): the thinnest cross-platform output there is
+# (CoreAudio, WASAPI, ALSA), with no decoders; our own reader handles the WAVs.
+cpal = "0.18"
 dirs = "7"
 jiff = "0.2"
 log = "0.4"
