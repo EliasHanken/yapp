@@ -157,6 +157,8 @@ pub struct Shell {
     text_selection: Option<TextSelection>,
     /// The channel's composer.
     pub(crate) composer: crate::composer::ComposerState,
+    /// The thread open beside the channel, in place of the details panel.
+    pub(crate) thread: Option<crate::thread_panel::ThreadPanel>,
     /// The composer focused last, which Escape and the emoji button act on.
     pub(crate) writing_in: crate::composer::ComposeTarget,
     /// A draft just put in the composer, so its change isn't taken for typing.
@@ -328,6 +330,7 @@ impl Shell {
             text_selection: None,
             composer: crate::composer::ComposerState::new(composer),
             writing_in: ComposeTarget::Channel,
+            thread: None,
             restored_draft: None,
             _draft_save: None,
             drafts,
@@ -459,10 +462,25 @@ impl Shell {
                     self.refresh_list();
                     self.mark_seen_if_watching(cx);
                 }
+                // Its root, or reactions on its replies, may have changed.
+                if self
+                    .thread
+                    .as_ref()
+                    .is_some_and(|t| t.channel == channel_id)
+                {
+                    self.refresh_thread_list();
+                }
             }
             Some(ClientEvent::ReadChanged { channel_id }) => self.refresh_unread(channel_id),
-            // No thread is shown yet.
-            Some(ClientEvent::ThreadChanged { .. }) => {}
+            Some(ClientEvent::ThreadChanged { channel_id, root }) => {
+                if self
+                    .thread
+                    .as_ref()
+                    .is_some_and(|t| t.shows(channel_id, root))
+                {
+                    self.refresh_thread_list();
+                }
+            }
             // Names and pictures on messages come from the cache: re-read what's shown.
             Some(ClientEvent::UserChanged { .. }) => {
                 self.channel_members.forget();
@@ -604,8 +622,10 @@ impl Shell {
         }
         self.text_selection = None;
         if self.channel != Some(channel) {
-            // A reply answers a message in its own channel.
+            // A reply answers a message in its own channel, and a thread is under one.
             self.composer.replying_to = None;
+            self.thread = None;
+            self.writing_in = ComposeTarget::Channel;
             self.hovered_row = None;
             self.over_toolbar = None;
         }
@@ -782,6 +802,7 @@ impl Shell {
             Layer::Reply => self
                 .composer(self.writing_in)
                 .is_some_and(|c| c.replying_to.is_some()),
+            Layer::Thread => self.thread.is_some(),
             Layer::Selection => self.text_selection.is_some(),
             Layer::Highlight => self.highlighted.is_some(),
         }
@@ -1204,10 +1225,22 @@ impl Shell {
         .detach();
     }
 
-    fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// Row `ix` of the channel's list or the open thread's (`pane`). Thread rows offer
+    /// quoting only, for now (ADR-0015); the rest comes with a later slice.
+    pub(crate) fn render_row(
+        &mut self,
+        pane: ComposeTarget,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let Some(list) = self.list.as_mut() else {
+        let in_channel = pane == ComposeTarget::Channel;
+        let list = match pane {
+            ComposeTarget::Channel => self.list.as_mut(),
+            ComposeTarget::Thread => self.thread.as_mut().map(|t| &mut t.list),
+        };
+        let Some(list) = list else {
             return div().into_any_element();
         };
         let Some(row) = list.row(ix) else {
@@ -1220,9 +1253,10 @@ impl Shell {
         let prev = ix.checked_sub(1).and_then(|p| list.row(p));
         let layout = layout_for(prev.as_ref(), &row, &self.tz);
         let me = self.client.user_id();
-        let new_line = self
-            .new_after
-            .is_some_and(|after| unread::starts_new(prev.as_ref(), &row, after, me));
+        let new_line = in_channel
+            && self
+                .new_after
+                .is_some_and(|after| unread::starts_new(prev.as_ref(), &row, after, me));
         let highlighted = self.highlighted == Some(row.local_id);
         let mentions_me =
             row.author.id != me && yapp_domain::mentions(&row.body, self.client.username());
@@ -1273,6 +1307,21 @@ impl Shell {
             .then(|| self.render_reactions(&row, cx))
             .flatten();
         let quick_reactions = self.render_quick_reactions(&row, cx);
+        let thread_summary = (in_channel && !collapsed)
+            .then(|| self.render_thread_summary(&row, cx))
+            .flatten();
+        let can = RowActions {
+            react: in_channel && reactable,
+            reply: reactable,
+            save: in_channel && reactable,
+            pin: in_channel && reactable && self.may_pin(),
+            thread: in_channel
+                && !collapsed
+                && !self.fixture
+                && crate::thread_summary::can_start_thread(&row, self.client.server_has_threads()),
+            edit: in_channel && can_edit(&row, me),
+            delete: in_channel && can_delete(&row, me, self.moderator_role()),
+        };
         // A send still in flight looks sent until it has taken noticeably long.
         let state = match &row.state {
             DeliveryState::Pending if !shows_pending(row.created_at_ms, now_ms()) => {
@@ -1289,15 +1338,14 @@ impl Shell {
         let rich_body = self.render_body_with_emoji(&row.body, body_color);
         let has_rich = rich_body.is_some();
         let local_id = row.local_id;
-        let selection = self.text_selection.as_ref();
+        // Selecting across rows is the channel's list's.
+        let selection = self.text_selection.as_ref().filter(|_| in_channel);
         let highlight = selection.and_then(|sel| sel.range_in_row(ix, row.body.len()));
         let drag_active = selection.is_some_and(|sel| sel.dragging);
         let avatar = t.layout.avatar_size;
         let author_avatar = layout
             .header
             .then(|| self.render_avatar(&row.author, avatar, cx));
-        let editable = can_edit(&row, me);
-        let deletable = can_delete(&row, me, self.moderator_role());
         let confirming = self.confirm_delete == Some(local_id);
         div()
             .id(("msg", local_id as u64 as usize))
@@ -1462,6 +1510,9 @@ impl Shell {
                                             SelectableText::new(row.body.clone(), body_color, {
                                                 let shell = cx.entity().downgrade();
                                                 move |event, _, cx| {
+                                                    if !in_channel {
+                                                        return;
+                                                    }
                                                     let _ = shell.update(cx, |s, cx| {
                                                         s.on_select(ix, event, cx)
                                                     });
@@ -1485,6 +1536,7 @@ impl Shell {
                             .children(attachments)
                             .children(reactions)
                             .children(quick_reactions)
+                            .children(thread_summary)
                             .map(|d| match &state {
                                 DeliveryState::Sent => d,
                                 DeliveryState::Pending => d.child(
@@ -1532,24 +1584,14 @@ impl Shell {
                     // The row being edited has its own controls; the bar would cover its box.
                     .when(
                         !being_edited
-                            && (editable || deletable || reactable)
+                            && can.any()
                             && crate::message_actions::toolbar_shown(
                                 local_id,
                                 self.hovered_row,
                                 self.over_toolbar,
                                 self.confirm_delete,
                             ),
-                        |d| {
-                            let can = RowActions {
-                                react: reactable,
-                                reply: reactable,
-                                save: reactable,
-                                pin: reactable && self.may_pin(),
-                                edit: editable,
-                                delete: deletable,
-                            };
-                            d.child(self.row_actions(&row, can, confirming, cx))
-                        },
+                        |d| d.child(self.row_actions(pane, &row, can, confirming, cx)),
                     ),
             )
             .into_any_element()
@@ -1568,6 +1610,7 @@ impl Shell {
     /// (and while a delete waits for its second click).
     fn row_actions(
         &self,
+        pane: ComposeTarget,
         row: &MessageView,
         can: RowActions,
         confirming: bool,
@@ -1620,10 +1663,16 @@ impl Shell {
                 let row = row.clone();
                 d.child(
                     icon_button(("msg-reply", id), Icon::Reply, "Reply", &t).on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            this.start_reply(ComposeTarget::Channel, &row, window, cx)
-                        },
+                        move |this, _, window, cx| this.start_reply(pane, &row, window, cx),
                     )),
+                )
+            })
+            .when(can.thread, |d| {
+                let row = row.clone();
+                d.child(
+                    icon_button(("msg-thread", id), Icon::Thread, "Reply in thread", &t).on_click(
+                        cx.listener(move |this, _, window, cx| this.open_thread(&row, window, cx)),
+                    ),
                 )
             })
             .when_some(row.id.filter(|_| can.save), |d, message| {
@@ -2257,7 +2306,9 @@ impl Shell {
                     .child(
                         list(
                             state,
-                            cx.processor(|this, ix, _window, cx| this.render_row(ix, cx)),
+                            cx.processor(|this, ix, _window, cx| {
+                                this.render_row(ComposeTarget::Channel, ix, cx)
+                            }),
                         )
                         .flex_1()
                         .pb(Theme::space(2)),
@@ -2379,7 +2430,13 @@ impl Render for Shell {
                                 }
                             }),
                     )
-                    .when(self.inspector && wide, |d| d.child(self.render_details(cx)))
+                    .map(|d| match self.render_thread_panel(window, cx) {
+                        // The thread takes the details panel's place while open.
+                        Some(thread) => d.child(thread),
+                        None => {
+                            d.when(self.inspector && wide, |d| d.child(self.render_details(cx)))
+                        }
+                    })
             }
         };
         let root = root.children(self.render_incoming_calls(cx));
@@ -2475,6 +2532,14 @@ struct RowActions {
     reply: bool,
     save: bool,
     pin: bool,
+    /// Reply in a thread under it (ADR-0015).
+    thread: bool,
     edit: bool,
     delete: bool,
+}
+
+impl RowActions {
+    fn any(&self) -> bool {
+        self.react || self.reply || self.save || self.pin || self.thread || self.edit || self.delete
+    }
 }

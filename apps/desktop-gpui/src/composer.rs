@@ -30,11 +30,14 @@ const HINT: &str = if cfg!(target_os = "macos") {
     "Enter to send · ↑ to edit your last message · Ctrl+V or drop to attach images and files"
 };
 
-/// Which composer something happens in.
+/// Where you write and read: the open channel, or the thread open beside it. Names a
+/// composer, and the list of messages above it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ComposeTarget {
     /// The open channel's, under its messages.
     Channel,
+    /// The open thread's (ADR-0015).
+    Thread,
 }
 
 /// What one composer holds besides its text: the message it answers and the
@@ -98,12 +101,14 @@ impl Shell {
     pub(crate) fn composer(&self, target: ComposeTarget) -> Option<&ComposerState> {
         match target {
             ComposeTarget::Channel => Some(&self.composer),
+            ComposeTarget::Thread => self.thread.as_ref().map(|t| &t.composer),
         }
     }
 
     pub(crate) fn composer_mut(&mut self, target: ComposeTarget) -> Option<&mut ComposerState> {
         match target {
             ComposeTarget::Channel => Some(&mut self.composer),
+            ComposeTarget::Thread => self.thread.as_mut().map(|t| &mut t.composer),
         }
     }
 

@@ -660,6 +660,8 @@ impl Shell {
             EmojiTarget::Composer(ComposeTarget::Channel) => {
                 (self.sticker_shelves(cx), self.gif_shelf(cx))
             }
+            // A thread's composer sends text only, for now (ADR-0015).
+            EmojiTarget::Composer(ComposeTarget::Thread) => (None, None),
             // An edit can't turn a message into a sticker.
             EmojiTarget::Edit => (None, self.gif_shelf(cx)),
             EmojiTarget::Reaction { .. } => (None, None),

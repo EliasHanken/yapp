@@ -77,6 +77,23 @@ feature negotiation.
     index and its purge; otherwise every sent thread reply would look pending in its
     channel and survive a purge. The outbox is FIFO per timeline (channel, thread), so a
     stuck thread reply never holds up the channel.
+14. **The cache holds threads from v18** (after v17's live-rows index): `thread_root` and
+    `thread_seq` on messages, a `threads` table of summaries (newest `rev` wins), and
+    `thread_root` on the outbox. Until the slices that show them in place (6 and 7), local
+    search and Your mentions leave thread replies out, and the desktop skips server
+    search, pin and saved hits without a seq rather than open them wrongly.
+
+### Desktop
+
+15. **A composer is a `ComposerState`** (its input, the message it quotes, its `@name` and
+    `:shortcode` suggestions), named by `ComposeTarget::{Channel, Thread}`; the code that
+    drives suggestions, quotes and Escape takes the target. Files, the draft GIF, edits
+    and drafts stay the channel composer's until the thread composer gets them (slice 4),
+    so this slice moves only what both composers use.
+16. **Rows render from either list**: `render_row(pane, ix)`. In the thread, rows offer
+    quoting only for now; the channel's rows gain "Reply in thread" and the summary line.
+17. **The thread panel takes the details panel's place** while open and closes when you
+    switch channels or press Escape with nothing else open.
 
 ## Alternatives considered
 

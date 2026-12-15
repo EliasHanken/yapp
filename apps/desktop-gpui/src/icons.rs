@@ -87,6 +87,7 @@ icons! {
     Sticker => "sticker",
     Gif => "gif",
     Reply => "reply",
+    Thread => "messages-square",
     Retry => "rotate-cw",
     Search => "search",
     Send => "send-horizontal",
