@@ -493,6 +493,12 @@ impl ClientHandle {
             .open_timeline(Timeline::Thread { channel, root })
     }
 
+    /// The root of the thread with the most replies in `channel` among those cached, if
+    /// any (the thread benchmarks open it).
+    pub fn busiest_thread(&self, channel: ChannelId) -> Result<Option<MessageId>> {
+        self.shared.cache.busiest_thread(channel)
+    }
+
     /// The cached message with server id `id`.
     pub fn message(&self, id: MessageId) -> Result<Option<MessageView>> {
         self.shared.cache.message(id)

@@ -9,7 +9,8 @@ seed:
 - Only raw `u64`s are drawn; all sampling is done in the crate, so a dependency update
   cannot change the stream.
 - `FixtureData::digest()` is the SHA-256 of the messages as canonical JSON lines, in
-  (channel id, seq) order. The frozen digest is checked by the `frozen_v1_digest` test.
+  (channel id, seq, thread root, thread seq) order. The frozen digests are checked by the
+  `frozen_v1_digest` and `frozen_v2_digest` tests.
 
 A spec is never edited after it is frozen. Changing the data means creating spec v2, so
 results recorded against v1 stay comparable.
@@ -43,6 +44,34 @@ Checked by `crates/fixtures/tests/determinism.rs`:
 The bodies are word salad from a fixed English vocabulary, plus the overlays. They test
 layout, shaping and storage, not language realism. Twenty samples were reviewed by eye
 before freezing (`cargo run --release -p yapp-fixtures --example sample`).
+
+## Spec v2 (threads, 2026-12-15)
+
+v1 plus threads in `general` (ADR-0015), for the threads benchmark guard
+([threads.md](threads.md)). The threads are drawn from the same ChaCha8 stream after
+every v1 message, so v2's users, workspaces, channels and channel messages are exactly
+v1's; only the roots gain a thread summary.
+
+| Property | Value |
+|---|---|
+| Seed | v1's |
+| Threads | 2,001 in `general`: 2,000 messages with 1–30 replies each (uniform), and one with 5,000 (the first root drawn). Roots are drawn uniformly from `general`'s 100,000 messages, without repeats |
+| Replies | 35,606, with no channel seq (`general` still has 100,000 channel rows); thread seqs count from 1 without gaps |
+| Reply bodies, authors | as v1's bodies; each reply's author is drawn uniformly from the 50 users |
+| Reply times | after the root, then after the reply before, with v1's gaps (5 s–2 h) |
+| Summaries | on each root: `last_seq` and `reply_count` the reply count, the last reply's time, the last three distinct repliers newest first, `rev` 0 |
+| Digest | `1f3d3b0489eb46ce2b048a3791b5f41da64af0e19f7af7444a1573c579aad10c` |
+
+Checked by `crates/fixtures/tests/threads.rs`: v2's channel rows equal v1's (but for the
+summaries), the thread counts and sizes above, gap-free thread seqs and summaries that
+agree with them, replies after their roots, valid bodies, the frozen digest, and that
+the fixture opens offline with 100,000 rows in `general` and 5,000 in its big thread.
+Twenty replies were reviewed by eye before freezing
+(`cargo run --release -p yapp-fixtures --example sample -- 20 v2`).
+
+```
+$ ./target/release/yapp-cli fixture build --spec v2 --out benchmarks/out/fixture-v2.sqlite3
+```
 
 ## Recorded build (mac-m5pro, 2026-12-13)
 
