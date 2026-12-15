@@ -59,6 +59,7 @@ mod selection;
 mod settings;
 mod shell;
 mod sign_in;
+mod sounds;
 mod stage;
 mod status;
 mod sticker_shelves;

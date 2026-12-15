@@ -62,7 +62,7 @@ the fundamental. It sounds like a soft mallet on a glass bar.
 | `unmute` | You unmuted. | The same step up, a little brighter. |
 | `deafen` | You deafened. | Mute's step plus a third note an octave down. |
 | `undeafen` | You undeafened. | Deafen reversed. |
-| `call_ended` | Someone declined, or a ring stopped unanswered. | Two low, slow notes down (B–F#), below the motif. |
+| `call_ended` | Someone declined your call, or nobody answered it. | Two low, slow notes down (B–F#), below the motif. |
 | `message` | A mention or DM while YAPP isn't focused. | A quiet high A–D pair, like a glass tapped twice. |
 
 ### The ring over time
@@ -79,6 +79,35 @@ same):
 
 It stops at once on accept, decline or the call ending. The caller's `ring_outgoing` loops
 every 3 s at a quieter level throughout: the caller is looking at the app already.
+
+## In the app
+
+`apps/desktop-gpui/src/sounds/` plays the set. What plays when:
+
+| Moment | Sound |
+|---|---|
+| A call starts ringing you (any number of calls: one ring) | `ring_incoming`, looping; stops at once on answer, decline, or the call ending |
+| You start a call in a conversation, alone in it | `ring_outgoing`, looping until someone joins, everyone declines, you leave, or 30 s pass |
+| You join voice or a call (or move rooms) | `join_self` |
+| You leave | `leave_self` |
+| Someone joins or leaves your call | `join_other` / `leave_other`, one per burst (1.2 s), never in the 1.5 s after your own join (those people were already there) |
+| You mute, unmute, deafen, undeafen | `mute` / `unmute` / `deafen` / `undeafen` (deafen wins when both change) |
+| Someone declines your call; nobody answered in 30 s | `call_ended` |
+| A direct message (in a conversation you haven't muted) or a mention, while YAPP isn't the focused window | `message`, one per burst |
+
+- Opening the app plays nothing: the first state it sees is the baseline.
+- **Do Not Disturb** silences `ring_incoming` and `message` (things that come to you
+  unasked); the ring card still shows. Going Do Not Disturb stops a ring already going.
+  Your own actions still sound.
+- **Settings → This device → Sounds**: on or off, a volume (Quiet, Low, Medium, Full:
+  25/50/75/100, applied squared so the steps sound even), and on/off for four groups
+  (calls, people in your call, your voice, messages). Kept per device.
+- **Speakers:** sounds go to the speakers picked for calls, found by name; when that
+  pick isn't connected, or the name isn't found, the system default.
+- The output stream opens only while something plays and closes 3 s after, so an idle
+  app holds no audio device. `YAPP_SOUNDS=off` silences the app (development).
+- Playback is [cpal](https://crates.io/crates/cpal) (Apache-2.0) with our own WAV reader
+  and mixer: no decoders.
 
 ## Loudness and format
 

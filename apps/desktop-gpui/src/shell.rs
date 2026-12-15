@@ -213,6 +213,10 @@ pub struct Shell {
     /// Views of channels visited before, kept across switches (see `views.rs`).
     views: HashMap<ChannelId, ChannelView>,
     pub(crate) probe: Rc<Cell<Option<Instant>>>,
+    /// Rings, joins, mute and messages (see `sounds.rs`).
+    pub(crate) sounds: crate::sounds::Sounds,
+    /// Checks back when a call you started would stop ringing unanswered.
+    pub(crate) call_timeout: Option<Task<()>>,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -346,6 +350,11 @@ impl Shell {
             history_complete: HashSet::new(),
             views: HashMap::new(),
             probe,
+            // Never in tests (no audio hardware there) or a fixture.
+            sounds: crate::sounds::Sounds::new(
+                !cfg!(test) && !fixture && crate::sounds::Sounds::allowed_by_env(),
+            ),
+            call_timeout: None,
             _subs: subs,
             _tasks: Vec::new(),
         };
@@ -354,6 +363,8 @@ impl Shell {
             shell.watch_idle(cx);
         }
         shell.reload_workspaces();
+        // What sounds compare against: opening the app plays nothing.
+        shell.observe_sounds(cx);
         if let Some((ws, ch)) = shell.initial_channel() {
             shell.ws_ix = ws;
             shell.select_channel(ch, cx);
@@ -424,7 +435,9 @@ impl Shell {
     fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
         match ev {
             Some(ClientEvent::MessagesChanged { channel_id }) => {
+                let unread_before = self.unread_of(channel_id);
                 self.refresh_unread(channel_id);
+                self.message_sound(channel_id, unread_before);
                 if self.channel == Some(channel_id) {
                     self.refresh_list();
                     self.mark_seen_if_watching(cx);
@@ -436,12 +449,13 @@ impl Shell {
                 self.channel_members.forget();
                 self.refresh_list();
             }
-            // Statuses are read while rendering (the open panel redraws with us).
-            Some(ClientEvent::PresenceChanged) => {}
+            // Statuses are read while rendering (the open panel redraws with us); yours
+            // going Do Not Disturb silences a ring.
+            Some(ClientEvent::PresenceChanged) => self.sounds.status_changed(&self.client),
             // Whose messages are hidden is read while rendering.
             Some(ClientEvent::BlocksChanged) => {}
-            // Who is in voice is read while rendering.
-            Some(ClientEvent::VoiceChanged) => {}
+            // Who is in voice is read while rendering; it may call for a sound.
+            Some(ClientEvent::VoiceChanged) => self.observe_sounds(cx),
             // The call's state (voice bar) and who is speaking (rings) are read while
             // rendering; a call that ends closes its details (below).
             Some(ClientEvent::CallChanged | ClientEvent::SpeakingChanged) => {
@@ -456,10 +470,11 @@ impl Shell {
                     self.call_details.close();
                 }
             }
-            // Incoming calls (their cards, the stage) are read while rendering.
-            Some(ClientEvent::RingChanged { .. }) => {}
-            // Who declined your call (the stage) is read while rendering.
-            Some(ClientEvent::DeclinesChanged { .. }) => {}
+            // Incoming calls (their cards, the stage) and who declined your call are
+            // read while rendering; the ring itself is a sound.
+            Some(ClientEvent::RingChanged { .. } | ClientEvent::DeclinesChanged { .. }) => {
+                self.observe_sounds(cx)
+            }
             // Settings' Voice page reads the devices while rendering: redraw it if open.
             Some(ClientEvent::AudioDevicesChanged) => {
                 if let Some(modal) = &self.modal {
@@ -490,6 +505,7 @@ impl Shell {
                 // Who can read a channel may have changed with it.
                 self.channel_members.forget();
                 self.channels_changed(cx);
+                self.observe_sounds(cx);
             }
         }
         cx.notify();

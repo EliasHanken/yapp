@@ -163,7 +163,7 @@ SOUNDS = (
     ),
     Sound(
         name="call_ended",
-        purpose="Someone declined your call, or a call you were ringing for stopped unanswered.",
+        purpose="Someone declined your call, or nobody answered it.",
         character="Two low, slow notes down (B-F#), outside the motif's register: final, not alarming.",
         lufs=UI - 1,
         max_seconds=0.6,
