@@ -14,7 +14,8 @@ pub enum NoiseSuppression {
     Off,
     /// The media stack's own suppressor: light, steady noise such as a fan.
     Standard,
-    /// A neural network suppressor: keyboards, voices in the room, street noise.
+    /// A neural network suppressor: also typing, clicks and street noise (voices in the
+    /// room only partly).
     #[default]
     Strong,
 }

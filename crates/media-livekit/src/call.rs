@@ -426,20 +426,36 @@ fn set_chain(track: &LocalAudioTrack, chain: Chain) {
 }
 
 /// Our processor in the capture hook of the audio processing every device call's
-/// capture goes through, until dropped.
-struct Hook(CapturePostProcessor);
+/// capture goes through, until dropped. The hook is shared: a call that ends after the
+/// next one installed its processor leaves that one in place.
+struct Hook {
+    slot: CapturePostProcessor,
+    /// Which install this is (see [`INSTALLED`]).
+    install: u64,
+}
+
+/// The latest install, counted from 1. Held while setting or clearing the hook.
+static INSTALLED: Mutex<u64> = Mutex::new(0);
 
 impl Hook {
     fn install(processor: CaptureNoise) -> Hook {
-        let hook = LkRuntime::instance().pc_factory().capture_post_processor();
-        hook.set(Box::new(processor));
-        Hook(hook)
+        let slot = LkRuntime::instance().pc_factory().capture_post_processor();
+        let mut installed = INSTALLED.lock().unwrap_or_else(|p| p.into_inner());
+        *installed += 1;
+        slot.set(Box::new(processor));
+        Hook {
+            slot,
+            install: *installed,
+        }
     }
 }
 
 impl Drop for Hook {
     fn drop(&mut self) {
-        self.0.clear();
+        let installed = INSTALLED.lock().unwrap_or_else(|p| p.into_inner());
+        if *installed == self.install {
+            self.slot.clear();
+        }
     }
 }
 
