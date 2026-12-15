@@ -254,6 +254,37 @@ impl Hub {
         true
     }
 
+    /// `user` declined the call ringing them in `channel`: it stops ringing them on all
+    /// their devices, and the people in the call hear who declined, if the ring was
+    /// announced (`calls.v1`). False if it wasn't ringing them: then nobody hears a
+    /// thing, so declining a call that never rang you (you and the caller have a block
+    /// between you) looks like not answering it.
+    pub fn decline_ring(&self, user: UserId, channel: ChannelId) -> bool {
+        let mut out = Outbox::default();
+        {
+            let mut inner = self.write();
+            let Some(call) = inner.calls.by_channel.get_mut(&channel) else {
+                return false;
+            };
+            if !call.ringing.remove(&user) {
+                return false;
+            }
+            let announced = call.announced;
+            out.ring_ended(&inner, user, channel, RingEnd::Declined);
+            if announced {
+                let frame = ServerFrame::CallDeclined {
+                    channel_id: channel,
+                    user_id: user,
+                };
+                for person in inner.seats.users_in(channel) {
+                    out.tell_rung(&inner, person, &frame, |_| true);
+                }
+            }
+        }
+        self.finish_voice(out);
+        true
+    }
+
     /// The calls ringing `user` now, oldest first.
     pub fn rings_of(&self, user: UserId) -> Vec<RingDto> {
         let inner = self.read();

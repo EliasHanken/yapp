@@ -147,14 +147,14 @@ async fn ring_targets(
     Ok(users.into_iter().map(UserId::from_uuid).collect())
 }
 
-/// Decline the call ringing `user` in `channel`: it stops ringing on all their devices.
-/// Declining a call that doesn't ring you changes nothing; a conversation you aren't in
-/// is not found.
+/// Decline the call ringing `user` in `channel`: it stops ringing on all their devices,
+/// and the people in the call are told who declined. Declining a call that doesn't ring
+/// you changes nothing and tells nobody; a conversation you aren't in is not found.
 pub async fn decline(state: &AppState, user: UserId, channel: ChannelId) -> Result<(), AppError> {
     if !voice::can_read(state, user, channel).await? {
         return Err(AppError::NotFound);
     }
-    state.hub.stop_ring(user, channel, RingEnd::Declined);
+    state.hub.decline_ring(user, channel);
     Ok(())
 }
 

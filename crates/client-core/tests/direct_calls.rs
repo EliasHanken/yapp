@@ -215,3 +215,130 @@ async fn a_decline_the_server_refuses_keeps_ringing(pool: PgPool) {
         "this device rings on, as the others do"
     );
 }
+
+/// Waits for the next `DeclinesChanged` for `channel`, skipping other events.
+async fn declines_event(
+    events: &mut tokio::sync::broadcast::Receiver<ClientEvent>,
+    channel: ChannelId,
+) {
+    let wait = async {
+        loop {
+            if let ClientEvent::DeclinesChanged { channel_id } = events.recv().await.unwrap()
+                && channel_id == channel
+            {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(T, wait)
+        .await
+        .expect("a declines event");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_caller_learns_who_declined_until_the_call_ends(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&[&alice, &bob]).await;
+    let dm = conversation(&alice, &bob, env.s.bob).await;
+    let mut alice_events = alice.events();
+    alice.join_voice(dm).await.unwrap();
+    let rung = || async { ringing(&bob).len() == 1 };
+    assert!(eventually(T, rung).await);
+    assert!(alice.declined_in(dm).is_empty());
+
+    bob.decline_call(dm).await.unwrap();
+    declines_event(&mut alice_events, dm).await;
+    assert_eq!(alice.declined_in(dm), vec![env.s.bob]);
+    assert!(bob.declined_in(dm).is_empty(), "told to those in the call");
+
+    // The call ends: who declined it goes with it.
+    alice.leave_voice().await.unwrap();
+    declines_event(&mut alice_events, dm).await;
+    assert!(alice.declined_in(dm).is_empty());
+}
+
+/// alice, bob and carol's group (carol joins alice and bob's workspace), once all three
+/// have it, with alice's call going and bob and carol rung.
+async fn group_call(env: &Env) -> (ClientHandle, ClientHandle, ClientHandle, ChannelId) {
+    yapp_server::testing::add_member(&env.pool, env.s.ws_a, env.s.carol, "member").await;
+    let (alice, bob, carol) = (
+        env.client("alice").await,
+        env.client("bob").await,
+        env.client("carol").await,
+    );
+    online(&[&alice, &bob, &carol]).await;
+    let group = alice.open_direct(&[env.s.bob, env.s.carol]).await.unwrap();
+    let known = || async {
+        [&bob, &carol]
+            .iter()
+            .all(|c| c.directs().unwrap().iter().any(|d| d.id == group))
+    };
+    assert!(eventually(T, known).await);
+    alice.join_voice(group).await.unwrap();
+    let rung = || async { ringing(&bob).len() == 1 && ringing(&carol).len() == 1 };
+    assert!(eventually(T, rung).await);
+    (alice, bob, carol, group)
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn you_dont_see_someone_you_blocked_decline(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob, carol, group) = group_call(&env).await;
+    carol.block(env.s.bob).await.unwrap();
+    carol.join_voice(group).await.unwrap();
+    let (mut alice_events, mut carol_events) = (alice.events(), carol.events());
+
+    bob.decline_call(group).await.unwrap();
+    declines_event(&mut alice_events, group).await;
+    declines_event(&mut carol_events, group).await;
+    assert_eq!(alice.declined_in(group), vec![env.s.bob]);
+    assert!(carol.declined_in(group).is_empty(), "carol blocked bob");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn leaving_a_call_others_stay_in_forgets_who_declined_it(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob, carol, group) = group_call(&env).await;
+    carol.join_voice(group).await.unwrap();
+    let (mut alice_events, mut carol_events) = (alice.events(), carol.events());
+    bob.decline_call(group).await.unwrap();
+    declines_event(&mut alice_events, group).await;
+    declines_event(&mut carol_events, group).await;
+    assert_eq!(carol.declined_in(group), vec![env.s.bob]);
+
+    carol.leave_voice().await.unwrap();
+    assert!(
+        carol.declined_in(group).is_empty(),
+        "someone joining later isn't told either"
+    );
+    assert_eq!(
+        alice.declined_in(group),
+        vec![env.s.bob],
+        "alice is still in it"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_reconnect_forgets_who_declined(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&[&alice, &bob]).await;
+    let dm = conversation(&alice, &bob, env.s.bob).await;
+    let mut alice_events = alice.events();
+    alice.join_voice(dm).await.unwrap();
+    let rung = || async { ringing(&bob).len() == 1 };
+    assert!(eventually(T, rung).await);
+    bob.decline_call(dm).await.unwrap();
+    declines_event(&mut alice_events, dm).await;
+    assert_eq!(alice.declined_in(dm), vec![env.s.bob]);
+
+    // The server closes alice's connection (her access changed); the server doesn't say
+    // again who declined, so what she held may be out of date: it goes.
+    let server = env.srv.as_ref().unwrap().state();
+    server.hub.access_changed(&[env.s.alice]);
+    declines_event(&mut alice_events, dm).await;
+    assert!(alice.declined_in(dm).is_empty());
+    online(&[&alice]).await;
+    assert_eq!(alice.voice_here(), Some(dm), "still in the call");
+}
