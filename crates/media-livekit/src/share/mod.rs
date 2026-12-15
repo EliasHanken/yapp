@@ -20,7 +20,6 @@ use yapp_client_core::call::{CallError, CallEvent, CallEvents, ShareTarget};
 
 use crate::capture::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource};
 use encoding::{CODEC, ScreenEncoding, screen_encoding};
-pub use watch::{Decoded, bgra};
 #[cfg(target_os = "macos")]
 pub use watch::{PixelBuffer, pixel_buffer};
 
@@ -202,8 +201,10 @@ async fn publish(
 }
 
 /// Start capturing `opened` into `out`, unless the share was called off meanwhile (the
-/// call ended): then nothing is captured, not even for a moment (macOS shows that it
-/// records the screen).
+/// call ended). On macOS nothing is then captured, not even for a moment (macOS shows
+/// that it records the screen). On Windows and Linux the capturer already ran while
+/// opening, to learn the size from a first frame, so the system's capture border can
+/// show from the pick; calling off here only means no frame is sent.
 fn start_if_wanted(
     opened: Box<dyn OpenSource>,
     out: FrameOut,

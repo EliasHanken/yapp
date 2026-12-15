@@ -86,7 +86,8 @@ pub trait ScreenSource: Send + Sync + fmt::Debug {
     ) -> Result<Box<dyn OpenSource>, CaptureError>;
 }
 
-/// A window or screen found, not captured yet.
+/// A window or screen found, not sending frames yet (on Windows and Linux its capturer
+/// already runs, to learn the size; see `start_if_wanted`).
 pub trait OpenSource: Send {
     /// Its size now, in pixels.
     fn size(&self) -> FrameSize;

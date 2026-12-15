@@ -40,7 +40,7 @@ use objc2_screen_capture_kit::{
     SCShareableContentStyle, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamErrorCode,
     SCStreamOutput, SCStreamOutputType,
 };
-use yapp_client_core::call::{ShareEnd, SharePicking, ShareSupport, ShareTarget};
+use yapp_client_core::call::{PICK_WAIT, ShareEnd, SharePicking, ShareSupport, ShareTarget};
 
 use super::{
     Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource,
@@ -55,8 +55,6 @@ const FPS: i32 = 60;
 const QUEUE_DEPTH: isize = 5;
 /// ScreenCaptureKit answers within a moment; past this it won't.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long the person may take in the system's picker (client-core gives up at 180 s).
-const PICK_TIMEOUT: Duration = Duration::from_secs(175);
 
 /// Captures with ScreenCaptureKit (macOS 14.4 and later).
 #[derive(Debug, Default, Clone, Copy)]
@@ -138,9 +136,9 @@ enum Answer {
 }
 
 /// Show macOS's own picker (`SCContentSharingPicker`) and wait for the person's choice:
-/// one window or one whole display (M2b decision 2). ScreenCaptureKit captures what
-/// they pick without Screen Recording permission, and nothing is listed or captured
-/// before they choose.
+/// one window or one whole display (M2b decision 2), a display without this app's own
+/// windows ([`leaving_us_out`]). ScreenCaptureKit captures what they pick without
+/// Screen Recording permission, and nothing is listed or captured before they choose.
 ///
 /// The picker is AppKit UI, so it is shown from the main thread, whose run loop GPUI
 /// runs; this thread only waits for the answer, until the share is no longer `wanted`
@@ -165,7 +163,7 @@ fn pick(wanted: &dyn Fn() -> bool) -> Result<Retained<SCContentFilter>, CaptureE
         }
         MainThreadBound::new(observer, mtm)
     });
-    let answer = answer_unless_called_off(&rx, wanted, PICK_TIMEOUT);
+    let answer = answer_unless_called_off(&rx, wanted, PICK_WAIT);
     run_on_main(move |mtm| {
         let observer = observer.into_inner(mtm);
         // SAFETY: as above. Inactive, the picker is put away, answered or not.
@@ -176,13 +174,67 @@ fn pick(wanted: &dyn Fn() -> bool) -> Result<Retained<SCContentFilter>, CaptureE
         }
     });
     match answer {
-        Ok(Answer::Picked(Picked(filter))) => Ok(filter),
+        Ok(Answer::Picked(Picked(filter))) => leaving_us_out(filter),
         Ok(Answer::Cancelled) | Err(NoAnswer::CalledOff) => Err(CaptureError::Cancelled),
         Ok(Answer::Failed(why)) => Err(CaptureError::Failed(why)),
         Err(NoAnswer::TimedOut) => Err(CaptureError::Failed(
             "nothing was picked in the system's picker".into(),
         )),
     }
+}
+
+/// Whether a filter from the system's picker is rebuilt to leave this app's windows out:
+/// only a whole display (a window is just that window), and only where macOS says which
+/// display a filter holds (`includedDisplays`, 15.2).
+fn leave_us_out(is_display: bool, says_which: bool) -> bool {
+    is_display && says_which
+}
+
+/// `filter` as picked in the system's picker, but a whole display without this app's
+/// windows, as a screen shared by id is ([`screen_filter`]): your messages and the share
+/// you are watching (which would show itself, smaller and smaller) don't go out. Before
+/// macOS 15.2 a filter doesn't say which display it holds, so it is shared as picked,
+/// this app's windows included.
+fn leaving_us_out(
+    filter: Retained<SCContentFilter>,
+) -> Result<Retained<SCContentFilter>, CaptureError> {
+    // SAFETY: a plain getter on a filter ScreenCaptureKit gave us.
+    let is_display = unsafe { filter.style() } == SCShareableContentStyle::Display;
+    if !leave_us_out(is_display, at_least(15, 2)) {
+        return Ok(filter);
+    }
+    // SAFETY: `includedDisplays` exists from macOS 15.2, checked above.
+    let Some(display) = (unsafe { filter.includedDisplays() }).firstObject() else {
+        return Ok(filter);
+    };
+    // This process's own content needs no permission.
+    let own = shareable(Shareable::ThisProcess)?;
+    let pid = std::process::id() as i32;
+    // SAFETY: plain getters on objects ScreenCaptureKit returned.
+    let ours: Vec<_> = unsafe { own.applications() }
+        .iter()
+        .filter(|app| unsafe { app.processID() } == pid)
+        .collect();
+    // SAFETY: standard initialisers with a display and this app (or its windows) as
+    // ScreenCaptureKit gave them.
+    Ok(unsafe {
+        if ours.is_empty() {
+            // Not listed as an application: leave out the windows it has now.
+            let windows: Vec<_> = own.windows().iter().collect();
+            SCContentFilter::initWithDisplay_excludingWindows(
+                SCContentFilter::alloc(),
+                &display,
+                &NSArray::from_retained_slice(&windows),
+            )
+        } else {
+            SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+                SCContentFilter::alloc(),
+                &display,
+                &NSArray::from_retained_slice(&ours),
+                &NSArray::new(),
+            )
+        }
+    })
 }
 
 /// The window picked in the system's picker, to notice when it closes. macOS says
@@ -619,6 +671,19 @@ mod tests {
         assert_eq!(in_pixels(0.6, 0.6, 1.0), size(2, 2), "never under 2x2");
         assert_eq!(in_pixels(0.0, 0.0, 2.0), None, "nothing on screen");
         assert_eq!(in_pixels(640.0, 0.0, 2.0), None);
+    }
+
+    #[test]
+    fn a_display_picked_in_the_system_picker_leaves_this_app_out_where_macos_allows() {
+        assert!(
+            leave_us_out(true, true),
+            "a whole display on macOS 15.2 or later"
+        );
+        assert!(!leave_us_out(false, true), "a window is only that window");
+        assert!(
+            !leave_us_out(true, false),
+            "before 15.2 macOS doesn't say which display a filter holds"
+        );
     }
 
     #[test]

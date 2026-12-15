@@ -204,7 +204,7 @@ impl Shell {
         let Some(frame) = in_view.then(|| self.client.share_frame(user)).flatten() else {
             return false;
         };
-        if let Some(replaced) = self.share_videos.put(user, &frame) {
+        if let Some(replaced) = self.share_videos.put(user, frame) {
             cx.drop_image(replaced, None);
         }
         true

@@ -22,10 +22,15 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
+
+/// How long an engine waits for the person in the system's picker before giving up.
+/// client-core waits this and the time a start takes, so a late choice still starts.
+pub const PICK_WAIT: Duration = Duration::from_secs(175);
 
 /// What to share: one window, or a whole screen, by the platform's own id for it (the
 /// `CGWindowID` or `CGDirectDisplayID` on macOS; the engine's source list on Windows and
@@ -204,11 +209,11 @@ impl fmt::Debug for ShareFrame {
 #[derive(Clone)]
 pub enum Picture {
     /// 8 bits each of blue, green, red and alpha; rows of `width * 4` bytes, top first.
-    Bgra(Arc<[u8]>),
-    /// The engine's own image, converted only if drawn: what it is depends on the
-    /// engine (LiveKit hands the decoder's `CVPixelBuffer` on macOS, see
-    /// `yapp_media_livekit::pixel_buffer`, and decoded I420 elsewhere, see
-    /// `yapp_media_livekit::bgra`).
+    /// Converted by the engine, off the UI thread; whoever holds the only reference can
+    /// take the bytes without a copy (`Arc::try_unwrap`).
+    Bgra(Arc<Vec<u8>>),
+    /// The engine's own image: what it is depends on the engine (LiveKit hands the
+    /// decoder's `CVPixelBuffer` on macOS, see `yapp_media_livekit::pixel_buffer`).
     Native(Arc<dyn Any + Send + Sync>),
 }
 

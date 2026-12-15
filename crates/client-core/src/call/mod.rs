@@ -38,8 +38,8 @@ pub use devices::{
 pub(crate) use driver::run;
 pub use noise::NoiseSuppression;
 pub use share::{
-    Picture, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames, SharePicking, ShareSource,
-    ShareStop, ShareSupport, ShareTarget,
+    PICK_WAIT, Picture, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames, SharePicking,
+    ShareSource, ShareStop, ShareSupport, ShareTarget,
 };
 pub use stats::{CallQuality, CallStats, MeasuredPerson, MeasuredStats, PersonStats, Reception};
 
@@ -447,8 +447,11 @@ impl Calls {
         self.lock().watching.clone()
     }
 
-    pub(crate) fn set_watching(&self, watching: HashSet<UserId>) {
-        self.lock().watching = watching;
+    /// Change the shares you watch with `change`, the set locked throughout, so the app
+    /// (a click) and the driver (pruning) can't undo each other. Returns what `change`
+    /// returns.
+    pub(crate) fn update_watching<R>(&self, change: impl FnOnce(&mut HashSet<UserId>) -> R) -> R {
+        change(&mut self.lock().watching)
     }
 
     pub(crate) fn engine(&self) -> Option<&Arc<dyn CallEngine>> {
@@ -546,18 +549,22 @@ impl ClientHandle {
     /// ([`Self::share_frame`]); others aren't received at all. Forgotten when the share
     /// ends or they leave your call.
     pub fn watch_share(&self, user: UserId) {
-        let mut watching = self.shared.calls.watching();
-        if watching.insert(user) {
-            self.shared.calls.set_watching(watching);
+        if self
+            .shared
+            .calls
+            .update_watching(|watching| watching.insert(user))
+        {
             self.shared.calls.command(ShareCommand::Watching);
         }
     }
 
     /// Stop receiving `user`'s screen share.
     pub fn unwatch_share(&self, user: UserId) {
-        let mut watching = self.shared.calls.watching();
-        if watching.remove(&user) {
-            self.shared.calls.set_watching(watching);
+        if self
+            .shared
+            .calls
+            .update_watching(|watching| watching.remove(&user))
+        {
             self.shared.calls.command(ShareCommand::Watching);
         }
     }
@@ -581,5 +588,32 @@ impl ClientHandle {
             .speakers
             .iter()
             .any(|s| s.user == user)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_watch_asked_for_while_the_driver_prunes_is_never_lost() {
+        let calls = Arc::new(Calls::default());
+        let users: Vec<UserId> = (0..2000).map(|_| UserId::new()).collect();
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // The driver, pruning nothing, over and over.
+        let pruning = {
+            let (calls, done) = (calls.clone(), done.clone());
+            std::thread::spawn(move || {
+                while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    calls.update_watching(|watching| watching.retain(|_| true));
+                }
+            })
+        };
+        for user in &users {
+            calls.update_watching(|watching| watching.insert(*user));
+        }
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        pruning.join().unwrap();
+        assert_eq!(calls.watching().len(), users.len(), "every click counted");
     }
 }

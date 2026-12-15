@@ -30,7 +30,9 @@ use livekit::webrtc::desktop_capturer::{
 };
 use livekit::webrtc::native::yuv_helper;
 use livekit::webrtc::prelude::I420Buffer;
-use yapp_client_core::call::{ShareEnd, SharePicking, ShareSource, ShareSupport, ShareTarget};
+use yapp_client_core::call::{
+    PICK_WAIT, ShareEnd, SharePicking, ShareSource, ShareSupport, ShareTarget,
+};
 
 use super::{
     Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource,
@@ -41,8 +43,6 @@ use super::{
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Between asks for the first frame (Windows Graphics Capture has none at once).
 const PROBE_EVERY: Duration = Duration::from_millis(20);
-/// How long the person may take in the portal's picker (under the call's own limit).
-const PICK_TIMEOUT: Duration = Duration::from_secs(175);
 /// Frames asked for a second.
 const FPS: u32 = 60;
 
@@ -165,7 +165,7 @@ impl ScreenSource for DesktopCapture {
             .map_err(|e| CaptureError::Failed(format!("couldn't start capturing: {e}")))?;
         // The portal's picker waits for the person; anything else answers quickly.
         let timeout = match target {
-            ShareTarget::SystemPicker => PICK_TIMEOUT + OPEN_TIMEOUT,
+            ShareTarget::SystemPicker => PICK_WAIT + OPEN_TIMEOUT,
             ShareTarget::Window(_) | ShareTarget::Screen(_) => OPEN_TIMEOUT,
         };
         let size = match answer_unless_called_off(&open, wanted, timeout) {
@@ -285,7 +285,7 @@ fn run(
     let deadline = Instant::now()
         + match wanted {
             Wanted::Source(..) => OPEN_TIMEOUT,
-            Wanted::Picker => PICK_TIMEOUT,
+            Wanted::Picker => PICK_WAIT,
         };
     let size = loop {
         capturer.capture_frame();
