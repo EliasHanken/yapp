@@ -3,13 +3,13 @@
 //! comes from what this device holds, so it follows the original's edits and deletion.
 
 use gpui::{
-    AnyElement, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder, px,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Role, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder, px,
 };
 use yapp_client_core::cache::{MessageView, Quote};
 use yapp_domain::MessageId;
 
+use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon, icon_button};
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -47,26 +47,33 @@ pub(crate) struct ReplyTarget {
 }
 
 impl Shell {
-    /// Answer `row` with the next message sent from the composer.
+    /// Answer `row` with the next message sent from `target`'s composer.
     pub(crate) fn start_reply(
         &mut self,
+        target: ComposeTarget,
         row: &MessageView,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(id) = row.id else { return };
-        self.replying_to = Some(ReplyTarget {
+        let Some(composer) = self.composer_mut(target) else {
+            return;
+        };
+        composer.replying_to = Some(ReplyTarget {
             id,
             author: row.author.display_name.clone(),
             text: preview(&row.body, row.attachments.len(), row.gif.is_some()),
         });
-        window.focus(&self.composer.focus_handle(cx), cx);
+        self.focus_composer_of(target, window, cx);
         cx.notify();
     }
 
     /// Stop answering. Returns whether a reply was being written.
-    pub(crate) fn cancel_reply(&mut self, cx: &mut Context<Self>) -> bool {
-        let was = self.replying_to.take().is_some();
+    pub(crate) fn cancel_reply(&mut self, target: ComposeTarget, cx: &mut Context<Self>) -> bool {
+        let was = self
+            .composer_mut(target)
+            .and_then(|c| c.replying_to.take())
+            .is_some();
         if was {
             cx.notify();
         }
@@ -74,8 +81,12 @@ impl Shell {
     }
 
     /// "Replying to …" above the composer, with a way out.
-    pub(crate) fn render_reply_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let target = self.replying_to.as_ref()?;
+    pub(crate) fn render_reply_bar(
+        &self,
+        composer: ComposeTarget,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let target = self.composer(composer)?.replying_to.as_ref()?;
         let t = self.theme;
         let c = t.colors;
         Some(
@@ -109,8 +120,8 @@ impl Shell {
                 )
                 .child(
                     icon_button("reply-cancel", Icon::Close, "Don't reply (Esc)", &t).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.cancel_reply(cx);
+                        cx.listener(move |this, _, _, cx| {
+                            this.cancel_reply(composer, cx);
                         }),
                     ),
                 )

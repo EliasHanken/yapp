@@ -1,28 +1,46 @@
-//! One call: a LiveKit room with our microphone track published.
+//! One call: a LiveKit room with our microphone track published, and a screen share
+//! when asked ([`crate::share`]). The room subscribes to nothing by itself: audio is
+//! subscribed as it's published, others' shares only while watched.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use livekit::options::AudioEncoding;
 use livekit::prelude::*;
+use livekit::rtc_engine::lk_runtime::LkRuntime;
 use livekit::webrtc::audio_source::AudioSourceOptions;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
+use livekit::webrtc::native::capture_processing::CapturePostProcessor;
+use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
-    ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass,
+    ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass, ShareFrames,
+    ShareTarget,
 };
 
 use crate::Audio;
+use crate::capture::ScreenSource;
 use crate::devices::{self, IfGone, devices_error};
 use crate::headless::{self, Hear, SAMPLE_RATE};
 use crate::meter;
+use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
+use crate::share::Sharer;
+use crate::share::watch::{Watchers, hear_everyone};
 use crate::stats::{self, Totals};
 
 /// How much of what is sent the headless source queues, in ms.
 const SOURCE_QUEUE_MS: u32 = 100;
+
+/// Opus's ceiling for the microphone, in bits per second. Without one, LiveKit's SDK
+/// sets 48 kbit/s (its MUSIC preset); 64 leaves Opus more bits for the same voice, for
+/// about 30 kbit/s more sent per speaker (RED sends each packet twice). The encoder runs
+/// at the ceiling (measured, tests/voice_bitrate.rs); whether people hear a difference
+/// is untested (docs/research/noise-suppression.md, "Crispness").
+const VOICE_BITRATE: u64 = 64_000;
 
 pub(crate) struct LiveKitCall {
     /// Shared with each stats read, whose future must stand alone (`'static`).
@@ -42,11 +60,20 @@ pub(crate) struct LiveKitCall {
     devices: Option<PlatformAudio>,
     /// Devices only: notices microphones and speakers plugged in or out.
     watcher: Option<JoinHandle<()>>,
+    /// Noise suppression ([`crate::noise`]): the preset, carried out, and a watch on it.
+    noise: CallNoise,
+    noise_watch: JoinHandle<()>,
+    /// Devices only: our processor in libwebrtc's capture hook, taken out when dropped.
+    hook: Option<Hook>,
     /// Whether the microphone should send, as last applied. Held while applying, so a
     /// switch finishing late can't undo a mute (see [`Call::use_device`]).
     sending: Arc<Mutex<bool>>,
     /// The totals the last stats were read at, for the next one's rates.
     totals: Arc<Mutex<Totals>>,
+    /// Your screen share.
+    sharer: Sharer,
+    /// Others' shares you watch.
+    watchers: Arc<Watchers>,
 }
 
 /// Whether each device asked for at connect is the one in use.
@@ -63,19 +90,30 @@ struct Opened {
 impl LiveKitCall {
     pub(crate) async fn connect(
         audio: Audio,
+        screens: Arc<dyn ScreenSource>,
         pass: MediaPass,
         controls: CallControls,
         selection: DeviceSelection,
         events: CallEvents,
     ) -> Result<(Self, DevicesAtStart), CallError> {
-        let (source, devices, headless) = match audio {
+        let (source, devices, headless, control, hook) = match audio {
             Audio::Devices => {
                 // Opening the devices blocks (and may wait on a permission prompt): not on
                 // an async worker.
                 let devices = tokio::task::spawn_blocking(move || open_devices(&selection))
                     .await
                     .map_err(|e| CallError::Devices(format!("opening them stopped: {e}")))??;
-                (devices.platform.rtc_source(), Some(devices), None)
+                // Our processor goes after echo cancellation in what the device module
+                // captures, with gain control after it (libwebrtc's is before).
+                let (processor, control) = CaptureNoise::new(true);
+                let hook = Hook::install(processor);
+                (
+                    devices.platform.rtc_source(),
+                    Some(devices),
+                    None,
+                    control,
+                    Some(hook),
+                )
             }
             Audio::Headless(headless) => {
                 let source = NativeAudioSource::new(
@@ -84,25 +122,42 @@ impl LiveKitCall {
                     1,
                     SOURCE_QUEUE_MS,
                 );
+                // No audio processing here: what is said goes through our processor
+                // alone, before it is sent.
+                let (processor, control) = CaptureNoise::new(false);
                 (
                     RtcAudioSource::Native(source.clone()),
                     None,
-                    Some((source, headless)),
+                    Some((source, headless, processor)),
+                    control,
+                    None,
                 )
             }
         };
         let track = LocalAudioTrack::create_audio_track("microphone", source);
+        let set_chain: SetChain = if devices.is_some() {
+            let track = track.clone();
+            Box::new(move |chain| set_chain(&track, chain))
+        } else {
+            // Headless: libwebrtc processes nothing; there is nothing to set.
+            Box::new(|_| {})
+        };
+        let noise = CallNoise::new(
+            control,
+            set_chain,
+            controls.noise_suppression,
+            events.clone(),
+        );
         // Muted before it is published, so a muted join never sends a sound.
         if !controls.send {
             track.mute();
         }
         let mut options = RoomOptions::default();
+        // Others' screen shares only when watched: see `crate::share::watch`.
+        options.auto_subscribe = false;
         options.publish_tracks = vec![(
             LocalTrack::Audio(track.clone()),
-            TrackPublishOptions {
-                source: TrackSource::Microphone,
-                ..Default::default()
-            },
+            microphone_publish_options(),
         )];
         let (room, room_events) = Room::connect(&pass.url, &pass.token, options)
             .await
@@ -120,14 +175,18 @@ impl LiveKitCall {
         };
 
         let room = Arc::new(room);
+        hear_everyone(&room);
+        let watchers = Arc::new(Watchers::default());
         let deafened = Arc::new(AtomicBool::new(controls.deafened));
         let ears = Arc::new(Mutex::new(Vec::new()));
         let (mouth, hear) = match headless {
-            Some((source, headless)) => {
-                (Some(headless::speak(source, headless.say)), headless.hear)
-            }
+            Some((source, headless, processor)) => (
+                Some(headless::speak(source, headless.say, processor)),
+                headless.hear,
+            ),
             None => (None, None),
         };
+        let noise_watch = noise.watch();
         let watcher = devices.as_ref().map(|opened| {
             devices::watch(
                 opened.platform.clone(),
@@ -136,6 +195,7 @@ impl LiveKitCall {
             )
         });
         let meter = meter::watch(track, events.clone());
+        let events_for_share = events.clone();
         let follower = tokio::spawn(follow(
             room.clone(),
             room_events,
@@ -143,12 +203,15 @@ impl LiveKitCall {
             deafened.clone(),
             hear,
             ears.clone(),
+            watchers.clone(),
         ));
         let (platform, at_start) = match devices {
             Some(opened) => (Some(opened.platform), opened.at_start),
             None => (None, (Ok(()), Ok(()))),
         };
         let call = LiveKitCall {
+            sharer: Sharer::new(screens, events_for_share),
+            watchers,
             room,
             microphone,
             deafened,
@@ -158,6 +221,9 @@ impl LiveKitCall {
             ears,
             devices: platform,
             watcher,
+            noise,
+            noise_watch,
+            hook,
             sending: Arc::new(Mutex::new(controls.send)),
             totals: Arc::new(Mutex::new(Totals::default())),
         };
@@ -165,8 +231,11 @@ impl LiveKitCall {
     }
 
     fn stop_tasks(&self) {
+        self.sharer.drop_share();
+        self.watchers.clear();
         self.follower.abort();
         self.meter.abort();
+        self.noise_watch.abort();
         for task in [&self.mouth, &self.watcher].into_iter().flatten() {
             task.abort();
         }
@@ -192,6 +261,7 @@ impl Call for LiveKitCall {
             }
             *sending = controls.send;
         }
+        self.noise.apply(controls.noise_suppression);
         let was = self.deafened.swap(controls.deafened, Ordering::SeqCst);
         if was != controls.deafened {
             for person in self.room.remote_participants().values() {
@@ -260,12 +330,33 @@ impl Call for LiveKitCall {
         })
     }
 
+    fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<(), CallError>> {
+        let room = self.room.clone();
+        let sharing = self.sharer.share(room, target);
+        Box::pin(sharing)
+    }
+
+    fn stop_sharing(&self) -> BoxFuture<'static, ()> {
+        let stopping = self.sharer.stop(self.room.clone());
+        Box::pin(stopping)
+    }
+
+    fn watch(&self, identity: &str, frames: ShareFrames) {
+        self.watchers.watch(&self.room, identity, frames);
+    }
+
+    fn unwatch(&self, identity: &str) {
+        self.watchers.unwatch(&self.room, identity);
+    }
+
     fn hang_up(mut self: Box<Self>) -> BoxFuture<'static, ()> {
         Box::pin(async move {
             self.stop_tasks();
             if let Err(e) = self.room.close().await {
                 tracing::debug!(error = %e, "closing the call's room");
             }
+            // Our processor out of the device module's capture (its model's thread stops).
+            drop(self.hook.take());
             // The room is gone; now the device module may close the microphone, which
             // blocks too.
             if let Some(devices) = self.devices.take() {
@@ -325,14 +416,29 @@ async fn follow(
     deafened: Arc<AtomicBool>,
     hear: Option<Hear>,
     ears: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    watchers: Arc<Watchers>,
 ) {
     while let Some(event) = room_events.recv().await {
         match event {
+            RoomEvent::TrackPublished {
+                publication,
+                participant,
+            } => watchers.published(&publication, &participant),
+            RoomEvent::TrackUnsubscribed {
+                publication,
+                participant,
+                ..
+            }
+            | RoomEvent::TrackUnpublished {
+                publication,
+                participant,
+            } => watchers.unsubscribed(&publication, &participant),
             RoomEvent::TrackSubscribed {
                 track,
                 publication,
                 participant,
             } => {
+                watchers.subscribed(&track, &publication, &participant);
                 hear_or_not(&publication, deafened.load(Ordering::SeqCst));
                 if let (RemoteTrack::Audio(track), Some(hear)) = (track, &hear) {
                     let ear =
@@ -365,8 +471,70 @@ fn end_of(reason: DisconnectReason) -> CallEnd {
     }
 }
 
+/// How the microphone track is published: with [`VOICE_BITRATE`], and the SDK's DTX
+/// (next to nothing sent in pauses) and RED (each packet also carries the one before,
+/// so a single lost packet is recovered).
+fn microphone_publish_options() -> TrackPublishOptions {
+    TrackPublishOptions {
+        source: TrackSource::Microphone,
+        audio_encoding: Some(AudioEncoding {
+            max_bitrate: VOICE_BITRATE,
+        }),
+        ..Default::default()
+    }
+}
+
+/// Sets libwebrtc's part of a noise suppression chain on the microphone track: its own
+/// suppressor and gain control, which run in the device module's audio processing.
+/// Echo cancellation stays on.
+fn set_chain(track: &LocalAudioTrack, chain: Chain) {
+    let options = AudioSourceOptions {
+        echo_cancellation: true,
+        noise_suppression: chain.webrtc_noise_suppression,
+        auto_gain_control: chain.webrtc_gain_control,
+    };
+    if let Err(e) = track.rtc_track().set_audio_processing_options(options) {
+        tracing::warn!(error = %e, "setting the microphone's audio processing");
+    }
+}
+
+/// Our processor in the capture hook of the audio processing every device call's
+/// capture goes through, until dropped. The hook is shared: a call that ends after the
+/// next one installed its processor leaves that one in place.
+struct Hook {
+    slot: CapturePostProcessor,
+    /// Which install this is (see [`INSTALLED`]).
+    install: u64,
+}
+
+/// The latest install, counted from 1. Held while setting or clearing the hook.
+static INSTALLED: Mutex<u64> = Mutex::new(0);
+
+impl Hook {
+    fn install(processor: CaptureNoise) -> Hook {
+        let slot = LkRuntime::instance().pc_factory().capture_post_processor();
+        let mut installed = INSTALLED.lock().unwrap_or_else(|p| p.into_inner());
+        *installed += 1;
+        slot.set(Box::new(processor));
+        Hook {
+            slot,
+            install: *installed,
+        }
+    }
+}
+
+impl Drop for Hook {
+    fn drop(&mut self) {
+        let installed = INSTALLED.lock().unwrap_or_else(|p| p.into_inner());
+        if *installed == self.install {
+            self.slot.clear();
+        }
+    }
+}
+
 /// The platform's microphone and speakers, with echo cancellation, noise suppression and
-/// automatic gain on, set to `selection` before anything is captured or played.
+/// automatic gain on, set to `selection` before anything is captured or played. Which
+/// noise suppression and gain control run is the call's preset's ([`set_chain`]).
 fn open_devices(selection: &DeviceSelection) -> Result<Opened, CallError> {
     let devices = PlatformAudio::new().map_err(devices_error)?;
     // On by default already; said here because the product depends on it.
@@ -412,6 +580,21 @@ mod tests {
         );
         assert!(!said.contains("secret"), "{said}");
         assert!(said.contains("<redacted>"));
+    }
+
+    #[test]
+    fn the_microphone_goes_out_with_room_for_a_clear_voice() {
+        let options = microphone_publish_options();
+        assert_eq!(options.source, TrackSource::Microphone);
+        let ceiling = options.audio_encoding.map(|e| e.max_bitrate);
+        assert_eq!(ceiling, Some(VOICE_BITRATE));
+        let default = livekit::options::audio::MUSIC.encoding.max_bitrate;
+        assert!(
+            ceiling.is_some_and(|c| c > default),
+            "more than the SDK's default"
+        );
+        assert!(options.dtx, "pauses still cost next to nothing");
+        assert!(options.red, "a single lost packet is still recovered");
     }
 
     #[test]

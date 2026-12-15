@@ -17,6 +17,7 @@ use yapp_client_core::call::{CallQuality, CallState};
 use yapp_client_core::{ClientError, VoiceInput};
 use yapp_domain::{ChannelId, ChannelMedium};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
+use yapp_protocol::share::ShareKind;
 
 use crate::errors;
 use crate::form;
@@ -89,12 +90,21 @@ pub(crate) fn speaking_ring(
         .into_any_element()
 }
 
-/// How someone in voice is read out: their name, and muted or deafened.
+/// How someone in voice is read out: their name, muted or deafened, and what they
+/// share.
 pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
-    match (state.self_deaf, state.self_mute) {
+    let heard = match (state.self_deaf, state.self_mute) {
         (true, _) => format!("{name}, deafened"),
         (false, true) => format!("{name}, muted"),
         (false, false) => name.to_owned(),
+    };
+    let Some(share) = state.sharing else {
+        return heard;
+    };
+    match share.kind {
+        Some(ShareKind::Window) => format!("{heard}, sharing a window"),
+        Some(ShareKind::Screen) => format!("{heard}, sharing their screen"),
+        Some(ShareKind::Other) | None => format!("{heard}, sharing"),
     }
 }
 
@@ -302,19 +312,23 @@ impl Shell {
             .and_then(|s| s.quality())
     }
 
-    pub(crate) fn render_voice_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let channel = self.client.my_voice_channel()?;
-        let t = self.theme;
-        let c = t.colors;
-        let name = self
-            .workspaces
+    /// A call by the place it's in: its voice channel's name, or a conversation's people.
+    pub(crate) fn call_name(&self, channel: ChannelId) -> String {
+        self.workspaces
             .iter()
             .flat_map(|w| w.channels.iter())
             .find(|ch| ch.id == channel)
             .map(|ch| ch.name.clone())
             // A call in a direct or group conversation goes by its people.
             .or_else(|| self.direct_name(channel))
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn render_voice_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let channel = self.client.my_voice_channel()?;
+        let t = self.theme;
+        let c = t.colors;
+        let name = self.call_name(channel);
         let choice = self.client.voice_choice();
         let here = self.client.voice_here() == Some(channel);
         let call = self.client.call_state();
@@ -588,6 +602,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use yapp_domain::UserId;
+    use yapp_protocol::share::ShareDto;
 
     use super::*;
 
@@ -693,9 +708,26 @@ mod tests {
             channel_id: ChannelId::new(),
             self_mute: mute,
             self_deaf: deaf,
+            sharing: None,
         };
         assert_eq!(describe("Ada", &state(false, false)), "Ada");
         assert_eq!(describe("Ada", &state(true, false)), "Ada, muted");
         assert_eq!(describe("Ada", &state(true, true)), "Ada, deafened");
+        let sharing = |mute, kind| VoiceStateDto {
+            sharing: Some(ShareDto {
+                kind,
+                since: time::OffsetDateTime::UNIX_EPOCH,
+            }),
+            ..state(mute, false)
+        };
+        assert_eq!(
+            describe("Ada", &sharing(false, Some(ShareKind::Window))),
+            "Ada, sharing a window"
+        );
+        assert_eq!(
+            describe("Ada", &sharing(true, Some(ShareKind::Screen))),
+            "Ada, muted, sharing their screen"
+        );
+        assert_eq!(describe("Ada", &sharing(false, None)), "Ada, sharing");
     }
 }

@@ -78,12 +78,20 @@ CREATE TABLE messages (
     gif               TEXT,
     -- The record of a conversation's call, as JSON (CallRecordDto); NULL otherwise.
     call              TEXT,
+    -- A thread reply (ADR-0015): its root's server id, and its place in the thread once
+    -- sent. One only in the thread has no seq, so "no seq" doesn't mean "not sent": a
+    -- row is local (pending or failed) when state <> 'sent'.
+    thread_root       BLOB,
+    thread_seq        INTEGER,
     UNIQUE (channel_id, seq),
     -- Idempotency keys are unique per author on the server, so only per author here:
     -- another member may reuse a key they saw on one of our messages.
     UNIQUE (author_id, client_message_id)
 );
-CREATE INDEX messages_local ON messages (channel_id, local_id) WHERE seq IS NULL;
+CREATE INDEX messages_local ON messages (channel_id, local_id) WHERE state <> 'sent';
+-- A thread's replies in order. Partial: channel messages, nearly every row, have none.
+CREATE UNIQUE INDEX messages_thread ON messages (thread_root, thread_seq)
+    WHERE thread_root IS NOT NULL;
 -- The rows a channel view lists. Counting and listing them reads only this index, not
 -- the messages: a long channel's rows outgrow SQLite's page cache, and re-reading them
 -- on every switch into it cost ~9 ms for 100k messages (docs/benchmarks/notes/switch-general.md).
@@ -94,9 +102,41 @@ CREATE INDEX messages_author ON messages (channel_id, author_id, seq);
 CREATE TABLE outbox (
     local_id        INTEGER PRIMARY KEY REFERENCES messages (local_id) ON DELETE CASCADE,
     channel_id      BLOB NOT NULL,
+    -- Its thread, if it's a reply in one: the outbox is FIFO per channel and thread.
+    thread_root     BLOB,
     attempts        INTEGER NOT NULL DEFAULT 0,
     next_attempt_ms INTEGER NOT NULL,
     last_error      TEXT
+);
+
+-- Each thread's summary as the server last sent it (ADR-0015), shown under its root.
+CREATE TABLE threads (
+    root_id          BLOB PRIMARY KEY,
+    channel_id       BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+    last_seq         INTEGER NOT NULL,
+    reply_count      INTEGER NOT NULL,
+    last_reply_at_ms INTEGER NOT NULL,
+    -- The last repliers, newest first: a JSON array of the protocol's UserDto.
+    repliers         TEXT NOT NULL,
+    -- The channel revision it's from: only a newer one replaces it.
+    rev              INTEGER NOT NULL,
+    -- Highest n with every reply in (the newest page's start, n] held: the thread's
+    -- resume cursor. Below last_seq, the thread has a hole to fill (ADR-0015).
+    contiguous_seq   INTEGER NOT NULL DEFAULT 0
+);
+
+-- Threads with a hole, the one active last first: those you're in are caught up at once.
+CREATE INDEX threads_behind ON threads (last_reply_at_ms) WHERE contiguous_seq < last_seq;
+-- Who replied in each thread: whether you're in one, without reading its replies.
+CREATE INDEX messages_thread_author ON messages (thread_root, author_id)
+    WHERE thread_root IS NOT NULL;
+
+-- What you typed in a thread's composer and haven't sent (this device only), as
+-- channels.draft is for a channel's.
+CREATE TABLE thread_drafts (
+    root_id    BLOB PRIMARY KEY,
+    channel_id BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+    text       TEXT NOT NULL
 );
 
 -- Trigram tokenizer: substring search that also works for CJK (queries >= 3 chars).

@@ -1,0 +1,827 @@
+//! Our own ScreenCaptureKit capture, what the app shares with on macOS (from the spike,
+//! docs/research/screen-capture.md). An `SCStream` delivers IOSurface-backed NV12
+//! (`420f`) `CVPixelBuffer`s, which go to libwebrtc as native buffers and from there to
+//! VideoToolbox's H.264 encoder: no copy and no conversion on the CPU. libwebrtc 0.5's
+//! own window capturer on macOS is the older CGWindowList one, which grabs BGRA on the
+//! CPU and cost more on every count in the spike.
+//!
+//! Permission: a window of this process needs none (macOS 14.4's
+//! `getCurrentProcessShareableContent`). Anything else needs Screen Recording; it is
+//! looked for only when already granted (`CGPreflightScreenCaptureAccess`, which never
+//! prompts), and refused with [`CaptureError::NotPermitted`] otherwise. What the app
+//! shares with is the system's own picker (`SCContentSharingPicker`, [`pick`]), which
+//! needs no permission: the person's choice in it is the permission.
+//!
+//! While a share runs, App Nap is held off ([`KeepAwake`]): with the screen locked or the
+//! app hidden, macOS slowed a sharing process to about 8 frames a second after ~28 s.
+#![allow(unsafe_code)] // Objective-C APIs; each block says why it is sound.
+
+use std::sync::mpsc;
+use std::time::Duration;
+
+use block2::RcBlock;
+use dispatch2::{DispatchQueue, DispatchRetained, run_on_main};
+use livekit::webrtc::video_frame::native::NativeBuffer;
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2::{AllocAnyThread, DefinedClass, Message as _, define_class, msg_send};
+use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::{
+    CGPreflightScreenCaptureAccess, CGWindowListCopyWindowInfo, CGWindowListOption,
+};
+use objc2_core_media::{CMSampleBuffer, CMTime};
+use objc2_foundation::{
+    NSActivityOptions, NSArray, NSError, NSObject, NSObjectProtocol, NSOperatingSystemVersion,
+    NSProcessInfo, NSString,
+};
+use objc2_screen_capture_kit::{
+    SCContentFilter, SCContentSharingPicker, SCContentSharingPickerConfiguration,
+    SCContentSharingPickerMode, SCContentSharingPickerObserver, SCShareableContent,
+    SCShareableContentStyle, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamErrorCode,
+    SCStreamOutput, SCStreamOutputType,
+};
+use yapp_client_core::call::{PICK_WAIT, ShareEnd, SharePicking, ShareSupport, ShareTarget};
+
+use super::{
+    Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource,
+    answer_unless_called_off, fit_within,
+};
+
+/// `'420f'`: NV12, full range, which both VideoToolbox and GPUI's `surface` take as is.
+const NV12_FULL_RANGE: u32 = u32::from_be_bytes(*b"420f");
+/// Frames a second, at most.
+const FPS: i32 = 60;
+/// Frames ScreenCaptureKit may hold for us before dropping; the spike's choice.
+const QUEUE_DEPTH: isize = 5;
+/// ScreenCaptureKit answers within a moment; past this it won't.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Captures with ScreenCaptureKit (macOS 14.4 and later).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ScreenCaptureKit;
+
+/// What sharing is here: the system's picker, on a macOS `recent_enough` for our
+/// capture (14.4, for this process's own windows without permission).
+fn support(recent_enough: bool) -> ShareSupport {
+    match recent_enough {
+        true => ShareSupport {
+            picking: SharePicking::System,
+            system_audio: false,
+            // `SCContentSharingPicker` has no way to dismiss it (see `Waiting`).
+            picker_closes: false,
+        },
+        false => ShareSupport::unavailable("Sharing needs macOS 14.4 or later."),
+    }
+}
+
+fn at_least(major: isize, minor: isize) -> bool {
+    let version = NSOperatingSystemVersion {
+        majorVersion: major,
+        minorVersion: minor,
+        patchVersion: 0,
+    };
+    NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(version)
+}
+
+impl ScreenSource for ScreenCaptureKit {
+    fn support(&self) -> ShareSupport {
+        support(at_least(14, 4))
+    }
+
+    fn open(
+        &self,
+        target: ShareTarget,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenSource>, CaptureError> {
+        if !at_least(14, 4) {
+            return Err(CaptureError::Failed(
+                "sharing needs macOS 14.4 or later".into(),
+            ));
+        }
+        let filter = match target {
+            ShareTarget::Window(id) => window_filter(id)?,
+            ShareTarget::Screen(id) => screen_filter(id)?,
+            ShareTarget::SystemPicker => pick(wanted)?,
+        };
+        // SAFETY: a class method of ScreenCaptureKit (macOS 14+) on a valid filter.
+        let info = unsafe { SCShareableContent::infoForFilter(&filter) };
+        // SAFETY: plain getters on the object just returned.
+        let (rect, scale) = unsafe { (info.contentRect(), f64::from(info.pointPixelScale())) };
+        let size =
+            in_pixels(rect.size.width, rect.size.height, scale).ok_or(CaptureError::NotFound)?;
+        let window = match target {
+            ShareTarget::Window(id) => u32::try_from(id).ok(),
+            ShareTarget::SystemPicker => picked_window(&filter),
+            ShareTarget::Screen(_) => None,
+        };
+        Ok(Box::new(Opened {
+            filter,
+            size,
+            window,
+        }))
+    }
+}
+
+/// What the person picked in the system's picker, on its way to our thread.
+struct Picked(Retained<SCContentFilter>);
+
+// SAFETY: an SCContentFilter is immutable once made, and ScreenCaptureKit takes it on any
+// thread.
+unsafe impl Send for Picked {}
+
+/// The system picker's answer.
+enum Answer {
+    Picked(Picked),
+    /// Closed without a choice.
+    Cancelled,
+    Failed(String),
+}
+
+/// Show macOS's own picker (`SCContentSharingPicker`) and wait for the person's choice:
+/// one window or one whole display (M2b decision 2), a display without this app's own
+/// windows ([`leaving_us_out`]). ScreenCaptureKit captures what they pick without
+/// Screen Recording permission, and nothing is listed or captured before they choose.
+///
+/// The picker is AppKit UI, so it is shown from the main thread, whose run loop GPUI
+/// runs; this thread only waits for the answer, until the share is no longer `wanted`.
+/// The app can't close the picker, so the person answers or cancels it there.
+fn pick(wanted: &dyn Fn() -> bool) -> Result<Retained<SCContentFilter>, CaptureError> {
+    let (tx, rx) = mpsc::channel();
+    run_on_main(move |_| {
+        OBSERVER.with(|observer| {
+            let observer = observer.get_or_init(PickerObserver::new);
+            let observe = observer.waiting().ask(tx);
+            // SAFETY: the shared picker and a fresh configuration, used as documented, on
+            // the main thread; the observer lives in `OBSERVER` for good.
+            unsafe {
+                let picker = SCContentSharingPicker::sharedPicker();
+                if observe {
+                    let config =
+                        SCContentSharingPickerConfiguration::<objc2::runtime::AnyObject>::new();
+                    config.setAllowedPickerModes(
+                        SCContentSharingPickerMode::SingleWindow
+                            | SCContentSharingPickerMode::SingleDisplay,
+                    );
+                    picker.setDefaultConfiguration(&config);
+                    picker.addObserver(ProtocolObject::from_ref(&**observer));
+                    picker.setActive(true);
+                }
+                picker.present();
+            }
+        });
+    });
+    // Called off or given up, the picker stays open (macOS can't close it), and the
+    // observer on it until it answers: that answer finds nobody waiting and is thrown
+    // away (`Waiting`), so it never starts a share.
+    let answer = answer_unless_called_off(&rx, wanted, PICK_WAIT);
+    drop(rx);
+    match answer {
+        Ok(Answer::Picked(Picked(filter))) => leaving_us_out(filter),
+        Ok(Answer::Cancelled) | Err(NoAnswer::CalledOff) => Err(CaptureError::Cancelled),
+        Ok(Answer::Failed(why)) => Err(CaptureError::Failed(why)),
+        Err(NoAnswer::TimedOut) => Err(CaptureError::Failed(
+            "nothing was picked in the system's picker".into(),
+        )),
+    }
+}
+
+/// Whether a filter from the system's picker is rebuilt to leave this app's windows out:
+/// only a whole display (a window is just that window), and only where macOS says which
+/// display a filter holds (`includedDisplays`, 15.2).
+fn leave_us_out(is_display: bool, says_which: bool) -> bool {
+    is_display && says_which
+}
+
+/// `filter` as picked in the system's picker, but a whole display without this app's
+/// windows, as a screen shared by id is ([`screen_filter`]): your messages and the share
+/// you are watching (which would show itself, smaller and smaller) don't go out. Before
+/// macOS 15.2 a filter doesn't say which display it holds, so it is shared as picked,
+/// this app's windows included.
+fn leaving_us_out(
+    filter: Retained<SCContentFilter>,
+) -> Result<Retained<SCContentFilter>, CaptureError> {
+    // SAFETY: a plain getter on a filter ScreenCaptureKit gave us.
+    let is_display = unsafe { filter.style() } == SCShareableContentStyle::Display;
+    if !leave_us_out(is_display, at_least(15, 2)) {
+        return Ok(filter);
+    }
+    // SAFETY: `includedDisplays` exists from macOS 15.2, checked above.
+    let Some(display) = (unsafe { filter.includedDisplays() }).firstObject() else {
+        return Ok(filter);
+    };
+    // This process's own content needs no permission.
+    let own = shareable(Shareable::ThisProcess)?;
+    let pid = std::process::id() as i32;
+    // SAFETY: plain getters on objects ScreenCaptureKit returned.
+    let ours: Vec<_> = unsafe { own.applications() }
+        .iter()
+        .filter(|app| unsafe { app.processID() } == pid)
+        .collect();
+    // SAFETY: standard initialisers with a display and this app (or its windows) as
+    // ScreenCaptureKit gave them.
+    Ok(unsafe {
+        if ours.is_empty() {
+            // Not listed as an application: leave out the windows it has now.
+            let windows: Vec<_> = own.windows().iter().collect();
+            SCContentFilter::initWithDisplay_excludingWindows(
+                SCContentFilter::alloc(),
+                &display,
+                &NSArray::from_retained_slice(&windows),
+            )
+        } else {
+            SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+                SCContentFilter::alloc(),
+                &display,
+                &NSArray::from_retained_slice(&ours),
+                &NSArray::new(),
+            )
+        }
+    })
+}
+
+/// The window picked in the system's picker, to notice when it closes. macOS says
+/// which window a filter holds only from 15.2; before that a closed window's share
+/// stays on its last picture until stopped.
+fn picked_window(filter: &SCContentFilter) -> Option<u32> {
+    // SAFETY: plain getters on a filter ScreenCaptureKit gave us; `includedWindows`
+    // exists from macOS 15.2, which is checked first.
+    unsafe {
+        if filter.style() != SCShareableContentStyle::Window || !at_least(15, 2) {
+            return None;
+        }
+        filter.includedWindows().firstObject().map(|w| w.windowID())
+    }
+}
+
+/// Who waits for the system's picker, kept on the main thread. macOS gives an app no way
+/// to close the picker (`SCContentSharingPicker` has `present` and `active`, nothing
+/// to dismiss it; `setActive(false)` leaves it on screen), so a share called off while
+/// it is open leaves it there: the observer stays until the picker answers or is
+/// cancelled, and that answer is thrown away. A share asked for meanwhile takes over
+/// the open picker.
+#[derive(Debug)]
+struct Waiting<T> {
+    /// The share waiting for the answer; `None` once answered, or called off (then the
+    /// receiver is gone and a send fails).
+    waiter: Option<mpsc::Sender<T>>,
+    /// Whether our observer is on the picker.
+    observing: bool,
+}
+
+impl<T> Default for Waiting<T> {
+    fn default() -> Self {
+        Waiting {
+            waiter: None,
+            observing: false,
+        }
+    }
+}
+
+impl<T> Waiting<T> {
+    /// A share waits for the picker's answer at `waiter`. Returns whether the observer
+    /// has to be put on the picker (it isn't on it yet).
+    fn ask(&mut self, waiter: mpsc::Sender<T>) -> bool {
+        self.waiter = Some(waiter);
+        !std::mem::replace(&mut self.observing, true)
+    }
+
+    /// The picker answered (or was cancelled): to the share waiting, if it still is.
+    /// Returns whether it was waiting; an answer nobody waits for is thrown away.
+    fn answer(&mut self, answer: T) -> bool {
+        self.waiter
+            .take()
+            .is_some_and(|waiter| waiter.send(answer).is_ok())
+    }
+
+    /// Whether to take the observer off the picker now: once answered, and no share
+    /// asked again since.
+    fn let_go(&mut self) -> bool {
+        let now = self.observing && self.waiter.is_none();
+        if now {
+            self.observing = false;
+        }
+        now
+    }
+}
+
+pub struct ObserverIvars {
+    waiting: std::sync::Mutex<Waiting<Answer>>,
+}
+
+thread_local! {
+    /// The one observer of the system's picker, made when first needed (main thread).
+    static OBSERVER: std::cell::OnceCell<Retained<PickerObserver>> =
+        const { std::cell::OnceCell::new() };
+}
+
+/// Take the observer off the picker, if it has answered and no share asked since.
+/// Main thread only.
+fn let_go_of_picker() {
+    OBSERVER.with(|observer| {
+        let Some(observer) = observer.get() else {
+            return;
+        };
+        if observer.waiting().let_go() {
+            // SAFETY: the shared picker on the main thread, and an observer added to it.
+            unsafe {
+                let picker = SCContentSharingPicker::sharedPicker();
+                picker.removeObserver(ProtocolObject::from_ref(&**observer));
+                picker.setActive(false);
+            }
+        }
+    });
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "YappSharePickerObserver"]
+    #[ivars = ObserverIvars]
+    struct PickerObserver;
+
+    unsafe impl NSObjectProtocol for PickerObserver {}
+
+    unsafe impl SCContentSharingPickerObserver for PickerObserver {
+        #[unsafe(method(contentSharingPicker:didCancelForStream:))]
+        fn did_cancel(&self, _picker: &SCContentSharingPicker, _stream: Option<&SCStream>) {
+            self.answer(Answer::Cancelled);
+        }
+
+        #[unsafe(method(contentSharingPicker:didUpdateWithFilter:forStream:))]
+        fn did_pick(
+            &self,
+            _picker: &SCContentSharingPicker,
+            filter: &SCContentFilter,
+            _stream: Option<&SCStream>,
+        ) {
+            self.answer(Answer::Picked(Picked(filter.retain())));
+        }
+
+        #[unsafe(method(contentSharingPickerStartDidFailWithError:))]
+        fn did_fail(&self, error: &NSError) {
+            self.answer(Answer::Failed(error.localizedDescription().to_string()));
+        }
+    }
+);
+
+impl PickerObserver {
+    fn new() -> Retained<Self> {
+        let this = Self::alloc().set_ivars(ObserverIvars {
+            waiting: std::sync::Mutex::new(Waiting::default()),
+        });
+        // SAFETY: NSObject's init on a freshly allocated instance.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn waiting(&self) -> std::sync::MutexGuard<'_, Waiting<Answer>> {
+        self.ivars()
+            .waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The picker's answer, to the share waiting if one still is; then, once the picker
+    /// is done telling its observers, off it.
+    fn answer(&self, answer: Answer) {
+        if !self.waiting().answer(answer) {
+            tracing::debug!("the system's picker answered a share no longer wanted");
+        }
+        DispatchQueue::main().exec_async(let_go_of_picker);
+    }
+}
+
+/// How often a shared window is looked for.
+const WINDOW_CHECK: Duration = Duration::from_millis(500);
+
+/// Ends the share once window `id` is gone, until the returned sender is dropped.
+///
+/// ScreenCaptureKit doesn't say when a captured window closes: the stream just stops
+/// delivering frames (seen in tests/capture_mac.rs). So the window server is asked twice
+/// a second whether the window still exists. That asks only for a window's existence,
+/// which needs no permission and never prompts.
+fn watch_window(id: u32, out: FrameOut) -> mpsc::Sender<()> {
+    let (stop, stopped) = mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .name("yapp-share-window".into())
+        .spawn(move || {
+            while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(WINDOW_CHECK) {
+                if !window_exists(id) {
+                    out.ended(ShareEnd::SourceClosed);
+                    return;
+                }
+            }
+        })
+        .map_err(|e| tracing::warn!("can't watch the shared window: {e}"))
+        .ok();
+    stop
+}
+
+fn window_exists(id: u32) -> bool {
+    CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, id)
+        .is_some_and(|windows| windows.count() > 0)
+}
+
+/// A size in points, in pixels: `None` when there is nothing to see (a window not on
+/// screen yet, or minimised, has no size).
+fn in_pixels(width: f64, height: f64, scale: f64) -> Option<FrameSize> {
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let pixels = |points: f64| (points * scale).round().max(2.0) as u32;
+    Some(FrameSize {
+        width: pixels(width),
+        height: pixels(height),
+    })
+}
+
+/// The filter for window `id`: this process's own windows first, which need no
+/// permission; others only with Screen Recording already granted.
+fn window_filter(id: u64) -> Result<Retained<SCContentFilter>, CaptureError> {
+    let pid = std::process::id() as i32;
+    let own = shareable(Shareable::ThisProcess)?;
+    // SAFETY: plain getters on objects ScreenCaptureKit returned.
+    let ours = unsafe { own.windows() }.iter().find(|w| unsafe {
+        u64::from(w.windowID()) == id
+            && w.owningApplication()
+                .is_some_and(|app| app.processID() == pid)
+    });
+    let window = match ours {
+        Some(window) => window,
+        None => {
+            if !CGPreflightScreenCaptureAccess() {
+                return Err(CaptureError::NotPermitted);
+            }
+            let all = shareable(Shareable::Everything)?;
+            // SAFETY: as above.
+            let found = unsafe { all.windows() }
+                .iter()
+                .find(|w| u64::from(unsafe { w.windowID() }) == id);
+            found.ok_or(CaptureError::NotFound)?
+        }
+    };
+    // SAFETY: a standard initialiser with a window ScreenCaptureKit gave us.
+    Ok(unsafe {
+        SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window)
+    })
+}
+
+/// The filter for display `id`, all of it but this app's own windows: your messages and
+/// the share you are watching (which would show itself, smaller and smaller) don't go
+/// out. Needs Screen Recording, already granted.
+fn screen_filter(id: u64) -> Result<Retained<SCContentFilter>, CaptureError> {
+    if !CGPreflightScreenCaptureAccess() {
+        return Err(CaptureError::NotPermitted);
+    }
+    let all = shareable(Shareable::Everything)?;
+    // SAFETY: plain getters on objects ScreenCaptureKit returned.
+    let display = unsafe { all.displays() }
+        .iter()
+        .find(|d| u64::from(unsafe { d.displayID() }) == id)
+        .ok_or(CaptureError::NotFound)?;
+    let pid = std::process::id() as i32;
+    // SAFETY: plain getters on objects ScreenCaptureKit returned.
+    let ours: Vec<_> = unsafe { all.applications() }
+        .iter()
+        .filter(|app| unsafe { app.processID() } == pid)
+        .collect();
+    // SAFETY: a standard initialiser with a display and applications ScreenCaptureKit
+    // gave us.
+    Ok(unsafe {
+        SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+            SCContentFilter::alloc(),
+            &display,
+            &NSArray::from_retained_slice(&ours),
+            &NSArray::new(),
+        )
+    })
+}
+
+enum Shareable {
+    /// This process's own windows: no permission needed.
+    ThisProcess,
+    /// Every window and display: needs Screen Recording.
+    Everything,
+}
+
+fn shareable(which: Shareable) -> Result<Retained<SCShareableContent>, CaptureError> {
+    let (tx, rx) = mpsc::channel();
+    let handler = RcBlock::new(
+        move |content: *mut SCShareableContent, error: *mut NSError| {
+            // SAFETY: ScreenCaptureKit passes a valid content object, or an error, or null.
+            let result = unsafe {
+                match (Retained::retain(content), error.as_ref()) {
+                    (Some(content), _) => Ok(content),
+                    (None, Some(e)) => Err(e.localizedDescription().to_string()),
+                    (None, None) => Err("ScreenCaptureKit said nothing".to_owned()),
+                }
+            };
+            let _ = tx.send(result);
+        },
+    );
+    // SAFETY: the runtime copies the block, which owns everything it uses.
+    unsafe {
+        match which {
+            Shareable::ThisProcess => {
+                SCShareableContent::getCurrentProcessShareableContentWithCompletionHandler(&handler)
+            }
+            Shareable::Everything => {
+                SCShareableContent::getShareableContentWithCompletionHandler(&handler)
+            }
+        }
+    }
+    rx.recv_timeout(ANSWER_TIMEOUT)
+        .map_err(|_| CaptureError::Failed("ScreenCaptureKit didn't answer".into()))?
+        .map_err(CaptureError::Failed)
+}
+
+/// A window or display found.
+struct Opened {
+    filter: Retained<SCContentFilter>,
+    size: FrameSize,
+    /// The window's number, when sharing a window.
+    window: Option<u32>,
+}
+
+// SAFETY: an SCContentFilter is immutable once made, and ScreenCaptureKit takes it on
+// any thread.
+unsafe impl Send for Opened {}
+
+impl OpenSource for Opened {
+    fn size(&self) -> FrameSize {
+        self.size
+    }
+
+    fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
+        let size = fit_within(self.size, out.size());
+        // SAFETY: standard ScreenCaptureKit set-up with valid objects, as in the spike.
+        unsafe {
+            let config = SCStreamConfiguration::new();
+            config.setWidth(size.width as usize);
+            config.setHeight(size.height as usize);
+            config.setScalesToFit(true);
+            config.setPreservesAspectRatio(true);
+            config.setMinimumFrameInterval(CMTime::new(1, FPS));
+            config.setPixelFormat(NV12_FULL_RANGE);
+            config.setQueueDepth(QUEUE_DEPTH);
+            config.setShowsCursor(true);
+            config.setIgnoreShadowsSingleWindow(true);
+
+            let delegate = StreamDelegate::new(out.clone());
+            let out_for_watch = out.clone();
+            let stream = SCStream::initWithFilter_configuration_delegate(
+                SCStream::alloc(),
+                &self.filter,
+                &config,
+                Some(ProtocolObject::from_ref(&*delegate)),
+            );
+            let output = StreamOutput::new(out);
+            let queue = DispatchQueue::new("dev.yapp.share.capture", None);
+            stream
+                .addStreamOutput_type_sampleHandlerQueue_error(
+                    ProtocolObject::from_ref(&*output),
+                    SCStreamOutputType::Screen,
+                    Some(&queue),
+                )
+                .map_err(|e| CaptureError::Failed(e.localizedDescription().to_string()))?;
+
+            let (tx, rx) = mpsc::channel();
+            let started = RcBlock::new(move |error: *mut NSError| {
+                let _ = tx.send(error.as_ref().map(|e| e.localizedDescription().to_string()));
+            });
+            stream.startCaptureWithCompletionHandler(Some(&started));
+            match rx.recv_timeout(ANSWER_TIMEOUT) {
+                Ok(None) => {}
+                Ok(Some(why)) => return Err(CaptureError::Failed(why)),
+                Err(_) => {
+                    stream.stopCaptureWithCompletionHandler(None);
+                    return Err(CaptureError::Failed("capture didn't start".into()));
+                }
+            }
+            let _gone = self.window.map(|id| watch_window(id, out_for_watch));
+            Ok(Capture::new(Running {
+                stream,
+                _output: output,
+                _delegate: delegate,
+                _queue: queue,
+                _gone,
+            }))
+        }
+    }
+}
+
+/// A stream capturing; stopped when dropped.
+struct Running {
+    stream: Retained<SCStream>,
+    _output: Retained<StreamOutput>,
+    _delegate: Retained<StreamDelegate>,
+    _queue: DispatchRetained<DispatchQueue>,
+    /// Stops watching for the window to close, when dropped.
+    _gone: Option<mpsc::Sender<()>>,
+}
+
+// SAFETY: SCStream is thread safe (it is driven from its own queues); the output and
+// delegate only hold a `FrameOut`, which is `Send + Sync`; dispatch queues are thread
+// safe.
+unsafe impl Send for Running {}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // SAFETY: stopping a stream we started; no completion handler.
+        unsafe { self.stream.stopCaptureWithCompletionHandler(None) };
+    }
+}
+
+pub struct OutputIvars {
+    out: FrameOut,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "YappShareStreamOutput"]
+    #[ivars = OutputIvars]
+    struct StreamOutput;
+
+    unsafe impl NSObjectProtocol for StreamOutput {}
+
+    unsafe impl SCStreamOutput for StreamOutput {
+        #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
+        fn did_output(
+            &self,
+            _stream: &SCStream,
+            sample: &CMSampleBuffer,
+            kind: SCStreamOutputType,
+        ) {
+            if kind != SCStreamOutputType::Screen {
+                return;
+            }
+            // Frames with nothing new ("idle") carry no image.
+            // SAFETY: a sample buffer ScreenCaptureKit handed us, valid for this call.
+            let Some(image) = (unsafe { sample.image_buffer() }) else {
+                return;
+            };
+            // libwebrtc takes over one reference (it releases it when done), so it gets
+            // ours.
+            let raw = CFRetained::into_raw(image);
+            // SAFETY: a valid CVPixelBuffer whose +1 reference we hand over.
+            let buffer = unsafe { NativeBuffer::from_cv_pixel_buffer(raw.as_ptr().cast()) };
+            self.ivars().out.frame(buffer);
+        }
+    }
+);
+
+impl StreamOutput {
+    fn new(out: FrameOut) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(OutputIvars { out });
+        // SAFETY: NSObject's init on a freshly allocated instance.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+pub struct DelegateIvars {
+    out: FrameOut,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "YappShareStreamDelegate"]
+    #[ivars = DelegateIvars]
+    struct StreamDelegate;
+
+    unsafe impl NSObjectProtocol for StreamDelegate {}
+
+    unsafe impl SCStreamDelegate for StreamDelegate {
+        #[unsafe(method(stream:didStopWithError:))]
+        fn did_stop(&self, _stream: &SCStream, error: &NSError) {
+            let code = SCStreamErrorCode(error.code());
+            tracing::info!(code = code.0, "ScreenCaptureKit stopped the share");
+            let why = if code == SCStreamErrorCode::UserStopped {
+                // From the system's own sharing control in the menu bar.
+                ShareEnd::Stopped
+            } else if code == SCStreamErrorCode::NoCaptureSource {
+                ShareEnd::SourceClosed
+            } else {
+                ShareEnd::Failed(error.localizedDescription().to_string())
+            };
+            self.ivars().out.ended(why);
+        }
+    }
+);
+
+impl StreamDelegate {
+    fn new(out: FrameOut) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(DelegateIvars { out });
+        // SAFETY: NSObject's init on a freshly allocated instance.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// Holds App Nap off while it lives.
+pub(crate) struct KeepAwake(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+impl KeepAwake {
+    pub(crate) fn new(reason: &str) -> Self {
+        let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical,
+            &NSString::from_str(reason),
+        );
+        KeepAwake(activity)
+    }
+}
+
+// SAFETY: an activity token is an opaque object NSProcessInfo hands out and takes back,
+// from any thread.
+unsafe impl Send for KeepAwake {}
+unsafe impl Sync for KeepAwake {}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        // SAFETY: ending the activity this token began.
+        unsafe { NSProcessInfo::processInfo().endActivity(&self.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_size_in_points_is_counted_in_pixels() {
+        let size = |width, height| Some(FrameSize { width, height });
+        assert_eq!(in_pixels(640.0, 392.0, 1.0), size(640, 392));
+        assert_eq!(in_pixels(640.0, 392.0, 2.0), size(1280, 784));
+        assert_eq!(in_pixels(100.4, 50.6, 1.0), size(100, 51));
+        assert_eq!(in_pixels(0.6, 0.6, 1.0), size(2, 2), "never under 2x2");
+        assert_eq!(in_pixels(0.0, 0.0, 2.0), None, "nothing on screen");
+        assert_eq!(in_pixels(640.0, 0.0, 2.0), None);
+    }
+
+    #[test]
+    fn a_display_picked_in_the_system_picker_leaves_this_app_out_where_macos_allows() {
+        assert!(
+            leave_us_out(true, true),
+            "a whole display on macOS 15.2 or later"
+        );
+        assert!(!leave_us_out(false, true), "a window is only that window");
+        assert!(
+            !leave_us_out(true, false),
+            "before 15.2 macOS doesn't say which display a filter holds"
+        );
+    }
+
+    #[test]
+    fn the_pickers_answer_goes_to_the_share_waiting_and_then_the_observer_lets_go() {
+        let mut waiting = Waiting::default();
+        let (tx, rx) = mpsc::channel();
+        assert!(waiting.ask(tx), "the observer goes on the picker");
+        assert!(!waiting.let_go(), "not before the answer");
+        assert!(waiting.answer(1));
+        assert_eq!(rx.try_recv(), Ok(1));
+        assert!(!waiting.answer(2), "only the first answer counts");
+        assert!(waiting.let_go(), "answered: off the picker");
+        assert!(!waiting.let_go(), "once");
+    }
+
+    #[test]
+    fn a_late_answer_to_a_share_called_off_is_thrown_away_and_only_then_let_go() {
+        let mut waiting = Waiting::default();
+        let (tx, rx) = mpsc::channel::<u32>();
+        assert!(waiting.ask(tx));
+        drop(rx); // Called off: the share stopped waiting, the picker is still open.
+        assert!(!waiting.let_go(), "kept on the picker until it answers");
+        assert!(
+            !waiting.answer(1),
+            "nobody waits: thrown away, no share starts"
+        );
+        assert!(waiting.let_go());
+    }
+
+    #[test]
+    fn a_share_asked_for_while_the_picker_is_still_open_takes_its_answer() {
+        let mut waiting = Waiting::default();
+        let (old, gone) = mpsc::channel::<u32>();
+        assert!(waiting.ask(old));
+        drop(gone);
+        let (tx, rx) = mpsc::channel();
+        assert!(!waiting.ask(tx), "the observer is on the picker already");
+        assert!(waiting.answer(7));
+        assert_eq!(rx.try_recv(), Ok(7));
+
+        // Asked again between an answer and letting go: the observer stays.
+        let (tx, _rx) = mpsc::channel();
+        assert!(!waiting.ask(tx));
+        assert!(!waiting.let_go(), "a share waits again");
+    }
+
+    #[test]
+    fn on_a_recent_macos_the_system_picks_and_on_an_older_one_it_says_why() {
+        assert_eq!(support(true).picking, SharePicking::System);
+        assert!(!support(true).system_audio, "not yet (M2b decision 4)");
+        assert!(
+            !support(true).picker_closes,
+            "macOS gives no way to close its picker"
+        );
+        assert_eq!(
+            support(false).picking,
+            SharePicking::Unavailable("Sharing needs macOS 14.4 or later.".into())
+        );
+    }
+}

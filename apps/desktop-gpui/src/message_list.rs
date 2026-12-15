@@ -1,4 +1,4 @@
-//! Virtualized message list over a `ChannelView`: rows are fetched in chunks on demand
+//! Virtualized message list over a `TimelineView`: rows are fetched in chunks on demand
 //! and measured lazily by GPUI's `ListState`, so a 100k-row channel costs the visible
 //! rows, not all of them.
 
@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use gpui::{FollowMode, ListAlignment, ListState, px};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use yapp_client_core::cache::{ChannelView, MessageView};
+use yapp_client_core::cache::{MessageView, TimelineView};
 
 /// Consecutive messages by one author less than this far apart share a header.
 pub const GROUP_GAP_MS: i64 = 5 * 60 * 1000;
@@ -41,6 +41,20 @@ pub fn layout_for(prev: Option<&MessageView>, row: &MessageView, tz: &TimeZone) 
     RowLayout {
         day_separator: new_day.then(|| day_label(row.created_at_ms, tz)),
         header,
+    }
+}
+
+/// The row drawn above row `ix`: the list's own previous row, or for a thread's first
+/// reply the thread's root (its `head`), which sits above the list. So a reply on the
+/// root's day gets no day line, and one from the root's author groups under it.
+pub fn row_before(
+    ix: usize,
+    head: Option<&MessageView>,
+    row: impl FnOnce(usize) -> Option<MessageView>,
+) -> Option<MessageView> {
+    match ix.checked_sub(1) {
+        Some(p) => row(p),
+        None => head.cloned(),
     }
 }
 
@@ -83,14 +97,25 @@ pub fn time_label(ms: i64, tz: &TimeZone) -> String {
 }
 
 pub struct MessageList {
-    pub view: ChannelView,
+    pub view: TimelineView,
     pub state: ListState,
     chunks: HashMap<usize, Vec<MessageView>>,
 }
 
 impl MessageList {
-    pub fn new(view: ChannelView) -> MessageList {
-        let state = ListState::new(view.len(), ListAlignment::Bottom, px(800.0));
+    /// A channel's list: rows sit at the bottom, next to the composer.
+    pub fn new(view: TimelineView) -> MessageList {
+        MessageList::aligned(view, ListAlignment::Bottom)
+    }
+
+    /// A thread's list: its replies sit right under the root above it, and a long
+    /// thread still follows its newest reply.
+    pub fn new_thread(view: TimelineView) -> MessageList {
+        MessageList::aligned(view, ListAlignment::Top)
+    }
+
+    fn aligned(view: TimelineView, alignment: ListAlignment) -> MessageList {
+        let state = ListState::new(view.len(), alignment, px(800.0));
         state.set_follow_mode(FollowMode::Tail);
         MessageList {
             view,
@@ -212,6 +237,9 @@ mod tests {
             reactions: Vec::new(),
             gif: None,
             call: None,
+            thread_root: None,
+            thread_seq: None,
+            thread: None,
         }
     }
 
@@ -234,6 +262,35 @@ mod tests {
         assert!(
             after.header,
             "a message after a call record shows who wrote it"
+        );
+    }
+
+    #[test]
+    fn a_threads_first_reply_follows_its_root() {
+        let tz = TimeZone::UTC;
+        let (a, b) = (UserId::new(), UserId::new());
+        let root = m(a, T0);
+        let first = m(b, T0 + 60_000);
+        let prev = row_before(0, Some(&root), |_| None);
+        assert_eq!(
+            prev.as_ref().map(|p| p.author.id),
+            Some(a),
+            "the root comes first"
+        );
+        let layout = layout_for(prev.as_ref(), &first, &tz);
+        assert_eq!(
+            layout.day_separator, None,
+            "a reply on the root's day needs no day line under it"
+        );
+        let later = row_before(1, Some(&root), |ix| (ix == 0).then(|| first.clone()));
+        assert_eq!(
+            later.map(|p| p.author.id),
+            Some(b),
+            "after the first reply, the list's own row"
+        );
+        assert!(
+            row_before(0, None, |_| None).is_none(),
+            "a channel has no head"
         );
     }
 

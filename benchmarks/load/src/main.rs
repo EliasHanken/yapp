@@ -709,7 +709,10 @@ async fn client(
 
 async fn on_message(state: &Mutex<ClientState>, m: MessageDto) {
     let now = now_ns();
-    let seq = m.seq.get();
+    // Channel messages all have a seq; only apps speaking threads get replies without.
+    let Some(seq) = m.seq.map(|s| s.get()) else {
+        return;
+    };
     let mut st = state.lock().await;
     if st.unavailable.contains(&m.channel_id) {
         st.leaks += 1;
@@ -832,6 +835,7 @@ async fn post(
         attachment_ids: Vec::new(),
         reply_to: None,
         gif: None,
+        thread_root: None,
     };
     let url = format!("{}/v1/channels/{}/messages", shared.base, channel.as_uuid());
     let started = Instant::now();
@@ -847,14 +851,16 @@ async fn post(
             .await;
         match resp {
             Ok(r) if r.status().is_success() => {
-                if let Ok(m) = r.json::<MessageDto>().await {
+                if let Ok(m) = r.json::<MessageDto>().await
+                    && let Some(seq) = m.seq
+                {
                     shared
                         .acked
                         .lock()
                         .await
                         .entry(channel)
                         .or_default()
-                        .insert(m.seq.get());
+                        .insert(seq.get());
                     if attempt == 1 {
                         shared.posts_ok.fetch_add(1, Ordering::Relaxed);
                         shared

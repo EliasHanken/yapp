@@ -267,13 +267,12 @@ impl SearchOverlay {
                             .into_iter()
                             .filter_map(|m| {
                                 let channel = this.channel(m.channel_id)?;
+                                // A reply only in a thread can't be opened in place yet.
+                                let seq = m.seq?;
                                 let (text, highlight) = excerpt(&m.body, &words);
                                 Some(Hit::Message {
                                     channel,
-                                    target: Target::Remote {
-                                        message: m.id,
-                                        seq: m.seq,
-                                    },
+                                    target: Target::Remote { message: m.id, seq },
                                     text,
                                     highlight,
                                 })

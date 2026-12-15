@@ -172,3 +172,49 @@ async fn new_conversations_are_limited_but_reopening_is_free(pool: PgPool) {
         "old ones still open"
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_block_takes_away_what_you_may_send_in_a_one_to_one_call(pool: PgPool) {
+    use yapp_server::authz::{MediaRights, media_rights};
+    let c = Ctx::new(pool.clone()).await;
+    let (alice, _bob) = (c.login("alice").await, c.login("bob").await);
+    let dm: OpenDirectResponse = c.dm(&alice, &[c.s.bob]).await.json().await.unwrap();
+    let ch = dm.direct.id;
+    let mut conn = pool.acquire().await.unwrap();
+    let all = MediaRights {
+        join: true,
+        speak: true,
+        share_screen: true,
+    };
+    let none = MediaRights {
+        join: false,
+        speak: false,
+        share_screen: false,
+    };
+    let rights = async |who| {
+        media_rights(&mut pool.acquire().await.unwrap(), who, ch)
+            .await
+            .unwrap()
+    };
+    assert_eq!(rights(c.s.bob).await, all);
+
+    assert_eq!(c.block(&alice, c.s.bob, true).await, StatusCode::NO_CONTENT);
+    assert_eq!(rights(c.s.bob).await, none, "blocked: nothing, either way");
+    assert_eq!(rights(c.s.alice).await, none);
+    let general = media_rights(&mut conn, c.s.bob, c.s.a_general)
+        .await
+        .unwrap();
+    assert_eq!(
+        general, all,
+        "a block doesn't reach shared workspace channels"
+    );
+    let outsider = media_rights(&mut conn, c.s.carol, c.s.a_general)
+        .await
+        .unwrap();
+    assert_eq!(outsider, none, "nor rights where you can't read");
+    assert_eq!(
+        c.block(&alice, c.s.bob, false).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(rights(c.s.bob).await, all);
+}

@@ -4,8 +4,11 @@
 //! drawn from one ChaCha8 stream in a fixed order, and only raw `u64`s are taken from
 //! the RNG (all sampling is done here), so a dependency's sampling algorithm can never
 //! change the output. [`FixtureData::digest`] pins the result; `v1`'s digest is frozen in
-//! the tests and in `docs/benchmarks/fixtures.md`. Changing anything that alters the
-//! digest requires a new spec version, never an edit to `v1`.
+//! the tests and in `docs/benchmarks/fixtures.md`, and so is `v2`'s (v1 plus threads).
+//! Changing anything that alters a digest requires a new spec version, never an edit to
+//! a frozen one.
+
+use std::collections::BTreeSet;
 
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::{Rng as _, SeedableRng as _};
@@ -16,9 +19,9 @@ use uuid::Uuid;
 use yapp_domain::{
     ChannelId, ChannelKind, ClientMessageId, MessageId, Role, Seq, UserId, WorkspaceId,
 };
-use yapp_protocol::http::{ChannelDto, MessageDto, UserDto, WorkspaceDto};
+use yapp_protocol::http::{ChannelDto, MessageDto, ThreadDto, UserDto, WorkspaceDto};
 
-/// What to generate. Construct with [`FixtureSpec::v1`].
+/// What to generate. Construct with [`FixtureSpec::v1`] or [`FixtureSpec::v2`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FixtureSpec {
     pub version: u32,
@@ -28,6 +31,20 @@ pub struct FixtureSpec {
     pub users: usize,
     pub workspaces: Vec<WorkspaceSpec>,
     pub start: OffsetDateTime,
+    /// Threads under channel messages, generated after every channel message so that
+    /// adding them leaves the channels exactly as they were.
+    pub threads: Vec<ThreadsSpec>,
+}
+
+/// Threads under messages of one channel (ADR-0015).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadsSpec {
+    pub channel: &'static str,
+    /// How many of its messages get a thread, with `replies` replies each (inclusive).
+    pub roots: usize,
+    pub replies: (u64, u64),
+    /// One more message gets a thread of this many replies: the stress case.
+    pub big_thread: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +87,22 @@ impl FixtureSpec {
                 },
             ],
             start: datetime!(2025-01-06 09:00:00 UTC),
+            threads: Vec::new(),
+        }
+    }
+
+    /// The frozen v2 fixture: v1 (the same seed, so the same channels and messages) plus
+    /// threads in `general`: 2,000 messages with 1–30 replies each, and one with 5,000.
+    pub fn v2() -> FixtureSpec {
+        FixtureSpec {
+            version: 2,
+            threads: vec![ThreadsSpec {
+                channel: "general",
+                roots: 2_000,
+                replies: (1, 30),
+                big_thread: 5_000,
+            }],
+            ..FixtureSpec::v1()
         }
     }
 
@@ -84,6 +117,10 @@ impl FixtureSpec {
                 }
             }
         }
+        for t in &mut self.threads {
+            t.roots = ((t.roots as f64 * factor).ceil() as usize).max(1);
+            t.big_thread = ((t.big_thread as f64 * factor).ceil() as usize).max(1);
+        }
     }
 }
 
@@ -93,15 +130,24 @@ pub struct FixtureData {
     pub users: Vec<UserDto>,
     /// Workspaces with their channels (`latest_seq` set to each channel's count).
     pub workspaces: Vec<WorkspaceDto>,
-    /// Ascending seq within each channel; channels in spec order.
+    /// Ascending seq within each channel, channels in spec order; then the thread
+    /// replies (no seq), thread by thread, ascending by thread seq.
     pub messages: Vec<MessageDto>,
 }
 
 impl FixtureData {
-    /// SHA-256 over canonical JSON lines of all messages in (channel id, seq) order.
+    /// SHA-256 over canonical JSON lines of all messages in (channel id, seq, thread
+    /// root, thread seq) order. Thread replies (no seq) come first in their channel.
     pub fn digest(&self) -> [u8; 32] {
         let mut refs: Vec<&MessageDto> = self.messages.iter().collect();
-        refs.sort_by_key(|m| (m.channel_id.as_uuid(), m.seq));
+        refs.sort_by_key(|m| {
+            (
+                m.channel_id.as_uuid(),
+                m.seq,
+                m.thread_root.map(|r| r.as_uuid()),
+                m.thread_seq,
+            )
+        });
         let mut h = Sha256::new();
         for m in refs {
             // MessageDto serializes with a fixed field order and RFC 3339 timestamps.
@@ -401,7 +447,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                 messages.push(MessageDto {
                     id: MessageId::from_uuid(g.uuid_v7(ms)),
                     channel_id: ch_id,
-                    seq: Seq::try_from(seq).unwrap_or(Seq::ZERO),
+                    seq: Some(Seq::try_from(seq).unwrap_or(Seq::ZERO)),
                     author: users[author].clone(),
                     client_message_id: ClientMessageId::from_uuid(g.uuid_v7(ms)),
                     body: body(&mut g),
@@ -414,6 +460,9 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                     reactions: None,
                     gif: None,
                     call: None,
+                    thread_root: None,
+                    thread_seq: None,
+                    thread: None,
                 });
             }
             channels.push(ChannelDto {
@@ -435,9 +484,91 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
             channels,
         });
     }
+    for threads in &spec.threads {
+        let Some(channel) = workspaces
+            .iter()
+            .flat_map(|w| &w.channels)
+            .find(|c| c.name == threads.channel)
+            .map(|c| c.id)
+        else {
+            continue;
+        };
+        add_threads(&mut g, threads, channel, &users, &mut messages);
+    }
     FixtureData {
         users,
         workspaces,
         messages,
+    }
+}
+
+/// Give `spec.roots + 1` distinct messages of `channel` a thread each, the first drawn
+/// getting the big one, and append their replies to `messages`.
+fn add_threads(
+    g: &mut Gen,
+    spec: &ThreadsSpec,
+    channel: ChannelId,
+    users: &[UserDto],
+    messages: &mut Vec<MessageDto>,
+) {
+    let in_channel: Vec<usize> = (0..messages.len())
+        .filter(|i| messages[*i].channel_id == channel && messages[*i].seq.is_some())
+        .collect();
+    let wanted = (spec.roots + 1).min(in_channel.len());
+    let mut taken = BTreeSet::new();
+    let mut roots = Vec::with_capacity(wanted);
+    while roots.len() < wanted {
+        let ix = in_channel[g.below(in_channel.len() as u64) as usize];
+        if taken.insert(ix) {
+            roots.push(ix);
+        }
+    }
+    for (n, root_ix) in roots.into_iter().enumerate() {
+        let count = if n == 0 {
+            spec.big_thread as u64
+        } else {
+            g.range(spec.replies.0, spec.replies.1)
+        };
+        let root_id = messages[root_ix].id;
+        let mut at = messages[root_ix].created_at;
+        // Newest first, distinct, at most three.
+        let mut repliers: Vec<UserDto> = Vec::new();
+        for thread_seq in 1..=count as i64 {
+            let author = &users[g.below(users.len() as u64) as usize];
+            at += time::Duration::seconds(gap_seconds(g));
+            let ms = unix_ms(at);
+            messages.push(MessageDto {
+                id: MessageId::from_uuid(g.uuid_v7(ms)),
+                channel_id: channel,
+                seq: None,
+                author: author.clone(),
+                client_message_id: ClientMessageId::from_uuid(g.uuid_v7(ms)),
+                body: body(g),
+                created_at: at,
+                edited_at: None,
+                deleted: false,
+                rev: 0,
+                attachments: Vec::new(),
+                reply_to: None,
+                reactions: None,
+                gif: None,
+                call: None,
+                thread_root: Some(root_id),
+                thread_seq: Some(Seq::try_from(thread_seq).unwrap_or(Seq::ZERO)),
+                thread: None,
+            });
+            repliers.retain(|u| u.id != author.id);
+            repliers.insert(0, author.clone());
+            repliers.truncate(3);
+        }
+        messages[root_ix].thread = Some(ThreadDto {
+            root_id,
+            channel_id: channel,
+            last_seq: Seq::try_from(count as i64).unwrap_or(Seq::ZERO),
+            reply_count: u32::try_from(count).unwrap_or(u32::MAX),
+            last_reply_at: at,
+            repliers,
+            rev: 0,
+        });
     }
 }

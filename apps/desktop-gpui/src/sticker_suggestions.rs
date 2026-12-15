@@ -145,11 +145,11 @@ impl Shell {
     /// Stickers matching the composer's text, above it; click one to send it in place
     /// of the text.
     pub(crate) fn render_sticker_suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.shortcode.is_some() || self.mention.is_some() {
+        if self.composer.suggesting() {
             return None;
         }
         let channel = self.channel?;
-        let text = self.composer.read(cx).text().to_owned();
+        let text = self.composer.input.read(cx).text().to_owned();
         let lists = self
             .sticker_collections(channel)
             .into_iter()
@@ -189,7 +189,7 @@ impl Shell {
                 .child(face)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.send_sticker(picked.clone(), cx);
-                    this.composer.update(cx, |c, cx| c.set_text("", cx));
+                    this.composer.input.update(cx, |c, cx| c.set_text("", cx));
                     this.focus_composer(window, cx);
                 }))
         });

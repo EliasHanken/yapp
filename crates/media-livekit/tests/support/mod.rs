@@ -15,9 +15,10 @@ use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 use url::Url;
-use yapp_client_core::call::CallState;
+use yapp_client_core::call::{CallState, NoiseSuppression};
 use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelKind, ChannelMedium, UserId};
+use yapp_media_livekit::capture::ScreenSource;
 use yapp_media_livekit::{Headless, LiveKitEngine, SAMPLE_RATE, Say};
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::auth::hash_password;
@@ -173,6 +174,18 @@ impl Ear {
         (recent.len() >= KEEP).then(|| tone::tone_share(&recent, hz))
     }
 
+    /// How loud the last half second from `who` was, in dB below full scale (RMS);
+    /// `None` before half a second of them was heard.
+    pub fn level(&self, who: UserId) -> Option<f64> {
+        let by = self.by.lock().unwrap();
+        let recent = &by.get(&who.to_string())?.recent;
+        if recent.len() < KEEP {
+            return None;
+        }
+        let power = recent.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / KEEP as f64;
+        Some(10.0 * (power.max(1.0) / f64::from(i16::MAX).powi(2)).log10())
+    }
+
     /// Whether `who` is heard now, saying their tone at `hz`.
     pub fn hears_tone(&self, who: UserId, hz: f64) -> bool {
         self.tone_share(who, hz).is_some_and(|share| share > TONE)
@@ -268,19 +281,61 @@ impl Stack {
     }
 
     /// Signs `name` in on a device of their own that says `say` (a tone at `hz`, at
-    /// least now and then).
+    /// least now and then). Noise suppression is off: Strong takes a steady tone for
+    /// noise, and the tests that listen for tones measure the call, not suppression.
     pub async fn sign_in_saying(&self, name: &'static str, hz: f64, say: Say) -> Person {
+        self.sign_in_with(name, hz, say, NoiseSuppression::Off)
+            .await
+    }
+
+    /// Signs `name` in on a device of their own that says `say`, with `noise`
+    /// suppression.
+    pub async fn sign_in_with(
+        &self,
+        name: &'static str,
+        hz: f64,
+        say: Say,
+        noise: NoiseSuppression,
+    ) -> Person {
+        self.sign_in_device(name, hz, say, noise, None).await
+    }
+
+    /// Signs `name` in on a device of their own that says a tone at `hz` and shares
+    /// from `screens`.
+    pub async fn sign_in_sharing(
+        &self,
+        name: &'static str,
+        hz: f64,
+        screens: Arc<dyn ScreenSource>,
+    ) -> Person {
+        let say = Headless::tone(hz);
+        self.sign_in_device(name, hz, say, NoiseSuppression::Off, Some(screens))
+            .await
+    }
+
+    async fn sign_in_device(
+        &self,
+        name: &'static str,
+        hz: f64,
+        say: Say,
+        noise: NoiseSuppression,
+        screens: Option<Arc<dyn ScreenSource>>,
+    ) -> Person {
         let id = self.member(name).await;
         let ear = Ear::new();
-        let engine = LiveKitEngine::headless(Headless {
+        let mut engine = LiveKitEngine::headless(Headless {
             say,
             hear: Some(ear.hear()),
         });
+        if let Some(screens) = screens {
+            engine = engine.with_screens(screens);
+        }
         let config = ClientConfig {
             call_engine: Some(Arc::new(engine)),
             ..ClientConfig::new(self.origin.clone(), self.device(name))
         };
         let client = ClientHandle::login(config, name, PW).await.unwrap();
+        client.set_noise_suppression(noise);
         assert!(eventually(|| async { client.connection() == ConnectionState::Online }).await);
         Person {
             name,

@@ -1,0 +1,229 @@
+//! The line under a message that has a thread ("3 replies · Bob, Carol · 2 min ago"),
+//! which opens it, and when a message may start one (ADR-0015).
+
+use gpui::{
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+};
+use jiff::tz::TimeZone;
+use yapp_client_core::cache::{DeliveryState, MessageView, ThreadSummary};
+use yapp_domain::UserId;
+
+use crate::icons::{Icon, icon};
+use crate::message_list::moment_label;
+use crate::shell::Shell;
+use crate::theme::Theme;
+
+/// How many repliers the line names.
+const NAMED: usize = 2;
+/// The pictures shown before the line.
+const FACE: f32 = 18.0;
+
+/// "1 reply" or "n replies", the others who replied last (not you), and when the last
+/// reply came.
+pub fn summary_line(thread: &ThreadSummary, me: UserId, now_ms: i64, tz: &TimeZone) -> String {
+    let count = match thread.reply_count {
+        1 => "1 reply".to_owned(),
+        n => format!("{n} replies"),
+    };
+    let names: Vec<&str> = others(thread, me)
+        .take(NAMED)
+        .map(|u| u.display_name.as_str())
+        .collect();
+    let when = ago(thread.last_reply_at_ms, now_ms, tz);
+    match names.is_empty() {
+        true => format!("{count} · {when}"),
+        false => format!("{count} · {} · {when}", names.join(", ")),
+    }
+}
+
+/// The people who replied last, newest first, without you.
+fn others(
+    thread: &ThreadSummary,
+    me: UserId,
+) -> impl Iterator<Item = &yapp_protocol::http::UserDto> {
+    thread.repliers.iter().filter(move |u| u.id != me)
+}
+
+/// "just now", "5 min ago", "3 h ago", or the date and time after a day.
+fn ago(ms: i64, now_ms: i64, tz: &TimeZone) -> String {
+    let minutes = (now_ms - ms).max(0) / 60_000;
+    match minutes {
+        0 => "just now".to_owned(),
+        m if m < 60 => format!("{m} min ago"),
+        m if m < 24 * 60 => format!("{} h ago", m / 60),
+        _ => moment_label(ms, tz),
+    }
+}
+
+/// Whether "Reply in thread" is offered on `row`: a message the server has, in the
+/// channel itself (threads don't nest), not a call's record, on a server with threads.
+pub fn can_start_thread(row: &MessageView, server_has_threads: bool) -> bool {
+    server_has_threads
+        && row.id.is_some()
+        && row.state == DeliveryState::Sent
+        && row.thread_root.is_none()
+        && row.call.is_none()
+}
+
+impl Shell {
+    /// The summary line under `row`, if it has replies; clicking it opens the thread.
+    pub(crate) fn render_thread_summary(
+        &mut self,
+        row: &MessageView,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let thread = row.thread.as_ref().filter(|t| t.reply_count > 0)?;
+        let t = self.theme;
+        let c = t.colors;
+        let me = self.client.user_id();
+        let line = summary_line(thread, me, crate::message_list::now_ms(), &self.tz);
+        let repliers: Vec<_> = others(thread, me).take(NAMED).cloned().collect();
+        let faces: Vec<AnyElement> = repliers
+            .iter()
+            .map(|u| self.render_avatar(u, FACE, cx))
+            .collect();
+        let local_id = row.local_id;
+        let opened = row.clone();
+        let label = SharedString::from(format!("Open the thread: {line}"));
+        let (count, rest) = line.split_once(" · ").unwrap_or((line.as_str(), ""));
+        Some(
+            div()
+                .id(("thread-summary", local_id as u64 as usize))
+                .role(Role::Link)
+                .aria_label(label)
+                .tab_stop(true)
+                .mt(px(2.0))
+                .flex()
+                .items_center()
+                .gap(Theme::space(2))
+                .px(Theme::space(1))
+                .py(px(2.0))
+                .rounded(px(t.radius.sm))
+                .cursor_pointer()
+                .text_size(px(t.size.small))
+                .hover(|s| s.bg(c.surface_base))
+                .focus_visible(|s| s.border_1().border_color(c.focus_ring))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.open_thread(&opened, window, cx)),
+                )
+                .child(icon(Icon::Thread, 14.0, c.accent))
+                .children(faces)
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c.accent)
+                        .child(count.to_owned()),
+                )
+                .child(div().text_color(c.ink_muted).child(if rest.is_empty() {
+                    String::new()
+                } else {
+                    format!("· {rest}")
+                }))
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yapp_domain::{MessageId, Seq};
+    use yapp_protocol::http::UserDto;
+
+    fn person(name: &str) -> UserDto {
+        UserDto {
+            id: UserId::new(),
+            username: name.to_lowercase(),
+            display_name: name.into(),
+            avatar: None,
+        }
+    }
+
+    // 2025-01-06 09:00:00 UTC
+    const NOW: i64 = 1_736_154_000_000;
+
+    fn thread(count: u32, repliers: &[&UserDto], last_ms: i64) -> ThreadSummary {
+        ThreadSummary {
+            reply_count: count,
+            last_reply_at_ms: last_ms,
+            repliers: repliers.iter().map(|u| (*u).clone()).collect(),
+        }
+    }
+
+    #[test]
+    fn summary_line_says_count_faces_and_when() {
+        let tz = TimeZone::UTC;
+        let (me, bob, carol, dan) = (person("Me"), person("Bob"), person("Carol"), person("Dan"));
+        let line = |t: &ThreadSummary| summary_line(t, me.id, NOW, &tz);
+        assert_eq!(
+            line(&thread(1, &[&bob], NOW - 20_000)),
+            "1 reply · Bob · just now"
+        );
+        assert_eq!(
+            line(&thread(3, &[&bob, &carol, &dan], NOW - 2 * 60_000)),
+            "3 replies · Bob, Carol · 2 min ago",
+            "the two who replied last"
+        );
+        assert_eq!(
+            line(&thread(2, &[&me], NOW - 3 * 3_600_000)),
+            "2 replies · 3 h ago",
+            "no faces for your own"
+        );
+        assert_eq!(
+            line(&thread(4, &[&me, &bob], NOW - 26 * 3_600_000)),
+            "4 replies · Bob · 5 Jan 2025, 07:00",
+            "you're left out, and an older reply shows its date"
+        );
+    }
+
+    fn row(state: DeliveryState) -> MessageView {
+        MessageView {
+            local_id: 1,
+            id: matches!(state, DeliveryState::Sent).then(MessageId::new),
+            seq: matches!(state, DeliveryState::Sent).then(|| Seq::try_from(1).unwrap()),
+            author: person("Bob"),
+            body: "b".into(),
+            created_at_ms: 0,
+            state,
+            edited: false,
+            attachments: Vec::new(),
+            reply_to: None,
+            reactions: Vec::new(),
+            gif: None,
+            call: None,
+            thread_root: None,
+            thread_seq: None,
+            thread: None,
+        }
+    }
+
+    #[test]
+    fn start_thread_only_on_sent_messages() {
+        let sent = row(DeliveryState::Sent);
+        assert!(can_start_thread(&sent, true));
+        assert!(
+            !can_start_thread(&sent, false),
+            "not on a server without threads"
+        );
+        assert!(!can_start_thread(&row(DeliveryState::Pending), true));
+        assert!(!can_start_thread(
+            &row(DeliveryState::Failed { reason: "x".into() }),
+            true
+        ));
+        let reply = MessageView {
+            thread_root: Some(MessageId::new()),
+            ..row(DeliveryState::Sent)
+        };
+        assert!(!can_start_thread(&reply, true), "threads don't nest");
+        let record = MessageView {
+            call: Some(yapp_protocol::http::CallRecordDto {
+                started_at: time::OffsetDateTime::UNIX_EPOCH,
+                ended_at: time::OffsetDateTime::UNIX_EPOCH,
+                missed: false,
+            }),
+            ..row(DeliveryState::Sent)
+        };
+        assert!(!can_start_thread(&record, true), "a call's record");
+    }
+}

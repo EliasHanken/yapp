@@ -22,9 +22,13 @@ yapp-domain = { path = "../../crates/domain" }
 yapp-marks = { path = "../../crates/marks" }
 yapp-media-livekit = { path = "../../crates/media-livekit" }
 yapp-protocol = { path = "../../crates/protocol" }
-# Plays the app's sounds (src/sounds/): the thinnest cross-platform output there is
-# (CoreAudio, WASAPI, ALSA), with no decoders; our own reader handles the WAVs.
+# Plays the app's sounds (src/sounds/) and the microphone test on the Voice
+# settings page (src/mic_test/): the thinnest cross-platform capture and output
+# there is (CoreAudio, WASAPI, ALSA), with no decoders; our own reader handles the WAVs.
 cpal = "0.18"
+# Shared screens' frames off macOS become GPUI images (`image::Frame`); already in the
+# tree through GPUI, at the same version.
+image = { version = "0.25", default-features = false }
 dirs = "7"
 jiff = "0.2"
 log = "0.4"

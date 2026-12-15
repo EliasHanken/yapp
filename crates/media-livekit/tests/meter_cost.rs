@@ -57,6 +57,7 @@ async fn what_reading_your_level_every_100_ms_costs() {
             channel: room,
             not_before: now - time::Duration::seconds(5),
             expires_at: now + time::Duration::minutes(5),
+            sources: vec![yapp_protocol::share::MediaSource::Microphone],
         })
     };
 

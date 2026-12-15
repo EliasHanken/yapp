@@ -54,6 +54,9 @@ display refresh rate.
   measures command dispatch → first presented frame showing the target channel. Every
   switch is also recorded with its channels, so the times can be read per target
   channel (`switch_by_channel`, below).
+- **Thread open:** `--bench-thread` (GPUI, fixture v2) opens the busiest cached thread
+  of the open channel (`general`'s 5,000 replies) 200 times, closing it in between, and
+  measures command dispatch → first presented frame showing it, as for a switch.
 - **Workload parity (GPUI vs Tauri):**
   - **Switch:** both keep a channel's row index across switches and refresh it on a
     revisit (GPUI `views.rs`, Tauri `channel_open`). The first visit builds it.
@@ -86,6 +89,7 @@ docs/benchmarks/
   fixtures.md        fixture spec, seed, checksums
   m0-desktop.md      UI comparison results (tables)
   m0-server.md       server load results (tables)
+  threads.md         fixture v2 against v1: the threads benchmark guard
   raw/<machine>/<date>-<bench>.json   raw outputs, committed
 ```
 
@@ -98,8 +102,8 @@ writes one JSON report per configuration.
 cargo build --release -p yapp-bench
 ./target/release/yapp-bench desktop --app <exe> --fixture benchmarks/out/fixture-v1.sqlite3 \
   --machine mac-m5pro --runs 11 --out docs/benchmarks/raw/mac-m5pro/<date>-<app>-launch.json
-# --mode scroll | switch: the app runs its own --bench-scroll / --bench-switch
-#   benchmark and writes numeric metrics as JSON to $YAPP_BENCH_OUT.
+# --mode scroll | switch | thread: the app runs its own --bench-scroll / --bench-switch /
+#   --bench-thread benchmark and writes numeric metrics as JSON to $YAPP_BENCH_OUT.
 # --webkit: also count com.apple.WebKit.* helpers that appear after launch
 #   (WKWebView content processes are not children of the app on macOS).
 ./target/release/yapp-bench machine   # the machine description stored in every report
@@ -147,6 +151,7 @@ Checked by `benchmarks/harness/tests/`:
 
 `cargo run --release -p yapp-gpui --example switch_probe -- <fixture copy>` times the
 cache side of each switch per channel without a window, where frames can't run
-(`notes/switch-general.md`).
+(`notes/switch-general.md`). `--example thread_probe` does the same for opening a
+thread (fixture v2), and `-p yapp-fixtures --example search_probe` times local search.
 
 The CPU unit was checked by hand: a busy loop reads about 100% of one core.

@@ -1,0 +1,276 @@
+{
+  "schema": 2,
+  "machine_id": "win-markus",
+  "machine": {
+    "os": "Windows",
+    "os_version": "11 (26300)",
+    "cpu": "AMD Ryzen 7 9800X3D 8-Core Processor",
+    "ram_bytes": 33490894848,
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "git_commit": "1e7eb69ed3e97e0b29d4502d84f2539a25b3820c",
+    "profile": "release",
+    "display_hz": null
+  },
+  "app": {
+    "exe": "target\\release\\yapp-gpui.exe",
+    "args": [],
+    "mode": "launch",
+    "fixture": "benchmarks\\out\\fixture-v1.sqlite3"
+  },
+  "runs": [
+    {
+      "run": 1,
+      "marks_ns": {
+        "first_frame": 243113000,
+        "interactive": 379824900,
+        "process_start": 100
+      },
+      "metrics": {
+        "idle_cpu_pct": 1.2762129963437048,
+        "mark_first_frame_ms": 243.113,
+        "mark_interactive_ms": 379.8249,
+        "mark_process_start_ms": 0.0001,
+        "memory_rss_mb": 75.63671875,
+        "process_count": 1.0
+      },
+      "pids": [
+        11032
+      ]
+    },
+    {
+      "run": 2,
+      "marks_ns": {
+        "first_frame": 213402000,
+        "interactive": 263033100,
+        "process_start": 200
+      },
+      "metrics": {
+        "idle_cpu_pct": 1.4312219335337804,
+        "mark_first_frame_ms": 213.402,
+        "mark_interactive_ms": 263.0331,
+        "mark_process_start_ms": 0.0002,
+        "memory_rss_mb": 77.36328125,
+        "process_count": 1.0
+      },
+      "pids": [
+        23640
+      ]
+    },
+    {
+      "run": 3,
+      "marks_ns": {
+        "first_frame": 210743100,
+        "interactive": 261456400,
+        "process_start": 200
+      },
+      "metrics": {
+        "idle_cpu_pct": 1.5361999204844927,
+        "mark_first_frame_ms": 210.7431,
+        "mark_interactive_ms": 261.4564,
+        "mark_process_start_ms": 0.0002,
+        "memory_rss_mb": 78.19921875,
+        "process_count": 1.0
+      },
+      "pids": [
+        35668
+      ]
+    },
+    {
+      "run": 4,
+      "marks_ns": {
+        "first_frame": 217556000,
+        "interactive": 269110100,
+        "process_start": 100
+      },
+      "metrics": {
+        "idle_cpu_pct": 1.4576091566640739,
+        "mark_first_frame_ms": 217.556,
+        "mark_interactive_ms": 269.1101,
+        "mark_process_start_ms": 0.0001,
+        "memory_rss_mb": 78.1875,
+        "process_count": 1.0
+      },
+      "pids": [
+        30252
+      ]
+    },
+    {
+      "run": 5,
+      "marks_ns": {
+        "first_frame": 203870400,
+        "interactive": 255039300,
+        "process_start": 100
+      },
+      "metrics": {
+        "idle_cpu_pct": 1.119521818645602,
+        "mark_first_frame_ms": 203.8704,
+        "mark_interactive_ms": 255.0393,
+        "mark_process_start_ms": 0.0001,
+        "memory_rss_mb": 78.0859375,
+        "process_count": 1.0
+      },
+      "pids": [
+        29572
+      ]
+    },
+    {
+      "run": 6,
+      "marks_ns": {
+        "first_frame": 220214000,
+        "interactive": 270282000,
+        "process_start": 100
+      },
+      "metrics": {
+        "idle_cpu_pct": 1.3795949210399594,
+        "mark_first_frame_ms": 220.214,
+        "mark_interactive_ms": 270.282,
+        "mark_process_start_ms": 0.0001,
+        "memory_rss_mb": 77.8671875,
+        "process_count": 1.0
+      },
+      "pids": [
+        32892
+      ]
+    },
+    {
+      "run": 7,
+      "marks_ns": {
+        "first_frame": 209386000,
+        "interactive": 273708600,
+        "process_start": 100
+      },
+      "metrics": {
+        "idle_cpu_pct": 1.091990159956816,
+        "mark_first_frame_ms": 209.386,
+        "mark_interactive_ms": 273.7086,
+        "mark_process_start_ms": 0.0001,
+        "memory_rss_mb": 78.1796875,
+        "process_count": 1.0
+      },
+      "pids": [
+        25476
+      ]
+    },
+    {
+      "run": 8,
+      "marks_ns": {
+        "first_frame": 214925500,
+        "interactive": 268378600,
+        "process_start": 100
+      },
+      "metrics": {
+        "idle_cpu_pct": 1.612804771513573,
+        "mark_first_frame_ms": 214.9255,
+        "mark_interactive_ms": 268.3786,
+        "mark_process_start_ms": 0.0001,
+        "memory_rss_mb": 78.16015625,
+        "process_count": 1.0
+      },
+      "pids": [
+        28152
+      ]
+    },
+    {
+      "run": 9,
+      "marks_ns": {
+        "first_frame": 213835500,
+        "interactive": 261725600,
+        "process_start": 100
+      },
+      "metrics": {
+        "idle_cpu_pct": 1.796062647804772,
+        "mark_first_frame_ms": 213.8355,
+        "mark_interactive_ms": 261.7256,
+        "mark_process_start_ms": 0.0001,
+        "memory_rss_mb": 78.07421875,
+        "process_count": 1.0
+      },
+      "pids": [
+        35520
+      ]
+    },
+    {
+      "run": 10,
+      "marks_ns": {
+        "first_frame": 222913200,
+        "interactive": 273678000,
+        "process_start": 100
+      },
+      "metrics": {
+        "idle_cpu_pct": 1.1976886873780912,
+        "mark_first_frame_ms": 222.9132,
+        "mark_interactive_ms": 273.678,
+        "mark_process_start_ms": 0.0001,
+        "memory_rss_mb": 72.13671875,
+        "process_count": 1.0
+      },
+      "pids": [
+        23808
+      ]
+    },
+    {
+      "run": 11,
+      "marks_ns": {
+        "first_frame": 211483200,
+        "interactive": 250916400,
+        "process_start": 100
+      },
+      "metrics": {
+        "idle_cpu_pct": 1.171275542624718,
+        "mark_first_frame_ms": 211.4832,
+        "mark_interactive_ms": 250.9164,
+        "mark_process_start_ms": 0.0001,
+        "memory_rss_mb": 77.375,
+        "process_count": 1.0
+      },
+      "pids": [
+        30376
+      ]
+    }
+  ],
+  "summary_warmup_runs": 1,
+  "summary": {
+    "idle_cpu_pct": {
+      "median": 1.4054084272868699,
+      "p95": 1.796062647804772,
+      "min": 1.091990159956816,
+      "max": 1.796062647804772,
+      "n": 10
+    },
+    "mark_first_frame_ms": {
+      "median": 213.61874999999998,
+      "p95": 222.9132,
+      "min": 203.8704,
+      "max": 222.9132,
+      "n": 10
+    },
+    "mark_interactive_ms": {
+      "median": 265.70585,
+      "p95": 273.7086,
+      "min": 250.9164,
+      "max": 273.7086,
+      "n": 10
+    },
+    "mark_process_start_ms": {
+      "median": 0.0001,
+      "p95": 0.0002,
+      "min": 0.0001,
+      "max": 0.0002,
+      "n": 10
+    },
+    "memory_rss_mb": {
+      "median": 78.080078125,
+      "p95": 78.19921875,
+      "min": 72.13671875,
+      "max": 78.19921875,
+      "n": 10
+    },
+    "process_count": {
+      "median": 1.0,
+      "p95": 1.0,
+      "min": 1.0,
+      "max": 1.0,
+      "n": 10
+    }
+  }
+}

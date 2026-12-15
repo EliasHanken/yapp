@@ -5,6 +5,14 @@ How we work: branches, pull requests, tests and review. Code style is in
 [ADR-0012](docs/adr/0012-repository-workflow.md). Read [AGENT.md](AGENT.md) once for what
 YAPP is and the rules no change may break.
 
+## Outside contributions
+
+YAPP is open source under AGPL-3.0, and you're welcome to read, run, fork and open issues.
+**We can't merge pull requests from outside the core team yet:** first we'll ask
+contributors to sign a contributor licence agreement (see
+[ADR-0001](docs/adr/0001-licensing.md)), and that isn't in place. Until then, an issue is
+the best way to propose a change. Found a vulnerability? See [SECURITY.md](SECURITY.md).
+
 ## Getting set up
 
 Follow [docs/running.md](docs/running.md): the pinned Rust toolchain, Postgres in Docker,
@@ -25,14 +33,11 @@ a bug or have an idea? Open an issue first, unless it's tiny.
    `markus/channel-rename`. One topic per branch; a few days at most.
 2. **Write the test first**, watch it fail, then make it pass (see [Tests](#tests)).
 3. **Run `scripts/check.sh`**: formatting, clippy with warnings as errors, `cargo deny`, and
-   every test. CI runs the same on Linux, and on Windows nightly; macOS is checked locally.
+   every test. CI runs the same on Linux and Windows; macOS is checked locally.
 4. **Push and open a draft pull request** into `main` (`gh pr create --draft`). Drafts run
-   no CI: CI minutes cost money, and `scripts/check.sh` already ran. When it's done, fill
-   in the template (what changed, why, how you tested it, a screenshot for anything you can
-   see) and mark it **Ready for review**: that runs the Linux checks. Windows (double the
-   price per minute) runs nightly on `main`. If your change touches the platform (audio,
-   files and paths, the keychain), run it on your branch by hand before merging:
-   `gh workflow run ci.yml --ref <branch>`.
+   no CI, and `scripts/check.sh` already ran. When it's done, fill in the template (what
+   changed, why, how you tested it, a screenshot for anything you can see) and mark it
+   **Ready for review**: that runs the Linux and Windows checks.
 5. **Review.** Every pull request needs the founder's approval (`.github/CODEOWNERS`) and
    green CI. New commits after an approval ask for it again. Resolve every conversation.
 6. **Squash merge.** The pull request lands on `main` as one commit, titled by the pull

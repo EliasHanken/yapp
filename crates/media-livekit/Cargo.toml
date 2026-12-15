@@ -19,6 +19,38 @@ livekit = { version = "=0.13.0", default-features = false, features = ["native",
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 tracing = "0.1"
+# ML noise suppression (src/noise/, docs/research/noise-suppression.md).
+# DeepFilterNet3 through tract: libDF, vendored, trimmed, on tract 0.22 (third_party/README.md);
+# MIT OR Apache-2.0, like the model weights in models/.
+# The version is our copy's, which [patch.crates-io] in the root Cargo.toml supplies.
+deep_filter = "=0.5.7-pre"
+ndarray = "0.16"
+# RNNoise in Rust (BSD-3-Clause, weights included): the fallback where DFN3 can't run.
+nnnoiseless = { version = "=0.5.2", default-features = false }
+# Wait-free rings between the audio thread and DFN3's own thread.
+rtrb = "0.3"
+# DFN3's thread runs above normal priority, so busy cores don't make it miss its 10 ms.
+thread-priority = "3.1"
+thiserror = "2"
+
+# Under Wayland, capture goes through the desktop portal, whose D-Bus answers need a
+# GLib main loop running (the SDK starts one with this feature).
+[target.'cfg(target_os = "linux")'.dependencies]
+livekit = { version = "=0.13.0", default-features = false, features = ["glib-main-loop"] }
+
+# Screen capture on macOS: our own ScreenCaptureKit code (src/capture/mac.rs), from the
+# same objc2 project GPUI uses (Zlib OR Apache-2.0 OR MIT). objc2-core-video is pinned to
+# GPUI's, whose `surface` element draws the decoded frames we hand out.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSString", "NSProcessInfo", "NSObject"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFArray"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow", "CGDirectDisplay"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMSampleBuffer", "CMTime", "CMBase", "objc2-core-video"] }
+objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "CVBuffer", "CVImageBuffer", "CVPixelBuffer"] }
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCShareableContent", "SCStream", "SCError", "SCContentSharingPicker", "block2", "dispatch2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
 
 [dev-dependencies]
 # AGPL server used only to run the end-to-end test; dev-dependencies are not part of
@@ -26,11 +58,23 @@ tracing = "0.1"
 yapp-server = { path = "../../apps/server", features = ["testing"] }
 yapp-domain = { path = "../domain" }
 anyhow = "1"
+hound = "3.5"
+sha2 = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
 tempfile = "3"
 time = "0.3"
 tokio = { version = "1", features = ["full", "test-util"] }
 url = "2"
+
+# tests/capture_mac.rs opens a window of its own to capture.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSColor", "NSGraphics", "NSView", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSRunLoop", "NSString"] }
+
+# AppKit wants the main thread: this test has its own main.
+[[test]]
+name = "capture_mac"
+harness = false
 
 [lints]
 workspace = true

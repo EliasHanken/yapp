@@ -104,6 +104,13 @@ impl NewItemDialog {
             return;
         }
         let name = self.name.read(cx).text().to_owned();
+        if matches!(self.item, NewItem::Join)
+            && let Err(problem) = form::check_invite(&name)
+        {
+            self.error = Some(problem);
+            cx.notify();
+            return;
+        }
         let client = self.client.clone();
         let kind = if self.private {
             ChannelKind::Private

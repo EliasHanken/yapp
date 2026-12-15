@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
+use yapp_protocol::share::{ShareKind, StartShareRequest};
 
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::engine::Shared;
@@ -241,6 +242,26 @@ impl ClientHandle {
             self.shared.voice.set_choice(me, choice);
             self.voice_changed();
         }
+        Ok(())
+    }
+
+    /// Tell the server this device started sharing, or switched to sharing `kind` (a
+    /// window or a screen, when known). Everyone in the call sees it in your voice state
+    /// ([`VoiceStateDto::sharing`]) until you stop or leave; your own devices see it when
+    /// the server says so. Only the device holding your seat may (`NotFound` otherwise),
+    /// and only where you may share (`Forbidden`). This only says it: the call engine
+    /// publishes the share, within what the media pass allows.
+    pub async fn start_sharing(&self, kind: Option<ShareKind>) -> Result<(), ClientError> {
+        self.shared
+            .api
+            .start_share(&StartShareRequest { kind })
+            .await?;
+        Ok(())
+    }
+
+    /// Tell the server this device stopped sharing. Fine if it wasn't.
+    pub async fn stop_sharing(&self) -> Result<(), ClientError> {
+        self.shared.api.stop_share().await?;
         Ok(())
     }
 
@@ -706,6 +727,7 @@ mod tests {
             channel_id: channel,
             self_mute: mute,
             self_deaf: deaf,
+            sharing: None,
         }
     }
 
@@ -770,6 +792,7 @@ mod tests {
             room: room.to_string(),
             token: "join".into(),
             expires_at: time::OffsetDateTime::now_utc() + time::Duration::minutes(1),
+            sources: vec![yapp_protocol::share::MediaSource::Microphone],
         };
         let voices = Voices::default();
         // The seat arrives from the gateway first; the call asks for a pass at once.

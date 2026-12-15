@@ -8,6 +8,7 @@ mod drafts;
 mod prefs;
 mod read;
 mod read_state;
+mod threads;
 mod view;
 mod writer;
 
@@ -23,16 +24,16 @@ use yapp_domain::{
 };
 use yapp_protocol::gateway::ReactionChange;
 use yapp_protocol::http::{
-    AttachmentDto, DirectDto, MessageDto, ReactionDto, UserDto, WorkspaceDto,
+    AttachmentDto, DirectDto, MessageDto, ReactionDto, ThreadDto, UserDto, WorkspaceDto,
 };
 
 use crate::error::{ClientError, Result};
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
-pub use view::{ChannelView, DeliveryState, MessageView, Quote, Quoted};
+pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timeline, TimelineView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 19;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -48,8 +49,10 @@ pub struct Cache {
 /// What an apply changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppliedDelta {
-    /// Channels whose rows changed.
+    /// Channels whose rows changed (a root's thread summary included).
     pub channels: Vec<ChannelId>,
+    /// Threads whose replies changed: (channel, root).
+    pub threads: Vec<(ChannelId, MessageId)>,
     /// Newly inserted rows (reconciled pending rows are not counted).
     pub inserted: usize,
 }
@@ -93,11 +96,13 @@ pub struct WorkspaceView {
     pub channels: Vec<ChannelSummary>,
 }
 
-/// The next message to send for one channel.
+/// The next message to send for one timeline (a channel, or a thread in one).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboxItem {
     pub local_id: i64,
     pub channel_id: ChannelId,
+    /// The thread it's a reply in.
+    pub thread_root: Option<MessageId>,
     pub client_message_id: ClientMessageId,
     pub body: String,
     pub attachments: Vec<AttachmentId>,
@@ -118,6 +123,8 @@ pub(crate) struct Draft {
     pub(crate) attachments: Vec<AttachmentDto>,
     /// The message it answers.
     pub(crate) reply_to: Option<MessageId>,
+    /// The thread it's a reply in.
+    pub(crate) thread_root: Option<MessageId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,6 +273,33 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok(())
         }
+        18 => {
+            // v19: each thread's resume cursor, counted from the replies held, and drafts
+            // per thread (threads plan, slice 3).
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "ALTER TABLE threads ADD COLUMN contiguous_seq INTEGER NOT NULL DEFAULT 0;
+                 CREATE INDEX threads_behind ON threads (last_reply_at_ms)
+                     WHERE contiguous_seq < last_seq;
+                 CREATE INDEX messages_thread_author ON messages (thread_root, author_id)
+                     WHERE thread_root IS NOT NULL;
+                 CREATE TABLE thread_drafts (
+                     root_id    BLOB PRIMARY KEY,
+                     channel_id BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+                     text       TEXT NOT NULL
+                 );",
+            )?;
+            let roots: Vec<Vec<u8>> = tx
+                .prepare("SELECT root_id FROM threads")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for root in roots {
+                advance_thread(&tx, &root)?;
+            }
+            tx.pragma_update(None, "user_version", 19)?;
+            tx.commit()?;
+            Ok(())
+        }
         16 => {
             // v17: an index of the rows channel views list, so refreshing a long
             // channel's view reads no message rows.
@@ -274,6 +308,33 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
                  CREATE INDEX messages_live ON messages (channel_id, seq)
                      WHERE seq IS NOT NULL AND NOT deleted;
                  PRAGMA user_version = 17;
+                 COMMIT;",
+            )?;
+            Ok(())
+        }
+        17 => {
+            // v18: threads (ADR-0015). "Local" now means state <> 'sent': a reply only in
+            // a thread is sent without a seq.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN thread_root BLOB;
+                 ALTER TABLE messages ADD COLUMN thread_seq INTEGER;
+                 DROP INDEX messages_local;
+                 CREATE INDEX messages_local ON messages (channel_id, local_id)
+                     WHERE state <> 'sent';
+                 CREATE UNIQUE INDEX messages_thread ON messages (thread_root, thread_seq)
+                     WHERE thread_root IS NOT NULL;
+                 ALTER TABLE outbox ADD COLUMN thread_root BLOB;
+                 CREATE TABLE threads (
+                     root_id          BLOB PRIMARY KEY,
+                     channel_id       BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+                     last_seq         INTEGER NOT NULL,
+                     reply_count      INTEGER NOT NULL,
+                     last_reply_at_ms INTEGER NOT NULL,
+                     repliers         TEXT NOT NULL,
+                     rev              INTEGER NOT NULL
+                 );
+                 PRAGMA user_version = 18;
                  COMMIT;",
             )?;
             Ok(())
@@ -596,26 +657,53 @@ impl Cache {
             .await
     }
 
-    /// Store the newest page of a channel fetched after a reset or on first sync.
-    /// History below the page becomes "older history" rather than a hole to fill.
+    /// Store the newest page of a channel fetched after a reset or on first sync, or of
+    /// a thread too far behind to page through (with its root, which carries the
+    /// summary). History below the page becomes "older history" rather than a hole to
+    /// fill.
     pub async fn adopt_latest_page(
         &self,
-        channel: ChannelId,
+        timeline: Timeline,
         page: Vec<MessageDto>,
     ) -> Result<AppliedDelta> {
         self.inner
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
-                if let Some(first) = page.iter().map(|m| m.seq.get()).min() {
-                    let new_base = first - 1;
-                    tx.execute(
-                        "UPDATE channels SET base_seq = ?2, contiguous_seq = ?2
-                         WHERE id = ?1 AND contiguous_seq < ?2",
-                        params![blob(channel.as_uuid()), new_base],
-                    )?;
-                }
-                let delta = apply_in_tx(&tx, &page)?;
+                let delta = match timeline {
+                    Timeline::Channel(channel) => {
+                        if let Some(first) = page.iter().filter_map(|m| m.seq).map(Seq::get).min() {
+                            let new_base = first - 1;
+                            tx.execute(
+                                "UPDATE channels SET base_seq = ?2, contiguous_seq = ?2
+                                 WHERE id = ?1 AND contiguous_seq < ?2",
+                                params![blob(channel.as_uuid()), new_base],
+                            )?;
+                        }
+                        apply_in_tx(&tx, &page)?
+                    }
+                    Timeline::Thread { root, .. } => {
+                        // The summary comes with the page: store it first, then move the
+                        // cursor up to the page.
+                        let delta = apply_in_tx(&tx, &page)?;
+                        let first = page
+                            .iter()
+                            .filter(|m| m.thread_root == Some(root))
+                            .filter_map(|m| m.thread_seq)
+                            .map(Seq::get)
+                            .min();
+                        if let Some(first) = first {
+                            let root = blob(root.as_uuid());
+                            tx.execute(
+                                "UPDATE threads SET contiguous_seq = ?2
+                                 WHERE root_id = ?1 AND contiguous_seq < ?2",
+                                params![root, first - 1],
+                            )?;
+                            advance_thread(&tx, &root)?;
+                        }
+                        delta
+                    }
+                };
                 tx.commit()?;
                 Ok(delta)
             })
@@ -623,7 +711,8 @@ impl Cache {
     }
 
     /// Bulk-load a complete snapshot (e.g. a benchmark fixture) in one transaction. All
-    /// messages are stored as sent and every channel's cursor is set from its rows.
+    /// messages are stored as sent, thread replies and roots' summaries included, and
+    /// every channel's cursor is set from its rows.
     pub async fn import_snapshot(
         &self,
         workspaces: Vec<WorkspaceDto>,
@@ -642,25 +731,45 @@ impl Cache {
                 {
                     let mut stmt = tx.prepare(
                         "INSERT OR IGNORE INTO messages
-                         (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent')",
+                         (id, channel_id, seq, author_id, client_message_id, body, created_at_ms,
+                          state, thread_root, thread_seq)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9)",
                     )?;
                     for m in &messages {
+                        // A reply only in its thread has no place in the channel; a message
+                        // with neither has nowhere to show.
+                        if m.seq.is_none() && m.thread_root.is_none() {
+                            continue;
+                        }
                         stmt.execute(params![
                             blob(m.id.as_uuid()),
                             blob(m.channel_id.as_uuid()),
-                            m.seq.get(),
+                            m.seq.map(Seq::get),
                             blob(m.author.id.as_uuid()),
                             blob(m.client_message_id.as_uuid()),
                             m.body,
-                            unix_ms(m.created_at)
+                            unix_ms(m.created_at),
+                            m.thread_root.map(|r| blob(r.as_uuid())),
+                            m.thread_seq.map(Seq::get)
                         ])?;
-                        let e = max.entry(m.channel_id).or_insert(0);
-                        *e = (*e).max(m.seq.get());
+                        if let Some(thread) = &m.thread {
+                            apply_thread_in(&tx, thread)?;
+                        }
+                        if let Some(seq) = m.seq {
+                            let e = max.entry(m.channel_id).or_insert(0);
+                            *e = (*e).max(seq.get());
+                        }
                     }
                 }
                 for (channel, top) in max {
                     advance_contiguous(&tx, channel, top)?;
+                }
+                let roots: Vec<Vec<u8>> = tx
+                    .prepare("SELECT root_id FROM threads")?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                for root in roots {
+                    advance_thread(&tx, &root)?;
                 }
                 tx.commit()?;
                 Ok(())
@@ -710,15 +819,17 @@ impl Cache {
         })
     }
 
-    /// Drop a channel's sent messages (keeping unsent ones) and its cursors, for when
-    /// the server's history no longer matches the cache (e.g. a server restore).
+    /// Drop a channel's sent messages, its threads' included (keeping unsent ones), its
+    /// thread summaries and its cursors, for when the server's history no longer matches
+    /// the cache (e.g. a server restore).
     pub async fn purge_channel_history(&self, channel: ChannelId) -> Result<()> {
         self.inner
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
                 let id = blob(channel.as_uuid());
-                tx.execute("DELETE FROM messages WHERE channel_id = ?1 AND seq IS NOT NULL", [&id])?;
+                tx.execute("DELETE FROM messages WHERE channel_id = ?1 AND state = 'sent'", [&id])?;
+                tx.execute("DELETE FROM threads WHERE channel_id = ?1", [&id])?;
                 tx.execute(
                     "UPDATE channels SET base_seq = 0, contiguous_seq = 0, latest_seq = 0 WHERE id = ?1",
                     [&id],
@@ -742,6 +853,27 @@ impl Cache {
             body: body.as_str().to_owned(),
             attachments: Vec::new(),
             reply_to: None,
+            thread_root: None,
+        };
+        self.enqueue_text(channel, client_message_id, draft, author, now_ms)
+            .await
+    }
+
+    /// [`Cache::enqueue_send`] for a reply in the thread under `root`.
+    pub async fn enqueue_send_in_thread(
+        &self,
+        channel: ChannelId,
+        root: MessageId,
+        client_message_id: ClientMessageId,
+        body: MessageBody,
+        author: UserDto,
+        now_ms: i64,
+    ) -> Result<i64> {
+        let draft = Draft {
+            body: body.as_str().to_owned(),
+            attachments: Vec::new(),
+            reply_to: None,
+            thread_root: Some(root),
         };
         self.enqueue_text(channel, client_message_id, draft, author, now_ms)
             .await
@@ -760,6 +892,7 @@ impl Cache {
             body,
             attachments,
             reply_to,
+            thread_root,
         } = draft;
         self.inner
             .writer
@@ -769,11 +902,12 @@ impl Cache {
                     return Err(ClientError::UnknownChannel);
                 }
                 upsert_user(&tx, &author)?;
+                let thread_root = thread_root.map(|m| blob(m.as_uuid()));
                 tx.execute(
                     "INSERT INTO messages (channel_id, author_id, client_message_id, body, created_at_ms,
-                     state, attachments, reply_to, reply_to_seq)
+                     state, attachments, reply_to, reply_to_seq, thread_root)
                      VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7,
-                      (SELECT seq FROM messages WHERE id = ?7))",
+                      (SELECT seq FROM messages WHERE id = ?7), ?8)",
                     params![
                         blob(channel.as_uuid()),
                         blob(author.id.as_uuid()),
@@ -781,13 +915,15 @@ impl Cache {
                         body,
                         now_ms,
                         attachments_json(&attachments),
-                        reply_to.map(|m| blob(m.as_uuid()))
+                        reply_to.map(|m| blob(m.as_uuid())),
+                        thread_root
                     ],
                 )?;
                 let local_id = tx.last_insert_rowid();
                 tx.execute(
-                    "INSERT INTO outbox (local_id, channel_id, next_attempt_ms) VALUES (?1, ?2, ?3)",
-                    params![local_id, blob(channel.as_uuid()), now_ms],
+                    "INSERT INTO outbox (local_id, channel_id, thread_root, next_attempt_ms)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![local_id, blob(channel.as_uuid()), thread_root, now_ms],
                 )?;
                 tx.commit()?;
                 Ok(local_id)
@@ -822,7 +958,7 @@ impl Cache {
             .run(move |conn| {
                 let tx = conn.transaction()?;
                 tx.execute(
-                    "UPDATE messages SET state = 'failed', fail_reason = ?2 WHERE local_id = ?1 AND seq IS NULL",
+                    "UPDATE messages SET state = 'failed', fail_reason = ?2 WHERE local_id = ?1 AND state <> 'sent'",
                     params![local_id, reason],
                 )?;
                 tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
@@ -844,8 +980,8 @@ impl Cache {
                 )?;
                 if changed == 1 {
                     tx.execute(
-                        "INSERT OR IGNORE INTO outbox (local_id, channel_id, next_attempt_ms)
-                         SELECT local_id, channel_id, ?2 FROM messages WHERE local_id = ?1",
+                        "INSERT OR IGNORE INTO outbox (local_id, channel_id, thread_root, next_attempt_ms)
+                         SELECT local_id, channel_id, thread_root, ?2 FROM messages WHERE local_id = ?1",
                         params![local_id, now_ms],
                     )?;
                 }
@@ -1145,13 +1281,15 @@ impl Cache {
         })
     }
 
-    /// The first queued message per channel that is due at `now_ms` (FIFO per channel).
+    /// The first queued message per timeline that is due at `now_ms` (FIFO per channel,
+    /// and per thread: a stuck reply in a thread holds up only that thread).
     pub fn next_outbox(&self, now_ms: i64) -> Result<Vec<OutboxItem>> {
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT o.local_id, o.channel_id, m.client_message_id, m.body, o.attempts,
-                 m.attachments, m.reply_to FROM outbox o JOIN messages m ON m.local_id = o.local_id
-                 WHERE o.local_id IN (SELECT MIN(local_id) FROM outbox GROUP BY channel_id)
+                 m.attachments, m.reply_to, o.thread_root
+                 FROM outbox o JOIN messages m ON m.local_id = o.local_id
+                 WHERE o.local_id IN (SELECT MIN(local_id) FROM outbox GROUP BY channel_id, thread_root)
                    AND o.next_attempt_ms <= ?1
                  ORDER BY o.local_id",
             )?;
@@ -1166,6 +1304,7 @@ impl Cache {
                         .map(|a| a.id)
                         .collect(),
                     reply_to: opt_uuid_at(r, 6)?.map(MessageId::from_uuid),
+                    thread_root: opt_uuid_at(r, 7)?.map(MessageId::from_uuid),
                     attempts: r.get(4)?,
                 })
             })?;
@@ -1173,12 +1312,13 @@ impl Cache {
         })
     }
 
-    /// When the earliest queued channel head becomes due, if anything is queued.
+    /// When the earliest queued head (of a channel or thread) becomes due, if anything
+    /// is queued.
     pub fn next_outbox_due(&self) -> Result<Option<i64>> {
         self.inner.reads.with(|conn| {
             Ok(conn.query_row(
                 "SELECT MIN(next_attempt_ms) FROM outbox
-                 WHERE local_id IN (SELECT MIN(local_id) FROM outbox GROUP BY channel_id)",
+                 WHERE local_id IN (SELECT MIN(local_id) FROM outbox GROUP BY channel_id, thread_root)",
                 [],
                 |r| r.get(0),
             )?)
@@ -1194,6 +1334,17 @@ impl Cache {
                     [blob(message.as_uuid())],
                     |r| r.get(0),
                 )
+                .optional()?)
+        })
+    }
+
+    /// The cached message with server id `message`.
+    pub fn message(&self, message: MessageId) -> Result<Option<MessageView>> {
+        self.inner.reads.with(|conn| {
+            let mut stmt =
+                conn.prepare_cached(&format!("{} WHERE m.id = ?1", view::SELECT_ROWS))?;
+            Ok(stmt
+                .query_row([blob(message.as_uuid())], view::map_row)
                 .optional()?)
         })
     }
@@ -1252,8 +1403,11 @@ impl Cache {
         query: &MessageQuery<'_>,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
-        // Calls' records are the server's summaries, not anyone's words.
-        const FILTERS: &str = "m.call IS NULL AND (?3 IS NULL OR m.author_id IN
+        // Calls' records are the server's summaries, not anyone's words. Replies in
+        // threads come with the search slice of threads (ADR-0015); the app can't show
+        // them in place yet.
+        const FILTERS: &str =
+            "m.call IS NULL AND m.thread_root IS NULL AND (?3 IS NULL OR m.author_id IN
                  (SELECT id FROM users WHERE lower(username) = ?3))
              AND (?4 IS NULL OR m.channel_id IN (SELECT id FROM channels WHERE name = ?4))";
         let filtered = query.from.is_some() || query.channel.is_some();
@@ -1292,7 +1446,8 @@ impl Cache {
         })
     }
 
-    /// Messages from others that mention `username`, newest first (in the same
+    /// Messages from others that mention `username` (in channels: mentions in threads
+    /// come with their own slice, ADR-0015), newest first (in the same
     /// millisecond, by the server's id, which follows the order it took them in), at most
     /// `limit`,
     /// leaving out authors `skip` names: the text index finds `@username` anywhere, then
@@ -1322,6 +1477,7 @@ impl Cache {
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
                 "{} WHERE {filter} AND m.author_id <> ?2 AND NOT m.deleted \
+                 AND m.thread_root IS NULL \
                  ORDER BY m.created_at_ms DESC, m.id DESC, m.local_id DESC LIMIT ?3 OFFSET ?4",
                 view::SELECT_ROWS
             ))?;
@@ -1360,8 +1516,38 @@ impl Cache {
     }
 
     /// Open an index over one channel's rows for virtualized rendering.
-    pub fn open_channel(&self, channel: ChannelId) -> Result<ChannelView> {
-        ChannelView::open(self.inner.clone(), channel)
+    pub fn open_channel(&self, channel: ChannelId) -> Result<TimelineView> {
+        self.open_timeline(Timeline::Channel(channel))
+    }
+
+    /// Open an index over a channel's or a thread's rows for virtualized rendering.
+    pub fn open_timeline(&self, timeline: Timeline) -> Result<TimelineView> {
+        TimelineView::open(self.inner.clone(), timeline)
+    }
+
+    /// The root of the thread with the most replies in `channel`, if it has threads (the
+    /// thread benchmarks open it).
+    pub fn busiest_thread(&self, channel: ChannelId) -> Result<Option<MessageId>> {
+        self.inner.reads.with(|conn| {
+            let root = conn
+                .query_row(
+                    "SELECT root_id FROM threads WHERE channel_id = ?1
+                     ORDER BY reply_count DESC, root_id LIMIT 1",
+                    [blob(channel.as_uuid())],
+                    |r| uuid_at(r, 0),
+                )
+                .optional()?;
+            Ok(root.map(MessageId::from_uuid))
+        })
+    }
+
+    /// Store a thread's summary if it's newer than the one held; dropped for a channel
+    /// this cache doesn't hold. Returns whether anything changed.
+    pub async fn apply_thread(&self, thread: ThreadDto) -> Result<bool> {
+        self.inner
+            .writer
+            .run(move |conn| apply_thread_in(conn, &thread))
+            .await
     }
 }
 
@@ -1484,7 +1670,7 @@ fn note_read_ahead(
     Ok(())
 }
 
-fn channel_exists(tx: &Transaction<'_>, channel: ChannelId) -> Result<bool> {
+fn channel_exists(tx: &Connection, channel: ChannelId) -> Result<bool> {
     Ok(tx
         .query_row(
             "SELECT 1 FROM channels WHERE id = ?1",
@@ -1510,15 +1696,61 @@ fn upsert_user(conn: &Connection, u: &UserDto) -> Result<()> {
     Ok(())
 }
 
+/// Store `thread` unless the held summary is as new; `false` if nothing changed.
+fn apply_thread_in(conn: &Connection, thread: &ThreadDto) -> Result<bool> {
+    if !channel_exists(conn, thread.channel_id)? {
+        return Ok(false);
+    }
+    let repliers =
+        serde_json::to_string(&thread.repliers).map_err(|e| ClientError::Corrupt(e.to_string()))?;
+    let changed = conn.execute(
+        "INSERT INTO threads (root_id, channel_id, last_seq, reply_count, last_reply_at_ms, repliers, rev)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (root_id) DO UPDATE SET last_seq = excluded.last_seq,
+           reply_count = excluded.reply_count, last_reply_at_ms = excluded.last_reply_at_ms,
+           repliers = excluded.repliers, rev = excluded.rev
+         WHERE excluded.rev > threads.rev",
+        params![
+            blob(thread.root_id.as_uuid()),
+            blob(thread.channel_id.as_uuid()),
+            thread.last_seq.get(),
+            thread.reply_count,
+            unix_ms(thread.last_reply_at),
+            repliers,
+            thread.rev as i64
+        ],
+    )?;
+    if changed == 1 {
+        // Replies may have arrived before their summary.
+        advance_thread(conn, &blob(thread.root_id.as_uuid()))?;
+    }
+    Ok(changed == 1)
+}
+
 fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedDelta> {
     let mut delta = AppliedDelta::default();
     let mut touched: BTreeMap<ChannelId, i64> = BTreeMap::new();
     let mut revised: BTreeSet<ChannelId> = BTreeSet::new();
+    let mut threads: BTreeSet<(ChannelId, MessageId)> = BTreeSet::new();
     for m in messages {
         if !channel_exists(tx, m.channel_id)? {
             continue;
         }
         upsert_user(tx, &m.author)?;
+        if let Some(thread) = &m.thread
+            && apply_thread_in(tx, thread)?
+        {
+            revised.insert(m.channel_id);
+        }
+        // Where a change shows: its thread, and its channel if it's in the channel.
+        let mut changed_in = |revised: &mut BTreeSet<ChannelId>| {
+            if let Some(root) = m.thread_root {
+                threads.insert((m.channel_id, root));
+            }
+            if m.seq.is_some() {
+                revised.insert(m.channel_id);
+            }
+        };
         let id = blob(m.id.as_uuid());
         let already: bool = tx
             .query_row("SELECT 1 FROM messages WHERE id = ?1", [&id], |_| Ok(()))
@@ -1550,14 +1782,14 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 None => 0,
             };
             if changed == 1 || reacted == 1 {
-                revised.insert(m.channel_id);
+                changed_in(&mut revised);
             }
             continue;
         }
         let pending: Option<i64> = tx
             .query_row(
                 "SELECT local_id FROM messages WHERE client_message_id = ?1 AND author_id = ?2
-                 AND channel_id = ?3 AND seq IS NULL",
+                 AND channel_id = ?3 AND state <> 'sent'",
                 params![
                     blob(m.client_message_id.as_uuid()),
                     blob(m.author.id.as_uuid()),
@@ -1571,12 +1803,13 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 "UPDATE messages SET id = ?2, seq = ?3, created_at_ms = ?4, state = 'sent', fail_reason = NULL,
                  body = ?5, edited_at_ms = ?6, deleted = ?7, rev = ?8, attachments = ?9,
                  reactions = coalesce(?10, reactions), reactions_rev = ?8,
-                 reply_to = ?11, reply_to_seq = ?12, gif = ?13, call = ?14
+                 reply_to = ?11, reply_to_seq = ?12, gif = ?13, call = ?14,
+                 thread_root = ?15, thread_seq = ?16
                  WHERE local_id = ?1",
                 params![
                     local_id,
                     id,
-                    m.seq.get(),
+                    m.seq.map(Seq::get),
                     unix_ms(m.created_at),
                     m.body,
                     m.edited_at.map(unix_ms),
@@ -1585,9 +1818,11 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     attachments_json(&m.attachments),
                     reactions_json(m.reactions.as_ref()),
                     m.reply_to.map(|r| blob(r.id.as_uuid())),
-                    m.reply_to.map(|r| r.seq.get()),
+                    m.reply_to.and_then(|r| r.seq).map(Seq::get),
                     gif_json(m.gif.as_ref()),
-                    call_json(m.call.as_ref())
+                    call_json(m.call.as_ref()),
+                    m.thread_root.map(|r| blob(r.as_uuid())),
+                    m.thread_seq.map(Seq::get)
                 ],
             )?;
             tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
@@ -1596,13 +1831,13 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 "INSERT OR IGNORE INTO messages
                  (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state,
                   edited_at_ms, deleted, rev, attachments, reactions, reactions_rev,
-                  reply_to, reply_to_seq, gif, call)
+                  reply_to, reply_to_seq, gif, call, thread_root, thread_seq)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9, ?10, ?11,
-                  coalesce(?12, '[]'), ?10, ?13, ?14, ?15, ?16)",
+                  coalesce(?12, '[]'), ?10, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     id,
                     blob(m.channel_id.as_uuid()),
-                    m.seq.get(),
+                    m.seq.map(Seq::get),
                     blob(m.author.id.as_uuid()),
                     blob(m.client_message_id.as_uuid()),
                     m.body,
@@ -1613,27 +1848,90 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     attachments_json(&m.attachments),
                     reactions_json(m.reactions.as_ref()),
                     m.reply_to.map(|r| blob(r.id.as_uuid())),
-                    m.reply_to.map(|r| r.seq.get()),
+                    m.reply_to.and_then(|r| r.seq).map(Seq::get),
                     gif_json(m.gif.as_ref()),
-                    call_json(m.call.as_ref())
+                    call_json(m.call.as_ref()),
+                    m.thread_root.map(|r| blob(r.as_uuid())),
+                    m.thread_seq.map(Seq::get)
                 ],
             )?;
             if n == 0 {
-                // Only a server that reuses a seq or a per-author key can cause this.
-                tracing::warn!(channel = %m.channel_id, seq = m.seq.get(), "conflicting message ignored");
+                // Only a server that reuses a seq, a thread seq or a per-author key can
+                // cause this.
+                tracing::warn!(channel = %m.channel_id, seq = ?m.seq, thread_seq = ?m.thread_seq,
+                    "conflicting message ignored");
                 continue;
             }
             delta.inserted += 1;
         }
-        let e = touched.entry(m.channel_id).or_insert(0);
-        *e = (*e).max(m.seq.get());
+        changed_in(&mut revised);
+        if let Some(seq) = m.seq {
+            let e = touched.entry(m.channel_id).or_insert(0);
+            *e = (*e).max(seq.get());
+        }
     }
     for (channel, max_seq) in &touched {
         advance_contiguous(tx, *channel, *max_seq)?;
     }
+    for (_, root) in &threads {
+        advance_thread(tx, &blob(root.as_uuid()))?;
+    }
     revised.extend(touched.into_keys());
     delta.channels = revised.into_iter().collect();
+    delta.threads = threads.into_iter().collect();
     Ok(delta)
+}
+
+/// Walk a thread's cursor forward over the replies held. A thread whose summary isn't
+/// held has no cursor; its replies are counted when the summary comes.
+fn advance_thread(conn: &Connection, root: &[u8]) -> Result<()> {
+    let held: Option<i64> = conn
+        .query_row(
+            "SELECT contiguous_seq FROM threads WHERE root_id = ?1",
+            [root],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(held) = held else {
+        return Ok(());
+    };
+    let c = walk_held(
+        conn,
+        "SELECT thread_seq FROM messages WHERE thread_root = ?1 AND thread_seq > ?2
+         ORDER BY thread_seq LIMIT 1000",
+        root,
+        held,
+    )?;
+    if c > held {
+        conn.execute(
+            "UPDATE threads SET contiguous_seq = ?2 WHERE root_id = ?1",
+            params![root, c],
+        )?;
+    }
+    Ok(())
+}
+
+/// The highest `n` from `from` with every key in `(from, n]` held, where `keys_after`
+/// lists the keys of `?1` (a channel or a thread root) above `?2`, ascending, at most
+/// 1000 at a time.
+fn walk_held(conn: &Connection, keys_after: &str, scope: &[u8], from: i64) -> Result<i64> {
+    let mut stmt = conn.prepare_cached(keys_after)?;
+    let mut c = from;
+    loop {
+        let batch: Vec<i64> = stmt
+            .query_map(params![scope, c], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for s in &batch {
+            if *s == c + 1 {
+                c = *s;
+            } else {
+                return Ok(c);
+            }
+        }
+        if batch.len() < 1000 {
+            return Ok(c);
+        }
+    }
 }
 
 /// Walk the contiguous cursor forward over newly present seqs; raise latest_seq.
@@ -1644,28 +1942,12 @@ fn advance_contiguous(tx: &Transaction<'_>, channel: ChannelId, max_seq: i64) ->
         [&id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    c = c.max(base);
-    let mut stmt = tx.prepare_cached(
+    c = walk_held(
+        tx,
         "SELECT seq FROM messages WHERE channel_id = ?1 AND seq > ?2 ORDER BY seq LIMIT 1000",
+        &id,
+        c.max(base),
     )?;
-    'walk: loop {
-        let batch: Vec<i64> = stmt
-            .query_map(params![&id, c], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        if batch.is_empty() {
-            break;
-        }
-        for s in &batch {
-            if *s == c + 1 {
-                c = *s;
-            } else {
-                break 'walk;
-            }
-        }
-        if batch.len() < 1000 {
-            break;
-        }
-    }
     tx.execute(
         "UPDATE channels SET contiguous_seq = ?2, latest_seq = max(latest_seq, ?3) WHERE id = ?1",
         params![&id, c, max_seq],

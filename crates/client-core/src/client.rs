@@ -1,6 +1,7 @@
 //! The public client API that UIs and the CLI use.
 
 use std::net::IpAddr;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,7 +23,9 @@ use yapp_protocol::http::{
 };
 
 use crate::api::{self, Api, ApiError, Page, Token};
-use crate::cache::{Cache, ChannelView, DirectView, MessageView, SearchHit, WorkspaceView};
+use crate::cache::{
+    Cache, DirectView, MessageView, SearchHit, Timeline, TimelineView, WorkspaceView,
+};
 use crate::call::CallEngine;
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result};
@@ -111,8 +114,16 @@ pub enum ClientEvent {
     /// Stickers were added to or removed from a collection: ask for it again with
     /// [`ClientHandle::stickers`]. After a reconnect any may have changed unnoticed.
     StickersChanged(crate::stickers::Stickers),
+    /// A channel's messages changed (a root's thread summary, and reactions on replies
+    /// in its threads, included).
     MessagesChanged {
         channel_id: ChannelId,
+    },
+    /// The replies in the thread under `root` changed: one arrived, was edited or
+    /// deleted, or yours changed delivery state.
+    ThreadChanged {
+        channel_id: ChannelId,
+        root: MessageId,
     },
     ChannelsChanged,
     /// Where you have read the channel up to moved (here or on another device).
@@ -127,8 +138,8 @@ pub enum ClientEvent {
     PresenceChanged,
     /// You blocked or unblocked someone (here, or on another device since connecting).
     BlocksChanged,
-    /// Someone joined or left a voice channel you can see, or changed their mute or
-    /// deafen; or you did; or we lost track (offline).
+    /// Someone joined or left a voice channel you can see, changed their mute or
+    /// deafen, or started or stopped sharing; or you did; or we lost track (offline).
     VoiceChanged,
     /// Who else is typing in a channel changed (see [`ClientHandle::typing_in`]).
     TypingChanged {
@@ -144,6 +155,17 @@ pub enum ClientEvent {
     /// The microphones and speakers there are changed, or your pick, or whether your
     /// pick is missing (see [`ClientHandle::audio_devices`]).
     AudioDevicesChanged,
+    /// Your noise suppression choice changed, or what runs in your call (see
+    /// [`ClientHandle::noise_suppression`] and [`ClientHandle::noise_suppression_active`]).
+    NoiseSuppressionChanged,
+    /// Your own screen share started, stopped or changed (see
+    /// [`ClientHandle::screen_share`]).
+    ShareChanged,
+    /// A new frame of a share you watch is waiting (see [`ClientHandle::share_frame`]).
+    /// Said once until it's taken, however many frames come meanwhile.
+    ShareFrame {
+        user_id: UserId,
+    },
     /// A call in a conversation started ringing you (`ended` is `None`; also when the
     /// conversation now rings for another call), or stopped, and why (see
     /// [`ClientHandle::incoming_calls`]). Rings are kept through a dropped connection;
@@ -247,7 +269,7 @@ impl ClientHandle {
     pub async fn register(config: ClientConfig, account: NewAccount<'_>) -> Result<ClientHandle> {
         check_origin(&config.server_origin)?;
         let invite =
-            yapp_protocol::invite::parse(account.invite).ok_or(ClientError::InvalidInvite)?;
+            yapp_protocol::invite::parse(account.invite).ok_or(ClientError::NotAnInvite)?;
         let invalid = |e: &dyn std::fmt::Display| ClientError::InvalidAccount(e.to_string());
         let username = Username::parse(account.username).map_err(|e| invalid(&e))?;
         let display_name = DisplayName::parse(account.display_name).map_err(|e| invalid(&e))?;
@@ -365,8 +387,12 @@ impl ClientHandle {
             tokio::spawn(reads::read_sync_loop(shared.clone())),
         ];
         if let Some(call_engine) = config.call_engine.clone() {
-            shared.calls.set_engine(call_engine.clone());
-            tasks.push(tokio::spawn(crate::call::run(shared.clone(), call_engine)));
+            let share_commands = shared.calls.set_engine(call_engine.clone());
+            tasks.push(tokio::spawn(crate::call::run(
+                shared.clone(),
+                call_engine,
+                share_commands,
+            )));
         }
         Ok(ClientHandle {
             shared,
@@ -409,6 +435,8 @@ impl ClientHandle {
             calls: Default::default(),
             custom_emoji: Default::default(),
             upload_limit: Default::default(),
+            server_threads: Default::default(),
+            thread_catch_up: Default::default(),
             typists: Default::default(),
             directory_order: Default::default(),
             backlog: Default::default(),
@@ -471,8 +499,61 @@ impl ClientHandle {
         self.shared.cache.workspaces(me.id, &me.username)
     }
 
-    pub fn open_channel(&self, channel: ChannelId) -> Result<ChannelView> {
+    pub fn open_channel(&self, channel: ChannelId) -> Result<TimelineView> {
         self.shared.cache.open_channel(channel)
+    }
+
+    /// The cached replies in the thread under `root`, a message in `channel`. Fetch them
+    /// with [`refresh_thread`](Self::refresh_thread) on opening it.
+    pub fn open_thread(&self, channel: ChannelId, root: MessageId) -> Result<TimelineView> {
+        self.shared
+            .cache
+            .open_timeline(Timeline::Thread { channel, root })
+    }
+
+    /// The root of the thread with the most replies in `channel` among those cached, if
+    /// any (the thread benchmarks open it).
+    pub fn busiest_thread(&self, channel: ChannelId) -> Result<Option<MessageId>> {
+        self.shared.cache.busiest_thread(channel)
+    }
+
+    /// The cached message with server id `id`.
+    pub fn message(&self, id: MessageId) -> Result<Option<MessageView>> {
+        self.shared.cache.message(id)
+    }
+
+    /// Whether the server has threads (`threads.v1`), as of the last connection; false
+    /// until connected once.
+    pub fn server_has_threads(&self) -> bool {
+        self.shared
+            .server_threads
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Catch the thread under `root` up, with its root's summary: on opening it, since
+    /// replies sent while this app was away aren't replayed (only their summary is).
+    /// Show the thread from the cache first: this needs a connection. Returns how many
+    /// replies arrived.
+    pub async fn refresh_thread(&self, channel: ChannelId, root: MessageId) -> Result<usize> {
+        crate::threads::catch_up(&self.shared, channel, root).await
+    }
+
+    /// Fetch the page of replies before the newest run held in the thread under `root`.
+    /// Returns how many arrived (0 once the thread's start is held). Needs a connection.
+    pub async fn load_older_in_thread(&self, channel: ChannelId, root: MessageId) -> Result<usize> {
+        crate::threads::load_older(&self.shared, channel, root).await
+    }
+
+    /// The replies the cache lacks at the end of the thread under `root`, as far as its
+    /// summary says; `None` when caught up or not known.
+    pub fn thread_hole(&self, root: MessageId) -> Result<Option<RangeInclusive<Seq>>> {
+        self.shared.cache.thread_hole(root)
+    }
+
+    /// The thread the app shows (`None` once closed): while connected, it is kept caught
+    /// up, as threads you're in are, also after a reconnect.
+    pub fn show_thread(&self, thread: Option<(ChannelId, MessageId)>) {
+        self.shared.lock_catch_up().show(thread);
     }
 
     /// Queue a message. Returns once it is durably in the outbox (shown as pending),
@@ -490,7 +571,8 @@ impl ClientHandle {
         text: &str,
         attachments: Vec<AttachmentDto>,
     ) -> Result<ClientMessageId> {
-        self.send_draft(channel, text, attachments, None).await
+        self.send_draft(channel, text, attachments, None, None)
+            .await
     }
 
     /// [`send_message_with`](Self::send_message_with), answering the message `to` in
@@ -502,7 +584,22 @@ impl ClientHandle {
         text: &str,
         attachments: Vec<AttachmentDto>,
     ) -> Result<ClientMessageId> {
-        self.send_draft(channel, text, attachments, Some(to)).await
+        self.send_draft(channel, text, attachments, Some(to), None)
+            .await
+    }
+
+    /// Queue a reply in the thread under `root` (a message in `channel`), quoting
+    /// `quote` (the root, or a reply in the thread) if given. Shown in the thread at
+    /// once, pending, never in the channel (ADR-0015).
+    pub async fn send_in_thread(
+        &self,
+        channel: ChannelId,
+        root: MessageId,
+        text: &str,
+        quote: Option<MessageId>,
+    ) -> Result<ClientMessageId> {
+        self.send_draft(channel, text, Vec::new(), quote, Some(root))
+            .await
     }
 
     async fn send_draft(
@@ -511,6 +608,7 @@ impl ClientHandle {
         text: &str,
         attachments: Vec<AttachmentDto>,
         reply_to: Option<MessageId>,
+        thread_root: Option<MessageId>,
     ) -> Result<ClientMessageId> {
         let invalid = |why: String| ClientError::InvalidMessage(why);
         let body = MessageBody::parse_optional(text).map_err(|e| invalid(e.to_string()))?;
@@ -522,8 +620,13 @@ impl ClientHandle {
                 "a message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
             )));
         }
-        let body = body.map(MessageBody::into_string).unwrap_or_default();
-        self.enqueue(channel, body, attachments, reply_to).await
+        let draft = crate::cache::Draft {
+            body: body.map(MessageBody::into_string).unwrap_or_default(),
+            attachments,
+            reply_to,
+            thread_root,
+        };
+        self.enqueue(channel, draft).await
     }
 
     /// Upload the file at `path` to send in `channel`. Needs a connection (uploads are
@@ -643,14 +746,15 @@ impl ClientHandle {
         Ok(())
     }
 
-    /// What you typed in `channel`'s composer and haven't sent, on this device.
-    pub fn draft(&self, channel: ChannelId) -> Result<String> {
-        self.shared.cache.draft(channel)
+    /// What you typed in the composer of `timeline` (a channel, or a thread) and haven't
+    /// sent, on this device.
+    pub fn draft(&self, timeline: Timeline) -> Result<String> {
+        self.shared.cache.draft(timeline)
     }
 
-    /// Keep `text` as `channel`'s unsent draft on this device ('' drops it).
-    pub async fn save_draft(&self, channel: ChannelId, text: &str) -> Result<()> {
-        self.shared.cache.save_draft(channel, text).await
+    /// Keep `text` as `timeline`'s unsent draft on this device ('' drops it).
+    pub async fn save_draft(&self, timeline: Timeline, text: &str) -> Result<()> {
+        self.shared.cache.save_draft(timeline, text).await
     }
 
     /// Others' messages in `channel` you haven't read (as in the sidebar lists).
@@ -722,33 +826,35 @@ impl ClientHandle {
         channel: ChannelId,
         text: &str,
     ) -> Result<ClientMessageId> {
-        self.enqueue(channel, text.to_owned(), Vec::new(), None)
-            .await
+        let draft = crate::cache::Draft {
+            body: text.to_owned(),
+            attachments: Vec::new(),
+            reply_to: None,
+            thread_root: None,
+        };
+        self.enqueue(channel, draft).await
     }
 
     async fn enqueue(
         &self,
         channel: ChannelId,
-        body: String,
-        attachments: Vec<AttachmentDto>,
-        reply_to: Option<MessageId>,
+        draft: crate::cache::Draft,
     ) -> Result<ClientMessageId> {
         let key = ClientMessageId::new();
+        let thread_root = draft.thread_root;
         self.shared
             .cache
-            .enqueue_text(
-                channel,
-                key,
-                crate::cache::Draft {
-                    body,
-                    attachments,
-                    reply_to,
-                },
-                self.shared.user.clone(),
-                now_ms(),
-            )
+            .enqueue_text(channel, key, draft, self.shared.user.clone(), now_ms())
             .await?;
-        self.shared.messages_changed(channel);
+        match thread_root {
+            Some(root) => {
+                let _ = self.shared.events.send(ClientEvent::ThreadChanged {
+                    channel_id: channel,
+                    root,
+                });
+            }
+            None => self.shared.messages_changed(channel),
+        }
         self.shared.outbox_wake.notify_one();
         Ok(key)
     }
@@ -836,7 +942,9 @@ impl ClientHandle {
         let n = if !sh.cache.has_sent_messages(channel)? {
             let page = sh.api.history(channel, Page::Latest).await?;
             let n = page.messages.len();
-            sh.cache.adopt_latest_page(channel, page.messages).await?;
+            sh.cache
+                .adopt_latest_page(Timeline::Channel(channel), page.messages)
+                .await?;
             n
         } else if let Some(before) = sh.cache.older_cursor(channel)? {
             let page = sh.api.history(channel, Page::Before(before)).await?;
@@ -1037,7 +1145,7 @@ impl ClientHandle {
     /// Join a workspace with a pasted invite link (or bare code) for this server; it is in
     /// [`workspaces`](Self::workspaces) when this returns.
     pub async fn join_workspace(&self, invite: &str) -> Result<WorkspaceId> {
-        let parsed = yapp_protocol::invite::parse(invite).ok_or(ClientError::InvalidInvite)?;
+        let parsed = yapp_protocol::invite::parse(invite).ok_or(ClientError::NotAnInvite)?;
         if let Some(server) = parsed.server
             && server.trim_end_matches('/') != self.origin()
         {

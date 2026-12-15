@@ -1,6 +1,7 @@
 //! Account panel (⌘, or click your name): change your password, see and sign out the
-//! devices signed in to your account, see who you blocked (`safety`), this device's voice
-//! sounds and notifications, and, for instance admins, invite people and see who hit rate limits.
+//! devices signed in to your account, see who you blocked (`safety`), this device's voice,
+//! screen sharing, sounds and notifications, and, for instance admins, invite people and
+//! see who hit rate limits.
 
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
@@ -25,6 +26,7 @@ use crate::theme::Theme;
 mod check;
 mod notifications;
 mod safety;
+mod sharing;
 mod sounds;
 mod voice;
 
@@ -36,6 +38,7 @@ pub enum SettingsTab {
     Devices,
     Blocked,
     Voice,
+    Sharing,
     Sounds,
     Notifications,
     Invites,
@@ -66,6 +69,7 @@ impl SettingsTab {
                 title: "This device",
                 tabs: vec![
                     SettingsTab::Voice,
+                    SettingsTab::Sharing,
                     SettingsTab::Sounds,
                     SettingsTab::Notifications,
                 ],
@@ -89,6 +93,7 @@ impl SettingsTab {
             SettingsTab::Devices => Icon::Devices,
             SettingsTab::Blocked => Icon::Blocked,
             SettingsTab::Voice => Icon::Mic,
+            SettingsTab::Sharing => Icon::Share,
             SettingsTab::Sounds => Icon::Voice,
             SettingsTab::Notifications => Icon::ChannelUnmuted,
             SettingsTab::Invites => Icon::Invites,
@@ -103,6 +108,7 @@ impl SettingsTab {
             SettingsTab::Devices => "Devices",
             SettingsTab::Blocked => "Blocked",
             SettingsTab::Voice => "Voice",
+            SettingsTab::Sharing => "Sharing",
             SettingsTab::Sounds => "Sounds",
             SettingsTab::Notifications => "Notifications",
             SettingsTab::Invites => "Invites",
@@ -145,10 +151,7 @@ pub struct SettingsPanel {
     /// Outcome of the last password change: a confirmation or an error.
     password_result: Option<Result<String, String>>,
     changing: bool,
-    /// Waiting for the push-to-talk key to be pressed.
-    capturing_talk_key: bool,
-    /// Why the last voice setting didn't save.
-    voice_result: Option<String>,
+    voice: voice::VoicePage,
     /// Why the last sound setting didn't save.
     sounds_result: Option<String>,
     /// Why the last notification setting didn't save.
@@ -188,6 +191,7 @@ impl SettingsPanel {
                 cx.emit(SettingsEvent::Dismiss)
             }));
         }
+        let voice = voice::VoicePage::new(theme, cx);
         let mut panel = SettingsPanel {
             theme,
             rt,
@@ -204,8 +208,7 @@ impl SettingsPanel {
             confirm,
             password_result: None,
             changing: false,
-            capturing_talk_key: false,
-            voice_result: None,
+            voice,
             sounds_result: None,
             notifications_result: None,
             tab: SettingsTab::Profile,
@@ -305,6 +308,17 @@ impl SettingsPanel {
                 cx.notify();
             });
         }));
+    }
+
+    /// Tab and Shift+Tab: between the password fields on Account, and through all the
+    /// controls on other pages (they have no text fields).
+    fn step_focus(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tab {
+            SettingsTab::Account => form::step_focus(&self.fields(), by, window, cx),
+            // Round inside the dialog, never to the app behind it.
+            _ => form::step_focus_within(&self.focus, by > 0, window, cx),
+        }
+        cx.notify();
     }
 
     fn fields(&self) -> [Entity<TextInput>; 3] {
@@ -613,6 +627,20 @@ impl SettingsPanel {
             )
     }
 
+    fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        if tab == self.tab {
+            return;
+        }
+        if self.tab == SettingsTab::Voice {
+            self.voice.closed();
+        }
+        self.tab = tab;
+        if tab == SettingsTab::Voice {
+            self.voice_page_opened(cx);
+        }
+        cx.notify();
+    }
+
     /// One entry of the menu.
     fn render_tab(&self, tab: SettingsTab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
@@ -637,13 +665,7 @@ impl SettingsPanel {
             })
             .hover(|s| s.bg(c.surface_hover))
             .focus_visible(|s| s.bg(c.surface_hover))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.tab = tab;
-                if tab == SettingsTab::Voice {
-                    this.refresh_devices(cx);
-                }
-                cx.notify();
-            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
             .flex()
             .items_center()
             .gap(Theme::space(2))
@@ -734,6 +756,7 @@ impl Render for SettingsPanel {
             SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
             SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),
             SettingsTab::Voice => self.render_voice(cx).into_any_element(),
+            SettingsTab::Sharing => self.render_sharing().into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
             SettingsTab::Notifications => self.render_notifications(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits().into_any_element(),
@@ -750,12 +773,10 @@ impl Render for SettingsPanel {
             .role(Role::Dialog)
             .aria_label("Settings")
             .on_action(cx.listener(|this, _: &FocusNextField, window, cx| {
-                form::step_focus(&this.fields(), 1, window, cx);
-                cx.notify();
+                this.step_focus(1, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusPrevField, window, cx| {
-                form::step_focus(&this.fields(), -1, window, cx);
-                cx.notify();
+                this.step_focus(-1, window, cx);
             }))
             .w(px(720.0))
             .h(px(560.0))
@@ -804,7 +825,7 @@ mod tests {
         };
         let device = TabGroup {
             title: "This device",
-            tabs: vec![Voice, Sounds, Notifications],
+            tabs: vec![Voice, Sharing, Sounds, Notifications],
         };
         assert_eq!(
             SettingsTab::groups(false),

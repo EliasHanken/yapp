@@ -7,6 +7,8 @@
 use sqlx::{PgConnection, PgPool};
 use yapp_domain::{ChannelId, Seq, UserId};
 
+use crate::error::AppError;
+
 /// SQL predicate over a `channels c` row for the user bound at parameter `$u`.
 /// A macro so every query stays a `&'static str` literal (sqlx `SqlSafeStr`).
 macro_rules! readable_predicate {
@@ -46,6 +48,36 @@ pub async fn can_post(
     channel: ChannelId,
 ) -> Result<bool, sqlx::Error> {
     can_read(conn, user, channel).await
+}
+
+/// What someone may send into a voice room (M2b). Each right is its own hook, so a
+/// workspace or a role can restrict one later without touching the others or the
+/// protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediaRights {
+    /// Be in the room at all, listening.
+    pub join: bool,
+    /// Send their microphone.
+    pub speak: bool,
+    /// Share a window or a screen, and its sound.
+    pub share_screen: bool,
+}
+
+/// What `user` may do in `channel`'s voice room. Joining needs read access and, in a
+/// one-to-one conversation, no block either way (as for posting there). For now anyone
+/// who may join may speak and share: the founder's decision for M2b.
+pub async fn media_rights(
+    conn: &mut PgConnection,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<MediaRights, AppError> {
+    let join = can_read(conn, user, channel).await?
+        && !crate::blocks::blocks_direct(conn, user, channel).await?;
+    Ok(MediaRights {
+        join,
+        speak: join,
+        share_screen: join,
+    })
 }
 
 /// Every channel `user` may read, with its latest sequence number.

@@ -1,6 +1,7 @@
 //! Shared helpers for HTTP integration tests: a seeded server on a random port.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -10,6 +11,7 @@ use sqlx::PgPool;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use yapp_domain::{ChannelId, Seq};
 use yapp_protocol::gateway::{ClientFrame, Hello, ServerFrame};
 use yapp_protocol::http::LoginResponse;
 use yapp_server::app::Config;
@@ -128,14 +130,27 @@ impl Ctx {
 
     /// [`Self::gateway`], asking for `features`.
     pub async fn gateway_with(&self, token: &str, features: &[&str]) -> Ws {
+        self.gateway_resuming(token, features, Default::default(), Default::default())
+            .await
+    }
+
+    /// [`Self::gateway_with`], as an app whose cache holds each channel up to `resume`
+    /// and its edits up to `revisions`.
+    pub async fn gateway_resuming(
+        &self,
+        token: &str,
+        features: &[&str],
+        resume: BTreeMap<ChannelId, Seq>,
+        revisions: BTreeMap<ChannelId, u64>,
+    ) -> Ws {
         let url = format!("ws://{}/v1/gateway", self.srv.addr);
         let mut ws = tokio_tungstenite::connect_async(url).await.unwrap().0;
         let hello = ClientFrame::Hello(Hello {
             protocol: 1,
             token: token.into(),
             features: features.iter().map(|f| (*f).to_owned()).collect(),
-            resume: Default::default(),
-            revisions: Default::default(),
+            resume,
+            revisions,
         });
         ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
             .await

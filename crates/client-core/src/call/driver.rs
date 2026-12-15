@@ -2,22 +2,31 @@
 //! seat's room, sending and hearing as your mute, deafen and push-to-talk say, on the
 //! microphone and speakers you picked (or the stand-ins while they're gone).
 //!
+//! It also carries your screen share in the call and the shares you watch ([`share`]),
+//! and keeps what the server shows of your share in step ([`announce`]).
+//!
 //! One task per client, started with it when the app gave a [`CallEngine`]. It wakes
 //! when voice state or your device pick changes, when the call reports something, when
-//! a retry is due, or when the call is due to be sampled ([`stats`]).
+//! a retry is due, when the call is due to be sampled ([`stats`]), and when you start or
+//! stop sharing or watching.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::Instant;
 use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::share::StartShareRequest;
 
+use super::announce::{Announcer, Answer, Claim, Outcome};
 use super::speaking::Speaking;
 use super::{
     BoxFuture, Call, CallControls, CallEngine, CallError, CallEvent, CallEvents, CallState,
-    DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, Speaker, devices, stats,
+    DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, PICK_WAIT, ScreenShare, ShareCommand,
+    ShareError, ShareFrames, ShareStop, ShareTarget, Speaker, devices, noise, share, stats,
 };
+use crate::api::ApiError;
 use crate::client::ClientEvent;
 use crate::engine::Shared;
 use crate::voice;
@@ -38,6 +47,20 @@ const HANG_UP_TIMEOUT: Duration = Duration::from_secs(2);
 /// and we stop waiting (the engine keeps the microphone as the controls say, however
 /// late the switch ends).
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(2);
+/// Starting a share finds the window, publishes the track and starts capture; past
+/// this something is stuck, and the share is given up.
+const SHARE_START_TIMEOUT: Duration = Duration::from_secs(15);
+/// Stopping one stops capture and takes the track out of the call.
+const SHARE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long starting a share of `target` may take.
+fn start_timeout(target: ShareTarget) -> Duration {
+    match target {
+        // The engine waits this long for the person in the system's picker, then starts.
+        ShareTarget::SystemPicker => PICK_WAIT + SHARE_START_TIMEOUT,
+        ShareTarget::Window(_) | ShareTarget::Screen(_) => SHARE_START_TIMEOUT,
+    }
+}
 
 /// A call that is up, and what it was last told.
 struct Live {
@@ -54,6 +77,22 @@ struct Live {
     sampler: stats::Sampler,
     /// Who shows as speaking in it.
     speaking: Speaking,
+    /// Your share in it.
+    share: LiveShare,
+    /// Whose shares it receives, with each one's watch number ([`share::FrameSlots`]).
+    watching: HashMap<UserId, u64>,
+}
+
+/// Your share in a call that is up.
+enum LiveShare {
+    Off,
+    Starting {
+        target: ShareTarget,
+        done: BoxFuture<'static, Result<(), CallError>>,
+        /// Whoever asked, waiting for the outcome.
+        reply: oneshot::Sender<Result<(), ShareError>>,
+    },
+    On(ShareTarget),
 }
 
 struct Switching {
@@ -69,6 +108,8 @@ enum FromCall {
     Sample(stats::Sampling),
     /// Someone who stopped speaking has shown long enough.
     HoldOver,
+    /// Starting a share ended, either way.
+    ShareStarted(Result<(), CallError>),
 }
 
 /// Why no call came up this time.
@@ -85,7 +126,11 @@ enum NoCall {
     Failed,
 }
 
-pub(crate) async fn run(sh: Arc<Shared>, engine: Arc<dyn CallEngine>) {
+pub(crate) async fn run(
+    sh: Arc<Shared>,
+    engine: Arc<dyn CallEngine>,
+    commands: mpsc::UnboundedReceiver<ShareCommand>,
+) {
     let mut driver = Driver {
         wake: sh.events.subscribe(),
         sh,
@@ -93,6 +138,9 @@ pub(crate) async fn run(sh: Arc<Shared>, engine: Arc<dyn CallEngine>) {
         live: None,
         wanted: None,
         retry: Retry::default(),
+        commands,
+        announcer: Announcer::default(),
+        announcing: None,
     };
     loop {
         if driver.follow_seat().await == Next::Stop {
@@ -102,7 +150,7 @@ pub(crate) async fn run(sh: Arc<Shared>, engine: Arc<dyn CallEngine>) {
             break;
         }
     }
-    hang_up(&driver.sh, driver.live.take()).await;
+    hang_up(&driver.sh, driver.live.take(), ShareStop::Left).await;
 }
 
 struct Driver {
@@ -113,6 +161,12 @@ struct Driver {
     /// The room last wanted; a new one starts the attempts afresh.
     wanted: Option<ChannelId>,
     retry: Retry,
+    /// Start and stop sharing, and watching changes, from the app.
+    commands: mpsc::UnboundedReceiver<ShareCommand>,
+    /// What the server shows of your share follows it.
+    announcer: Announcer,
+    /// The server being told, with its answer to come.
+    announcing: Option<BoxFuture<'static, Answer>>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -126,6 +180,15 @@ impl Driver {
     /// Bring the call in line with the seat and the controls: hang up, connect or
     /// apply, as needed.
     async fn follow_seat(&mut self) -> Next {
+        let next = self.follow_seat_call().await;
+        if next == Next::Continue {
+            self.follow_watching();
+            self.announce();
+        }
+        next
+    }
+
+    async fn follow_seat_call(&mut self) -> Next {
         let sh = &self.sh;
         loop {
             let want = sh.voice.here();
@@ -134,7 +197,7 @@ impl Driver {
                 self.retry.reset();
             }
             if self.live.as_ref().is_some_and(|l| Some(l.room) != want) {
-                hang_up(sh, self.live.take()).await;
+                hang_up(sh, self.live.take(), ShareStop::Left).await;
                 self.retry.reset();
             }
             match (self.live.as_mut(), want) {
@@ -206,11 +269,28 @@ impl Driver {
         loop {
             tokio::select! {
                 _ = self.sh.cancel.cancelled() => return Next::Stop,
+                command = self.commands.recv() => {
+                    // The sender lives as long as the client; `None` can't come while
+                    // it runs.
+                    if let Some(command) = command {
+                        self.on_command(command).await;
+                    }
+                    return Next::Continue;
+                },
+                answer = answered(&mut self.announcing) => {
+                    self.announcing = None;
+                    if self.announcer.answered(answer, Instant::now()) == Outcome::StopSharing {
+                        self.stop_share(ShareStop::NotAllowed).await;
+                    }
+                    return Next::Continue;
+                },
+                () = sleep_until(self.announcer.wake_at()) => return Next::Continue,
                 woke = self.wake.recv() => match woke {
                     Ok(
                         ClientEvent::VoiceChanged
                         | ClientEvent::Connection(_)
-                        | ClientEvent::AudioDevicesChanged,
+                        | ClientEvent::AudioDevicesChanged
+                        | ClientEvent::NoiseSuppressionChanged,
                     )
                     | Err(broadcast::error::RecvError::Lagged(_)) => return Next::Continue,
                     // Messages and the like: nothing for the call.
@@ -236,6 +316,10 @@ impl Driver {
                                 set_speakers(&self.sh, live.speaking.shown());
                             }
                             continue;
+                        }
+                        FromCall::ShareStarted(result) => {
+                            self.share_started(result).await;
+                            return Next::Continue;
                         }
                         FromCall::Switched(kind, result) => {
                             if let Some(live) = self.live.as_mut() {
@@ -268,10 +352,17 @@ impl Driver {
                             }
                         }
                         Some(CallEvent::DevicesChanged(lists)) => devices::listed(&self.sh, lists),
+                        Some(CallEvent::NoiseSuppression(active)) => {
+                            noise::set_active(&self.sh, Some(active));
+                        }
                         Some(CallEvent::Reconnecting) => {
                             set_state(&self.sh, CallState::Reconnecting);
                         }
                         Some(CallEvent::Reconnected) => set_state(&self.sh, CallState::Connected),
+                        Some(CallEvent::ShareEnded(end)) => {
+                            tracing::info!(?end, "the share ended by itself");
+                            self.stop_share(end.into()).await;
+                        }
                         Some(CallEvent::Ended(why)) => {
                             tracing::info!(?why, "the call ended; connecting again if still seated");
                             self.call_ended().await;
@@ -291,10 +382,216 @@ impl Driver {
     }
 
     /// The engine ended the call: forget it, and come back soon if still seated here.
+    /// A share in it is over: it isn't started again by itself.
     async fn call_ended(&mut self) {
-        hang_up(&self.sh, self.live.take()).await;
+        hang_up(&self.sh, self.live.take(), ShareStop::CallLost).await;
         set_state(&self.sh, CallState::Reconnecting);
         self.retry.back_off();
+    }
+
+    async fn on_command(&mut self, command: ShareCommand) {
+        match command {
+            ShareCommand::Start(target, reply) => self.start_share(target, reply),
+            ShareCommand::Stop(reply) => {
+                self.stop_share(ShareStop::You).await;
+                let _ = reply.send(());
+            }
+            // Followed once this returns.
+            ShareCommand::Watching => {}
+        }
+    }
+
+    /// Start capturing `target` into the call; [`Self::share_started`] finishes it.
+    fn start_share(&mut self, target: ShareTarget, reply: oneshot::Sender<Result<(), ShareError>>) {
+        let connected = self.sh.calls.lock().state == CallState::Connected;
+        let Some(live) = self.live.as_mut().filter(|_| connected) else {
+            let _ = reply.send(Err(ShareError::NotInCall));
+            return;
+        };
+        if matches!(live.share, LiveShare::Starting { .. }) {
+            let _ = reply.send(Err(ShareError::Busy));
+            return;
+        }
+        let starting = live.call.share(target);
+        let done = async move {
+            tokio::time::timeout(start_timeout(target), starting)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(CallError::Share("starting the share took too long".into()))
+                })
+        };
+        live.share = LiveShare::Starting {
+            target,
+            done: Box::pin(done),
+            reply,
+        };
+        set_share(&self.sh, ScreenShare::Starting(target));
+    }
+
+    async fn share_started(&mut self, result: Result<(), CallError>) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        let LiveShare::Starting { target, reply, .. } =
+            std::mem::replace(&mut live.share, LiveShare::Off)
+        else {
+            return;
+        };
+        match result {
+            Ok(()) => {
+                live.share = LiveShare::On(target);
+                set_share(&self.sh, ScreenShare::On(target));
+                let _ = reply.send(Ok(()));
+            }
+            // Nothing was picked: you called it off, which isn't a failure.
+            Err(CallError::ShareCancelled) => {
+                set_share(&self.sh, ScreenShare::Stopped(ShareStop::You));
+                let _ = reply.send(Err(ShareError::Cancelled));
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "couldn't start sharing");
+                // Whatever it got as far as goes.
+                let _ = tokio::time::timeout(SHARE_STOP_TIMEOUT, live.call.stop_sharing()).await;
+                let why = e.to_string();
+                set_share(
+                    &self.sh,
+                    ScreenShare::Stopped(ShareStop::Failed(why.clone())),
+                );
+                let _ = reply.send(Err(ShareError::Failed(why)));
+            }
+        }
+    }
+
+    /// Stop your share in the call, if there is one, for `why`.
+    async fn stop_share(&mut self, why: ShareStop) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        match std::mem::replace(&mut live.share, LiveShare::Off) {
+            LiveShare::Off => return,
+            LiveShare::Starting { reply, .. } => {
+                let _ = reply.send(Err(ShareError::Stopped));
+            }
+            LiveShare::On(_) => {}
+        }
+        if tokio::time::timeout(SHARE_STOP_TIMEOUT, live.call.stop_sharing())
+            .await
+            .is_err()
+        {
+            tracing::warn!("stopping the share took too long");
+        }
+        set_share(&self.sh, ScreenShare::Stopped(why));
+    }
+
+    /// Receive the shares you watch, and no others: forget those no longer there to
+    /// watch, and bring the call in line.
+    fn follow_watching(&mut self) {
+        let sh = &self.sh;
+        if !sh.voice.seats_known() {
+            // Offline: who shares is unknown; leave things as they are.
+            return;
+        }
+        let room = sh.voice.here().map(|room| sh.voice.in_channel(room));
+        let room = room.as_deref().unwrap_or(&[]);
+        let watchable = sh.calls.update_watching(|watching| {
+            *watching = share::still_watchable(watching, room, sh.user.id);
+            watching.clone()
+        });
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        let gone: Vec<UserId> = live
+            .watching
+            .keys()
+            .filter(|user| !watchable.contains(user))
+            .copied()
+            .collect();
+        for user in gone {
+            live.watching.remove(&user);
+            live.call.unwatch(&user.to_string());
+            sh.calls.frames.close(user);
+        }
+        for user in watchable {
+            if live.watching.contains_key(&user) {
+                continue;
+            }
+            let watch = sh.calls.frames.open(user);
+            live.watching.insert(user, watch);
+            let (slots, events) = (sh.calls.frames.clone(), sh.events.clone());
+            let frames = ShareFrames::new(move |frame| {
+                if slots.put(user, watch, frame) {
+                    let _ = events.send(ClientEvent::ShareFrame { user_id: user });
+                }
+            });
+            live.call.watch(&user.to_string(), frames);
+        }
+    }
+
+    /// Tell the server about your share if what it shows differs.
+    fn announce(&mut self) {
+        let sh = &self.sh;
+        let want = match self.live.as_ref().map(|live| &live.share) {
+            Some(LiveShare::On(target)) => Claim::Sharing(target.kind()),
+            _ => Claim::NotSharing,
+        };
+        // Only the device holding the seat knows what the server shows of its share.
+        let server = (sh.voice.here().is_some() && sh.voice.seats_known()).then(|| {
+            match sh.voice.of(sh.user.id).and_then(|seat| seat.sharing) {
+                Some(share) => Claim::Sharing(share.kind),
+                None => Claim::NotSharing,
+            }
+        });
+        let Some(claim) = self.announcer.next(want, server, Instant::now()) else {
+            return;
+        };
+        let sh = self.sh.clone();
+        self.announcing = Some(Box::pin(async move {
+            let said = match claim {
+                Claim::Sharing(kind) => sh.api.start_share(&StartShareRequest { kind }).await,
+                Claim::NotSharing => sh.api.stop_share().await,
+            };
+            answer_of(said)
+        }));
+    }
+}
+
+/// How the server's answer to telling it about a share reads.
+fn answer_of(said: Result<(), ApiError>) -> Answer {
+    use yapp_protocol::http::ErrorCode;
+    match said {
+        Ok(()) => Answer::Done,
+        Err(ApiError::Status {
+            code: ErrorCode::Forbidden,
+            ..
+        }) => Answer::NotAllowed,
+        Err(e) => {
+            tracing::warn!(error = %e, "couldn't tell the server about the share");
+            let retry_after = match e {
+                ApiError::Status { retry_after_s, .. } => retry_after_s.map(Duration::from_secs),
+                ApiError::Transport(_) => None,
+            };
+            Answer::Failed { retry_after }
+        }
+    }
+}
+
+async fn answered(announcing: &mut Option<BoxFuture<'static, Answer>>) -> Answer {
+    match announcing {
+        Some(answer) => answer.await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn sleep_until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+fn set_share(sh: &Shared, share: ScreenShare) {
+    if sh.calls.set_share(share) {
+        let _ = sh.events.send(ClientEvent::ShareChanged);
     }
 }
 
@@ -347,6 +644,8 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
                 switching: None,
                 sampler: stats::Sampler::new(),
                 speaking: Speaking::default(),
+                share: LiveShare::Off,
+                watching: HashMap::new(),
             })
         }
         Ok(Err(e @ CallError::Devices(_))) => {
@@ -397,15 +696,32 @@ fn switch_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
     }
 }
 
-async fn hang_up(sh: &Shared, live: Option<Live>) {
-    if let Some(live) = live
-        && tokio::time::timeout(HANG_UP_TIMEOUT, live.call.hang_up())
+/// Hang `live` up; a share in it stops for `why`.
+async fn hang_up(sh: &Shared, live: Option<Live>, why: ShareStop) {
+    if let Some(live) = live {
+        let shared = match live.share {
+            LiveShare::Off => false,
+            LiveShare::Starting { reply, .. } => {
+                let _ = reply.send(Err(ShareError::Stopped));
+                true
+            }
+            LiveShare::On(_) => true,
+        };
+        for user in live.watching.keys() {
+            sh.calls.frames.close(*user);
+        }
+        if tokio::time::timeout(HANG_UP_TIMEOUT, live.call.hang_up())
             .await
             .is_err()
-    {
-        tracing::warn!("hanging up took too long; left to the media server");
+        {
+            tracing::warn!("hanging up took too long; left to the media server");
+        }
+        if shared {
+            set_share(sh, ScreenShare::Stopped(why));
+        }
     }
     set_speakers(sh, Vec::new());
+    noise::set_active(sh, None);
     stats::ended(sh);
     for kind in [DeviceKind::Input, DeviceKind::Output] {
         switch_failed(sh, kind, None);
@@ -435,10 +751,17 @@ async fn from_call(live: Option<&mut Live>) -> FromCall {
         switching,
         sampler,
         speaking,
+        share,
         ..
     }) = live
     else {
         return std::future::pending().await;
+    };
+    let share_started = async {
+        match share {
+            LiveShare::Starting { done, .. } => FromCall::ShareStarted(done.as_mut().await),
+            LiveShare::Off | LiveShare::On(_) => std::future::pending().await,
+        }
     };
     let switched = async {
         match switching {
@@ -460,6 +783,7 @@ async fn from_call(live: Option<&mut Live>) -> FromCall {
         switched = switched => switched,
         sampling = sampler.next() => FromCall::Sample(sampling),
         () = hold_over => FromCall::HoldOver,
+        started = share_started => started,
     }
 }
 
@@ -467,6 +791,7 @@ fn controls(sh: &Shared) -> CallControls {
     CallControls {
         send: voice::mic_open_now(sh),
         deafened: sh.voice.choice().self_deaf,
+        noise_suppression: noise::chosen(sh),
     }
 }
 
@@ -603,5 +928,17 @@ mod tests {
         assert!(!retry.due());
         retry.reset();
         assert!(retry.due());
+    }
+
+    #[test]
+    fn the_system_picker_gets_time_for_the_person_to_choose() {
+        assert_eq!(start_timeout(ShareTarget::Window(1)), SHARE_START_TIMEOUT);
+        assert_eq!(start_timeout(ShareTarget::Screen(1)), SHARE_START_TIMEOUT);
+        let picker = start_timeout(ShareTarget::SystemPicker);
+        assert_eq!(picker, PICK_WAIT + SHARE_START_TIMEOUT);
+        assert!(
+            picker > PICK_WAIT,
+            "a choice made late still has time to start"
+        );
     }
 }

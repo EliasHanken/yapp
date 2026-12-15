@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
 use gpui::{ListAlignment, ListState, px};
-use yapp_client_core::cache::{Cache, ChannelView};
+use yapp_client_core::cache::{Cache, TimelineView};
 use yapp_domain::{ChannelId, UserId};
 
 const CHANNELS: usize = 10;
@@ -35,8 +35,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .take(CHANNELS)
         .map(|c| (c.id, c.name))
         .collect();
-    let mut kept: HashMap<ChannelId, ChannelView> = HashMap::new();
-    let mut shown: Option<(ChannelId, ChannelView, ListState)> = None;
+    let mut kept: HashMap<ChannelId, TimelineView> = HashMap::new();
+    let mut shown: Option<(ChannelId, TimelineView, ListState)> = None;
     // Per target: (refresh or open, new ListState, dropping the list left).
     let mut times: BTreeMap<&str, Vec<[f64; 3]>> = BTreeMap::new();
     let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;

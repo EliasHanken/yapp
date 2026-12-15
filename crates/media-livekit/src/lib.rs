@@ -8,11 +8,16 @@
 //!
 //! Audio comes from one of two places:
 //! - [`LiveKitEngine::devices`]: the microphone and speakers, through libwebrtc's own
-//!   device module (`PlatformAudio`). Echo cancellation, noise suppression and automatic
-//!   gain run on what it captures, all on. This is what the desktop app uses.
+//!   device module (`PlatformAudio`). Echo cancellation and automatic gain run on what
+//!   it captures, and noise suppression as the call's preset says. This is what the
+//!   desktop app uses.
 //! - [`LiveKitEngine::headless`]: no devices, for bots and tests. What it says and hears
 //!   are functions ([`Headless`]); nothing here touches a microphone, so no OS permission
 //!   prompt appears.
+//!
+//! Noise suppression ([`noise`]): Off, Standard (libwebrtc's suppressor) or Strong
+//! (DeepFilterNet3 after echo cancellation, with RNNoise and then Standard to fall back
+//! on), switched live during a call.
 //!
 //! Devices ([`devices`]): listed without opening them, switched during a call (a switch
 //! finishing late leaves the microphone as mute and hang-up left it), and listed again
@@ -34,26 +39,43 @@
 //! indicator off while muted, at the cost of restarting capture on unmute. Not yet seen on
 //! a real Mac. Why not unpublish instead, and per-person volume (not in the SDK): see
 //! "Microphone indicator" and "Per-person volume" in docs/research/livekit-spike.md.
+//!
+//! Screen sharing (M2b slice 2): your share captured by a [`capture::ScreenSource`]
+//! (ScreenCaptureKit on macOS, the SDK's capturer elsewhere; generated frames for
+//! headless calls) and published as one H.264 `screen_share` track, tuned for text
+//! (`share`). Others' shares are received only while watched; on macOS their frames
+//! reach the UI as the decoder's own `CVPixelBuffer`s ([`pixel_buffer`]); elsewhere as
+//! BGRA, converted from the decoder's I420 before the UI hears of the frame.
 
 mod call;
+pub mod capture;
 mod devices;
 mod headless;
 mod meter;
+mod noise;
+mod share;
 mod stats;
 
 use std::fmt;
+use std::sync::Arc;
 
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, Connected,
-    DeviceSelection, MediaPass,
+    DeviceSelection, MediaPass, ShareSource, ShareSupport,
 };
 use yapp_protocol::http::MediaEngine;
 
 pub use headless::{Headless, Hear, SAMPLE_RATE, SAMPLES_PER_FRAME, Say};
+#[cfg(target_os = "macos")]
+pub use share::{PixelBuffer, pixel_buffer};
+
+use crate::capture::{ScreenSource, TestPattern};
 
 /// Connects calls to a LiveKit server.
 pub struct LiveKitEngine {
     audio: Audio,
+    /// What shares capture.
+    screens: Arc<dyn ScreenSource>,
 }
 
 /// Where a call's audio comes from and goes to.
@@ -64,19 +86,29 @@ enum Audio {
 }
 
 impl LiveKitEngine {
-    /// Calls with the microphone and speakers, with echo cancellation, noise suppression
-    /// and automatic gain.
+    /// Calls with the microphone and speakers, with echo cancellation, automatic gain and
+    /// the call's noise suppression.
+    /// Shares capture with this platform's capturer ([`capture::platform`]).
     pub fn devices() -> Self {
         LiveKitEngine {
             audio: Audio::Devices,
+            screens: capture::platform(),
         }
     }
 
-    /// Calls without devices: `audio` says what is sent and gets what is heard.
+    /// Calls without devices: `audio` says what is sent and gets what is heard. Shares
+    /// send a [`TestPattern`].
     pub fn headless(audio: Headless) -> Self {
         LiveKitEngine {
             audio: Audio::Headless(audio),
+            screens: Arc::new(TestPattern::default()),
         }
+    }
+
+    /// Shares capture with `screens` instead.
+    pub fn with_screens(mut self, screens: Arc<dyn ScreenSource>) -> Self {
+        self.screens = screens;
+        self
     }
 }
 
@@ -88,6 +120,7 @@ impl fmt::Debug for LiveKitEngine {
         };
         f.debug_struct("LiveKitEngine")
             .field("audio", &audio)
+            .field("screens", &self.screens)
             .finish()
     }
 }
@@ -109,6 +142,21 @@ impl CallEngine for LiveKitEngine {
         })
     }
 
+    fn share_support(&self) -> ShareSupport {
+        self.screens.support()
+    }
+
+    fn share_sources(&self) -> BoxFuture<'_, Result<Vec<ShareSource>, CallError>> {
+        let screens = self.screens.clone();
+        Box::pin(async move {
+            // Listing asks the window server: not on an async worker.
+            tokio::task::spawn_blocking(move || screens.sources())
+                .await
+                .map_err(|e| CallError::Share(format!("listing them stopped: {e}")))?
+                .map_err(|e| CallError::Share(e.to_string()))
+        })
+    }
+
     fn connect(
         &self,
         pass: MediaPass,
@@ -116,10 +164,10 @@ impl CallEngine for LiveKitEngine {
         devices: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
-        let audio = self.audio.clone();
+        let (audio, screens) = (self.audio.clone(), self.screens.clone());
         Box::pin(async move {
             let (call, (input, output)) =
-                call::LiveKitCall::connect(audio, pass, controls, devices, events).await?;
+                call::LiveKitCall::connect(audio, screens, pass, controls, devices, events).await?;
             Ok(Connected {
                 call: Box::new(call),
                 input,

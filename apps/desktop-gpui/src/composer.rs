@@ -3,20 +3,24 @@
 //! messages is shown on the rows themselves.
 
 use gpui::{
-    Context, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder, px,
+    Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
+    StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
+use yapp_client_core::cache::Timeline;
 use yapp_domain::{ChannelId, MessageBody, MessageId};
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::draft_gif::DraftGif;
+use crate::emoji_picker::ShortcodeMatches;
 use crate::errors;
 use crate::icons::{Icon, icon_button};
+use crate::mentions::MentionMatches;
 use crate::message_list::PENDING_GRACE_MS;
+use crate::replies::ReplyTarget;
 use crate::shell::Shell;
-use crate::text_input::MESSAGE_ROW;
+use crate::text_input::{MESSAGE_ROW, TextInput};
 use crate::theme::Theme;
 
 /// How to use the composer, shown under it. Pasting covers images copied from
@@ -26,6 +30,57 @@ const HINT: &str = if cfg!(target_os = "macos") {
 } else {
     "Enter to send · ↑ to edit your last message · Ctrl+V or drop to attach images and files"
 };
+
+/// Where you write and read: the open channel, or the thread open beside it. Names a
+/// composer, and the list of messages above it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComposeTarget {
+    /// The open channel's, under its messages.
+    Channel,
+    /// The open thread's (ADR-0015).
+    Thread,
+}
+
+/// What one composer holds besides its text: the message it answers and the
+/// suggestions for what's being typed. Each composer has its own, so the same code
+/// serves them all.
+pub(crate) struct ComposerState {
+    pub(crate) input: Entity<TextInput>,
+    /// The message its next send answers.
+    pub(crate) replying_to: Option<ReplyTarget>,
+    /// People suggested for the `@name` being typed.
+    pub(crate) mention: Option<MentionMatches>,
+    /// Emoji matching the `:shortcode` being typed.
+    pub(crate) shortcode: Option<ShortcodeMatches>,
+    /// A draft just put in it, so its change isn't taken for typing.
+    pub(crate) restored_draft: Option<String>,
+    /// Saves its draft after a pause in typing.
+    pub(crate) draft_save: Option<Task<()>>,
+}
+
+impl ComposerState {
+    pub(crate) fn new(input: Entity<TextInput>) -> ComposerState {
+        ComposerState {
+            input,
+            replying_to: None,
+            mention: None,
+            shortcode: None,
+            restored_draft: None,
+            draft_save: None,
+        }
+    }
+
+    /// Whether it shows suggestions (names or emoji).
+    pub(crate) fn suggesting(&self) -> bool {
+        self.mention.is_some() || self.shortcode.is_some()
+    }
+
+    /// Drop its suggestions.
+    pub(crate) fn stop_suggesting(&mut self) {
+        self.mention = None;
+        self.shortcode = None;
+    }
+}
 
 /// How the composer's draft goes out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,11 +104,54 @@ pub(crate) fn sending(text: &str, files: usize, gif: bool) -> Sending {
 }
 
 impl Shell {
+    /// The composer `target` names, if it's there.
+    pub(crate) fn composer(&self, target: ComposeTarget) -> Option<&ComposerState> {
+        match target {
+            ComposeTarget::Channel => Some(&self.composer),
+            ComposeTarget::Thread => self.thread.as_ref().map(|t| &t.composer),
+        }
+    }
+
+    pub(crate) fn composer_mut(&mut self, target: ComposeTarget) -> Option<&mut ComposerState> {
+        match target {
+            ComposeTarget::Channel => Some(&mut self.composer),
+            ComposeTarget::Thread => self.thread.as_mut().map(|t| &mut t.composer),
+        }
+    }
+
+    /// The timeline `target`'s composer writes in, if it's open.
+    pub(crate) fn timeline_of(&self, target: ComposeTarget) -> Option<Timeline> {
+        match target {
+            ComposeTarget::Channel => self.channel.map(Timeline::Channel),
+            ComposeTarget::Thread => self.thread.as_ref().map(|t| Timeline::Thread {
+                channel: t.channel,
+                root: t.root,
+            }),
+        }
+    }
+
+    /// The composer you're writing in: the one focused last.
+    pub(crate) fn writing_in(&self) -> ComposeTarget {
+        self.writing_in
+    }
+
+    /// Put the caret in `target`'s composer.
+    pub(crate) fn focus_composer_of(
+        &self,
+        target: ComposeTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(composer) = self.composer(target) {
+            window.focus(&composer.input.focus_handle(cx), cx);
+        }
+    }
+
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(channel) = self.channel else {
             return;
         };
-        let text = self.composer.read(cx).text().to_string();
+        let text = self.composer.input.read(cx).text().to_string();
         let gif = self.draft_gifs.get(channel).cloned();
         match sending(&text, self.pending_files.len(), gif.is_some()) {
             Sending::Nothing => {}
@@ -85,9 +183,9 @@ impl Shell {
             return;
         }
         self.composer_error = None;
-        self.composer.update(cx, |c, cx| c.clear(window, cx));
+        self.composer.input.update(cx, |c, cx| c.clear(window, cx));
         let client = self.client.clone();
-        let replying_to = self.replying_to.take();
+        let replying_to = self.composer.replying_to.take();
         let reply_to = replying_to.as_ref().map(|r| r.id);
         let job = self.rt.spawn(async move {
             match reply_to {
@@ -107,8 +205,8 @@ impl Shell {
                     s.composer_error = Some(format!("Not queued: {e}"));
                     // Keep answering, unless another reply was begun or the channel
                     // changed meanwhile (a reply answers a message in its own channel).
-                    if s.replying_to.is_none() && s.channel == Some(channel) {
-                        s.replying_to = replying_to;
+                    if s.composer.replying_to.is_none() && s.channel == Some(channel) {
+                        s.composer.replying_to = replying_to;
                     }
                     cx.notify();
                 }
@@ -140,7 +238,7 @@ impl Shell {
         self.composer_error = None;
         let files: Vec<PathBuf> = self.pending_files.iter().map(|f| f.path.clone()).collect();
         let client = self.client.clone();
-        let reply_to = self.replying_to.as_ref().map(|r| r.id);
+        let reply_to = self.composer.replying_to.as_ref().map(|r| r.id);
         let sent_gif = gif.clone();
         let job = self.rt.spawn(async move {
             let mut uploaded = Vec::with_capacity(files.len());
@@ -197,11 +295,11 @@ impl Shell {
         if gif.is_some() && self.draft_gifs.get(channel) == gif.as_ref() {
             self.draft_gifs.take(channel);
         }
-        if self.replying_to.as_ref().map(|r| r.id) == reply_to {
-            self.replying_to = None;
+        if self.composer.replying_to.as_ref().map(|r| r.id) == reply_to {
+            self.composer.replying_to = None;
         }
         if self.channel == Some(channel) {
-            self.composer.update(cx, |c, cx| c.clear(window, cx));
+            self.composer.input.update(cx, |c, cx| c.clear(window, cx));
         } else {
             // Sent after you moved on: what was saved as its draft has gone out.
             self.forget_draft(channel);
@@ -215,7 +313,7 @@ impl Shell {
     ) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let focused = self.composer.focus_handle(cx).is_focused(window);
+        let focused = self.composer.input.focus_handle(cx).is_focused(window);
         let hint = match (&self.composer_error, self.typing_line()) {
             (Some(e), _) => div().text_color(c.danger).child(e.clone()),
             (None, Some(typing)) => div().text_color(c.ink).child(typing),
@@ -229,9 +327,9 @@ impl Shell {
             .when(!self.pending_files.is_empty(), |d| {
                 d.child(self.render_pending_files(cx))
             })
-            .children(self.render_reply_bar(cx))
-            .children(self.render_shortcode_matches(cx))
-            .children(self.render_mention_matches(cx))
+            .children(self.render_reply_bar(ComposeTarget::Channel, cx))
+            .children(self.render_shortcode_matches(ComposeTarget::Channel, cx))
+            .children(self.render_mention_matches(ComposeTarget::Channel, cx))
             .children(self.render_sticker_suggestions(cx))
             .child(
                 // A group: the message input inside is the text field assistive technology
@@ -256,7 +354,7 @@ impl Shell {
                             .size(px(MESSAGE_ROW))
                             .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
                     )
-                    .child(div().flex_1().min_w_0().child(self.composer.clone()))
+                    .child(div().flex_1().min_w_0().child(self.composer.input.clone()))
                     .child(
                         icon_button("composer-gifs", Icon::Gif, "GIFs", &t)
                             .size(px(MESSAGE_ROW))
