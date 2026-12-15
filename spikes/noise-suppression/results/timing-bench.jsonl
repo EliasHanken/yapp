@@ -1,0 +1,12 @@
+{"candidate":"webrtc-ns","setup_ms":0.3,"frames":39582,"mean_us":12.0,"p50_us":10.9,"p99_us":35.9,"max_us":152.8,"core_pct":0.12}
+{"candidate":"webrtc-ns","setup_ms":0.0,"frames":39582,"mean_us":11.5,"p50_us":10.8,"p99_us":32.1,"max_us":324.9,"core_pct":0.12}
+{"candidate":"webrtc-ns","setup_ms":0.0,"frames":39582,"mean_us":11.9,"p50_us":10.8,"p99_us":38.2,"max_us":134.5,"core_pct":0.12}
+{"candidate":"rnnoise","setup_ms":0.1,"frames":39582,"mean_us":29.1,"p50_us":27.1,"p99_us":77.4,"max_us":193.8,"core_pct":0.29}
+{"candidate":"rnnoise","setup_ms":0.0,"frames":39582,"mean_us":28.9,"p50_us":27.1,"p99_us":73.2,"max_us":218.7,"core_pct":0.29}
+{"candidate":"rnnoise","setup_ms":0.0,"frames":39582,"mean_us":29.4,"p50_us":27.2,"p99_us":70.5,"max_us":4120.7,"core_pct":0.29}
+{"candidate":"dfn3","setup_ms":62.7,"frames":39582,"mean_us":322.5,"p50_us":290.4,"p99_us":689.5,"max_us":21778.9,"core_pct":3.23}
+{"candidate":"dfn3","setup_ms":48.6,"frames":39582,"mean_us":301.6,"p50_us":281.8,"p99_us":609.8,"max_us":1218.9,"core_pct":3.02}
+{"candidate":"dfn3","setup_ms":52.7,"frames":39582,"mean_us":315.1,"p50_us":282.8,"p99_us":702.0,"max_us":67628.9,"core_pct":3.15}
+{"candidate":"dfn3-24db","setup_ms":64.2,"frames":39582,"mean_us":327.9,"p50_us":297.5,"p99_us":677.8,"max_us":1538.9,"core_pct":3.28}
+{"candidate":"dfn3-24db","setup_ms":59.4,"frames":39582,"mean_us":301.3,"p50_us":279.8,"p99_us":635.8,"max_us":1753.1,"core_pct":3.01}
+{"candidate":"dfn3-24db","setup_ms":46.6,"frames":39582,"mean_us":303.4,"p50_us":279.9,"p99_us":657.7,"max_us":5558.3,"core_pct":3.03}

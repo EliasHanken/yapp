@@ -1,0 +1,38 @@
+# ML noise suppression spike. Findings: docs/research/noise-suppression.md.
+#
+# Its own workspace on purpose, like spikes/livekit: the main workspace, check.sh and CI
+# never build it. Build it from this directory. The `apm` feature links LiveKit's
+# prebuilt libwebrtc; point LK_CUSTOM_WEBRTC at the copy scripts/libwebrtc.sh unpacked.
+[workspace]
+resolver = "3"
+
+[package]
+name = "ns-spike"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[features]
+default = ["rnnoise", "dfn", "apm"]
+rnnoise = ["dep:nnnoiseless"]
+dfn = ["dep:deep_filter", "dep:ndarray"]
+apm = ["dep:libwebrtc"]
+
+[dependencies]
+hound = "3.5"
+nnnoiseless = { version = "=0.5.2", default-features = false, optional = true }
+# libDF from the DeepFilterNet repo: the crates.io release (0.2.5, 2022) predates tract.
+# v0.5.6 (2023-08) is the last that builds: main (2026-11) asks for tract 0.21, whose
+# releases since no longer build with it, and its own lockfile's 0.21.4 doesn't resolve.
+deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", tag = "v0.5.6", default-features = false, features = ["tract", "default-model"], optional = true }
+ndarray = { version = "0.15", optional = true }
+# The exact libwebrtc that `livekit = "=0.13.0"` uses, for its AudioProcessingModule.
+libwebrtc = { version = "=0.5.0", optional = true }
+
+# The same release profile as the main workspace, so binary sizes compare.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+strip = "debuginfo"
