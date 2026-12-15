@@ -42,6 +42,7 @@ def measure(samples):
         "start": abs(samples[0]),
         "end": abs(samples[-1]),
         "click": analysis.has_click(samples),
+        "bands": analysis.bands(samples),
     }
 
 
@@ -63,6 +64,16 @@ def table(rows):
             f"| {'yes' if m['click'] else 'none'} |"
         )
     total = sum(size for _, _, size in rows)
+    names = [name for name, _, _ in analysis.BANDS]
+    lines += [
+        "",
+        "Spectral balance: each band's share of the sound's energy, in dB.",
+        "",
+        "| Sound | " + " | ".join(names) + " |",
+        "|---" * (len(names) + 1) + "|",
+    ]
+    for name, m, _ in rows:
+        lines.append(f"| `{name}` | " + " | ".join(f"{m['bands'][b]:.0f}" for b in names) + " |")
     lines.append("")
     lines.append(f"Total size: {total / 1024:.0f} KiB in {len(rows)} files.")
     return "\n".join(lines)
@@ -77,7 +88,7 @@ def preview_page(rows):
     <p>{html.escape(sound.purpose)}</p>
     <p class="muted">{html.escape(sound.character)}</p>
     <audio controls preload="none" src="../../apps/desktop-gpui/assets/sounds/{sound.name}.wav"></audio>
-    <p class="muted">{m['ms']} ms · {m['lufs']:.1f} LUFS · true peak {m['true_peak']:.1f} dBTP</p>
+    <p class="muted">{m['ms']} ms · {m['lufs']:.1f} LUFS · true peak {m['true_peak']:.1f} dBTP · body {m['bands']['body']:.0f} dB · presence {m['bands']['presence']:.0f} dB · 5–10 kHz {m['bands']['harsh']:.0f} dB</p>
   </section>"""
         )
     schedule = ", ".join(f"[{a}, {b}, {c}]" for a, b, c in RING_SCHEDULE)

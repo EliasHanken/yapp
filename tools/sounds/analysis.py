@@ -8,7 +8,7 @@ import random
 import struct
 import wave
 
-SAMPLE_RATE = 48000
+from filters import SAMPLE_RATE, biquad, highpass, lowpass
 
 # Highest allowed true peak: -1 dBTP, the usual ceiling that leaves room for the
 # overshoot a resampler or lossy codec adds.
@@ -27,18 +27,6 @@ _ABSOLUTE_GATE = -70.0
 _RELATIVE_GATE = -10.0
 
 
-def _biquad(x, coeffs):
-    (b0, b1, b2), (a1, a2) = coeffs
-    y = []
-    x1 = x2 = y1 = y2 = 0.0
-    for s in x:
-        out = b0 * s + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
-        x2, x1 = x1, s
-        y2, y1 = y1, out
-        y.append(out)
-    return y
-
-
 def _block_loudness(power):
     return -0.691 + 10 * math.log10(power) if power > 0 else -math.inf
 
@@ -48,7 +36,7 @@ def loudness(samples):
 
     Silence before or after a sound barely changes the result, unlike a plain RMS.
     """
-    k = _biquad(_biquad(samples, _SHELF), _HIGH_PASS)
+    k = biquad(biquad(samples, _SHELF), _HIGH_PASS)
     squares = [s * s for s in k]
     # Pad so a sound shorter than a block still makes one block.
     squares += [0.0] * max(0, _BLOCK - len(squares))
@@ -105,14 +93,51 @@ def true_peak(samples):
 
 def has_click(samples):
     """Whether the sound starts or stops abruptly: not at silence, or jumping to a
-    loud level within the first or last millisecond."""
+    loud level within the first or last half millisecond (a mallet's hit takes a few
+    milliseconds; a click takes one sample)."""
     if not samples:
         return False
-    edge = SAMPLE_RATE // 1000
+    edge = SAMPLE_RATE // 2000
     peak = sample_peak(samples) or 1.0
     if abs(samples[0]) > 1e-3 or abs(samples[-1]) > 1e-3:
         return True
     return sample_peak(samples[:edge]) > 0.1 * peak or sample_peak(samples[-edge:]) > 0.1 * peak
+
+
+# Bands for the spectral balance check: where "thin" (no body), "harsh" and "sizzle"
+# show up as numbers. Edges in Hz.
+BANDS = (
+    ("rumble", None, 80),
+    ("low", 80, 150),
+    ("body", 150, 400),
+    ("mid", 400, 2000),
+    ("presence", 2000, 5000),
+    ("harsh", 5000, 10000),
+    ("air", 10000, None),
+)
+
+
+# The two stages' Qs of a 4th-order Butterworth filter (flat passband).
+_BUTTER4 = (0.5412, 1.3066)
+
+
+def _energy(samples):
+    return sum(s * s for s in samples)
+
+
+def bands(samples):
+    """Each band's share of the sound's energy, in dB (0 = all of it). Bands are cut
+    with 4th-order Butterworth filters each side, so edges overlap a little."""
+    total = _energy(samples) or 1e-30
+    out = {}
+    for name, lo, hi in BANDS:
+        x = samples
+        if lo is not None:
+            x = biquad(biquad(x, highpass(lo, _BUTTER4[0])), highpass(lo, _BUTTER4[1]))
+        if hi is not None:
+            x = biquad(biquad(x, lowpass(hi, _BUTTER4[0])), lowpass(hi, _BUTTER4[1]))
+        out[name] = 10 * math.log10(max(_energy(x), 1e-30) / total)
+    return out
 
 
 def db(x):

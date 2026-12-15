@@ -22,13 +22,17 @@ What the research below agrees on, and what we take from it.
 2. **The more often it plays, the quieter and shorter it is.** UI blips are 200–460 ms;
    the message sound is the quietest of all. The ring is the only long, loud one, and it
    plays only when someone actively calls you.
-3. **No startle.** Every note has a smooth attack (8–30 ms raised-cosine ramp, never a
-   click), the ring's first note ramps over 30 ms, and the app fades the ring in over its
-   first two loops. Abrupt onsets, not loudness, are what trigger a startle.
-4. **Musical, soft, warm.** One mallet-on-glass timbre with a strong fundamental: no
-   square waves, no buzz, no high whistles. Notes stay between 330 Hz and 1.2 kHz, with
-   upper partials up to about 5 kHz so the sounds carry on laptop speakers and for people
-   with high-frequency hearing loss, without sounding shrill.
+3. **Crisp, not startling.** Each note starts with a mallet's hit: a 2.5 ms attack and a
+   few milliseconds of noise in the presence range. That is defined, but never a
+   one-sample click; nothing reaches a tenth of its peak in the first half millisecond.
+   Startle comes from a sudden rise to a *loud* level. Our sounds are quiet (−18 to
+   −26 LUFS), and the app fades the ring in over its first two loops.
+4. **Warm body, clear edge, nothing piercing.** One wooden-mallet timbre (marimba-like),
+   with fundamentals between 165 and 590 Hz, so most energy sits in the 150–400 Hz body.
+   Short-lived upper harmonics and the hit give presence (2–5 kHz). The family EQ dips
+   6–10 kHz and softens the air above. Energy spread across harmonics also helps people
+   with high-frequency hearing loss and small laptop speakers. No square waves, no buzz,
+   no beating partials.
 5. **Tell them apart by rhythm and direction first.** Up means arriving or turning on;
    down means leaving or turning off. Different sounds have different numbers of notes
    and different registers, not just different pitches.
@@ -44,15 +48,74 @@ third, played on one timbre. The ring states it; joining plays it up; leaving pl
 down; someone else joining plays its last two notes. Mute and deafen use their own
 interval (E–B, a fourth) so they read as "controls", not "people".
 
-The timbre (`tools/sounds/synth.py`) is four sine partials: the fundamental, a copy 4
-cents sharp (a slow shimmer), the 2nd and the 4th, the upper two dying away faster than
-the fundamental. It sounds like a soft mallet on a glass bar.
+The timbre (`tools/sounds/synth.py`) is a wooden mallet. It has six harmonic partials
+(1, 2, 3, 4, 6, 8) and a noise hit:
+- **1:** the fundamental, the body.
+- **2 and 3:** round it out.
+- **4:** the marimba's tuned overtone, gone within tens of milliseconds, which reads as wood rather than metal.
+- **6 and 8:** a short edge in the presence range, dying four to five times faster than the body.
+- **The hit:** 6 ms of seeded noise, band-limited to 1.2–4.5 kHz, with a 1.5 ms ramp.
+
+All partials are whole multiples, so nothing beats. Each note decays with a time
+constant of a fifth of its length, so it rings out briefly.
+
+**Revision, 2026-12-15.** The founder's feedback on the first set was "chimy", "almost
+like a high-pass filter", "more crisp", "proper EQ". In response:
+- The register moved down an octave, into the body range.
+- The 4-cent shimmer partial went, and the long glassy ring-out became a short wooden one.
+- The mallet hit was added.
+- The family EQ below was added.
+
+The band numbers (in the spectral balance table further down) show it:
+
+| Band share, dB | First set: ring / join / message | Now: ring / join / message |
+|---|---|---|
+| Body (150–400 Hz) | −13 / −11 / −32 | **−1 / −1 / −9** |
+| Mid (400 Hz–2 kHz) | 0 / 0 / 0 | −6 / −6 / −1 |
+| Presence (2–5 kHz) | −27 / −28 / −17 | **−21 / −21 / −20** |
+| Harsh (5–10 kHz) | −48 / −50 / −34 | −43 / −43 / −32 |
+| Air (above 10 kHz) | −76 / −78 / −60 | −69 / −66 / −59 |
+
+## EQ
+
+Every sound runs through one **family EQ** after synthesis, then normalization
+(`tools/sounds/eq.py`, Robert Bristow-Johnson's Audio EQ Cookbook biquads). A sound may
+change a stage; it never adds one. To match it in a DAW, use a parametric EQ with these
+settings:
+
+| Stage | Type | Frequency | Gain | Q / slope | Why |
+|---|---|---|---|---|---|
+| Low cut | High-pass, 12 dB/oct | 80 Hz | | Q 0.71 | Rumble only; the body is untouched |
+| Body | Peak | 250 Hz | +1.5 dB | Q 0.8 | Low-mid weight small speakers lose first |
+| Presence | Peak | 3.2 kHz | +4 dB | Q 0.9 | Crispness, where the ear is most sensitive |
+| De-harsh | Peak | 7.5 kHz | −3 dB | Q 1.4 | Where synthesized overtones pierce |
+| Air | High shelf | 10 kHz | −2 dB | slope 0.7 | Softens anything that sizzles |
+
+The per-sound changes:
+- `ring_incoming`: de-harsh −4 dB, because it repeats.
+- `message`: de-harsh −5 dB and its upper partials at 70%, because it is the highest sound.
+
+**Spectral balance check.** `analysis.bands` measures each band's share of a sound's
+energy, using 4th-order Butterworth band filters:
+- rumble: below 80 Hz;
+- low: 80–150 Hz;
+- body: 150–400 Hz;
+- mid: 400 Hz–2 kHz;
+- presence: 2–5 kHz;
+- harsh: 5–10 kHz;
+- air: above 10 kHz.
+
+The tests fail a sound that is:
+- **thin:** body below −10 dB (−20 for `message`);
+- **dull:** presence below −36 dB;
+- **piercing:** 5–10 kHz above −30 dB;
+- **rumbly:** below 80 Hz above −25 dB.
 
 ## The set
 
 | Sound | For | Character |
 |---|---|---|
-| `ring_incoming` | Someone is calling you. Loops while it rings. | The motif twice: A–D–F#, then an answering D–F#. |
+| `ring_incoming` | Someone is calling you. Loops while it rings. | The motif twice on the wooden mallet: A–D–F#, then an answering D–F#. |
 | `ring_outgoing` | You are calling; it's ringing on their side. Loops. | One soft, low A+D chord per loop. Patient, clearly not the incoming ring. |
 | `join_self` | You joined voice or a call. | A–D–F# up, quick. |
 | `leave_self` | You left voice, or your call ended. | F#–D–A down, slower, darker. |
@@ -63,7 +126,7 @@ the fundamental. It sounds like a soft mallet on a glass bar.
 | `deafen` | You deafened. | Mute's step plus a third note an octave down. |
 | `undeafen` | You undeafened. | Deafen reversed. |
 | `call_ended` | Someone declined your call, or nobody answered it. | Two low, slow notes down (B–F#), below the motif. |
-| `message` | A mention or DM while YAPP isn't focused. | A quiet high A–D pair, like a glass tapped twice. |
+| `message` | A mention or DM while YAPP isn't focused. | A quiet A–D pair, like a wooden bar tapped twice. |
 
 ### The ring over time
 
@@ -73,7 +136,7 @@ same):
 
 | Since the ring started | Loop period | Level |
 |---|---|---|
-| 0–15 s | 3.0 s (1.45 s sound, 1.55 s rest) | 0 dB (the first two loops fade in: −6, −3 dB) |
+| 0–15 s | 3.0 s (1.35 s sound, 1.65 s rest) | 0 dB (the first two loops fade in: −6, −3 dB) |
 | 15–30 s | 4.5 s | −3 dB |
 | after 30 s | 6.0 s | −6 dB |
 
@@ -118,27 +181,44 @@ every 3 s at a quieter level throughout: the caller is looking at the app alread
   Targets: UI blips −20 LUFS; someone else joining or leaving −22; call ended −21; incoming
   ring −18 (it has to reach you across a room); outgoing ring −23; message −26.
 - **Peaks:** at most −1 dBTP (true peak, 4× oversampled). In practice every sound peaks
-  between −6 and −16 dBFS, so there is room to raise the whole set if it proves too quiet.
+  between −4 and −15 dBFS, so there is room to raise the whole set if it proves too quiet.
 - **Edges:** each file starts and ends on an exact zero sample, and nothing reaches a tenth
-  of its peak in the first or last millisecond (no clicks).
-- **Total size:** 522 KiB for 12 files.
+  of its peak in the first or last half millisecond (no clicks).
+- **Total size:** 518 KiB for 12 files.
 
 Measured by `generate.py` (no sound was played to check these):
 
 | Sound | Length | Loudness | Sample peak | True peak | First / last sample | Clicks |
 |---|---|---|---|---|---|---|
-| `ring_incoming` | 1450 ms | -18.0 LUFS | -6.4 dBFS | -6.4 dBTP | 0 / 0 | none |
-| `ring_outgoing` | 700 ms | -23.0 LUFS | -9.5 dBFS | -9.5 dBTP | 0 / 0 | none |
-| `join_self` | 440 ms | -20.0 LUFS | -9.2 dBFS | -9.2 dBTP | 0 / 0 | none |
-| `leave_self` | 460 ms | -20.0 LUFS | -9.3 dBFS | -9.3 dBTP | 0 / 0 | none |
-| `join_other` | 320 ms | -22.0 LUFS | -11.3 dBFS | -11.3 dBTP | 0 / 0 | none |
-| `leave_other` | 320 ms | -22.0 LUFS | -11.6 dBFS | -11.6 dBTP | 0 / 0 | none |
-| `mute` | 200 ms | -20.0 LUFS | -8.5 dBFS | -8.5 dBTP | 0 / 0 | none |
-| `unmute` | 200 ms | -20.0 LUFS | -8.9 dBFS | -8.9 dBTP | 0 / 0 | none |
-| `deafen` | 300 ms | -20.0 LUFS | -8.7 dBFS | -8.7 dBTP | 0 / 0 | none |
-| `undeafen` | 300 ms | -20.0 LUFS | -9.1 dBFS | -9.1 dBTP | 0 / 0 | none |
-| `call_ended` | 560 ms | -21.0 LUFS | -9.8 dBFS | -9.8 dBTP | 0 / 0 | none |
-| `message` | 310 ms | -26.0 LUFS | -15.5 dBFS | -15.5 dBTP | 0 / 0 | none |
+| `ring_incoming` | 1350 ms | -18.0 LUFS | -3.8 dBFS | -3.8 dBTP | 0 / 0 | none |
+| `ring_outgoing` | 580 ms | -23.0 LUFS | -7.5 dBFS | -7.5 dBTP | 0 / 0 | none |
+| `join_self` | 430 ms | -20.0 LUFS | -6.7 dBFS | -6.7 dBTP | 0 / 0 | none |
+| `leave_self` | 470 ms | -20.0 LUFS | -7.4 dBFS | -7.4 dBTP | 0 / 0 | none |
+| `join_other` | 330 ms | -22.0 LUFS | -8.6 dBFS | -8.6 dBTP | 0 / 0 | none |
+| `leave_other` | 330 ms | -22.0 LUFS | -9.3 dBFS | -9.3 dBTP | 0 / 0 | none |
+| `mute` | 230 ms | -20.0 LUFS | -7.5 dBFS | -7.5 dBTP | 0 / 0 | none |
+| `unmute` | 230 ms | -20.0 LUFS | -7.9 dBFS | -7.9 dBTP | 0 / 0 | none |
+| `deafen` | 330 ms | -20.0 LUFS | -8.0 dBFS | -8.0 dBTP | 0 / 0 | none |
+| `undeafen` | 330 ms | -20.0 LUFS | -8.1 dBFS | -8.1 dBTP | 0 / 0 | none |
+| `call_ended` | 570 ms | -21.0 LUFS | -7.3 dBFS | -7.3 dBTP | 0 / 0 | none |
+| `message` | 340 ms | -26.0 LUFS | -14.2 dBFS | -14.2 dBTP | 0 / 0 | none |
+
+Spectral balance: each band's share of the sound's energy, in dB.
+
+| Sound | rumble | low | body | mid | presence | harsh | air |
+|---|---|---|---|---|---|---|---|
+| `ring_incoming` | -38 | -21 | -1 | -6 | -21 | -43 | -69 |
+| `ring_outgoing` | -35 | -15 | -0 | -12 | -28 | -56 | -81 |
+| `join_self` | -36 | -19 | -1 | -6 | -21 | -43 | -66 |
+| `leave_self` | -34 | -16 | -1 | -9 | -26 | -46 | -68 |
+| `join_other` | -38 | -25 | -2 | -5 | -21 | -42 | -66 |
+| `leave_other` | -38 | -23 | -1 | -7 | -24 | -45 | -67 |
+| `mute` | -35 | -18 | -1 | -10 | -29 | -46 | -66 |
+| `unmute` | -36 | -20 | -1 | -8 | -23 | -44 | -66 |
+| `deafen` | -27 | -8 | -1 | -12 | -31 | -46 | -66 |
+| `undeafen` | -29 | -11 | -1 | -9 | -23 | -45 | -66 |
+| `call_ended` | -29 | -9 | -1 | -16 | -35 | -56 | -76 |
+| `message` | -50 | -38 | -9 | -1 | -20 | -32 | -59 |
 
 ## Provenance
 
