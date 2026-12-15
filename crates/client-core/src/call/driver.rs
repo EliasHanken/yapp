@@ -16,7 +16,7 @@ use yapp_domain::{ChannelId, UserId};
 use super::speaking::Speaking;
 use super::{
     BoxFuture, Call, CallControls, CallEngine, CallError, CallEvent, CallEvents, CallState,
-    DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, Speaker, devices, stats,
+    DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, Speaker, devices, noise, stats,
 };
 use crate::client::ClientEvent;
 use crate::engine::Shared;
@@ -210,7 +210,8 @@ impl Driver {
                     Ok(
                         ClientEvent::VoiceChanged
                         | ClientEvent::Connection(_)
-                        | ClientEvent::AudioDevicesChanged,
+                        | ClientEvent::AudioDevicesChanged
+                        | ClientEvent::NoiseSuppressionChanged,
                     )
                     | Err(broadcast::error::RecvError::Lagged(_)) => return Next::Continue,
                     // Messages and the like: nothing for the call.
@@ -268,6 +269,9 @@ impl Driver {
                             }
                         }
                         Some(CallEvent::DevicesChanged(lists)) => devices::listed(&self.sh, lists),
+                        Some(CallEvent::NoiseSuppression(active)) => {
+                            noise::set_active(&self.sh, Some(active));
+                        }
                         Some(CallEvent::Reconnecting) => {
                             set_state(&self.sh, CallState::Reconnecting);
                         }
@@ -406,6 +410,7 @@ async fn hang_up(sh: &Shared, live: Option<Live>) {
         tracing::warn!("hanging up took too long; left to the media server");
     }
     set_speakers(sh, Vec::new());
+    noise::set_active(sh, None);
     stats::ended(sh);
     for kind in [DeviceKind::Input, DeviceKind::Output] {
         switch_failed(sh, kind, None);
@@ -467,6 +472,7 @@ fn controls(sh: &Shared) -> CallControls {
     CallControls {
         send: voice::mic_open_now(sh),
         deafened: sh.voice.choice().self_deaf,
+        noise_suppression: noise::chosen(sh),
     }
 }
 

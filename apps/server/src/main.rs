@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use clap::{Parser, Subcommand, ValueEnum};
 use yapp_domain::Username;
+use yapp_server::client_addr::{PerAddressIpv6, TrustedProxies};
 use yapp_server::seed::{self, SeedOutcome};
 use yapp_server::{config, db, invites};
 
@@ -62,6 +63,27 @@ enum Command {
         /// How strictly GIF search filters content: off, low, medium or high.
         #[arg(long, env = "YAPP_GIF_CONTENT_FILTER", default_value = "medium")]
         gif_content_filter: String,
+        /// A reverse proxy in front of this server, such as `127.0.0.1` or `10.0.0.0/8`:
+        /// for connections from it, the client's address is read from X-Forwarded-For.
+        /// Repeat for more, or list them in YAPP_TRUSTED_PROXIES separated by commas.
+        /// Without it, the header is ignored.
+        #[arg(
+            long = "trusted-proxy",
+            env = "YAPP_TRUSTED_PROXIES",
+            value_delimiter = ','
+        )]
+        trusted_proxies: Vec<String>,
+        /// An IPv6 range whose network assigns each device its address, such as a
+        /// tailnet's `fd7a:115c:a1e0::/48`: there each address is one client for the
+        /// per-address limits, instead of each /64. Repeat for more, or list them in
+        /// YAPP_PER_ADDRESS_IPV6 separated by commas. Never a range where devices pick
+        /// their own addresses.
+        #[arg(
+            long = "per-address-ipv6",
+            env = "YAPP_PER_ADDRESS_IPV6",
+            value_delimiter = ','
+        )]
+        per_address_ipv6: Vec<String>,
     },
     /// Insert development data (applies migrations first).
     Seed {
@@ -152,7 +174,22 @@ async fn main() -> anyhow::Result<()> {
             media_api_key,
             klipy_key_file,
             gif_content_filter,
+            trusted_proxies,
+            per_address_ipv6,
         } => {
+            let trusted_proxies = TrustedProxies::parse(&trusted_proxies)
+                .context("--trusted-proxy / YAPP_TRUSTED_PROXIES")?;
+            let per_address_ipv6 = PerAddressIpv6::parse(&per_address_ipv6)
+                .context("--per-address-ipv6 / YAPP_PER_ADDRESS_IPV6")?;
+            if !trusted_proxies.is_empty() {
+                tracing::info!(
+                    ?trusted_proxies,
+                    "reading client addresses from X-Forwarded-For"
+                );
+            }
+            if !per_address_ipv6.is_empty() {
+                tracing::info!(?per_address_ipv6, "limiting these IPv6 ranges per address");
+            }
             let media = config::media_config(
                 media_url,
                 media_api_url,
@@ -207,6 +244,8 @@ async fn main() -> anyhow::Result<()> {
                 objects_dir: data_dir.join("objects"),
                 media,
                 gifs,
+                trusted_proxies,
+                per_address_ipv6,
                 ..Default::default()
             };
             yapp_server::app::serve(pool, bind, config, tls).await

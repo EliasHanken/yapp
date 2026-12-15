@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, ChannelMedium, SessionId, UserId};
+use yapp_protocol::http::RateLimitKind;
 use yapp_protocol::http::{JoinVoiceRequest, JoinVoiceResponse, MediaGrantDto, UpdateVoiceRequest};
+use yapp_protocol::share::StartShareRequest;
 
 use crate::app::AppState;
 use crate::authz;
@@ -40,15 +42,18 @@ pub async fn join(
             .map_err(refused)?,
     };
     // Access may have gone between the check and taking the seat, with the recheck that
-    // follows a change running before the seat existed. Looking again closes that gap.
-    if !can_read(state, user, channel).await? {
+    // follows a change running before the seat existed. Looking again closes that gap,
+    // and says what the pass may send.
+    let rights = media_rights(state, user, channel).await?;
+    if !rights.join {
         state.hub.leave_voice_in(user, channel);
         return Err(AppError::NotFound);
     }
+    let now = OffsetDateTime::now_utc();
     let media = state
         .media
         .as_ref()
-        .map(|m| crate::media::grant(m.as_ref(), user, channel, OffsetDateTime::now_utc()));
+        .map(|m| crate::media::grant(m.as_ref(), user, channel, rights, now));
     Ok(JoinVoiceResponse { states, media })
 }
 
@@ -65,25 +70,72 @@ pub(crate) fn refused(refused: JoinRefused) -> AppError {
 
 /// A fresh pass into the room of the seat `session` holds, to reconnect its audio. Not
 /// found without a seat on this device or a media service.
-pub fn media_grant(
+pub async fn media_grant(
     state: &AppState,
     user: UserId,
     session: SessionId,
 ) -> Result<MediaGrantDto, AppError> {
     let media = state.media.as_ref().ok_or(AppError::NotFound)?;
-    match state.hub.voice_seat_of(user) {
-        Some((channel, seat)) if seat == session => Ok(crate::media::grant(
-            media.as_ref(),
-            user,
-            channel,
-            OffsetDateTime::now_utc(),
-        )),
-        _ => Err(AppError::NotFound),
+    let channel = state
+        .hub
+        .voice_seat_here(user, session)
+        .ok_or(AppError::NotFound)?;
+    let rights = media_rights(state, user, channel).await?;
+    if !rights.join {
+        return Err(AppError::NotFound);
+    }
+    let now = OffsetDateTime::now_utc();
+    Ok(crate::media::grant(
+        media.as_ref(),
+        user,
+        channel,
+        rights,
+        now,
+    ))
+}
+
+/// `session`'s device started sharing (M2b), or switched what it shares: others in its
+/// room see it. Not found without a seat on this device; forbidden where `user` may not
+/// share. The media server carries a share only if the pass allows it: this is what
+/// others are told, as with muting.
+pub async fn start_share(
+    state: &AppState,
+    user: UserId,
+    session: SessionId,
+    req: StartShareRequest,
+) -> Result<(), AppError> {
+    state.limit(RateLimitKind::Voice, user)?;
+    let channel = state
+        .hub
+        .voice_seat_here(user, session)
+        .ok_or(AppError::NotFound)?;
+    if !media_rights(state, user, channel).await?.share_screen {
+        return Err(AppError::Forbidden);
+    }
+    let now = OffsetDateTime::now_utc();
+    // The seat may have moved or ended while the rights were looked up.
+    if state
+        .hub
+        .start_sharing(user, session, channel, req.kind, now)
+    {
+        Ok(())
+    } else {
+        Err(AppError::NotFound)
     }
 }
 
+/// `session`'s device stopped sharing. Fine if it wasn't.
+pub fn stop_share(state: &AppState, user: UserId, session: SessionId) {
+    state.hub.stop_sharing(user, session);
+}
+
 /// Change mute or deafen. Not found if `user` isn't in voice.
+/// Unmuting or undeafening shows you louder to everyone in the channel, so it counts
+/// against a limit; muting and deafening never do.
 pub fn update(state: &AppState, user: UserId, req: UpdateVoiceRequest) -> Result<(), AppError> {
+    if req.self_mute == Some(false) || req.self_deaf == Some(false) {
+        state.limit(RateLimitKind::Voice, user)?;
+    }
     if state.hub.update_voice(user, req.self_mute, req.self_deaf) {
         Ok(())
     } else {
@@ -163,6 +215,16 @@ async fn room_if_readable(
             "unknown medium {medium:?}"
         ))),
     }
+}
+
+/// [`authz::media_rights`], on a connection from the pool.
+async fn media_rights(
+    state: &AppState,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<authz::MediaRights, AppError> {
+    let mut conn = state.pool.acquire().await?;
+    authz::media_rights(&mut conn, user, channel).await
 }
 
 pub(crate) async fn can_read(

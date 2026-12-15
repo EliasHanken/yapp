@@ -21,6 +21,10 @@ pub const DIRECTORY: &str = "directory.v1";
 /// it ignore it, as any unknown frame).
 pub const CALLS: &str = "calls.v1";
 
+/// Screen sharing (M2b): `sources` in media passes, `sharing` in voice states, and
+/// `PUT`/`DELETE /v1/voice/share` (see [`crate::share`]). Older apps ignore the fields.
+pub const SHARE: &str = "share.v1";
+
 /// Threads (ADR-0015): `thread.reply`, `thread.reply_updated` and `thread.updated`. A
 /// reply in a thread only (no channel seq) reaches only connections, and HTTP requests,
 /// that ask for this; older apps never see one.
@@ -34,6 +38,7 @@ pub const FEATURES: &[&str] = &[
     TYPING,
     DIRECTORY,
     CALLS,
+    SHARE,
     THREADS,
 ];
 

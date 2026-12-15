@@ -18,6 +18,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use yapp_domain::{ChannelId, UserId, WorkspaceId};
 use yapp_protocol::gateway::{ClientFrame, Hello, ServerFrame};
 use yapp_protocol::http::{CreateChannelResponse, JoinVoiceResponse, VoiceStateDto};
+use yapp_protocol::share::ShareKind;
 use yapp_server::app::Config;
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -116,6 +117,7 @@ fn state(user: UserId, channel: ChannelId, mute: bool, deaf: bool) -> VoiceState
         channel_id: channel,
         self_mute: mute,
         self_deaf: deaf,
+        sharing: None,
     }
 }
 
@@ -467,4 +469,350 @@ async fn each_device_learns_whether_it_holds_your_seat(pool: PgPool) {
 
     assert_eq!(c.leave_voice(&desktop).await, StatusCode::NO_CONTENT);
     assert_eq!(seat_frame(&mut desktop_ws).await, None, "left");
+}
+
+// Screen sharing (M2b slice 1): who is sharing shows in voice states, the way muting
+// does. Only the device holding the seat may say it shares, and only where the person
+// may share; the share ends with the seat.
+
+impl Ctx {
+    async fn share(&self, token: &str, body: serde_json::Value) -> StatusCode {
+        self.http
+            .put(self.url("/v1/voice/share"))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+
+    async fn stop_sharing(&self, token: &str) -> StatusCode {
+        self.http
+            .delete(self.url("/v1/voice/share"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+}
+
+/// The next voice state for `user`, failing on anything else.
+async fn next_state(ws: &mut Ws, user: UserId) -> VoiceStateDto {
+    match next_frame(ws, WAIT).await {
+        Some(ServerFrame::VoiceJoined(state)) if state.user_id == user => state,
+        other => panic!("expected {user}'s voice state, got {other:?}"),
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn sharing_is_seen_live_by_readers_only_and_ends_with_the_seat(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let lounge = c.voice_channel(&alice, c.s.ws_a, "lounge", "public").await;
+    let (mut bob_ws, _) = connect(&c, &bob).await;
+    let (mut carol_ws, _) = connect(&c, &carol).await;
+    let (_alice_ws, _) = connect(&c, &alice).await;
+    c.join_voice(&alice, lounge).await;
+    next_state(&mut bob_ws, c.s.alice).await;
+
+    let before = time::OffsetDateTime::now_utc();
+    assert_eq!(
+        c.share(&alice, json!({"kind": "window"})).await,
+        StatusCode::NO_CONTENT
+    );
+    let after = time::OffsetDateTime::now_utc();
+    let shown = next_state(&mut bob_ws, c.s.alice).await;
+    let share = shown.sharing.expect("bob sees alice sharing");
+    assert_eq!(share.kind, Some(ShareKind::Window));
+    // The wire keeps whole seconds' precision and better; allow for rounding.
+    assert!(
+        share.since >= before - time::Duration::seconds(1) && share.since <= after,
+        "since when: {:?}",
+        share.since
+    );
+    assert_eq!(
+        shown,
+        VoiceStateDto {
+            sharing: Some(share),
+            ..state(c.s.alice, lounge, false, false)
+        }
+    );
+    expect_quiet(&mut carol_ws, "carol can't read ws_a").await;
+    let (_late, snapshot) = connect(&c, &bob).await;
+    assert_eq!(
+        snapshot,
+        vec![shown],
+        "a new connection's snapshot says so too"
+    );
+
+    assert_eq!(
+        c.update_voice(&alice, json!({"self_mute": true})).await,
+        StatusCode::NO_CONTENT
+    );
+    let muted = next_state(&mut bob_ws, c.s.alice).await;
+    assert_eq!(
+        (muted.self_mute, muted.sharing),
+        (true, Some(share)),
+        "muting keeps the share"
+    );
+
+    assert_eq!(
+        c.share(&alice, json!({"kind": "screen"})).await,
+        StatusCode::NO_CONTENT
+    );
+    let switched = next_state(&mut bob_ws, c.s.alice).await.sharing.unwrap();
+    assert_eq!(
+        switched.kind,
+        Some(ShareKind::Screen),
+        "switched to a screen"
+    );
+    assert_eq!(switched.since, share.since, "still the same share");
+
+    assert_eq!(c.stop_sharing(&alice).await, StatusCode::NO_CONTENT);
+    assert_eq!(next_state(&mut bob_ws, c.s.alice).await.sharing, None);
+    assert_eq!(
+        c.stop_sharing(&alice).await,
+        StatusCode::NO_CONTENT,
+        "stopping twice is fine"
+    );
+    expect_quiet(&mut bob_ws, "nothing changed").await;
+
+    assert_eq!(c.share(&alice, json!({})).await, StatusCode::NO_CONTENT);
+    let unknown = next_state(&mut bob_ws, c.s.alice).await.sharing.unwrap();
+    assert_eq!(unknown.kind, None, "the app may not know what it shares");
+    assert_eq!(c.leave_voice(&alice).await, StatusCode::NO_CONTENT);
+    expect(
+        &mut bob_ws,
+        ServerFrame::VoiceLeft {
+            user_id: c.s.alice,
+            channel_id: lounge,
+        },
+    )
+    .await;
+    c.join_voice(&alice, lounge).await;
+    assert_eq!(
+        next_state(&mut bob_ws, c.s.alice).await.sharing,
+        None,
+        "leaving ended the share"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_the_device_in_the_call_shares_and_only_in_that_room(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let alice_laptop = c.login("alice").await;
+    let lounge = c.voice_channel(&alice, c.s.ws_a, "lounge", "public").await;
+    let den = c.voice_channel(&alice, c.s.ws_a, "den", "public").await;
+    let (mut bob_ws, _) = connect(&c, &bob).await;
+    let (_alice_ws, _) = connect(&c, &alice).await;
+    let (_laptop_ws, _) = connect(&c, &alice_laptop).await;
+    assert_eq!(
+        c.share(&alice, json!({"kind": "window"})).await,
+        StatusCode::NOT_FOUND,
+        "not in a call"
+    );
+
+    c.join_voice(&alice, lounge).await;
+    next_state(&mut bob_ws, c.s.alice).await;
+    assert_eq!(
+        c.share(&alice_laptop, json!({"kind": "window"})).await,
+        StatusCode::NOT_FOUND,
+        "the seat is on another device"
+    );
+    expect_quiet(&mut bob_ws, "nobody shares").await;
+    assert_eq!(c.stop_sharing(&alice_laptop).await, StatusCode::NO_CONTENT);
+    expect_quiet(&mut bob_ws, "nothing to stop").await;
+
+    c.share(&alice, json!({"kind": "window"})).await;
+    let share = next_state(&mut bob_ws, c.s.alice).await.sharing;
+    assert!(share.is_some());
+    assert_eq!(c.stop_sharing(&alice_laptop).await, StatusCode::NO_CONTENT);
+    expect_quiet(&mut bob_ws, "only the sharing device stops it").await;
+    c.join_voice(&alice, lounge).await;
+    assert_eq!(
+        next_state(&mut bob_ws, c.s.alice).await.sharing,
+        None,
+        "joining again starts not sharing: the app says again if it still is"
+    );
+    c.share(&alice, json!({"kind": "window"})).await;
+    assert!(next_state(&mut bob_ws, c.s.alice).await.sharing.is_some());
+
+    c.join_voice(&alice, den).await;
+    expect(
+        &mut bob_ws,
+        ServerFrame::VoiceLeft {
+            user_id: c.s.alice,
+            channel_id: lounge,
+        },
+    )
+    .await;
+    assert_eq!(
+        next_state(&mut bob_ws, c.s.alice).await,
+        state(c.s.alice, den, false, false),
+        "moving to another room ends the share"
+    );
+
+    c.share(&alice, json!({"kind": "window"})).await;
+    assert!(next_state(&mut bob_ws, c.s.alice).await.sharing.is_some());
+    c.join_voice(&alice_laptop, den).await;
+    assert_eq!(
+        next_state(&mut bob_ws, c.s.alice).await,
+        state(c.s.alice, den, false, false),
+        "the seat moving to another device ends the share"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_removed_or_signed_out_person_cant_start_sharing(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let room = c
+        .voice_channel(&alice, c.s.ws_a, "back-room", "private")
+        .await;
+    let add = c
+        .http
+        .put(c.url(&format!("/v1/channels/{room}/members/{}", c.s.bob)))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert!(add.status().is_success());
+    let (mut alice_ws, _) = connect(&c, &alice).await;
+    let (_bob_ws, _) = connect(&c, &bob).await;
+    c.join_voice(&bob, room).await;
+    next_state(&mut alice_ws, c.s.bob).await;
+    c.share(&bob, json!({"kind": "screen"})).await;
+    assert!(next_state(&mut alice_ws, c.s.bob).await.sharing.is_some());
+
+    let removed = c
+        .http
+        .delete(c.url(&format!("/v1/channels/{room}/members/{}", c.s.bob)))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert!(removed.status().is_success());
+    expect(
+        &mut alice_ws,
+        ServerFrame::VoiceLeft {
+            user_id: c.s.bob,
+            channel_id: room,
+        },
+    )
+    .await;
+    assert_eq!(
+        c.share(&bob, json!({"kind": "screen"})).await,
+        StatusCode::NOT_FOUND,
+        "bob is out, and his share with him"
+    );
+    expect_quiet(&mut alice_ws, "no share from bob").await;
+
+    c.join_voice(&alice, room).await;
+    let out = c
+        .http
+        .delete(c.url("/v1/sessions/current"))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert!(out.status().is_success());
+    assert_eq!(
+        c.share(&alice, json!({"kind": "screen"})).await,
+        StatusCode::UNAUTHORIZED,
+        "a signed-out device can't"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_device_back_from_a_dropped_connection_starts_not_sharing(pool: PgPool) {
+    let config = Config {
+        voice_grace: Duration::from_secs(5),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let lounge = c.voice_channel(&alice, c.s.ws_a, "lounge", "public").await;
+    let (mut bob_ws, _) = connect(&c, &bob).await;
+    let (alice_ws, _) = connect(&c, &alice).await;
+    c.join_voice(&alice, lounge).await;
+    next_state(&mut bob_ws, c.s.alice).await;
+    c.share(&alice, json!({"kind": "screen"})).await;
+    assert!(next_state(&mut bob_ws, c.s.alice).await.sharing.is_some());
+
+    drop(alice_ws);
+    expect_quiet(&mut bob_ws, "a blip isn't leaving").await;
+    let (_again, snapshot) = connect(&c, &alice).await;
+    let not_sharing = state(c.s.alice, lounge, false, false);
+    assert_eq!(
+        next_state(&mut bob_ws, c.s.alice).await,
+        not_sharing,
+        "back, still seated, no longer shown sharing"
+    );
+    assert_eq!(snapshot, vec![not_sharing]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn showing_yourself_louder_is_rate_limited_but_going_quieter_never_is(pool: PgPool) {
+    let config = Config {
+        voice_changes_per_user: (3, Duration::from_secs(60)),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let lounge = c.voice_channel(&alice, c.s.ws_a, "lounge", "public").await;
+    let (mut bob_ws, _) = connect(&c, &bob).await;
+    let (_alice_ws, _) = connect(&c, &alice).await;
+    c.join_voice(&alice, lounge).await;
+    next_state(&mut bob_ws, c.s.alice).await;
+
+    let mute = |on: bool| json!({ "self_mute": on });
+    assert_eq!(
+        c.share(&alice, json!({"kind": "window"})).await,
+        StatusCode::NO_CONTENT
+    );
+    next_state(&mut bob_ws, c.s.alice).await;
+    assert_eq!(
+        c.update_voice(&alice, mute(true)).await,
+        StatusCode::NO_CONTENT
+    );
+    next_state(&mut bob_ws, c.s.alice).await;
+    assert_eq!(
+        c.update_voice(&alice, mute(false)).await,
+        StatusCode::NO_CONTENT
+    );
+    next_state(&mut bob_ws, c.s.alice).await;
+    assert_eq!(
+        c.share(&alice, json!({"kind": "screen"})).await,
+        StatusCode::NO_CONTENT
+    );
+    next_state(&mut bob_ws, c.s.alice).await;
+
+    assert_eq!(
+        c.share(&alice, json!({"kind": "window"})).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "a fourth louder change within the minute"
+    );
+    assert_eq!(
+        c.update_voice(&alice, mute(false)).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    expect_quiet(&mut bob_ws, "refused changes reach no one").await;
+
+    assert_eq!(c.stop_sharing(&alice).await, StatusCode::NO_CONTENT);
+    assert_eq!(next_state(&mut bob_ws, c.s.alice).await.sharing, None);
+    assert_eq!(
+        c.update_voice(&alice, json!({"self_deaf": true})).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        next_state(&mut bob_ws, c.s.alice).await.self_deaf,
+        "going quieter always works"
+    );
 }

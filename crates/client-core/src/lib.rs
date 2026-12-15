@@ -30,6 +30,7 @@ mod tls;
 mod typing;
 mod voice;
 
+pub use call::NoiseSuppression;
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, NewAccount,
 };
