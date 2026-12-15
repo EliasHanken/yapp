@@ -27,6 +27,7 @@ mod editing;
 mod emoji_picker;
 mod errors;
 mod escape;
+mod flags;
 mod form;
 mod gif_images;
 mod gif_library;
@@ -127,6 +128,7 @@ fn main() {
     let app = gpui_platform::application().with_assets(icons::Assets);
     app.on_reopen(lifecycle::bring_back);
     app.run(move |cx: &mut App| {
+        flags::register(cx);
         bind_keys(cx);
         text_input::bind_keys(cx);
         form::bind_keys(cx);

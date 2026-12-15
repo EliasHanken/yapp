@@ -12,6 +12,7 @@ use gpui::{
 use yapp_domain::{ChannelId, WorkspaceId};
 use yapp_protocol::http::CustomEmojiDto;
 
+use crate::flags;
 use crate::shell::Shell;
 
 /// A workspace's custom emoji, by name, with the local copy of each image (once fetched).
@@ -207,7 +208,7 @@ impl Shell {
                     }
                     Piece::Text(text) => text
                         .split_whitespace()
-                        .map(|word| div().child(word.to_owned()).into_any_element())
+                        .map(|word| flags::word(word).into_any_element())
                         .collect(),
                 });
             div()

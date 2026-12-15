@@ -13,6 +13,7 @@ use yapp_protocol::http::ReactionDto;
 
 use crate::emoji_picker::EmojiTarget;
 use crate::errors;
+use crate::flags;
 use crate::icons::{Icon, icon_button};
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -82,7 +83,7 @@ impl Shell {
                             .id("reaction-img")
                             .size(px(16.0))
                             .into_any_element(),
-                        None => div().child(r.emoji.to_string()).into_any_element(),
+                        None => flags::word(&r.emoji.to_string()).into_any_element(),
                     },
                 )
                 .child(
