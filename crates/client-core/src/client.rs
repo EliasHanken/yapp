@@ -144,6 +144,9 @@ pub enum ClientEvent {
     /// The microphones and speakers there are changed, or your pick, or whether your
     /// pick is missing (see [`ClientHandle::audio_devices`]).
     AudioDevicesChanged,
+    /// Your noise suppression choice changed, or what runs in your call (see
+    /// [`ClientHandle::noise_suppression`] and [`ClientHandle::noise_suppression_active`]).
+    NoiseSuppressionChanged,
     /// A call in a conversation started ringing you (`ended` is `None`; also when the
     /// conversation now rings for another call), or stopped, and why (see
     /// [`ClientHandle::incoming_calls`]). Rings are kept through a dropped connection;

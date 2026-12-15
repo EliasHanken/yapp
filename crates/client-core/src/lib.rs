@@ -31,6 +31,7 @@ mod voice;
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, NewAccount,
 };
+pub use call::NoiseSuppression;
 pub use custom_emoji::CustomEmojiList;
 pub use error::ClientError;
 pub use profiles::ProfileImage;
