@@ -55,6 +55,32 @@ Windows launch times aren't comparable with macOS ones: on Windows the marks are
 from the app's own `marks::init()`, not from process start, so they leave out loader and
 pre-`main` time (`scripts/xplat/README.md`, Known limitations). Launches are warm only.
 
+## Update: after #75 (2026-12-15, `1e7eb69`)
+
+A third full run (`xplat-2026-12-15-174643*`, every step passes) on `main` with #75, plus
+the before/after procedure from `docs/benchmarks/notes/switch-general.md`
+(`gpui-switch-{before,after}.json`, `switch-probe-{before,after}.txt`; "before" is
+`f7c2d88`, "after" is `main` at `b77f5d1`, on copies of one fixture).
+
+| Switch, painted, median of 5 runs | first runs | this run |
+|---|---|---|
+| p50 / p95 / p99 | 3.2 / 42.1 / 45.5 ms | 2.6 / 11.1 / 13.1 ms |
+| over 16.7 / 33.4 ms (of 200) | 20 / 20 | 1 / 0 |
+
+| Into `general` | before | after |
+|---|---|---|
+| switch, painted p50 / p95 / max | 42.1 / 48.0 / 56.4 ms | 10.1 / 12.1 / 14.1 ms |
+| probe: refresh kept view | 41.2 ms | 4.8 ms |
+| probe: new `ListState` | 1.5 ms | 1.4 ms |
+| the other nine channels, painted p50 | 2.7–3.7 ms | 2.0–2.8 ms |
+
+The slow switches were all into `general`, and almost all of their time was the refresh's
+count, as the notes' hypothesis said: 41 ms here against 9.7 ms on the Mac. With the
+index it is 4.8 ms (Mac 1.8 ms), and every switch into `general` fits in one 60 Hz frame.
+It is still about four times the other channels: the count over the index, which the
+notes put at about 2 ms per 100,000 rows on the Mac (here about 5 ms), plus a
+100,000-entry `ListState` (1.4 ms).
+
 ## Manual checks
 
 Not done yet. They need a person at the machine (the IME and Narrator checks) or a

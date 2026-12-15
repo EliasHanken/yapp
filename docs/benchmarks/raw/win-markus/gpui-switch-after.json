@@ -1,0 +1,6466 @@
+{
+  "schema": 2,
+  "machine_id": "win-markus",
+  "machine": {
+    "os": "Windows",
+    "os_version": "11 (26300)",
+    "cpu": "AMD Ryzen 7 9800X3D 8-Core Processor",
+    "ram_bytes": 33490894848,
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "git_commit": "b77f5d1eb0bf0142e4723355c661613242867f53",
+    "profile": "release",
+    "display_hz": null
+  },
+  "app": {
+    "exe": "target\\release\\yapp-gpui.exe",
+    "args": [],
+    "mode": "switch",
+    "fixture": "~/AppData\\Local\\Temp\\claude\\s\\745343478468\\scratchpad\\fx-after.sqlite3"
+  },
+  "runs": [
+    {
+      "run": 1,
+      "marks_ns": {
+        "first_frame": 210740300,
+        "interactive": 351727500,
+        "process_start": 100
+      },
+      "metrics": {
+        "channels": 10.0,
+        "next_frame_max_ms": 37.445699999999995,
+        "next_frame_n": 200.0,
+        "next_frame_over_16_7": 3.0,
+        "next_frame_over_33_4": 1.0,
+        "next_frame_p50_ms": 4.0713,
+        "next_frame_p95_ms": 10.5438,
+        "next_frame_p99_ms": 32.7413,
+        "painted_max_ms": 13.7164,
+        "painted_n": 200.0,
+        "painted_over_16_7": 0.0,
+        "painted_over_33_4": 0.0,
+        "painted_p50_ms": 2.5001,
+        "painted_p95_ms": 10.0816,
+        "painted_p99_ms": 10.665,
+        "refresh_hz": 239.9999808000015,
+        "schema": 2.0
+      },
+      "pids": [],
+      "switches": [
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 4.5544,
+          "next_frame_ms": 6.556
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 5.1855,
+          "next_frame_ms": 5.683
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 3.3304,
+          "next_frame_ms": 3.8792
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 3.0837,
+          "next_frame_ms": 3.3919
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 4.9796,
+          "next_frame_ms": 5.2556
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 3.6859,
+          "next_frame_ms": 3.9949
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 3.1521000000000003,
+          "next_frame_ms": 3.6002
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 3.0093,
+          "next_frame_ms": 3.298
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.1545,
+          "next_frame_ms": 3.5036
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.665,
+          "next_frame_ms": 10.8713
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 3.1047,
+          "next_frame_ms": 3.9977
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.6635999999999997,
+          "next_frame_ms": 2.8571
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 3.0706,
+          "next_frame_ms": 3.2709
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0783,
+          "next_frame_ms": 3.885
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.8435,
+          "next_frame_ms": 3.939599999999999
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4705999999999997,
+          "next_frame_ms": 4.4559999999999995
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.1312,
+          "next_frame_ms": 3.6296
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1725,
+          "next_frame_ms": 4.0593
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.953,
+          "next_frame_ms": 5.0187
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.9899,
+          "next_frame_ms": 10.19
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.3828,
+          "next_frame_ms": 3.1862000000000004
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.7191,
+          "next_frame_ms": 2.9494
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.4602999999999997,
+          "next_frame_ms": 4.1065
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9781999999999995,
+          "next_frame_ms": 3.836
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7430000000000003,
+          "next_frame_ms": 4.0083
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4484,
+          "next_frame_ms": 4.1066
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0612,
+          "next_frame_ms": 4.761900000000001
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2412,
+          "next_frame_ms": 3.5868
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9165,
+          "next_frame_ms": 4.1879
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.280600000000002,
+          "next_frame_ms": 10.468699999999998
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.7583,
+          "next_frame_ms": 3.5873
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.6254999999999997,
+          "next_frame_ms": 2.8881
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.267,
+          "next_frame_ms": 3.7968
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0428,
+          "next_frame_ms": 4.6281
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.9202999999999997,
+          "next_frame_ms": 3.7671
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4715000000000003,
+          "next_frame_ms": 4.506600000000001
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.1012,
+          "next_frame_ms": 3.7778
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0665,
+          "next_frame_ms": 4.6894
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9166,
+          "next_frame_ms": 3.7332
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.0937,
+          "next_frame_ms": 10.2772
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.864,
+          "next_frame_ms": 3.6909
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.4586,
+          "next_frame_ms": 3.6701
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.5334,
+          "next_frame_ms": 3.3441
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.4004,
+          "next_frame_ms": 4.0062999999999995
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7832,
+          "next_frame_ms": 4.36
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4502,
+          "next_frame_ms": 4.0728
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.1071000000000004,
+          "next_frame_ms": 3.881
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0668,
+          "next_frame_ms": 4.168500000000001
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.8876,
+          "next_frame_ms": 4.7612000000000005
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.8626,
+          "next_frame_ms": 10.0624
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.7481,
+          "next_frame_ms": 3.5983
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.5821,
+          "next_frame_ms": 2.9808
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2794999999999996,
+          "next_frame_ms": 3.5431999999999997
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9872,
+          "next_frame_ms": 4.4354
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6635,
+          "next_frame_ms": 3.891
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.7311,
+          "next_frame_ms": 4.471100000000001
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.9641,
+          "next_frame_ms": 4.011500000000001
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0586,
+          "next_frame_ms": 4.4306
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.0997,
+          "next_frame_ms": 3.7456
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.3105,
+          "next_frame_ms": 9.7319
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.3562000000000003,
+          "next_frame_ms": 32.7413
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 4.893599999999999,
+          "next_frame_ms": 37.445699999999995
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 4.268,
+          "next_frame_ms": 33.3375
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 9.4209,
+          "next_frame_ms": 15.819300000000002
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 5.5478000000000005,
+          "next_frame_ms": 14.2674
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 4.6705000000000005,
+          "next_frame_ms": 4.959
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 3.1223,
+          "next_frame_ms": 3.5118
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 3.4004,
+          "next_frame_ms": 3.6576
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 3.0301,
+          "next_frame_ms": 3.2916999999999996
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 13.7164,
+          "next_frame_ms": 14.0089
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 3.3669,
+          "next_frame_ms": 4.3181
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 4.0724,
+          "next_frame_ms": 4.4387
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 3.609,
+          "next_frame_ms": 3.8107
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.8987000000000003,
+          "next_frame_ms": 3.0656
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.9409,
+          "next_frame_ms": 3.2361
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.8583,
+          "next_frame_ms": 4.3401000000000005
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0324,
+          "next_frame_ms": 4.103
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2839,
+          "next_frame_ms": 4.7951
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9953000000000003,
+          "next_frame_ms": 3.3354
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.1116,
+          "next_frame_ms": 10.2907
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.7709,
+          "next_frame_ms": 3.7205
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.9704,
+          "next_frame_ms": 3.1323000000000003
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.3057,
+          "next_frame_ms": 3.938
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.3669,
+          "next_frame_ms": 4.0479
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7678999999999996,
+          "next_frame_ms": 4.7765
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.7822,
+          "next_frame_ms": 4.0325
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.1913,
+          "next_frame_ms": 3.6218
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0948,
+          "next_frame_ms": 4.1017
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9354,
+          "next_frame_ms": 4.7908
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.4589,
+          "next_frame_ms": 10.6766
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.6493,
+          "next_frame_ms": 3.5044999999999997
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.0619,
+          "next_frame_ms": 3.2288
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.4598,
+          "next_frame_ms": 3.0158
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0558,
+          "next_frame_ms": 4.0765
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6212,
+          "next_frame_ms": 3.9433
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5153,
+          "next_frame_ms": 4.4045000000000005
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.2119,
+          "next_frame_ms": 4.124
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2046,
+          "next_frame_ms": 3.9986
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.3498,
+          "next_frame_ms": 4.1341
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.6871,
+          "next_frame_ms": 9.8543
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.2873,
+          "next_frame_ms": 3.1679
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.3513,
+          "next_frame_ms": 3.667
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1679999999999997,
+          "next_frame_ms": 4.3583
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0714,
+          "next_frame_ms": 4.1886
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.2287000000000003,
+          "next_frame_ms": 4.6342
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5142,
+          "next_frame_ms": 3.5866
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.034,
+          "next_frame_ms": 4.6304
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1279,
+          "next_frame_ms": 3.4785
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.2112,
+          "next_frame_ms": 4.364800000000001
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.5036,
+          "next_frame_ms": 10.7028
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.4323,
+          "next_frame_ms": 3.2586
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.617,
+          "next_frame_ms": 2.7893000000000003
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2283,
+          "next_frame_ms": 3.9325
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.3592,
+          "next_frame_ms": 4.6214
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7372,
+          "next_frame_ms": 3.614
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.8568,
+          "next_frame_ms": 4.4874
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.3745,
+          "next_frame_ms": 3.9365
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2784,
+          "next_frame_ms": 4.356999999999999
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9415,
+          "next_frame_ms": 3.95
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 11.2938,
+          "next_frame_ms": 11.5312
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 3.1767000000000003,
+          "next_frame_ms": 4.3283000000000005
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.7655000000000003,
+          "next_frame_ms": 2.9305999999999996
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.4285,
+          "next_frame_ms": 2.5854
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9612000000000005,
+          "next_frame_ms": 3.4811
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7824,
+          "next_frame_ms": 4.7896
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5241,
+          "next_frame_ms": 3.7996
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.5156,
+          "next_frame_ms": 4.3148
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.4495,
+          "next_frame_ms": 3.9597
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.3304,
+          "next_frame_ms": 4.2252
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.3409,
+          "next_frame_ms": 10.5438
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.7028,
+          "next_frame_ms": 3.4738
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.8083,
+          "next_frame_ms": 3.0727
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.7323999999999997,
+          "next_frame_ms": 3.5707
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.4371,
+          "next_frame_ms": 4.0472
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7481,
+          "next_frame_ms": 4.1198
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4233,
+          "next_frame_ms": 4.4906
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0065999999999997,
+          "next_frame_ms": 3.8215
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2689,
+          "next_frame_ms": 4.3724
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9252,
+          "next_frame_ms": 3.9031
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.7543,
+          "next_frame_ms": 9.9223
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.1868,
+          "next_frame_ms": 2.9646
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.3013999999999997,
+          "next_frame_ms": 3.8202
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.3,
+          "next_frame_ms": 4.7539
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9987,
+          "next_frame_ms": 3.4884
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6985,
+          "next_frame_ms": 4.3483
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4126,
+          "next_frame_ms": 4.0042
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.9389,
+          "next_frame_ms": 4.4108
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.5001,
+          "next_frame_ms": 3.8982
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.8937,
+          "next_frame_ms": 4.3709
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.297,
+          "next_frame_ms": 9.4832
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.2407999999999997,
+          "next_frame_ms": 2.8983
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.3874,
+          "next_frame_ms": 4.0713
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.4377999999999997,
+          "next_frame_ms": 4.1559
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.3182,
+          "next_frame_ms": 4.7777
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.9634,
+          "next_frame_ms": 3.678
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.7443,
+          "next_frame_ms": 4.0766
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.9655,
+          "next_frame_ms": 4.2899
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0466,
+          "next_frame_ms": 4.2762
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.2647,
+          "next_frame_ms": 4.1223
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.219,
+          "next_frame_ms": 10.4057
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.3117,
+          "next_frame_ms": 2.9873
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.5126,
+          "next_frame_ms": 3.1738999999999997
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2328,
+          "next_frame_ms": 4.0716
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.3426,
+          "next_frame_ms": 4.2048
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7838,
+          "next_frame_ms": 4.7706
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.6078,
+          "next_frame_ms": 3.4244000000000003
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.9996,
+          "next_frame_ms": 4.1551
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0606,
+          "next_frame_ms": 4.1822
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.8902,
+          "next_frame_ms": 4.4928
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.0816,
+          "next_frame_ms": 10.255
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 3.0005,
+          "next_frame_ms": 3.7177
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.0831,
+          "next_frame_ms": 3.2688
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.3007,
+          "next_frame_ms": 3.3529
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9844,
+          "next_frame_ms": 4.1723
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7464,
+          "next_frame_ms": 4.1116
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.6447,
+          "next_frame_ms": 4.8797
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.1927000000000003,
+          "next_frame_ms": 3.5942000000000003
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.444,
+          "next_frame_ms": 4.0274
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.0492000000000004,
+          "next_frame_ms": 4.0924000000000005
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.7977,
+          "next_frame_ms": 9.9713
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.7582,
+          "next_frame_ms": 3.4925
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.6663,
+          "next_frame_ms": 3.271
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.3440000000000003,
+          "next_frame_ms": 4.6205
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.1533,
+          "next_frame_ms": 3.6732
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6825,
+          "next_frame_ms": 4.0804
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5836,
+          "next_frame_ms": 4.168500000000001
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.1478,
+          "next_frame_ms": 4.8178
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1957,
+          "next_frame_ms": 3.5631999999999997
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9017,
+          "next_frame_ms": 4.1468
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.8192,
+          "next_frame_ms": 9.980899999999998
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.758,
+          "next_frame_ms": 3.3828
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.8072000000000004,
+          "next_frame_ms": 3.5458
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.7527,
+          "next_frame_ms": 3.9626
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.1113999999999997,
+          "next_frame_ms": 4.4291
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.8733,
+          "next_frame_ms": 3.8486
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5505,
+          "next_frame_ms": 4.1593
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.2657,
+          "next_frame_ms": 4.0466
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1991,
+          "next_frame_ms": 4.9947
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9689,
+          "next_frame_ms": 3.4494
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.8017,
+          "next_frame_ms": 9.9692
+        }
+      ]
+    },
+    {
+      "run": 2,
+      "marks_ns": {
+        "first_frame": 208058800,
+        "interactive": 245620800,
+        "process_start": 100
+      },
+      "metrics": {
+        "channels": 10.0,
+        "next_frame_max_ms": 36.381,
+        "next_frame_n": 200.0,
+        "next_frame_over_16_7": 3.0,
+        "next_frame_over_33_4": 1.0,
+        "next_frame_p50_ms": 4.1159,
+        "next_frame_p95_ms": 10.8999,
+        "next_frame_p99_ms": 29.5783,
+        "painted_max_ms": 23.5083,
+        "painted_n": 200.0,
+        "painted_over_16_7": 1.0,
+        "painted_over_33_4": 0.0,
+        "painted_p50_ms": 2.5566,
+        "painted_p95_ms": 9.8125,
+        "painted_p99_ms": 12.1348,
+        "refresh_hz": 239.9999808000015,
+        "schema": 2.0
+      },
+      "pids": [],
+      "switches": [
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 4.8569,
+          "next_frame_ms": 6.6052
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 5.5994,
+          "next_frame_ms": 6.6321
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 3.862,
+          "next_frame_ms": 4.3146
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 3.5211,
+          "next_frame_ms": 3.7183
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 4.9812,
+          "next_frame_ms": 5.2604
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 3.8616,
+          "next_frame_ms": 4.063
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.8108,
+          "next_frame_ms": 3.1752
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.8333,
+          "next_frame_ms": 3.0146
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.9011,
+          "next_frame_ms": 3.6077
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.684,
+          "next_frame_ms": 10.8999
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.9532,
+          "next_frame_ms": 3.8155
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.6108,
+          "next_frame_ms": 3.8431
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 3.2605,
+          "next_frame_ms": 3.4337999999999997
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 3.3463999999999996,
+          "next_frame_ms": 3.6996
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 4.3994,
+          "next_frame_ms": 4.7194
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 5.1925,
+          "next_frame_ms": 5.3955
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 3.6598,
+          "next_frame_ms": 3.8517
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.9164,
+          "next_frame_ms": 3.0751
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 3.7707,
+          "next_frame_ms": 4.0842
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 12.1348,
+          "next_frame_ms": 12.3482
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.8641,
+          "next_frame_ms": 5.2321
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.2877,
+          "next_frame_ms": 3.4612000000000003
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.9517,
+          "next_frame_ms": 3.1305
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.108,
+          "next_frame_ms": 3.5122
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.3569,
+          "next_frame_ms": 5.2804
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.6848,
+          "next_frame_ms": 2.9082
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.3798,
+          "next_frame_ms": 4.271299999999999
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1329,
+          "next_frame_ms": 4.2665999999999995
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.2060999999999997,
+          "next_frame_ms": 4.523499999999999
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.8674,
+          "next_frame_ms": 11.1097
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.9321,
+          "next_frame_ms": 4.1618
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.1803,
+          "next_frame_ms": 3.3506
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.8476,
+          "next_frame_ms": 3.0321
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0335,
+          "next_frame_ms": 2.8263
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7065,
+          "next_frame_ms": 4.2257
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4375,
+          "next_frame_ms": 4.5447999999999995
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.9632,
+          "next_frame_ms": 3.9348
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0904000000000003,
+          "next_frame_ms": 4.1533999999999995
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9116,
+          "next_frame_ms": 4.0779
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.2435,
+          "next_frame_ms": 10.4199
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.4314,
+          "next_frame_ms": 3.1576
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.4983,
+          "next_frame_ms": 2.7719
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1597,
+          "next_frame_ms": 4.4395
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0699,
+          "next_frame_ms": 3.8569
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7041999999999997,
+          "next_frame_ms": 4.3262
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4726000000000004,
+          "next_frame_ms": 4.0036000000000005
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.9832,
+          "next_frame_ms": 4.7151
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1416999999999997,
+          "next_frame_ms": 3.525
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.8991,
+          "next_frame_ms": 4.2118
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.552,
+          "next_frame_ms": 9.737
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.3686,
+          "next_frame_ms": 3.0333
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.448,
+          "next_frame_ms": 4.1154
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1508,
+          "next_frame_ms": 3.9207
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0496,
+          "next_frame_ms": 4.5537
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.593,
+          "next_frame_ms": 3.756
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 3.1719,
+          "next_frame_ms": 4.514200000000001
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.2854,
+          "next_frame_ms": 3.8733
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1121999999999996,
+          "next_frame_ms": 4.6155
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9366,
+          "next_frame_ms": 3.6607
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.7897,
+          "next_frame_ms": 10.2886
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.3029,
+          "next_frame_ms": 36.381
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 5.063,
+          "next_frame_ms": 33.0762
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 23.5083,
+          "next_frame_ms": 29.5783
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.5822000000000003,
+          "next_frame_ms": 5.2824
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.8473,
+          "next_frame_ms": 4.8557
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 3.5441000000000003,
+          "next_frame_ms": 3.7288
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.526,
+          "next_frame_ms": 2.6905
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2587,
+          "next_frame_ms": 4.1215
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.1872,
+          "next_frame_ms": 3.4637
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.752,
+          "next_frame_ms": 9.9147
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.3516,
+          "next_frame_ms": 3.1433
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.4336,
+          "next_frame_ms": 3.8477
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.3167999999999997,
+          "next_frame_ms": 3.7777
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.1681999999999997,
+          "next_frame_ms": 4.0781
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7169,
+          "next_frame_ms": 4.7671
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4605,
+          "next_frame_ms": 3.5955000000000004
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.9677,
+          "next_frame_ms": 4.3509
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.24,
+          "next_frame_ms": 3.958
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.8745,
+          "next_frame_ms": 4.508500000000001
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.8125,
+          "next_frame_ms": 9.9833
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.4812,
+          "next_frame_ms": 3.0469999999999997
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 4.091,
+          "next_frame_ms": 4.7307
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.7033,
+          "next_frame_ms": 3.0033999999999996
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 3.1104000000000003,
+          "next_frame_ms": 4.0318000000000005
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.8222,
+          "next_frame_ms": 4.080699999999999
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.6625,
+          "next_frame_ms": 4.4334
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0886,
+          "next_frame_ms": 3.943999999999999
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.3598999999999997,
+          "next_frame_ms": 4.202
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.0859,
+          "next_frame_ms": 4.136
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 11.7656,
+          "next_frame_ms": 11.9714
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.489,
+          "next_frame_ms": 3.3127
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.8302,
+          "next_frame_ms": 2.9924999999999997
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.5566,
+          "next_frame_ms": 2.94
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9593000000000005,
+          "next_frame_ms": 3.7476
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 4.4894,
+          "next_frame_ms": 4.6511000000000005
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5968,
+          "next_frame_ms": 3.5256
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0688,
+          "next_frame_ms": 4.7677
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1843000000000004,
+          "next_frame_ms": 3.5136999999999996
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.0542999999999996,
+          "next_frame_ms": 4.3595
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.695799999999998,
+          "next_frame_ms": 9.8537
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5264,
+          "next_frame_ms": 3.2398
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.525,
+          "next_frame_ms": 3.4584
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2766,
+          "next_frame_ms": 4.098
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9901,
+          "next_frame_ms": 4.9466
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.4509,
+          "next_frame_ms": 3.6099
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5975,
+          "next_frame_ms": 3.9989
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.1145,
+          "next_frame_ms": 4.0615
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.518,
+          "next_frame_ms": 4.485
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9777,
+          "next_frame_ms": 3.9142
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.6208,
+          "next_frame_ms": 9.7932
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.7822,
+          "next_frame_ms": 3.644
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.4336,
+          "next_frame_ms": 3.1915
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1728,
+          "next_frame_ms": 4.0479
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.113,
+          "next_frame_ms": 4.1406
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.8069,
+          "next_frame_ms": 4.7433
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4059,
+          "next_frame_ms": 3.7194
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.946,
+          "next_frame_ms": 4.1232
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0449,
+          "next_frame_ms": 4.095
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9786,
+          "next_frame_ms": 4.513
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.3961,
+          "next_frame_ms": 9.5571
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.399,
+          "next_frame_ms": 3.1524
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.3988,
+          "next_frame_ms": 3.7385
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1757999999999997,
+          "next_frame_ms": 4.2831
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.1786000000000003,
+          "next_frame_ms": 3.881
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6744999999999997,
+          "next_frame_ms": 4.4843
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4891,
+          "next_frame_ms": 4.054
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.9207,
+          "next_frame_ms": 3.914
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2765,
+          "next_frame_ms": 4.1776
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.0645,
+          "next_frame_ms": 4.454
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.6011,
+          "next_frame_ms": 9.7587
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.6698999999999997,
+          "next_frame_ms": 3.4637
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.4142,
+          "next_frame_ms": 3.8782
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2234,
+          "next_frame_ms": 3.4631000000000003
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0366,
+          "next_frame_ms": 4.252800000000001
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.1078,
+          "next_frame_ms": 4.2097999999999995
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.7635,
+          "next_frame_ms": 4.434699999999999
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.9371,
+          "next_frame_ms": 4.1144
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0745,
+          "next_frame_ms": 3.8553
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.0707,
+          "next_frame_ms": 4.1138
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 11.2431,
+          "next_frame_ms": 11.4275
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.6606,
+          "next_frame_ms": 3.3899999999999997
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.8504,
+          "next_frame_ms": 3.0077
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2303,
+          "next_frame_ms": 3.2997
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0933,
+          "next_frame_ms": 3.8416
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6971,
+          "next_frame_ms": 4.5372
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.9892,
+          "next_frame_ms": 3.7643
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0353,
+          "next_frame_ms": 4.5362
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1881,
+          "next_frame_ms": 4.002999999999999
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9372,
+          "next_frame_ms": 3.846
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.809,
+          "next_frame_ms": 10.9726
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5905,
+          "next_frame_ms": 3.2851
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.6146,
+          "next_frame_ms": 2.8551
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1812,
+          "next_frame_ms": 3.9932
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0002,
+          "next_frame_ms": 4.2795000000000005
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.8844,
+          "next_frame_ms": 4.0458
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.67,
+          "next_frame_ms": 4.138199999999999
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.1273,
+          "next_frame_ms": 4.180599999999999
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.181,
+          "next_frame_ms": 4.3466
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.8914,
+          "next_frame_ms": 4.0417
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.6581,
+          "next_frame_ms": 9.8235
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.4848,
+          "next_frame_ms": 3.271
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.669,
+          "next_frame_ms": 3.4299999999999997
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2694,
+          "next_frame_ms": 4.132000000000001
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.6421,
+          "next_frame_ms": 4.4932
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.1137,
+          "next_frame_ms": 4.343299999999999
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 3.578,
+          "next_frame_ms": 4.1159
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0946,
+          "next_frame_ms": 3.6798
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.8022,
+          "next_frame_ms": 4.2608999999999995
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.3825000000000003,
+          "next_frame_ms": 4.5812
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 12.0537,
+          "next_frame_ms": 12.3424
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 4.0808,
+          "next_frame_ms": 5.161
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 4.1821,
+          "next_frame_ms": 4.3683000000000005
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 4.0942,
+          "next_frame_ms": 4.3174
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 3.9525,
+          "next_frame_ms": 4.1773
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 5.2466,
+          "next_frame_ms": 5.4265
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 4.4174,
+          "next_frame_ms": 4.7299999999999995
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 4.252,
+          "next_frame_ms": 4.483499999999999
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 6.7054,
+          "next_frame_ms": 6.9842
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 5.2991,
+          "next_frame_ms": 5.538399999999999
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 14.1247,
+          "next_frame_ms": 14.3696
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5744,
+          "next_frame_ms": 3.4964000000000004
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.675,
+          "next_frame_ms": 3.1518
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.3317,
+          "next_frame_ms": 4.6052
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.3532,
+          "next_frame_ms": 3.5829999999999997
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.8646000000000003,
+          "next_frame_ms": 4.137700000000001
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5737,
+          "next_frame_ms": 4.1303
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0044,
+          "next_frame_ms": 4.4419
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2788,
+          "next_frame_ms": 4.3968
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9231,
+          "next_frame_ms": 3.6062
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.7448,
+          "next_frame_ms": 9.917
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.3075,
+          "next_frame_ms": 3.0087
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.4979,
+          "next_frame_ms": 3.7434
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1533,
+          "next_frame_ms": 4.5404
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9321,
+          "next_frame_ms": 3.9366
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6988,
+          "next_frame_ms": 3.9857
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.574,
+          "next_frame_ms": 4.1402
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.2569999999999997,
+          "next_frame_ms": 4.1951
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0549,
+          "next_frame_ms": 4.3161
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.0197000000000003,
+          "next_frame_ms": 4.1006
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.5499,
+          "next_frame_ms": 9.7132
+        }
+      ]
+    },
+    {
+      "run": 3,
+      "marks_ns": {
+        "first_frame": 205062700,
+        "interactive": 238591100,
+        "process_start": 100
+      },
+      "metrics": {
+        "channels": 10.0,
+        "next_frame_max_ms": 36.0524,
+        "next_frame_n": 200.0,
+        "next_frame_over_16_7": 3.0,
+        "next_frame_over_33_4": 2.0,
+        "next_frame_p50_ms": 4.0498,
+        "next_frame_p95_ms": 10.5357,
+        "next_frame_p99_ms": 33.1652,
+        "painted_max_ms": 27.7608,
+        "painted_n": 200.0,
+        "painted_over_16_7": 1.0,
+        "painted_over_33_4": 0.0,
+        "painted_p50_ms": 2.526,
+        "painted_p95_ms": 9.9711,
+        "painted_p99_ms": 10.8843,
+        "refresh_hz": 239.9999808000015,
+        "schema": 2.0
+      },
+      "pids": [],
+      "switches": [
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 4.3596,
+          "next_frame_ms": 5.7526
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.8657,
+          "next_frame_ms": 4.1604
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 3.1149,
+          "next_frame_ms": 3.677
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.37,
+          "next_frame_ms": 3.953500000000001
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 4.0223,
+          "next_frame_ms": 4.2246999999999995
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 3.3764,
+          "next_frame_ms": 3.9745
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 3.2077,
+          "next_frame_ms": 4.5623000000000005
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.5871,
+          "next_frame_ms": 3.5258
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.1728,
+          "next_frame_ms": 4.1514999999999995
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.3133,
+          "next_frame_ms": 10.5357
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.8192,
+          "next_frame_ms": 3.6246
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.7671,
+          "next_frame_ms": 2.9291
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.3019999999999996,
+          "next_frame_ms": 3.8108
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.6494999999999997,
+          "next_frame_ms": 4.9303
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.2146000000000003,
+          "next_frame_ms": 3.3692
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.593,
+          "next_frame_ms": 4.0498
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.305,
+          "next_frame_ms": 4.252
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.6020000000000003,
+          "next_frame_ms": 4.2893
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.0197000000000003,
+          "next_frame_ms": 3.8931
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.9711,
+          "next_frame_ms": 10.1524
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 3.0132000000000003,
+          "next_frame_ms": 3.993
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.4505,
+          "next_frame_ms": 3.6676
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.6511,
+          "next_frame_ms": 3.1472
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9717,
+          "next_frame_ms": 3.9264
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.375,
+          "next_frame_ms": 4.8389
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.473,
+          "next_frame_ms": 3.7104
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.9783,
+          "next_frame_ms": 3.984900000000001
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2844,
+          "next_frame_ms": 4.2273
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.6294999999999997,
+          "next_frame_ms": 4.7526
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.9555,
+          "next_frame_ms": 11.1559
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.4947,
+          "next_frame_ms": 3.3546
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.6684,
+          "next_frame_ms": 2.8274
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.5507,
+          "next_frame_ms": 2.9363
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.1296,
+          "next_frame_ms": 4.0437
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7481,
+          "next_frame_ms": 4.3054
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 3.4267,
+          "next_frame_ms": 4.915100000000001
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0401,
+          "next_frame_ms": 3.368
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1882,
+          "next_frame_ms": 3.9272
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.1399,
+          "next_frame_ms": 4.4158
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.811,
+          "next_frame_ms": 11.0312
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.9417,
+          "next_frame_ms": 3.7169
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.6525,
+          "next_frame_ms": 2.8108
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.369,
+          "next_frame_ms": 3.6715
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.1613,
+          "next_frame_ms": 3.6996
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.9786,
+          "next_frame_ms": 4.2033000000000005
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.6431,
+          "next_frame_ms": 3.8087
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0483,
+          "next_frame_ms": 4.6042000000000005
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1503,
+          "next_frame_ms": 3.8115
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9231,
+          "next_frame_ms": 4.1505
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.0765,
+          "next_frame_ms": 10.255
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5109,
+          "next_frame_ms": 3.2707
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.526,
+          "next_frame_ms": 3.3848
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.3286,
+          "next_frame_ms": 3.7649
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.7837,
+          "next_frame_ms": 4.695
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.1138,
+          "next_frame_ms": 3.8142
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 3.0075000000000003,
+          "next_frame_ms": 4.1398
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.5179,
+          "next_frame_ms": 4.250900000000001
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.3013999999999997,
+          "next_frame_ms": 5.0038
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 3.5884,
+          "next_frame_ms": 3.789
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.9122,
+          "next_frame_ms": 10.4285
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 3.1647,
+          "next_frame_ms": 36.0524
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 4.4388,
+          "next_frame_ms": 33.1652
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 27.7608,
+          "next_frame_ms": 33.9071
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 3.3379,
+          "next_frame_ms": 6.2655
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 4.2795000000000005,
+          "next_frame_ms": 5.6198999999999995
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 3.13,
+          "next_frame_ms": 4.0453
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.6421,
+          "next_frame_ms": 3.6425
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2719,
+          "next_frame_ms": 3.8196
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.2483,
+          "next_frame_ms": 4.0378
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.5758,
+          "next_frame_ms": 10.7364
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 3.4276,
+          "next_frame_ms": 4.3521
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.8562000000000003,
+          "next_frame_ms": 3.0142
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.4042999999999997,
+          "next_frame_ms": 3.1336
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0162,
+          "next_frame_ms": 3.5953
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6288,
+          "next_frame_ms": 4.5382
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4697,
+          "next_frame_ms": 4.1979
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.9964,
+          "next_frame_ms": 4.6688
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1775,
+          "next_frame_ms": 3.7861
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9489,
+          "next_frame_ms": 3.7229
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.4972,
+          "next_frame_ms": 9.6602
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.2753,
+          "next_frame_ms": 3.0611
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.4528000000000003,
+          "next_frame_ms": 3.863
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2182,
+          "next_frame_ms": 4.0774
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.038,
+          "next_frame_ms": 4.894
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7193,
+          "next_frame_ms": 3.8422
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 3.7181,
+          "next_frame_ms": 4.4294
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 3.4498,
+          "next_frame_ms": 3.8517
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1264000000000003,
+          "next_frame_ms": 4.2494000000000005
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.1371,
+          "next_frame_ms": 3.8635
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.8843,
+          "next_frame_ms": 11.096699999999998
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.6863,
+          "next_frame_ms": 3.747
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.0707,
+          "next_frame_ms": 3.2504999999999997
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.7622,
+          "next_frame_ms": 2.9245
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0708,
+          "next_frame_ms": 3.9191
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.787,
+          "next_frame_ms": 4.898
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5423,
+          "next_frame_ms": 3.3015000000000003
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0544,
+          "next_frame_ms": 4.4511
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1334,
+          "next_frame_ms": 4.2194
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.1597,
+          "next_frame_ms": 4.241499999999999
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.9043,
+          "next_frame_ms": 10.0867
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.4679,
+          "next_frame_ms": 3.1441
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.2472,
+          "next_frame_ms": 4.1838
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.846,
+          "next_frame_ms": 3.2483999999999997
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 3.4684999999999997,
+          "next_frame_ms": 5.0517
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.9756,
+          "next_frame_ms": 4.1437
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 3.0573,
+          "next_frame_ms": 3.5771
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0635,
+          "next_frame_ms": 3.9332
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.251,
+          "next_frame_ms": 3.9944
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.2266999999999997,
+          "next_frame_ms": 4.1157
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.874300000000002,
+          "next_frame_ms": 10.0549
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5809,
+          "next_frame_ms": 3.4615
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.6427,
+          "next_frame_ms": 3.0151000000000003
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.377,
+          "next_frame_ms": 4.6128
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0366,
+          "next_frame_ms": 3.6054
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7472,
+          "next_frame_ms": 4.1206000000000005
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5749000000000004,
+          "next_frame_ms": 4.3125
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0824,
+          "next_frame_ms": 4.2099
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1186,
+          "next_frame_ms": 4.0204
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.8658,
+          "next_frame_ms": 4.4014
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.3033,
+          "next_frame_ms": 10.5365
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5637,
+          "next_frame_ms": 3.317
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.7822,
+          "next_frame_ms": 2.9469000000000003
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2659999999999996,
+          "next_frame_ms": 4.1697
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9711,
+          "next_frame_ms": 4.3901
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7982,
+          "next_frame_ms": 3.7426
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5771,
+          "next_frame_ms": 4.3105
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.1258000000000004,
+          "next_frame_ms": 3.7179
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.307,
+          "next_frame_ms": 4.7085
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.052,
+          "next_frame_ms": 3.6652
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.5214,
+          "next_frame_ms": 9.6887
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.1493,
+          "next_frame_ms": 3.6036
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.4726000000000004,
+          "next_frame_ms": 3.3295
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1262,
+          "next_frame_ms": 4.4186
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.1191,
+          "next_frame_ms": 3.965899999999999
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.5987,
+          "next_frame_ms": 4.7211
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4832,
+          "next_frame_ms": 3.6148
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.9421,
+          "next_frame_ms": 4.267
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0378000000000003,
+          "next_frame_ms": 3.8937
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.8932,
+          "next_frame_ms": 4.4277
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.6809,
+          "next_frame_ms": 9.8464
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.3663,
+          "next_frame_ms": 3.0182
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.2781,
+          "next_frame_ms": 4.447699999999999
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1805000000000003,
+          "next_frame_ms": 3.2006
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.968,
+          "next_frame_ms": 4.4043
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7044,
+          "next_frame_ms": 4.1482
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.6196,
+          "next_frame_ms": 4.5705
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0228,
+          "next_frame_ms": 3.5365
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1854,
+          "next_frame_ms": 4.3577
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.8959,
+          "next_frame_ms": 3.9994999999999994
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.9282,
+          "next_frame_ms": 10.0974
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.2807999999999997,
+          "next_frame_ms": 2.9711
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.5568,
+          "next_frame_ms": 3.8509
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 3.2678999999999996,
+          "next_frame_ms": 4.3167
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9933,
+          "next_frame_ms": 3.726
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.8313,
+          "next_frame_ms": 4.3077000000000005
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.6394,
+          "next_frame_ms": 4.141
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0715999999999997,
+          "next_frame_ms": 4.6292
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2938,
+          "next_frame_ms": 3.7509
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.4858,
+          "next_frame_ms": 4.1156
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.551,
+          "next_frame_ms": 10.7181
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5205,
+          "next_frame_ms": 3.5288
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.9253,
+          "next_frame_ms": 3.0860000000000003
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.3641,
+          "next_frame_ms": 3.7624
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0738000000000003,
+          "next_frame_ms": 4.0478
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6871,
+          "next_frame_ms": 3.8311
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.472,
+          "next_frame_ms": 4.1918
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.1018999999999997,
+          "next_frame_ms": 4.2052000000000005
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0335,
+          "next_frame_ms": 4.558999999999999
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9481,
+          "next_frame_ms": 3.6784
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.9633,
+          "next_frame_ms": 10.1251
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.6345,
+          "next_frame_ms": 3.3345
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.647,
+          "next_frame_ms": 3.2104999999999997
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2235,
+          "next_frame_ms": 4.6643
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.1494,
+          "next_frame_ms": 3.6565
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.8691,
+          "next_frame_ms": 4.4919
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4614,
+          "next_frame_ms": 3.7985
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0365,
+          "next_frame_ms": 4.2168
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1684,
+          "next_frame_ms": 4.0365
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.8877,
+          "next_frame_ms": 4.818099999999999
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.3146,
+          "next_frame_ms": 9.4842
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.6458,
+          "next_frame_ms": 3.2944
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.4486,
+          "next_frame_ms": 3.8252
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1875,
+          "next_frame_ms": 3.7196
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0713,
+          "next_frame_ms": 4.317900000000001
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7479,
+          "next_frame_ms": 4.311299999999999
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4713000000000003,
+          "next_frame_ms": 4.0972
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.993,
+          "next_frame_ms": 3.8569
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1654,
+          "next_frame_ms": 4.2725
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9272,
+          "next_frame_ms": 4.0145
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.832199999999998,
+          "next_frame_ms": 9.9991
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5615,
+          "next_frame_ms": 3.3068
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.4661,
+          "next_frame_ms": 3.3029
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1954,
+          "next_frame_ms": 4.6716
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.994,
+          "next_frame_ms": 3.7213
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.8964,
+          "next_frame_ms": 4.7435
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 4.053400000000001,
+          "next_frame_ms": 4.2598
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.5412999999999997,
+          "next_frame_ms": 4.1511
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 3.2342,
+          "next_frame_ms": 3.4723
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.2117,
+          "next_frame_ms": 3.9975999999999994
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.4595,
+          "next_frame_ms": 10.63
+        }
+      ]
+    },
+    {
+      "run": 4,
+      "marks_ns": {
+        "first_frame": 198553600,
+        "interactive": 229781900,
+        "process_start": 100
+      },
+      "metrics": {
+        "channels": 10.0,
+        "next_frame_max_ms": 35.227599999999995,
+        "next_frame_n": 200.0,
+        "next_frame_over_16_7": 3.0,
+        "next_frame_over_33_4": 3.0,
+        "next_frame_p50_ms": 4.0891,
+        "next_frame_p95_ms": 10.5171,
+        "next_frame_p99_ms": 33.5481,
+        "painted_max_ms": 28.9671,
+        "painted_n": 200.0,
+        "painted_over_16_7": 1.0,
+        "painted_over_33_4": 0.0,
+        "painted_p50_ms": 2.4777,
+        "painted_p95_ms": 10.2241,
+        "painted_p99_ms": 11.3846,
+        "refresh_hz": 239.9999808000015,
+        "schema": 2.0
+      },
+      "pids": [],
+      "switches": [
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 4.7792,
+          "next_frame_ms": 6.4745
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 4.226500000000001,
+          "next_frame_ms": 4.526
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 4.0596,
+          "next_frame_ms": 4.5382
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 3.4626,
+          "next_frame_ms": 3.7227
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.988,
+          "next_frame_ms": 4.1846000000000005
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 4.164499999999999,
+          "next_frame_ms": 4.3422
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 3.348,
+          "next_frame_ms": 3.7665
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.8741,
+          "next_frame_ms": 3.7941
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.8024,
+          "next_frame_ms": 3.1373
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.461,
+          "next_frame_ms": 10.6355
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 3.0211,
+          "next_frame_ms": 4.171
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.0606,
+          "next_frame_ms": 3.2333000000000003
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.4993,
+          "next_frame_ms": 3.0377
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.1044,
+          "next_frame_ms": 4.0727
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.9152,
+          "next_frame_ms": 4.6072999999999995
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 3.0687,
+          "next_frame_ms": 3.6773
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0314,
+          "next_frame_ms": 4.1313
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.3313,
+          "next_frame_ms": 3.9293
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9152,
+          "next_frame_ms": 4.9462
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.3057,
+          "next_frame_ms": 10.5087
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.9629,
+          "next_frame_ms": 3.7788
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.8225,
+          "next_frame_ms": 3.0183
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.5364,
+          "next_frame_ms": 2.9288
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.3373999999999997,
+          "next_frame_ms": 4.2362
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.1304000000000003,
+          "next_frame_ms": 4.1251
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4759,
+          "next_frame_ms": 4.858099999999999
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 3.0513,
+          "next_frame_ms": 3.4602
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1635,
+          "next_frame_ms": 4.028099999999999
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.0803000000000003,
+          "next_frame_ms": 4.227200000000001
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 11.3846,
+          "next_frame_ms": 11.6353
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.6593,
+          "next_frame_ms": 3.5607
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.2649,
+          "next_frame_ms": 3.4489
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.8575,
+          "next_frame_ms": 3.1519999999999997
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.9231000000000003,
+          "next_frame_ms": 3.2926
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.8764,
+          "next_frame_ms": 4.1445
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.6335,
+          "next_frame_ms": 4.113
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.4952,
+          "next_frame_ms": 4.4693
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2031,
+          "next_frame_ms": 3.8032
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.0593,
+          "next_frame_ms": 3.9902
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.7093,
+          "next_frame_ms": 10.8863
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5439,
+          "next_frame_ms": 3.676
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.9424,
+          "next_frame_ms": 3.1044
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1546,
+          "next_frame_ms": 3.5328999999999997
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0395,
+          "next_frame_ms": 4.0891
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6557,
+          "next_frame_ms": 4.1425
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.6088,
+          "next_frame_ms": 3.9462000000000006
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0137,
+          "next_frame_ms": 4.0996
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0603,
+          "next_frame_ms": 4.234
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9901,
+          "next_frame_ms": 3.8465
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.2241,
+          "next_frame_ms": 10.396
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.6527,
+          "next_frame_ms": 3.6059
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.6924,
+          "next_frame_ms": 2.8447
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1368,
+          "next_frame_ms": 3.9617
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.1860999999999997,
+          "next_frame_ms": 4.1008
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7551,
+          "next_frame_ms": 4.7259
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5097,
+          "next_frame_ms": 3.6211
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 3.5534,
+          "next_frame_ms": 4.4919
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1896,
+          "next_frame_ms": 3.9747
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.3428,
+          "next_frame_ms": 4.6299
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 11.2902,
+          "next_frame_ms": 11.9738
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5121,
+          "next_frame_ms": 3.4351999999999996
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.9405,
+          "next_frame_ms": 34.6672
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 3.5455,
+          "next_frame_ms": 33.5481
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 28.9671,
+          "next_frame_ms": 35.227599999999995
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 5.0198,
+          "next_frame_ms": 7.976000000000001
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 3.9162,
+          "next_frame_ms": 4.2052000000000005
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 3.4254,
+          "next_frame_ms": 3.6149
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.4385000000000003,
+          "next_frame_ms": 3.2295000000000003
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.2232,
+          "next_frame_ms": 3.6947
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.3522,
+          "next_frame_ms": 10.5171
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.3383000000000003,
+          "next_frame_ms": 3.0742
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.6384999999999996,
+          "next_frame_ms": 2.7913
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.0971,
+          "next_frame_ms": 3.959
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.2872,
+          "next_frame_ms": 4.965
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7218,
+          "next_frame_ms": 3.787
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4423,
+          "next_frame_ms": 3.9048
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.2172,
+          "next_frame_ms": 3.9309
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1655,
+          "next_frame_ms": 4.4938
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9992,
+          "next_frame_ms": 3.9784
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.4355,
+          "next_frame_ms": 9.6105
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.1857,
+          "next_frame_ms": 3.5006
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.2769,
+          "next_frame_ms": 3.664
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.4233,
+          "next_frame_ms": 4.0145
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0115,
+          "next_frame_ms": 4.1665
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.5943,
+          "next_frame_ms": 4.5603
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5011,
+          "next_frame_ms": 4.0661
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0103999999999997,
+          "next_frame_ms": 3.6882
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.053,
+          "next_frame_ms": 4.2372
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.8911,
+          "next_frame_ms": 4.6219
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.555,
+          "next_frame_ms": 9.7217
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.3232,
+          "next_frame_ms": 3.0134
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.2965,
+          "next_frame_ms": 3.684
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2457000000000003,
+          "next_frame_ms": 3.8825
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9681,
+          "next_frame_ms": 4.234
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6108,
+          "next_frame_ms": 4.1466
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4078,
+          "next_frame_ms": 4.7586
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.9462,
+          "next_frame_ms": 3.5776
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0634,
+          "next_frame_ms": 4.1623
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.8421,
+          "next_frame_ms": 4.1231
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.6106,
+          "next_frame_ms": 9.7842
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.6452,
+          "next_frame_ms": 3.6877
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.7786999999999997,
+          "next_frame_ms": 3.1424
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1887,
+          "next_frame_ms": 4.4203
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0286000000000004,
+          "next_frame_ms": 4.0983
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.8143,
+          "next_frame_ms": 3.9794
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.7691,
+          "next_frame_ms": 4.1918
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.9739,
+          "next_frame_ms": 4.5145
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1500999999999997,
+          "next_frame_ms": 3.7029
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9115,
+          "next_frame_ms": 4.098400000000001
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.6206,
+          "next_frame_ms": 9.7825
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5106,
+          "next_frame_ms": 3.3183
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.3867,
+          "next_frame_ms": 3.8682
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1423,
+          "next_frame_ms": 3.9082
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9788,
+          "next_frame_ms": 4.411
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7766,
+          "next_frame_ms": 3.8425
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4972000000000003,
+          "next_frame_ms": 4.1583000000000006
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0244,
+          "next_frame_ms": 4.2951
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1387,
+          "next_frame_ms": 4.5483
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.8744,
+          "next_frame_ms": 3.7698
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.5805,
+          "next_frame_ms": 9.7385
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.1971,
+          "next_frame_ms": 3.467
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.3335,
+          "next_frame_ms": 3.3965
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.3389,
+          "next_frame_ms": 4.3248
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9387,
+          "next_frame_ms": 4.2031
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7578,
+          "next_frame_ms": 4.3290999999999995
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.6433,
+          "next_frame_ms": 4.005
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.93,
+          "next_frame_ms": 4.0119
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0567,
+          "next_frame_ms": 4.0545
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.1472,
+          "next_frame_ms": 4.9767
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.4104,
+          "next_frame_ms": 9.5747
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.4321,
+          "next_frame_ms": 3.0976
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.3720999999999997,
+          "next_frame_ms": 3.5774
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.6458,
+          "next_frame_ms": 3.7336
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0957,
+          "next_frame_ms": 4.3739
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.5899,
+          "next_frame_ms": 4.1297
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5406999999999997,
+          "next_frame_ms": 4.58
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0554,
+          "next_frame_ms": 3.7067
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.4052,
+          "next_frame_ms": 4.1119
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.1246,
+          "next_frame_ms": 4.3193
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.6717,
+          "next_frame_ms": 9.8396
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.4204,
+          "next_frame_ms": 3.1148
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.3609,
+          "next_frame_ms": 3.5713
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1882,
+          "next_frame_ms": 4.4437
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0405,
+          "next_frame_ms": 3.7024
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.8241,
+          "next_frame_ms": 4.5126
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4777,
+          "next_frame_ms": 3.8941
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.1004,
+          "next_frame_ms": 4.3663
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0441000000000003,
+          "next_frame_ms": 3.9866
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.1178,
+          "next_frame_ms": 4.3375
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.5752,
+          "next_frame_ms": 10.7532
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5246,
+          "next_frame_ms": 3.2893000000000003
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.9852,
+          "next_frame_ms": 3.1478
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.7411,
+          "next_frame_ms": 3.6062
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.154,
+          "next_frame_ms": 4.379700000000001
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.8865000000000003,
+          "next_frame_ms": 3.7499
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5014999999999996,
+          "next_frame_ms": 4.5859000000000005
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.1667,
+          "next_frame_ms": 3.9213
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1218,
+          "next_frame_ms": 4.3995
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.7659,
+          "next_frame_ms": 3.8077
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 11.5955,
+          "next_frame_ms": 11.8673
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5967,
+          "next_frame_ms": 3.4304
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.9402,
+          "next_frame_ms": 3.1054
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.6151999999999997,
+          "next_frame_ms": 2.8068
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0010000000000003,
+          "next_frame_ms": 3.5224
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6524,
+          "next_frame_ms": 4.5481
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.7047999999999996,
+          "next_frame_ms": 3.9498
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.1,
+          "next_frame_ms": 4.5221
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0938,
+          "next_frame_ms": 3.7878
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9044,
+          "next_frame_ms": 4.7154
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.0132,
+          "next_frame_ms": 10.1752
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5205,
+          "next_frame_ms": 3.2699000000000003
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.0052,
+          "next_frame_ms": 3.3733
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.6905,
+          "next_frame_ms": 3.398
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.004,
+          "next_frame_ms": 4.0048
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6737,
+          "next_frame_ms": 4.2882
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.6315,
+          "next_frame_ms": 4.6996
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0225,
+          "next_frame_ms": 3.4926
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0371,
+          "next_frame_ms": 4.3290999999999995
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.1358,
+          "next_frame_ms": 4.113099999999999
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.7648,
+          "next_frame_ms": 9.9307
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5868,
+          "next_frame_ms": 3.2548
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.3708,
+          "next_frame_ms": 3.4721
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2518,
+          "next_frame_ms": 4.6387
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.271,
+          "next_frame_ms": 3.6131
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7316,
+          "next_frame_ms": 4.1775
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5557000000000003,
+          "next_frame_ms": 4.1827000000000005
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.2115,
+          "next_frame_ms": 4.693700000000001
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2058999999999997,
+          "next_frame_ms": 3.5331
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9356,
+          "next_frame_ms": 4.4745
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.5398,
+          "next_frame_ms": 9.7017
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.3874999999999997,
+          "next_frame_ms": 3.1265
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.4497,
+          "next_frame_ms": 3.5891
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2713,
+          "next_frame_ms": 4.0536
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0316,
+          "next_frame_ms": 4.668699999999999
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7369999999999997,
+          "next_frame_ms": 3.7422
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.3944,
+          "next_frame_ms": 4.1259
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0194,
+          "next_frame_ms": 4.1789000000000005
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2743,
+          "next_frame_ms": 4.5167
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.1996,
+          "next_frame_ms": 3.7176
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.5663,
+          "next_frame_ms": 10.7367
+        }
+      ]
+    },
+    {
+      "run": 5,
+      "marks_ns": {
+        "first_frame": 213399900,
+        "interactive": 246269700,
+        "process_start": 100
+      },
+      "metrics": {
+        "channels": 10.0,
+        "next_frame_max_ms": 35.9138,
+        "next_frame_n": 200.0,
+        "next_frame_over_16_7": 3.0,
+        "next_frame_over_33_4": 2.0,
+        "next_frame_p50_ms": 4.1066,
+        "next_frame_p95_ms": 10.8194,
+        "next_frame_p99_ms": 33.033899999999996,
+        "painted_max_ms": 27.5668,
+        "painted_n": 200.0,
+        "painted_over_16_7": 1.0,
+        "painted_over_33_4": 0.0,
+        "painted_p50_ms": 2.544,
+        "painted_p95_ms": 10.5718,
+        "painted_p99_ms": 13.5829,
+        "refresh_hz": 239.9999808000015,
+        "schema": 2.0
+      },
+      "pids": [],
+      "switches": [
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 4.9172,
+          "next_frame_ms": 6.3309999999999995
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 4.0118,
+          "next_frame_ms": 4.7484
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 3.1456,
+          "next_frame_ms": 3.4513
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.873,
+          "next_frame_ms": 3.0619
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.4055,
+          "next_frame_ms": 3.572
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 4.5228,
+          "next_frame_ms": 5.4675
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 4.7942,
+          "next_frame_ms": 5.332800000000001
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 4.2283,
+          "next_frame_ms": 4.4459
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.5989,
+          "next_frame_ms": 2.8609
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 12.7942,
+          "next_frame_ms": 13.0052
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.9284,
+          "next_frame_ms": 3.9406
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.8778,
+          "next_frame_ms": 4.0947
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.9202,
+          "next_frame_ms": 3.1069
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.49,
+          "next_frame_ms": 2.7197
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 4.3438,
+          "next_frame_ms": 4.5477
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 3.8597,
+          "next_frame_ms": 4.4985
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 3.4813,
+          "next_frame_ms": 3.7009
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 3.3241,
+          "next_frame_ms": 4.1066
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.7954999999999997,
+          "next_frame_ms": 3.8915
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 13.8044,
+          "next_frame_ms": 14.1612
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 3.1317,
+          "next_frame_ms": 4.0905000000000005
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.2605999999999997,
+          "next_frame_ms": 4.8109
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 3.2407,
+          "next_frame_ms": 3.4507000000000003
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.1535,
+          "next_frame_ms": 2.4367
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.6971,
+          "next_frame_ms": 4.2632
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 3.0294,
+          "next_frame_ms": 4.942399999999999
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.2687,
+          "next_frame_ms": 3.1361000000000003
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.3024,
+          "next_frame_ms": 4.161899999999999
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.5019,
+          "next_frame_ms": 4.2515
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 11.7398,
+          "next_frame_ms": 12.0077
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.6869,
+          "next_frame_ms": 3.7259
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.0265,
+          "next_frame_ms": 3.2225
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.6538999999999997,
+          "next_frame_ms": 2.8197
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.1989,
+          "next_frame_ms": 3.4537
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.4269000000000003,
+          "next_frame_ms": 3.9973
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.7179,
+          "next_frame_ms": 4.2357000000000005
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.246,
+          "next_frame_ms": 4.4334
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.3514999999999997,
+          "next_frame_ms": 3.7813
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.3346,
+          "next_frame_ms": 4.2828
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 11.5787,
+          "next_frame_ms": 11.8682
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 3.9997,
+          "next_frame_ms": 5.2072
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.7678999999999996,
+          "next_frame_ms": 3.5351
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.3215000000000003,
+          "next_frame_ms": 4.318
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.2357,
+          "next_frame_ms": 3.8217
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7981,
+          "next_frame_ms": 4.2066
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.9025000000000003,
+          "next_frame_ms": 4.3981
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.2676,
+          "next_frame_ms": 4.7343
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.263,
+          "next_frame_ms": 3.9291
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9864,
+          "next_frame_ms": 3.5405
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.0329,
+          "next_frame_ms": 10.2427
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.428,
+          "next_frame_ms": 3.2076
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.4649,
+          "next_frame_ms": 3.3781000000000003
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2294,
+          "next_frame_ms": 4.2154
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0734999999999997,
+          "next_frame_ms": 3.8419
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.1397999999999997,
+          "next_frame_ms": 4.162800000000001
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.544,
+          "next_frame_ms": 4.152
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0774,
+          "next_frame_ms": 4.3761
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 4.4128,
+          "next_frame_ms": 4.6321
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.7487000000000004,
+          "next_frame_ms": 3.6001000000000003
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 13.5829,
+          "next_frame_ms": 14.1672
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.8251,
+          "next_frame_ms": 35.9138
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 4.5957,
+          "next_frame_ms": 33.033899999999996
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 27.5668,
+          "next_frame_ms": 34.390299999999996
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 3.8728,
+          "next_frame_ms": 5.8978
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.5022,
+          "next_frame_ms": 3.773
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 3.6162,
+          "next_frame_ms": 3.8377
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.8159,
+          "next_frame_ms": 2.985
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.3292,
+          "next_frame_ms": 3.4892
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.1006,
+          "next_frame_ms": 4.4746999999999995
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.2858,
+          "next_frame_ms": 10.4714
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.3762000000000003,
+          "next_frame_ms": 3.1742
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.6228,
+          "next_frame_ms": 3.2411
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2376,
+          "next_frame_ms": 3.5278
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9834000000000005,
+          "next_frame_ms": 3.984900000000001
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7991,
+          "next_frame_ms": 4.336399999999999
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4469000000000003,
+          "next_frame_ms": 4.5509
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.1743,
+          "next_frame_ms": 3.5849
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2026,
+          "next_frame_ms": 4.2326999999999995
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.945,
+          "next_frame_ms": 4.0926
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.0689,
+          "next_frame_ms": 10.2734
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.4891,
+          "next_frame_ms": 3.2837
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.4312,
+          "next_frame_ms": 3.0628
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2802,
+          "next_frame_ms": 4.8903
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0552,
+          "next_frame_ms": 3.5225
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7977000000000003,
+          "next_frame_ms": 4.0607999999999995
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.485,
+          "next_frame_ms": 4.4982
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.1509,
+          "next_frame_ms": 4.1488000000000005
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1,
+          "next_frame_ms": 3.8333
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.027,
+          "next_frame_ms": 4.179600000000001
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.9417,
+          "next_frame_ms": 10.1368
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.2315,
+          "next_frame_ms": 3.0175
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.3377,
+          "next_frame_ms": 3.5411
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1808,
+          "next_frame_ms": 4.0854
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0966,
+          "next_frame_ms": 4.4666999999999994
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6751,
+          "next_frame_ms": 3.9087999999999994
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.427,
+          "next_frame_ms": 4.1411
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.497,
+          "next_frame_ms": 4.4611
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1121999999999996,
+          "next_frame_ms": 4.132099999999999
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.1089,
+          "next_frame_ms": 3.9616
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.5718,
+          "next_frame_ms": 10.7601
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.8532,
+          "next_frame_ms": 3.7432
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.6531,
+          "next_frame_ms": 2.8203
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1967000000000003,
+          "next_frame_ms": 3.3679
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0309,
+          "next_frame_ms": 4.2349
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6959000000000004,
+          "next_frame_ms": 4.400399999999999
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.4467999999999996,
+          "next_frame_ms": 4.0131000000000006
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0784,
+          "next_frame_ms": 3.9388
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1999,
+          "next_frame_ms": 4.4614
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.938,
+          "next_frame_ms": 4.1299
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.8748,
+          "next_frame_ms": 10.0677
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.3961,
+          "next_frame_ms": 3.1933
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.3828,
+          "next_frame_ms": 3.4369
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.5393999999999997,
+          "next_frame_ms": 4.2165
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0544,
+          "next_frame_ms": 3.7642
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.8127999999999997,
+          "next_frame_ms": 4.2211
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.6835,
+          "next_frame_ms": 4.6427
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.337,
+          "next_frame_ms": 3.7593
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1686,
+          "next_frame_ms": 4.1061
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9039,
+          "next_frame_ms": 4.3992
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.9108,
+          "next_frame_ms": 10.0958
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.6851000000000003,
+          "next_frame_ms": 3.4653
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.4107,
+          "next_frame_ms": 2.7823
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.3031,
+          "next_frame_ms": 4.5857
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9998,
+          "next_frame_ms": 3.9251
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7426,
+          "next_frame_ms": 4.1594
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.6339,
+          "next_frame_ms": 4.1905
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.2166,
+          "next_frame_ms": 4.3331
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1256,
+          "next_frame_ms": 3.8697
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.0321,
+          "next_frame_ms": 4.127
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.6334,
+          "next_frame_ms": 10.8194
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.8274,
+          "next_frame_ms": 3.6195
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.8692,
+          "next_frame_ms": 3.0586
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2259,
+          "next_frame_ms": 3.4646
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.2843,
+          "next_frame_ms": 4.7026
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 3.2501,
+          "next_frame_ms": 3.8648
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.561,
+          "next_frame_ms": 3.8296
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.5289,
+          "next_frame_ms": 4.1775
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2084,
+          "next_frame_ms": 4.5734
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.0563,
+          "next_frame_ms": 3.6368
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.1414,
+          "next_frame_ms": 10.327
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 3.1346999999999996,
+          "next_frame_ms": 3.921
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.0014999999999996,
+          "next_frame_ms": 3.1775
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2763,
+          "next_frame_ms": 3.5278
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.6221,
+          "next_frame_ms": 4.0206
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.9158999999999997,
+          "next_frame_ms": 4.6281
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5625,
+          "next_frame_ms": 4.1627
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.2556,
+          "next_frame_ms": 3.6738
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1982,
+          "next_frame_ms": 4.2128
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.3287,
+          "next_frame_ms": 4.408399999999999
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.7441,
+          "next_frame_ms": 10.9439
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5931,
+          "next_frame_ms": 3.3571999999999997
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 3.2173000000000003,
+          "next_frame_ms": 3.4272
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 3.0949,
+          "next_frame_ms": 3.2893000000000003
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.1446,
+          "next_frame_ms": 3.6936
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7054,
+          "next_frame_ms": 4.2026
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.6929,
+          "next_frame_ms": 4.6596
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.3516,
+          "next_frame_ms": 4.0294
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1204,
+          "next_frame_ms": 3.9004
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 2.0952,
+          "next_frame_ms": 4.144
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.6153,
+          "next_frame_ms": 10.8107
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.8036,
+          "next_frame_ms": 3.5847
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.9979,
+          "next_frame_ms": 3.1708000000000003
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.4412000000000003,
+          "next_frame_ms": 3.4865
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0358,
+          "next_frame_ms": 3.9244
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6502000000000003,
+          "next_frame_ms": 3.9568
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5755,
+          "next_frame_ms": 4.0439
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.0324,
+          "next_frame_ms": 4.4565
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0793,
+          "next_frame_ms": 4.4332
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9009,
+          "next_frame_ms": 3.8057
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 10.0023,
+          "next_frame_ms": 10.1761
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.7623,
+          "next_frame_ms": 3.4503
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.5289,
+          "next_frame_ms": 2.94
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.2046,
+          "next_frame_ms": 4.2665999999999995
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.7625,
+          "next_frame_ms": 4.3509
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.7349,
+          "next_frame_ms": 3.8174
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.7472999999999996,
+          "next_frame_ms": 4.1715
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.9815000000000005,
+          "next_frame_ms": 4.2089
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.0460000000000003,
+          "next_frame_ms": 4.4921
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9214,
+          "next_frame_ms": 4.043200000000001
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.5173,
+          "next_frame_ms": 9.681
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.5501,
+          "next_frame_ms": 3.2786
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.3242,
+          "next_frame_ms": 3.5334
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.175,
+          "next_frame_ms": 4.2062
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 2.0052999999999996,
+          "next_frame_ms": 4.1907000000000005
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6153999999999997,
+          "next_frame_ms": 4.246
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.526,
+          "next_frame_ms": 4.3247
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 2.1462,
+          "next_frame_ms": 3.8711
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.2108000000000003,
+          "next_frame_ms": 3.8798
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.9086,
+          "next_frame_ms": 4.407900000000001
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 9.994,
+          "next_frame_ms": 10.1604
+        },
+        {
+          "from": "general",
+          "to": "development",
+          "painted_ms": 2.7807,
+          "next_frame_ms": 3.3958
+        },
+        {
+          "from": "development",
+          "to": "design",
+          "painted_ms": 2.7028999999999996,
+          "next_frame_ms": 3.4006000000000003
+        },
+        {
+          "from": "design",
+          "to": "random",
+          "painted_ms": 2.1624,
+          "next_frame_ms": 3.6514
+        },
+        {
+          "from": "random",
+          "to": "releases",
+          "painted_ms": 1.9581,
+          "next_frame_ms": 4.3024
+        },
+        {
+          "from": "releases",
+          "to": "support",
+          "painted_ms": 2.6552,
+          "next_frame_ms": 4.3305
+        },
+        {
+          "from": "support",
+          "to": "lobby",
+          "painted_ms": 2.5168999999999997,
+          "next_frame_ms": 4.1263000000000005
+        },
+        {
+          "from": "lobby",
+          "to": "art",
+          "painted_ms": 1.9653,
+          "next_frame_ms": 3.7916
+        },
+        {
+          "from": "art",
+          "to": "music",
+          "painted_ms": 2.1056,
+          "next_frame_ms": 4.252
+        },
+        {
+          "from": "music",
+          "to": "events",
+          "painted_ms": 1.8748,
+          "next_frame_ms": 4.0841
+        },
+        {
+          "from": "events",
+          "to": "general",
+          "painted_ms": 11.1044,
+          "next_frame_ms": 11.3524
+        }
+      ]
+    }
+  ],
+  "summary_warmup_runs": 0,
+  "summary": {
+    "channels": {
+      "median": 10.0,
+      "p95": 10.0,
+      "min": 10.0,
+      "max": 10.0,
+      "n": 5
+    },
+    "next_frame_max_ms": {
+      "median": 36.0524,
+      "p95": 37.445699999999995,
+      "min": 35.227599999999995,
+      "max": 37.445699999999995,
+      "n": 5
+    },
+    "next_frame_n": {
+      "median": 200.0,
+      "p95": 200.0,
+      "min": 200.0,
+      "max": 200.0,
+      "n": 5
+    },
+    "next_frame_over_16_7": {
+      "median": 3.0,
+      "p95": 3.0,
+      "min": 3.0,
+      "max": 3.0,
+      "n": 5
+    },
+    "next_frame_over_33_4": {
+      "median": 2.0,
+      "p95": 3.0,
+      "min": 1.0,
+      "max": 3.0,
+      "n": 5
+    },
+    "next_frame_p50_ms": {
+      "median": 4.0891,
+      "p95": 4.1159,
+      "min": 4.0498,
+      "max": 4.1159,
+      "n": 5
+    },
+    "next_frame_p95_ms": {
+      "median": 10.5438,
+      "p95": 10.8999,
+      "min": 10.5171,
+      "max": 10.8999,
+      "n": 5
+    },
+    "next_frame_p99_ms": {
+      "median": 33.033899999999996,
+      "p95": 33.5481,
+      "min": 29.5783,
+      "max": 33.5481,
+      "n": 5
+    },
+    "painted_max_ms": {
+      "median": 27.5668,
+      "p95": 28.9671,
+      "min": 13.7164,
+      "max": 28.9671,
+      "n": 5
+    },
+    "painted_n": {
+      "median": 200.0,
+      "p95": 200.0,
+      "min": 200.0,
+      "max": 200.0,
+      "n": 5
+    },
+    "painted_over_16_7": {
+      "median": 1.0,
+      "p95": 1.0,
+      "min": 0.0,
+      "max": 1.0,
+      "n": 5
+    },
+    "painted_over_33_4": {
+      "median": 0.0,
+      "p95": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 5
+    },
+    "painted_p50_ms": {
+      "median": 2.526,
+      "p95": 2.5566,
+      "min": 2.4777,
+      "max": 2.5566,
+      "n": 5
+    },
+    "painted_p95_ms": {
+      "median": 10.0816,
+      "p95": 10.5718,
+      "min": 9.8125,
+      "max": 10.5718,
+      "n": 5
+    },
+    "painted_p99_ms": {
+      "median": 11.3846,
+      "p95": 13.5829,
+      "min": 10.665,
+      "max": 13.5829,
+      "n": 5
+    },
+    "refresh_hz": {
+      "median": 239.9999808000015,
+      "p95": 239.9999808000015,
+      "min": 239.9999808000015,
+      "max": 239.9999808000015,
+      "n": 5
+    },
+    "schema": {
+      "median": 2.0,
+      "p95": 2.0,
+      "min": 2.0,
+      "max": 2.0,
+      "n": 5
+    }
+  },
+  "switch_by_channel": {
+    "art": {
+      "from": {
+        "lobby": 100
+      },
+      "painted": {
+        "n": 100,
+        "p50_ms": 2.1018999999999997,
+        "p95_ms": 3.4498,
+        "max_ms": 4.7942
+      },
+      "next_frame": {
+        "n": 100,
+        "p50_ms": 4.103,
+        "p95_ms": 4.7151,
+        "max_ms": 5.332800000000001
+      }
+    },
+    "design": {
+      "from": {
+        "development": 100
+      },
+      "painted": {
+        "n": 100,
+        "p50_ms": 2.6924,
+        "p95_ms": 4.4388,
+        "max_ms": 5.5994
+      },
+      "next_frame": {
+        "n": 100,
+        "p50_ms": 3.3848,
+        "p95_ms": 6.6321,
+        "max_ms": 37.445699999999995
+      }
+    },
+    "development": {
+      "from": {
+        "general": 100
+      },
+      "painted": {
+        "n": 100,
+        "p50_ms": 2.5931,
+        "p95_ms": 4.0808,
+        "max_ms": 4.9172
+      },
+      "next_frame": {
+        "n": 100,
+        "p50_ms": 3.4637,
+        "p95_ms": 6.556,
+        "max_ms": 36.381
+      }
+    },
+    "events": {
+      "from": {
+        "music": 100
+      },
+      "painted": {
+        "n": 100,
+        "p50_ms": 2.0321,
+        "p95_ms": 2.8024,
+        "max_ms": 5.2991
+      },
+      "next_frame": {
+        "n": 100,
+        "p50_ms": 4.1138,
+        "p95_ms": 4.7908,
+        "max_ms": 5.538399999999999
+      }
+    },
+    "general": {
+      "from": {
+        "events": 100
+      },
+      "painted": {
+        "n": 100,
+        "p50_ms": 10.0765,
+        "p95_ms": 12.1348,
+        "max_ms": 14.1247
+      },
+      "next_frame": {
+        "n": 100,
+        "p50_ms": 10.2772,
+        "p95_ms": 12.3482,
+        "max_ms": 14.3696
+      }
+    },
+    "lobby": {
+      "from": {
+        "support": 100
+      },
+      "painted": {
+        "n": 100,
+        "p50_ms": 2.5968,
+        "p95_ms": 4.053400000000001,
+        "max_ms": 5.1925
+      },
+      "next_frame": {
+        "n": 100,
+        "p50_ms": 4.141,
+        "p95_ms": 4.8797,
+        "max_ms": 5.4675
+      }
+    },
+    "music": {
+      "from": {
+        "art": 100
+      },
+      "painted": {
+        "n": 100,
+        "p50_ms": 2.1896,
+        "p95_ms": 3.2342,
+        "max_ms": 6.7054
+      },
+      "next_frame": {
+        "n": 100,
+        "p50_ms": 4.1066,
+        "p95_ms": 4.6894,
+        "max_ms": 6.9842
+      }
+    },
+    "random": {
+      "from": {
+        "design": 100
+      },
+      "painted": {
+        "n": 100,
+        "p50_ms": 2.3317,
+        "p95_ms": 4.0596,
+        "max_ms": 27.7608
+      },
+      "next_frame": {
+        "n": 100,
+        "p50_ms": 3.8825,
+        "p95_ms": 4.8903,
+        "max_ms": 34.390299999999996
+      }
+    },
+    "releases": {
+      "from": {
+        "random": 100
+      },
+      "painted": {
+        "n": 100,
+        "p50_ms": 2.0966,
+        "p95_ms": 3.4684999999999997,
+        "max_ms": 28.9671
+      },
+      "next_frame": {
+        "n": 100,
+        "p50_ms": 4.0472,
+        "p95_ms": 5.0517,
+        "max_ms": 35.227599999999995
+      }
+    },
+    "support": {
+      "from": {
+        "releases": 100
+      },
+      "painted": {
+        "n": 100,
+        "p50_ms": 2.7981,
+        "p95_ms": 4.4894,
+        "max_ms": 5.5478000000000005
+      },
+      "next_frame": {
+        "n": 100,
+        "p50_ms": 4.2033000000000005,
+        "p95_ms": 5.2604,
+        "max_ms": 14.2674
+      }
+    }
+  }
+}
