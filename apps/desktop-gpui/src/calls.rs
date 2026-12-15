@@ -9,7 +9,7 @@ use gpui::{
 };
 use yapp_client_core::cache::{DirectView, MessageView};
 use yapp_domain::ChannelId;
-use yapp_protocol::http::CallRecordDto;
+use yapp_protocol::http::{CallRecordDto, UserDto};
 
 use crate::form;
 use crate::icons::{Icon, icon, icon_button};
@@ -39,6 +39,29 @@ pub(crate) fn ring_line(from: &str, group: bool) -> String {
     match group {
         true => format!("{from} is calling the group"),
         false => format!("{from} is calling"),
+    }
+}
+
+/// How a person is named in a call: their display name, else their username, else
+/// "Someone" (not known here yet).
+pub(crate) fn person_name(user: Option<&UserDto>) -> String {
+    let Some(user) = user else {
+        return "Someone".to_owned();
+    };
+    [&user.display_name, &user.username]
+        .into_iter()
+        .map(|n| n.trim())
+        .find(|n| !n.is_empty())
+        .unwrap_or("Someone")
+        .to_owned()
+}
+
+/// A ring card's accept button: it says when accepting moves you out of the call you're
+/// in (`mine`, where your seat is).
+pub(crate) fn accept_label(channel: ChannelId, mine: Option<ChannelId>) -> &'static str {
+    match mine {
+        Some(other) if other != channel => "Switch call",
+        _ => "Accept",
     }
 }
 
@@ -84,8 +107,13 @@ impl Shell {
         if !offers_start(here, going) {
             return None;
         }
+        // Starting one here moves you out of a call you're in elsewhere: say so.
+        let label = match self.client.my_voice_channel() {
+            Some(_) => "Leave your call and start one here",
+            None => "Start a call",
+        };
         Some(
-            icon_button("call-start", Icon::Call, "Start a call", &t)
+            icon_button("call-start", Icon::Call, label, &t)
                 .on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)))
                 .into_any_element(),
         )
@@ -102,12 +130,7 @@ impl Shell {
         let c = t.colors;
         let cards = rings.into_iter().map(|ring| {
             let channel = ring.channel;
-            let caller = self.client.known_user(ring.from);
-            let from = caller
-                .as_ref()
-                .map(|u| u.display_name.clone())
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| "Someone".to_owned());
+            let from = person_name(self.client.known_user(ring.from).as_ref());
             let direct = self.directs.iter().find(|d| d.id == channel);
             let group = direct.is_some_and(|d| d.others.len() > 1);
             let line = ring_line(&from, group);
@@ -116,9 +139,9 @@ impl Shell {
                 .client
                 .voice_in(channel)
                 .iter()
-                .filter_map(|v| self.client.known_user(v.user_id))
-                .map(|u| u.display_name)
+                .map(|v| person_name(self.client.known_user(v.user_id).as_ref()))
                 .collect();
+            let accept = accept_label(channel, self.client.my_voice_channel());
             let place = direct
                 .filter(|_| group)
                 .map(|d| in_call_line(&in_call).unwrap_or_else(|| conversation_name(&d.others)));
@@ -169,7 +192,7 @@ impl Shell {
                         .gap(Theme::space(2))
                         .child(
                             // Ids are scoped by the card's own id.
-                            form::primary_button("ring-accept", "Accept", true, &t).on_click(
+                            form::primary_button("ring-accept", accept, true, &t).on_click(
                                 cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)),
                             ),
                         )
@@ -295,6 +318,27 @@ mod tests {
             in_call_line(&names(&["Bob", "Dan", "Eve", "Fay", "Gus"])).as_deref(),
             Some("Bob, Dan and 3 others are in the call")
         );
+    }
+
+    #[test]
+    fn accepting_says_when_it_moves_you_out_of_another_call() {
+        let this = ChannelId::new();
+        assert_eq!(accept_label(this, None), "Accept");
+        assert_eq!(accept_label(this, Some(ChannelId::new())), "Switch call");
+    }
+
+    #[test]
+    fn names_fall_back_to_the_username_then_someone() {
+        let user = |name: &str, display: &str| UserDto {
+            id: yapp_domain::UserId::new(),
+            username: name.into(),
+            display_name: display.into(),
+            avatar: None,
+        };
+        assert_eq!(person_name(Some(&user("bob", "Bob"))), "Bob");
+        assert_eq!(person_name(Some(&user("bob", " "))), "bob");
+        assert_eq!(person_name(Some(&user("", ""))), "Someone");
+        assert_eq!(person_name(None), "Someone");
     }
 
     #[test]

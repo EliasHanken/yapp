@@ -138,8 +138,9 @@ pub struct Shell {
     pub(crate) workspaces: Vec<WorkspaceView>,
     /// Direct-message conversations, newest first; shown with every workspace.
     pub(crate) directs: Vec<DirectView>,
-    /// The call stage folded down to a strip of faces.
-    pub(crate) stage_folded: bool,
+    /// The conversation whose call stage you folded down to a strip of faces: only that
+    /// one, so another call (or this one, once you've moved on) starts unfolded.
+    pub(crate) stage_folded: Option<ChannelId>,
     pub(crate) ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
@@ -301,7 +302,7 @@ impl Shell {
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
             directs: Vec::new(),
-            stage_folded: false,
+            stage_folded: None,
             ws_ix: 0,
             channel: None,
             list: None,

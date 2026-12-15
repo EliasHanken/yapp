@@ -10,7 +10,7 @@ use gpui::{
     ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     div, prelude::FluentBuilder as _, px, relative,
 };
-use yapp_domain::ChannelMedium;
+use yapp_domain::{ChannelId, ChannelMedium};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::form;
@@ -36,6 +36,21 @@ pub(crate) fn stage_mode(voice_room: bool, here: bool, going: bool) -> Option<St
         (true, _) => Some(StageMode::Live),
         (false, true) => Some(StageMode::Preview),
         (false, false) => None,
+    }
+}
+
+/// The stage's Join, from where your seat is (`mine`): here on another device, in
+/// another call (joining moves you out of it), or nowhere.
+pub(crate) fn join_label(
+    channel: ChannelId,
+    mine: Option<ChannelId>,
+    voice_room: bool,
+) -> &'static str {
+    match (mine, voice_room) {
+        (Some(seat), _) if seat == channel => "Join here",
+        (Some(_), _) => "Switch to this call",
+        (None, true) => "Join voice",
+        (None, false) => "Join call",
     }
 }
 
@@ -120,7 +135,7 @@ impl Shell {
             .border_b_1()
             .border_color(c.line);
         // An empty room has nothing to show large: it's a strip with Join.
-        let folded = self.stage_folded || people.is_empty();
+        let folded = self.stage_folded == Some(channel) || people.is_empty();
         let element = match folded {
             true => stage
                 .px(Theme::space(4))
@@ -132,8 +147,9 @@ impl Shell {
                 .child(div().flex_1())
                 .child(self.render_stage_actions(mode, channel, voice_room, people.is_empty(), cx)),
             false => stage
-                .h(relative(0.42))
-                .min_h(px(220.0))
+                // A share of the window, so short windows keep room for the messages.
+                .h(relative(0.38))
+                .min_h(px(180.0))
                 .p(Theme::space(4))
                 .gap(Theme::space(3))
                 .child(self.render_stage_tiles(&people, cx))
@@ -158,7 +174,7 @@ impl Shell {
         self.client.known_user(state.user_id).unwrap_or(UserDto {
             id: state.user_id,
             username: String::new(),
-            display_name: "…".into(),
+            display_name: crate::calls::person_name(None),
             avatar: None,
         })
     }
@@ -299,19 +315,20 @@ impl Shell {
     fn render_stage_actions(
         &self,
         mode: StageMode,
-        channel: yapp_domain::ChannelId,
+        channel: ChannelId,
         voice_room: bool,
         empty: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
-        let (fold, fold_label) = match self.stage_folded {
+        let folded = self.stage_folded == Some(channel);
+        let (fold, fold_label) = match folded {
             true => (Icon::Unfold, "Show the call"),
             false => (Icon::Fold, "Fold the call away"),
         };
         let fold = stage_button("stage-fold", fold, fold_label, false, &t).on_click(cx.listener(
-            |this, _, _, cx| {
-                this.stage_folded = !this.stage_folded;
+            move |this, _, _, cx| {
+                this.stage_folded = (!folded).then_some(channel);
                 cx.notify();
             },
         ));
@@ -355,12 +372,16 @@ impl Shell {
                 )
             }
             StageMode::Preview => {
-                let label = match (self.client.my_voice_channel() == Some(channel), voice_room) {
-                    (true, _) => "Join here",
-                    (false, true) => "Join voice",
-                    (false, false) => "Join call",
-                };
-                row.child(
+                let mine = self.client.my_voice_channel();
+                let label = join_label(channel, mine, voice_room);
+                // In it on another device: say so, so "Join here" makes sense.
+                let elsewhere = (mine == Some(channel)).then(|| {
+                    div()
+                        .text_size(px(t.size.small))
+                        .text_color(t.colors.ink_muted)
+                        .child("You're in this call on another device")
+                });
+                row.children(elsewhere).child(
                     form::primary_button("stage-join", label, true, &t)
                         .on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx))),
                 )
@@ -398,6 +419,21 @@ mod tests {
             None,
             "a quiet conversation"
         );
+    }
+
+    #[test]
+    fn joining_says_when_it_moves_you_out_of_another_call() {
+        let other = Some(ChannelId::new());
+        let this = ChannelId::new();
+        assert_eq!(join_label(this, None, true), "Join voice");
+        assert_eq!(join_label(this, None, false), "Join call");
+        assert_eq!(
+            join_label(this, Some(this), false),
+            "Join here",
+            "in it on another device"
+        );
+        assert_eq!(join_label(this, other, true), "Switch to this call");
+        assert_eq!(join_label(this, other, false), "Switch to this call");
     }
 
     #[test]
