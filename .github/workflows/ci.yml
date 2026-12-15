@@ -138,6 +138,23 @@ jobs:
             echo "YAPP_TEST_LIVEKIT_KEY=devkey"
             echo "YAPP_TEST_LIVEKIT_SECRET=secret"
           } >> "$GITHUB_ENV"
+      - name: A worse network for LiveKit, for the impaired-network test
+        # `tc netem` from a helper container in LiveKit's network namespace: it changes only
+        # what LiveKit sends, never the runner's own network. The test removes its netem
+        # after each scenario, also when it fails (crates/media-livekit/tests/impaired.rs);
+        # it runs in its own step below, so that its numbers show in the log. `tc` is pinned
+        # to its upstream version (`~6.15`), not one build: Alpine keeps only a package's
+        # newest build in a branch, so an exact pin would break on its next security fix.
+        run: |
+          sudo modprobe sch_netem
+          docker run -d --name livekit-netem --network container:livekit --cap-add NET_ADMIN \
+            alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f \
+            sh -c 'apk add --no-cache -q "iproute2-tc~6.15" && exec sleep infinity'
+          for _ in $(seq 60); do
+            docker exec livekit-netem tc -V >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec livekit-netem tc qdisc show dev eth0
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -152,6 +169,15 @@ jobs:
       - run: cargo deny check
       # Run every test binary, so one failure does not hide the others.
       - run: cargo test --workspace --no-fail-fast
+      - name: Calls over a bad network (prints what it measured)
+        env:
+          YAPP_TEST_NETEM_CONTAINER: livekit-netem
+        # The binary the step above built: asking cargo for it by name rebuilt 25-156
+        # crates, as it resolves features differently.
+        run: |
+          bin="$(cargo test --workspace --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "impaired" and .profile.test) | .executable')"
+          "$bin" --nocapture
       - name: Disk left
         if: always()
         run: df -h . && du -sh target

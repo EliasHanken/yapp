@@ -12,6 +12,7 @@ use crate::shell::Shell;
 pub(crate) enum Layer {
     Panel,
     StatusMenu,
+    CallDetails,
     Edit,
     QuickReactions,
     PendingDelete,
@@ -22,9 +23,10 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 9] = [
+    const TOP_FIRST: [Layer; 10] = [
         Layer::Panel,
         Layer::StatusMenu,
+        Layer::CallDetails,
         Layer::Edit,
         Layer::QuickReactions,
         Layer::PendingDelete,
@@ -49,6 +51,7 @@ impl Shell {
         match layer {
             Layer::Panel => self.close_modal(window, cx),
             Layer::StatusMenu => self.status_menu.close(),
+            Layer::CallDetails => self.call_details.close(),
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.reacting = None,
             Layer::PendingDelete => self.confirm_delete = None,
