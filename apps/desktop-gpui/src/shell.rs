@@ -23,6 +23,7 @@ use yapp_domain::{AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId
 use crate::attachments::{LocalFile, PendingFile};
 use crate::avatar::ProfileImages;
 use crate::bench;
+use crate::composer::ComposeTarget;
 use crate::editing::Editing;
 use crate::errors;
 use crate::form;
@@ -154,7 +155,10 @@ pub struct Shell {
     shown_anyway: HashSet<i64>,
     /// Text selected by mouse, possibly across several messages.
     text_selection: Option<TextSelection>,
-    pub(crate) composer: Entity<TextInput>,
+    /// The channel's composer.
+    pub(crate) composer: crate::composer::ComposerState,
+    /// The composer focused last, which Escape and the emoji button act on.
+    pub(crate) writing_in: crate::composer::ComposeTarget,
     /// A draft just put in the composer, so its change isn't taken for typing.
     pub(crate) restored_draft: Option<String>,
     /// Saves the draft after a pause in typing.
@@ -163,8 +167,6 @@ pub struct Shell {
     pub(crate) composer_error: Option<String>,
     /// Redraws while someone in the open channel is typing, so they drop off in time.
     pub(crate) typing_ticker: Option<Task<()>>,
-    /// The message the composer's next send answers.
-    pub(crate) replying_to: Option<crate::replies::ReplyTarget>,
     /// Which messages are saved (to show the Save action's state).
     pub(crate) saved_ids: crate::saved::SavedIds,
     /// The open channel's pinned messages, if you may pin there.
@@ -205,10 +207,6 @@ pub struct Shell {
     pub(crate) custom_emoji: crate::custom_emoji::CustomEmoji,
     /// Sticker lists fetched for suggestions.
     pub(crate) known_stickers: crate::sticker_suggestions::KnownStickers,
-    /// Emoji matching the `:shortcode` being typed in the composer.
-    pub(crate) shortcode: Option<crate::emoji_picker::ShortcodeMatches>,
-    /// People suggested for the `@name` being typed.
-    pub(crate) mention: Option<crate::mentions::MentionMatches>,
     /// Who can read each channel opened, for `@` suggestions.
     pub(crate) channel_people: HashMap<ChannelId, Vec<yapp_protocol::http::UserDto>>,
     modal: Option<Modal>,
@@ -257,7 +255,9 @@ impl Shell {
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.theme = Theme::for_appearance(window.appearance());
                 let colors = input_colors(&this.theme);
-                this.composer.update(cx, |c, cx| c.set_colors(colors, cx));
+                this.composer
+                    .input
+                    .update(cx, |c, cx| c.set_colors(colors, cx));
                 if let Some(e) = &this.editing {
                     e.input.update(cx, |c, cx| c.set_colors(colors, cx));
                 }
@@ -283,18 +283,19 @@ impl Shell {
                 this.add_pasted(pasted.0.clone(), cx)
             }),
             cx.subscribe(&composer, |this, _, _: &Changed, cx| {
-                this.composer_typed(cx)
+                this.composer_typed(ComposeTarget::Channel, cx)
             }),
             cx.subscribe(&composer, |this, _, _: &CaretMoved, cx| {
-                this.refresh_suggestions(cx)
+                this.refresh_suggestions(ComposeTarget::Channel, cx)
             }),
             cx.subscribe(&composer, |this, _, _: &TabPressed, cx| {
-                this.accept_first_match(cx)
+                this.accept_first_match(ComposeTarget::Channel, cx)
             }),
             cx.subscribe_in(&composer, window, |this, _, _: &Cancel, window, cx| {
                 this.escape(window, cx);
             }),
             cx.on_focus(&composer.focus_handle(cx), window, |this, _, _| {
+                this.writing_in = ComposeTarget::Channel;
                 if let Some(e) = this.editing.as_mut() {
                     e.typing_here = false;
                 }
@@ -325,13 +326,13 @@ impl Shell {
             highlighted: None,
             shown_anyway: HashSet::new(),
             text_selection: None,
-            composer,
+            composer: crate::composer::ComposerState::new(composer),
+            writing_in: ComposeTarget::Channel,
             restored_draft: None,
             _draft_save: None,
             drafts,
             composer_error: None,
             typing_ticker: None,
-            replying_to: None,
             saved_ids: Default::default(),
             pinned: None,
             editing: None,
@@ -339,8 +340,6 @@ impl Shell {
             hovered_row: None,
             over_toolbar: None,
             reacting: None,
-            shortcode: None,
-            mention: None,
             channel_people: HashMap::new(),
             custom_emoji: Default::default(),
             known_stickers: Default::default(),
@@ -606,7 +605,7 @@ impl Shell {
         self.text_selection = None;
         if self.channel != Some(channel) {
             // A reply answers a message in its own channel.
-            self.replying_to = None;
+            self.composer.replying_to = None;
             self.hovered_row = None;
             self.over_toolbar = None;
         }
@@ -755,8 +754,7 @@ impl Shell {
     }
 
     pub(crate) fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let handle = self.composer.focus_handle(cx);
-        window.focus(&handle, cx);
+        self.focus_composer_of(ComposeTarget::Channel, window, cx);
     }
 
     /// Whether `layer` is open (for Escape).
@@ -771,7 +769,9 @@ impl Shell {
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.reacting.is_some(),
             Layer::PendingDelete => self.confirm_delete.is_some(),
-            Layer::Suggestions => self.shortcode.is_some() || self.mention.is_some(),
+            Layer::Suggestions => self
+                .composer(self.writing_in)
+                .is_some_and(|c| c.suggesting()),
             // Not while it's being sent: it can't be taken back then.
             Layer::DraftGif => {
                 !self.sending
@@ -779,7 +779,9 @@ impl Shell {
                         .channel
                         .is_some_and(|c| self.draft_gifs.get(c).is_some())
             }
-            Layer::Reply => self.replying_to.is_some(),
+            Layer::Reply => self
+                .composer(self.writing_in)
+                .is_some_and(|c| c.replying_to.is_some()),
             Layer::Selection => self.text_selection.is_some(),
             Layer::Highlight => self.highlighted.is_some(),
         }
@@ -1617,9 +1619,11 @@ impl Shell {
             .when(can.reply, |d| {
                 let row = row.clone();
                 d.child(
-                    icon_button(("msg-reply", id), Icon::Reply, "Reply", &t).on_click(
-                        cx.listener(move |this, _, window, cx| this.start_reply(&row, window, cx)),
-                    ),
+                    icon_button(("msg-reply", id), Icon::Reply, "Reply", &t).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.start_reply(ComposeTarget::Channel, &row, window, cx)
+                        },
+                    )),
                 )
             })
             .when_some(row.id.filter(|_| can.save), |d, message| {

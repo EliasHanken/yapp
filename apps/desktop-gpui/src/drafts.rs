@@ -90,7 +90,7 @@ impl Shell {
     ) {
         self._draft_save = None;
         self.restored_draft = None;
-        let typed = self.composer.read(cx).text().to_owned();
+        let typed = self.composer.input.read(cx).text().to_owned();
         if let Some(from) = from {
             self.drafts.put(from, typed.clone());
         }
@@ -99,10 +99,11 @@ impl Shell {
             return;
         }
         self.composer
+            .input
             .update(cx, |c, cx| c.set_text(draft.clone(), cx));
         // Its change event comes later; mark it only if the text really changed (input
         // being composed with an input method keeps the text as it is).
-        if self.composer.read(cx).text() == draft {
+        if self.composer.input.read(cx).text() == draft {
             self.restored_draft = Some(draft);
         }
     }

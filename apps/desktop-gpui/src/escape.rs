@@ -58,12 +58,14 @@ impl Shell {
             Layer::QuickReactions => self.reacting = None,
             Layer::PendingDelete => self.confirm_delete = None,
             Layer::Suggestions => {
-                self.shortcode = None;
-                self.mention = None;
+                let writing_in = self.writing_in();
+                if let Some(composer) = self.composer_mut(writing_in) {
+                    composer.stop_suggesting();
+                }
             }
             Layer::DraftGif => self.remove_draft_gif(cx),
             Layer::Reply => {
-                self.cancel_reply(cx);
+                self.cancel_reply(self.writing_in(), cx);
             }
             Layer::Selection => self.clear_text_selection(),
             Layer::Highlight => self.clear_highlight(),
