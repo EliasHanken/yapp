@@ -1,0 +1,217 @@
+//! Calls in direct messages and groups from the client (M2a slice 8): joining a
+//! conversation's voice room starts or answers its call, a call ringing you shows in
+//! `incoming_calls` on every device until it's answered, declined or over, and the
+//! conversation keeps a record of it.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::time::Duration;
+
+use sqlx::PgPool;
+use support::{Env, PW, eventually};
+use yapp_client_core::cache::MessageView;
+use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, IncomingCall, RingEnd};
+use yapp_domain::{ChannelId, UserId};
+
+const T: Duration = Duration::from_secs(5);
+
+async fn online(clients: &[&ClientHandle]) {
+    let up = || async {
+        clients
+            .iter()
+            .all(|c| c.connection() == ConnectionState::Online)
+    };
+    assert!(eventually(T, up).await);
+}
+
+/// The conversation between alice and bob, once bob's device has it too.
+async fn conversation(alice: &ClientHandle, bob: &ClientHandle, with: UserId) -> ChannelId {
+    let dm = alice.open_direct(&[with]).await.unwrap();
+    let known = || async { bob.directs().unwrap().iter().any(|d| d.id == dm) };
+    assert!(eventually(T, known).await);
+    dm
+}
+
+fn ringing(c: &ClientHandle) -> Vec<(ChannelId, UserId)> {
+    c.incoming_calls()
+        .iter()
+        .map(|IncomingCall { channel, from, .. }| (*channel, *from))
+        .collect()
+}
+
+/// The next `RingChanged` for `channel`, skipping other events.
+async fn ring_event(
+    events: &mut tokio::sync::broadcast::Receiver<ClientEvent>,
+    channel: ChannelId,
+) -> Option<RingEnd> {
+    let wait = async {
+        loop {
+            if let ClientEvent::RingChanged { channel_id, ended } = events.recv().await.unwrap()
+                && channel_id == channel
+            {
+                return ended;
+            }
+        }
+    };
+    tokio::time::timeout(T, wait).await.expect("a ring event")
+}
+
+fn records(c: &ClientHandle, channel: ChannelId) -> Vec<MessageView> {
+    let Ok(view) = c.open_channel(channel) else {
+        return Vec::new();
+    };
+    let rows = view.rows(0..view.len()).unwrap();
+    rows.into_iter().filter(|m| m.call.is_some()).collect()
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_call_rings_the_other_person_and_answering_joins_it(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&[&alice, &bob]).await;
+    let dm = conversation(&alice, &bob, env.s.bob).await;
+    let mut bob_events = bob.events();
+
+    alice.join_voice(dm).await.unwrap();
+    assert_eq!(ring_event(&mut bob_events, dm).await, None, "rung");
+    assert_eq!(ringing(&bob), vec![(dm, env.s.alice)]);
+    assert!(ringing(&alice).is_empty(), "the caller isn't rung");
+    let in_call = || async { bob.voice_in(dm).len() == 1 };
+    assert!(eventually(T, in_call).await, "bob sees alice in the call");
+
+    // Answering is joining the conversation's call, from this device.
+    bob.join_voice(dm).await.unwrap();
+    assert_eq!(bob.voice_here(), Some(dm));
+    assert_eq!(
+        ring_event(&mut bob_events, dm).await,
+        Some(RingEnd::AnsweredHere)
+    );
+    assert!(ringing(&bob).is_empty());
+
+    alice.leave_voice().await.unwrap();
+    bob.leave_voice().await.unwrap();
+    let recorded = || async { records(&bob, dm).len() == 1 };
+    assert!(eventually(T, recorded).await, "the call is recorded");
+    let record = &records(&bob, dm)[0];
+    assert_eq!(record.author.id, env.s.alice);
+    assert!(!record.call.unwrap().missed);
+    assert!(
+        bob.search("Call", 10).unwrap().is_empty(),
+        "records aren't found by searching"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn declining_on_one_device_stops_the_ring_on_the_others(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    let laptop = env.client("bob").await;
+    let desktop = ClientHandle::login(env.config(env.origin(), "bob-desktop"), "bob", PW)
+        .await
+        .unwrap();
+    online(&[&alice, &laptop, &desktop]).await;
+    let dm = conversation(&alice, &laptop, env.s.bob).await;
+    let mut laptop_events = laptop.events();
+
+    alice.join_voice(dm).await.unwrap();
+    let both = || async { ringing(&laptop).len() == 1 && ringing(&desktop).len() == 1 };
+    assert!(eventually(T, both).await, "rung on every device");
+    assert_eq!(ring_event(&mut laptop_events, dm).await, None);
+
+    desktop.decline_call(dm).await.unwrap();
+    assert!(ringing(&desktop).is_empty(), "at once where declined");
+    assert_eq!(
+        ring_event(&mut laptop_events, dm).await,
+        Some(RingEnd::Declined)
+    );
+    assert!(ringing(&laptop).is_empty());
+    assert_eq!(alice.voice_here(), Some(dm), "alice's call goes on");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_unanswered_call_stops_ringing_and_is_recorded_missed(pool: PgPool) {
+    let config = yapp_server::app::Config {
+        ring_timeout: Duration::from_millis(400),
+        ..support::server_config()
+    };
+    let env = Env::with_config(pool, config).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&[&alice, &bob]).await;
+    let dm = conversation(&alice, &bob, env.s.bob).await;
+    let mut bob_events = bob.events();
+
+    alice.join_voice(dm).await.unwrap();
+    assert_eq!(ring_event(&mut bob_events, dm).await, None);
+    assert_eq!(
+        ring_event(&mut bob_events, dm).await,
+        Some(RingEnd::TimedOut)
+    );
+    alice.leave_voice().await.unwrap();
+    let recorded = || async { records(&bob, dm).len() == 1 };
+    assert!(eventually(T, recorded).await);
+    assert!(records(&bob, dm)[0].call.unwrap().missed);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_reconnect_keeps_a_ring_going_without_a_flicker(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&[&alice, &bob]).await;
+    let dm = conversation(&alice, &bob, env.s.bob).await;
+    let mut bob_events = bob.events();
+    alice.join_voice(dm).await.unwrap();
+    assert_eq!(ring_event(&mut bob_events, dm).await, None);
+
+    // The server closes bob's connection (his access changed); he reconnects.
+    let server = env.srv.as_ref().unwrap().state();
+    server.hub.access_changed(&[env.s.bob]);
+    let mut went_offline = false;
+    let back = tokio::time::timeout(T, async {
+        loop {
+            match bob_events.recv().await.unwrap() {
+                ClientEvent::RingChanged { channel_id, ended } if channel_id == dm => {
+                    panic!("the ring flickered: {ended:?}");
+                }
+                ClientEvent::Connection(ConnectionState::Online) if went_offline => break,
+                ClientEvent::Connection(_) => went_offline = true,
+                _ => {}
+            }
+        }
+    });
+    back.await.expect("back online");
+    // The connection's ring list has arrived by now or is about to: give it a moment.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while let Ok(event) = bob_events.try_recv() {
+        assert!(
+            !matches!(event, ClientEvent::RingChanged { .. }),
+            "{event:?}"
+        );
+    }
+    assert_eq!(ringing(&bob), vec![(dm, env.s.alice)], "still ringing");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_decline_the_server_refuses_keeps_ringing(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&[&alice, &bob]).await;
+    let dm = conversation(&alice, &bob, env.s.bob).await;
+    alice.join_voice(dm).await.unwrap();
+    let rung = || async { ringing(&bob).len() == 1 };
+    assert!(eventually(T, rung).await);
+
+    // The server won't take it (bob is no longer in the conversation, unannounced).
+    sqlx::query("DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2")
+        .bind(dm.as_uuid())
+        .bind(env.s.bob.as_uuid())
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    assert!(bob.decline_call(dm).await.is_err());
+    assert_eq!(
+        ringing(&bob),
+        vec![(dm, env.s.alice)],
+        "this device rings on, as the others do"
+    );
+}

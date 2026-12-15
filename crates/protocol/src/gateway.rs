@@ -143,6 +143,21 @@ pub enum ServerFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace_id: Option<WorkspaceId>,
     },
+    /// Sent once after the voice seat to `calls.v1` connections: the calls ringing you
+    /// now. It replaces what you held.
+    #[serde(rename = "call.rings")]
+    CallRings { rings: Vec<RingDto> },
+    /// Someone started a call in a conversation you're in and it rings you, on every
+    /// device of yours (`calls.v1`). Answer by joining its voice room
+    /// (`PUT /v1/channels/{id}/voice`); decline with `POST /v1/channels/{id}/call/decline`.
+    #[serde(rename = "call.ringing")]
+    CallRinging(RingDto),
+    /// A call stopped ringing you, and why (`calls.v1`).
+    #[serde(rename = "call.ring_ended")]
+    CallRingEnded {
+        channel_id: ChannelId,
+        reason: RingEnd,
+    },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -186,6 +201,36 @@ pub struct ReactionChange {
     pub added: bool,
 }
 
+/// A call ringing you: in which conversation, started by whom, since when.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RingDto {
+    pub channel_id: ChannelId,
+    pub from: UserId,
+    #[serde(with = "time::serde::rfc3339")]
+    pub since: OffsetDateTime,
+}
+
+/// Why a call stopped ringing you.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RingEnd {
+    /// You joined the call from this device.
+    AnsweredHere,
+    /// You joined it from another of your devices.
+    AnsweredElsewhere,
+    /// You declined it (on any device).
+    Declined,
+    /// Nobody answered in time (30 s).
+    TimedOut,
+    /// Whoever started it left the call.
+    CallerLeft,
+    /// The call ended, or you can't be in it any more.
+    Ended,
+    /// A reason this build doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
 /// One person's status, as others see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresenceEntry {
@@ -212,6 +257,9 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "reaction.changed",
     "emoji.changed",
     "stickers.changed",
+    "call.rings",
+    "call.ringing",
+    "call.ring_ended",
     "channel.reset",
     "channel.unavailable",
     "resync_required",

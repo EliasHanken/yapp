@@ -93,7 +93,7 @@ pub async fn search(
     const SQL: &str = concat!(
         select_messages!(),
         "JOIN channels c ON c.id = m.channel_id \
-         WHERE m.search @@ to_tsquery('simple', $1) AND m.deleted_at IS NULL AND ",
+         WHERE m.search @@ to_tsquery('simple', $1) AND m.deleted_at IS NULL AND m.call IS NULL AND ",
         readable_predicate!("$2"),
         " AND ($3::uuid IS NULL OR m.channel_id = $3) \
          AND ($4::uuid IS NULL OR c.workspace_id = $4) \

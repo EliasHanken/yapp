@@ -452,6 +452,8 @@ impl Shell {
                     self.call_details.close();
                 }
             }
+            // Incoming calls aren't shown yet (slice 8, the UI half).
+            Some(ClientEvent::RingChanged { .. }) => {}
             // Settings' Voice page reads the devices while rendering: redraw it if open.
             Some(ClientEvent::AudioDevicesChanged) => {
                 if let Some(modal) = &self.modal {

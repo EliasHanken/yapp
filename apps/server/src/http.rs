@@ -43,8 +43,8 @@ use crate::presence;
 use crate::profiles::{self, ProfileImage};
 use crate::stickers::Collection;
 use crate::{
-    attachments, blocks, channel_members, custom_emoji, direct, moderation, reactions, reading,
-    search, stickers, voice, workspaces,
+    attachments, blocks, calls, channel_members, custom_emoji, direct, moderation, reactions,
+    reading, search, stickers, voice, workspaces,
 };
 
 impl FromRequestParts<AppState> for AuthedSession {
@@ -401,6 +401,7 @@ pub async fn block_user(
 ) -> Result<StatusCode, AppError> {
     let target = parse_id::<UserId>(&user)?;
     blocks::set(&state.pool, session.user.id, target, true).await?;
+    calls::blocked(&state, session.user.id, target).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1450,6 +1451,18 @@ pub async fn voice_media_token(
         session.user.id,
         session.session_id,
     )?))
+}
+
+/// `POST /v1/channels/{id}/call/decline`: stop the conversation's call ringing you, on
+/// all your devices (M2a slice 8).
+pub async fn decline_call(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    calls::decline(&state, session.user.id, channel).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Leave voice (from any of your devices). Leaving when not in voice is fine.

@@ -16,8 +16,12 @@ pub const TYPING: &str = "typing.v1";
 /// having the connection closed.
 pub const DIRECTORY: &str = "directory.v1";
 
+/// Ringing for calls in conversations (M2a slice 8, ADR-0013): `call.rings`,
+/// `call.ringing`, `call.ring_ended`.
+pub const CALLS: &str = "calls.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
-pub const FEATURES: &[&str] = &["resume.v1", PRESENCE, VOICE, TYPING, DIRECTORY];
+pub const FEATURES: &[&str] = &["resume.v1", PRESENCE, VOICE, TYPING, DIRECTORY, CALLS];
 
 /// The version to speak with a peer requesting `client`, if supported.
 pub fn negotiate(client: u32) -> Option<u32> {

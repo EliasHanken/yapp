@@ -42,6 +42,10 @@ pub struct MessageView {
     pub reply_to: Option<Quote>,
     /// A GIF sent as the message.
     pub gif: Option<yapp_protocol::http::GifDto>,
+    /// The record of a call in this conversation (made by the server, authored by
+    /// whoever started the call): show it as "Call, 12 min" or "Missed call", not as
+    /// `body`, which is a summary for older apps.
+    pub call: Option<yapp_protocol::http::CallRecordDto>,
 }
 
 /// The message a reply answers.
@@ -90,7 +94,7 @@ pub(super) const SELECT_ROWS: &str = "SELECT m.local_id, m.id, m.seq, m.author_i
      m.edited_at_ms, m.attachments, u.avatar_id, m.reactions, \
      m.reply_to, coalesce(q.seq, m.reply_to_seq), q.local_id, q.author_id, \
      coalesce(qu.username, ''), coalesce(qu.display_name, ''), qu.avatar_id, q.body, q.deleted, \
-     q.attachments, m.channel_id, m.gif, q.gif IS NOT NULL \
+     q.attachments, m.channel_id, m.gif, q.gif IS NOT NULL, m.call \
      FROM messages m \
      LEFT JOIN users u ON u.id = m.author_id \
      LEFT JOIN messages q ON q.id = m.reply_to \
@@ -123,6 +127,7 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
         reactions: super::reactions_from(&r.get::<_, String>(13)?),
         reply_to: map_quote(r)?,
         gif: super::gif_from(r.get(25)?),
+        call: super::call_from(r.get(27)?),
     })
 }
 

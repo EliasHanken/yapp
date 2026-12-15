@@ -9,7 +9,8 @@ use yapp_domain::{
     MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
-    AttachmentDto, AuditAction, ChannelDto, GifDto, MessageDto, ReplyRef, WorkspaceDto,
+    AttachmentDto, AuditAction, CallRecordDto, ChannelDto, GifDto, MessageDto, ReplyRef,
+    WorkspaceDto,
 };
 
 use crate::authz;
@@ -63,6 +64,7 @@ pub(crate) struct MessageRow {
     reply_to: Option<Uuid>,
     reply_to_seq: Option<i64>,
     gif: Option<sqlx::types::Json<GifDto>>,
+    call: Option<sqlx::types::Json<CallRecordDto>>,
 }
 
 impl MessageRow {
@@ -93,6 +95,7 @@ impl MessageRow {
             },
             reactions: None,
             gif: self.gif.map(|g| g.0),
+            call: self.call.map(|c| c.0),
         })
     }
 }
@@ -107,7 +110,7 @@ macro_rules! select_messages {
              THEN NULL ELSE json_build_object('width', a.width, 'height', a.height) END, \
              'sticker', a.sticker) \
              ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments, \
-         m.reply_to, (SELECT r.seq FROM messages r WHERE r.id = m.reply_to) AS reply_to_seq, m.gif \
+         m.reply_to, (SELECT r.seq FROM messages r WHERE r.id = m.reply_to) AS reply_to_seq, m.gif, m.call \
          FROM messages m JOIN users u ON u.id = m.author_id "
     };
 }
@@ -404,6 +407,8 @@ pub async fn history(
 pub(crate) struct Changing {
     pub(crate) author: UserId,
     pub(crate) deleted: bool,
+    /// The server's record of a call (ADR-0013): it doesn't change.
+    pub(crate) call_record: bool,
     pub(crate) workspace: Option<WorkspaceId>,
     /// The revision the change takes.
     pub(crate) rev: i64,
@@ -425,17 +430,19 @@ pub(crate) async fn lock_for_change(
             .bind(channel.as_uuid())
             .fetch_one(&mut *tx)
             .await?;
-    let found: Option<(Uuid, bool)> = sqlx::query_as(
-        "SELECT author_id, deleted_at IS NOT NULL FROM messages WHERE id = $1 AND channel_id = $2",
+    let found: Option<(Uuid, bool, bool)> = sqlx::query_as(
+        "SELECT author_id, deleted_at IS NOT NULL, call IS NOT NULL FROM messages \
+         WHERE id = $1 AND channel_id = $2",
     )
     .bind(message.as_uuid())
     .bind(channel.as_uuid())
     .fetch_optional(&mut *tx)
     .await?;
-    let (author, deleted) = found.ok_or(AppError::NotFound)?;
+    let (author, deleted, call_record) = found.ok_or(AppError::NotFound)?;
     Ok(Changing {
         author: UserId::from_uuid(author),
         deleted,
+        call_record,
         workspace: workspace.map(WorkspaceId::from_uuid),
         rev: last_rev + 1,
     })
@@ -499,6 +506,11 @@ pub async fn edit_message(
     }
     if found.deleted {
         return Err(AppError::NotFound);
+    }
+    if found.call_record {
+        return Err(AppError::InvalidRequest(
+            "a call's record can't be edited".into(),
+        ));
     }
     // Rewriting an old message is saying something new: a block stops it too.
     if blocks::blocks_direct(&mut tx, actor, channel).await? {
@@ -585,6 +597,11 @@ pub async fn delete_message(
 ) -> Result<Deleted, AppError> {
     let mut tx = pool.begin().await?;
     let found = lock_for_change(&mut tx, actor, channel, message).await?;
+    if found.call_record {
+        return Err(AppError::InvalidRequest(
+            "a call's record can't be deleted".into(),
+        ));
+    }
     if found.author != actor {
         let moderates = match found.workspace {
             Some(ws) => workspaces::role_of(&mut tx, actor, ws)

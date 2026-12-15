@@ -120,6 +120,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
     let wants_voice = features.iter().any(|f| f == version::VOICE);
     let wants_typing = features.iter().any(|f| f == version::TYPING);
     let wants_directory = features.iter().any(|f| f == version::DIRECTORY);
+    let wants_calls = features.iter().any(|f| f == version::CALLS);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
         .await
@@ -144,6 +145,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         wants_voice,
         wants_typing,
         wants_directory,
+        wants_calls,
     });
     let result = async {
         // Read the choice again now that a change would reach this connection: one made
@@ -198,6 +200,17 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
             send_frame(
                 socket,
                 &ServerFrame::VoiceSeat { channel_id },
+                state.config.send_timeout,
+            )
+            .await
+            .map_err(|_| close::BAD_FRAME)?;
+        }
+        if wants_calls && !kill.is_killed() {
+            // Rings decided from here on are queued behind it.
+            let rings = hub.rings_of(user);
+            send_frame(
+                socket,
+                &ServerFrame::CallRings { rings },
                 state.config.send_timeout,
             )
             .await

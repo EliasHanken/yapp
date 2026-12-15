@@ -144,6 +144,14 @@ pub enum ClientEvent {
     /// The microphones and speakers there are changed, or your pick, or whether your
     /// pick is missing (see [`ClientHandle::audio_devices`]).
     AudioDevicesChanged,
+    /// A call in a conversation started ringing you (`ended` is `None`; also when the
+    /// conversation now rings for another call), or stopped, and why (see
+    /// [`ClientHandle::incoming_calls`]). Rings are kept through a dropped connection;
+    /// one that stopped meanwhile ends with `RingEnd::Unknown` on reconnecting.
+    RingChanged {
+        channel_id: ChannelId,
+        ended: Option<yapp_protocol::gateway::RingEnd>,
+    },
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
@@ -391,6 +399,7 @@ impl ClientHandle {
             presence: Default::default(),
             blocks: Default::default(),
             voice: Default::default(),
+            rings: Default::default(),
             calls: Default::default(),
             custom_emoji: Default::default(),
             upload_limit: Default::default(),

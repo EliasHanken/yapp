@@ -12,7 +12,8 @@ use yapp_domain::{ChannelId, MAX_VOICE_PARTICIPANTS, SessionId, UserId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::VoiceStateDto;
 
-use super::{ConnId, Hub, Inner, PublishStats, deliver, encode};
+use super::calls::CallEnded;
+use super::{Conn, ConnId, Hub, Inner, PublishStats, deliver, encode};
 
 /// One person's place in a voice channel.
 #[derive(Debug, Clone, Copy)]
@@ -47,6 +48,8 @@ pub enum JoinRefused {
     NotConnected,
     /// The channel holds [`MAX_VOICE_PARTICIPANTS`] already.
     Full,
+    /// The join would start a call, and its starter has started too many lately.
+    Limited { retry_after_s: u64 },
 }
 
 #[derive(Default)]
@@ -56,6 +59,16 @@ pub(super) struct Seats {
 }
 
 impl Seats {
+    /// Whether anyone is in `channel`.
+    pub(super) fn anyone_in(&self, channel: ChannelId) -> bool {
+        self.by_user.values().any(|s| s.channel == channel)
+    }
+
+    /// Where `user` is.
+    pub(super) fn channel_of(&self, user: UserId) -> Option<ChannelId> {
+        self.by_user.get(&user).map(|s| s.channel)
+    }
+
     fn states_in(&self, channel: ChannelId) -> Vec<VoiceStateDto> {
         let mut states: Vec<_> = self
             .by_user
@@ -70,24 +83,35 @@ impl Seats {
 
 /// Frames decided under one lock, queued in order.
 #[derive(Default)]
-struct Outbox {
+pub(super) struct Outbox {
     stats: PublishStats,
     dead: Vec<ConnId>,
     /// Seats that ended, (who, where).
     ended: Vec<(UserId, ChannelId)>,
+    /// Calls in conversations that ended.
+    pub(super) calls_ended: Vec<CallEnded>,
 }
 
 impl Outbox {
+    /// Queue `text` on `conns`.
+    pub(super) fn deliver<'a>(
+        &mut self,
+        conns: impl Iterator<Item = (&'a ConnId, &'a Conn)>,
+        text: &super::EncodedFrame,
+    ) {
+        let (stats, dead) = deliver(conns, text);
+        self.stats.delivered += stats.delivered;
+        self.stats.killed_slow += stats.killed_slow;
+        self.dead.extend(dead);
+    }
+
     /// Queue `frame` for `channel`'s readers that speak `voice.v1`.
     fn tell(&mut self, inner: &Inner, channel: ChannelId, frame: &ServerFrame) {
         let Some(text) = encode(frame) else { return };
         let Some(conns) = inner.by_channel.get(&channel) else {
             return;
         };
-        let (stats, dead) = deliver(conns.iter().filter(|(_, c)| c.voice), &text);
-        self.stats.delivered += stats.delivered;
-        self.stats.killed_slow += stats.killed_slow;
-        self.dead.extend(dead);
+        self.deliver(conns.iter().filter(|(_, c)| c.voice), &text);
     }
 
     /// Queue for each of `user`'s `voice.v1` connections whether its device holds their
@@ -108,20 +132,19 @@ impl Outbox {
             let chosen = conns
                 .iter()
                 .filter(|(id, c)| c.voice && on_device(id) == here);
-            let (stats, dead) = deliver(chosen, &text);
-            self.stats.delivered += stats.delivered;
-            self.stats.killed_slow += stats.killed_slow;
-            self.dead.extend(dead);
+            self.deliver(chosen, &text);
         }
     }
 
-    fn left(&mut self, inner: &Inner, user: UserId, channel: ChannelId) {
+    /// `user`'s seat in `channel` is gone (they're already out of the seats).
+    fn left(&mut self, inner: &mut Inner, user: UserId, channel: ChannelId) {
         self.ended.push((user, channel));
         let frame = ServerFrame::VoiceLeft {
             user_id: user,
             channel_id: channel,
         };
         self.tell(inner, channel, &frame);
+        self.left_call(inner, user, channel);
     }
 }
 
@@ -148,8 +171,24 @@ impl Hub {
         self_mute: bool,
         self_deaf: bool,
     ) -> Result<Vec<VoiceStateDto>, JoinRefused> {
+        let flags = (self_mute, self_deaf);
+        let seated = self.take_seat(user, session, channel, flags, |_| Ok(()), |_, _| ());
+        seated.map(|(states, ())| states)
+    }
+
+    /// [`Hub::join_voice`], under one lock: `allow` may refuse before the seat is
+    /// taken, and `then` runs with the seat taken and its frames queued.
+    pub(super) fn take_seat<R>(
+        &self,
+        user: UserId,
+        session: SessionId,
+        channel: ChannelId,
+        (self_mute, self_deaf): (bool, bool),
+        allow: impl FnOnce(&Inner) -> Result<(), JoinRefused>,
+        then: impl FnOnce(&mut Inner, &mut Outbox) -> R,
+    ) -> Result<(Vec<VoiceStateDto>, R), JoinRefused> {
         let mut out = Outbox::default();
-        let states = {
+        let seated = {
             let mut inner = self.write();
             if !inner.session_connected(user, session) {
                 return Err(JoinRefused::NotConnected);
@@ -160,6 +199,7 @@ impl Hub {
             {
                 return Err(JoinRefused::Full);
             }
+            allow(&inner)?;
             let seat = Seat {
                 channel,
                 session,
@@ -169,14 +209,15 @@ impl Hub {
             };
             inner.seats.by_user.insert(user, seat);
             if let Some(old) = previous.filter(|old| *old != channel) {
-                out.left(&inner, user, old);
+                out.left(&mut inner, user, old);
             }
             out.tell(&inner, channel, &ServerFrame::VoiceJoined(seat.state(user)));
             out.seat(&inner, user, Some((session, channel)));
-            inner.seats.states_in(channel)
+            let after = then(&mut inner, &mut out);
+            (inner.seats.states_in(channel), after)
         };
         self.finish_voice(out);
-        Ok(states)
+        Ok(seated)
     }
 
     /// Change `user`'s mute or deafen; `None` keeps a flag. False if they aren't in voice.
@@ -225,13 +266,21 @@ impl Hub {
             .map(|s| (s.channel, s.session))
     }
 
-    /// After a change decided under the lock: send its frames, and report ended seats.
-    fn finish_voice(&self, out: Outbox) {
+    /// After a change decided under the lock: send its frames, and report ended seats
+    /// and calls.
+    pub(super) fn finish_voice(&self, out: Outbox) {
         if !out.ended.is_empty()
             && let Some(tx) = &*self.seat_ends.lock().unwrap_or_else(|p| p.into_inner())
         {
             for seat in out.ended {
                 let _ = tx.send(seat);
+            }
+        }
+        if !out.calls_ended.is_empty()
+            && let Some(tx) = &*self.call_ends.lock().unwrap_or_else(|p| p.into_inner())
+        {
+            for call in out.calls_ended {
+                let _ = tx.send(call);
             }
         }
         self.finish(out.stats, out.dead);
@@ -304,7 +353,7 @@ impl Hub {
                 .collect();
             for (user, channel) in gone {
                 inner.seats.by_user.remove(&user);
-                out.left(&inner, user, channel);
+                out.left(&mut inner, user, channel);
                 out.seat(&inner, user, None);
             }
         }
@@ -320,7 +369,7 @@ impl Hub {
                 return None;
             }
             inner.seats.by_user.remove(&user);
-            out.left(&inner, user, seat.channel);
+            out.left(&mut inner, user, seat.channel);
             out.seat(&inner, user, None);
             seat.channel
         };

@@ -347,6 +347,7 @@ mod tests {
                 reactions: Vec::new(),
                 reply_to: None,
                 gif: None,
+                call: None,
             },
         }
     }
@@ -391,6 +392,7 @@ mod tests {
             reply_to: None,
             reactions: None,
             gif: None,
+            call: None,
         };
         let row = server_row(&m, None, &TimeZone::UTC);
         assert_eq!(

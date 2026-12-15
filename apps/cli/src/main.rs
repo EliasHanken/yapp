@@ -327,6 +327,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::SpeakingChanged
                         | ClientEvent::CallStatsChanged
                         | ClientEvent::AudioDevicesChanged
+                        | ClientEvent::RingChanged { .. }
                         | ClientEvent::CustomEmojiChanged { .. }
                         | ClientEvent::StickersChanged(_)
                         | ClientEvent::TypingChanged { .. },
@@ -539,6 +540,7 @@ mod tests {
             reply_to: None,
             reactions: Vec::new(),
             gif: None,
+            call: None,
         }
     }
 
