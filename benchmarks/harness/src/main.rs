@@ -44,6 +44,8 @@ enum Mode {
     Scroll,
     /// App runs its channel-switch benchmark (`--bench-switch`).
     Switch,
+    /// App opens a cached thread again and again (`--bench-thread`, fixture v2).
+    Thread,
 }
 
 #[derive(clap::Args)]
@@ -79,10 +81,10 @@ struct DesktopArgs {
     #[arg(long, default_value_t = 60)]
     idle_s: u64,
     /// Runs excluded from the summary (still recorded in `runs`). Default: 1 for launch
-    /// (warm = runs 2..N, docs/benchmarks/README.md), 0 for scroll and switch.
+    /// (warm = runs 2..N, docs/benchmarks/README.md), 0 for scroll, switch and thread.
     #[arg(long)]
     warmup: Option<usize>,
-    /// Give up on a run if `interactive` (launch) or exit (scroll/switch) takes longer.
+    /// Give up on a run if `interactive` (launch) or exit (the other modes) takes longer.
     #[arg(long, default_value_t = 120)]
     timeout_s: u64,
     /// How much of the app's stderr to keep per run, in KiB (the last part), in
@@ -320,6 +322,7 @@ fn bench_run(a: &DesktopArgs, run: usize, stderr: &Arc<StderrCapture>) -> Result
     let flag = match a.mode {
         Mode::Scroll => "--bench-scroll",
         Mode::Switch => "--bench-switch",
+        Mode::Thread => "--bench-thread",
         Mode::Launch => unreachable!("launch runs use launch_run"),
     };
     let out = std::env::temp_dir().join(format!("yapp-bench-{}-{run}.json", std::process::id()));
@@ -422,7 +425,7 @@ fn desktop(a: DesktopArgs) -> Result<()> {
         let stderr = StderrCapture::new(a.stderr_kib * 1024, identity.clone());
         let r = match a.mode {
             Mode::Launch => launch_run(&a, run, &stderr),
-            Mode::Scroll | Mode::Switch => bench_run(&a, run, &stderr),
+            Mode::Scroll | Mode::Switch | Mode::Thread => bench_run(&a, run, &stderr),
         };
         let text = stderr.finish();
         append_stderr(&mut log, run, a.runs, &r, &text, &identity)?;

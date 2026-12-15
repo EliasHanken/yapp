@@ -656,7 +656,8 @@ impl Cache {
     }
 
     /// Bulk-load a complete snapshot (e.g. a benchmark fixture) in one transaction. All
-    /// messages are stored as sent and every channel's cursor is set from its rows.
+    /// messages are stored as sent, thread replies and roots' summaries included, and
+    /// every channel's cursor is set from its rows.
     pub async fn import_snapshot(
         &self,
         workspaces: Vec<WorkspaceDto>,
@@ -675,23 +676,34 @@ impl Cache {
                 {
                     let mut stmt = tx.prepare(
                         "INSERT OR IGNORE INTO messages
-                         (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent')",
+                         (id, channel_id, seq, author_id, client_message_id, body, created_at_ms,
+                          state, thread_root, thread_seq)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9)",
                     )?;
-                    // A snapshot is of channels: replies only in a thread aren't in it.
                     for m in &messages {
-                        let Some(seq) = m.seq else { continue };
+                        // A reply only in its thread has no place in the channel; a message
+                        // with neither has nowhere to show.
+                        if m.seq.is_none() && m.thread_root.is_none() {
+                            continue;
+                        }
                         stmt.execute(params![
                             blob(m.id.as_uuid()),
                             blob(m.channel_id.as_uuid()),
-                            seq.get(),
+                            m.seq.map(Seq::get),
                             blob(m.author.id.as_uuid()),
                             blob(m.client_message_id.as_uuid()),
                             m.body,
-                            unix_ms(m.created_at)
+                            unix_ms(m.created_at),
+                            m.thread_root.map(|r| blob(r.as_uuid())),
+                            m.thread_seq.map(Seq::get)
                         ])?;
-                        let e = max.entry(m.channel_id).or_insert(0);
-                        *e = (*e).max(seq.get());
+                        if let Some(thread) = &m.thread {
+                            apply_thread_in(&tx, thread)?;
+                        }
+                        if let Some(seq) = m.seq {
+                            let e = max.entry(m.channel_id).or_insert(0);
+                            *e = (*e).max(seq.get());
+                        }
                     }
                 }
                 for (channel, top) in max {
@@ -1435,6 +1447,22 @@ impl Cache {
     /// Open an index over a channel's or a thread's rows for virtualized rendering.
     pub fn open_timeline(&self, timeline: Timeline) -> Result<TimelineView> {
         TimelineView::open(self.inner.clone(), timeline)
+    }
+
+    /// The root of the thread with the most replies in `channel`, if it has threads (the
+    /// thread benchmarks open it).
+    pub fn busiest_thread(&self, channel: ChannelId) -> Result<Option<MessageId>> {
+        self.inner.reads.with(|conn| {
+            let root = conn
+                .query_row(
+                    "SELECT root_id FROM threads WHERE channel_id = ?1
+                     ORDER BY reply_count DESC, root_id LIMIT 1",
+                    [blob(channel.as_uuid())],
+                    |r| uuid_at(r, 0),
+                )
+                .optional()?;
+            Ok(root.map(MessageId::from_uuid))
+        })
     }
 
     /// Store a thread's summary if it's newer than the one held; dropped for a channel

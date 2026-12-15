@@ -1,6 +1,8 @@
 //! Benchmark modes (docs/benchmarks/README.md). Results go to `YAPP_BENCH_OUT` as JSON
 //! with top-level numeric fields, which `yapp-bench` collects per run, and for
 //! `--bench-switch` a `switches` list with every switch's channels and times.
+//! `--bench-thread` opens the open channel's busiest cached thread (fixture v2:
+//! `general`'s 5,000 replies) again and again.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -14,6 +16,7 @@ use gpui::{
     App, Bounds, Context, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
     Pixels, Style, Window, px,
 };
+use yapp_client_core::cache::MessageView;
 use yapp_domain::ChannelId;
 
 use crate::shell::{Shell, when_painted};
@@ -24,11 +27,14 @@ pub const SCROLL_SECONDS: f64 = 20.0;
 /// Channel count and switch count for `--bench-switch`.
 pub const SWITCH_CHANNELS: usize = 10;
 pub const SWITCHES: usize = 200;
+/// How many times `--bench-thread` opens the thread.
+pub const THREAD_OPENS: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Scroll,
     Switch,
+    Thread,
 }
 
 impl Mode {
@@ -36,6 +42,7 @@ impl Mode {
         args.into_iter().find_map(|a| match a.as_str() {
             "--bench-scroll" => Some(Mode::Scroll),
             "--bench-switch" => Some(Mode::Switch),
+            "--bench-thread" => Some(Mode::Thread),
             _ => None,
         })
     }
@@ -96,6 +103,7 @@ pub fn write(
         match mode {
             Mode::Scroll => "scroll",
             Mode::Switch => "switch",
+            Mode::Thread => "thread",
         }
         .into(),
     );
@@ -211,6 +219,13 @@ struct SwitchRun {
     samples: Vec<SwitchSample>,
 }
 
+struct ThreadRun {
+    root: MessageView,
+    /// Open → end of the first paint showing it, and → the next frame boundary.
+    painted_ms: Vec<f64>,
+    next_frame_ms: Vec<f64>,
+}
+
 /// One switch of `--bench-switch`.
 struct SwitchSample {
     /// The channel open before (none if nothing was).
@@ -289,7 +304,62 @@ impl Shell {
                 };
                 self.switch_step(run, window, cx);
             }
+            Mode::Thread => {
+                let root = self
+                    .channel
+                    .and_then(|channel| self.client.busiest_thread(channel).ok().flatten())
+                    .and_then(|root| self.client.message(root).ok().flatten());
+                let Some(root) = root else {
+                    fail("--bench-thread needs a fixture with threads (spec v2)");
+                };
+                let run = ThreadRun {
+                    root,
+                    painted_ms: Vec::with_capacity(THREAD_OPENS),
+                    next_frame_ms: Vec::with_capacity(THREAD_OPENS),
+                };
+                self.thread_step(run, window, cx);
+            }
         }
+    }
+
+    /// One open of `--bench-thread`: close the thread if it's open, open it again, and
+    /// record open → end of the first paint after it, and → the next frame boundary.
+    fn thread_step(&mut self, run: ThreadRun, window: &mut Window, cx: &mut Context<Self>) {
+        let done = run.painted_ms.len();
+        if done == THREAD_OPENS {
+            let (Some(p), Some(n)) = (summarize(&run.painted_ms), summarize(&run.next_frame_ms))
+            else {
+                fail("no thread opens recorded");
+            };
+            let mut fields = summary_fields("painted_", &p);
+            fields.extend(summary_fields("next_frame_", &n));
+            if let Some(count) = run.root.thread.as_ref().map(|t| t.reply_count) {
+                fields.push(("replies".into(), f64::from(count)));
+            }
+            if let Some(r) = window.refresh_interval(cx) {
+                fields.push(("refresh_hz".into(), 1.0 / r.as_secs_f64()));
+            }
+            finish(Mode::Thread, &fields, serde_json::Map::new(), cx);
+            return;
+        }
+        eprintln!("yapp-gpui bench: thread open {}/{THREAD_OPENS}", done + 1);
+        if self.thread.is_some() {
+            self.close_thread(window, cx);
+        }
+        let t0 = Instant::now();
+        self.open_thread(&run.root, window, cx);
+        let this = cx.entity().downgrade();
+        when_painted(
+            window,
+            self.probe.clone(),
+            t0,
+            move |painted_at, window, cx| {
+                let mut run = run;
+                run.painted_ms.push(ms(painted_at - t0));
+                run.next_frame_ms.push(ms(Instant::now() - t0));
+                let _ = this.update(cx, |s, cx| s.thread_step(run, window, cx));
+            },
+        );
     }
 
     fn schedule_scroll(&mut self, run: ScrollRun, window: &mut Window, cx: &mut Context<Self>) {
@@ -457,6 +527,7 @@ mod tests {
         let a = |v: &[&str]| Mode::from_args(v.iter().map(|s| s.to_string()));
         assert_eq!(a(&["yapp-gpui", "--bench-scroll"]), Some(Mode::Scroll));
         assert_eq!(a(&["yapp-gpui", "--bench-switch"]), Some(Mode::Switch));
+        assert_eq!(a(&["yapp-gpui", "--bench-thread"]), Some(Mode::Thread));
         assert_eq!(a(&["yapp-gpui"]), None);
     }
 }

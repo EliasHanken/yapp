@@ -81,10 +81,13 @@ enum DevCmd {
 
 #[derive(Subcommand)]
 enum FixtureCmd {
-    /// Generate fixture spec v1 into a new cache database at PATH.
+    /// Generate a fixture spec into a new cache database at PATH.
     Build {
         #[arg(long)]
         out: PathBuf,
+        /// The spec: v1, or v2 (v1 plus threads in `general`).
+        #[arg(long, default_value = "v1")]
+        spec: String,
     },
 }
 
@@ -379,7 +382,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             }
             c.shutdown().await;
         }
-        Cmd::Fixture(FixtureCmd::Build { out }) => fixture_build(out).await?,
+        Cmd::Fixture(FixtureCmd::Build { out, spec }) => fixture_build(out, spec).await?,
         Cmd::Dev(DevCmd::Netsim { listen, preset }) => {
             netsim_prompt(&cli.server, *listen, preset).await?
         }
@@ -394,11 +397,15 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-async fn fixture_build(out: &std::path::Path) -> Result<()> {
+async fn fixture_build(out: &std::path::Path, spec: &str) -> Result<()> {
+    let spec = match spec {
+        "v1" => yapp_fixtures::FixtureSpec::v1(),
+        "v2" => yapp_fixtures::FixtureSpec::v2(),
+        other => bail!("unknown fixture spec {other:?}: v1 or v2"),
+    };
     if out.exists() {
         bail!("{} already exists; remove it first", out.display());
     }
-    let spec = yapp_fixtures::FixtureSpec::v1();
     let t = Instant::now();
     let data = yapp_fixtures::generate(&spec);
     let generated = t.elapsed();
@@ -424,6 +431,11 @@ async fn fixture_build(out: &std::path::Path) -> Result<()> {
     println!("workspaces     {}", data.workspaces.len());
     println!("channels       {}", data.channels().count());
     println!("messages       {}", data.messages.len());
+    let replies = data.messages.iter().filter(|m| m.seq.is_none()).count();
+    if replies > 0 {
+        let threads = data.messages.iter().filter(|m| m.thread.is_some()).count();
+        println!("  in threads   {replies} replies in {threads} threads");
+    }
     for ch in data.channels() {
         println!("  {:<14} {}", ch.name, ch.latest_seq.get());
     }

@@ -1,0 +1,170 @@
+machine: mac-m5pro (Apple M5 Pro, macOS 27.0.1), rustc 1.100.0, release, screen locked (no frames)
+main: bb66b3d (fixture v1 built by main's yapp-cli, cache schema v17)
+branch: 6c38919 (feat/threads-slice-2; fixtures v1 and v2 built by its yapp-cli, cache schema v18)
+fixture v1 digest acd1c1486215149a531f448b3c52b8b37402c8b2dcde9544cf0b633f8311991f
+fixture v2 digest 1f3d3b0489eb46ce2b048a3791b5f41da64af0e19f7af7444a1573c579aad10c
+Two rounds; in each, every probe ran once, in this order, on its own copy of the fixture.
+
+commands:
+  cargo run --release -p yapp-gpui --example switch_probe -- <fixture>
+  cargo run --release -p yapp-gpui --example thread_probe -- <fixture v2>
+  cargo run --release -p yapp-fixtures --example search_probe -- <fixture>
+  (main has no thread_probe; search_probe.rs was copied into a main checkout to run there)
+
+== round 1: switch-main-v1
+| to | refresh kept view | new ListState | drop list left | n |
+|---|---|---|---|---|
+| art | 0.052 | 0.008 | 0.004 | 38 |
+| design | 0.055 | 0.008 | 0.004 | 38 |
+| development | 0.060 | 0.011 | 0.213 | 38 |
+| events | 0.053 | 0.008 | 0.004 | 38 |
+| general | 1.941 | 0.377 | 0.004 | 38 |
+| lobby | 0.051 | 0.008 | 0.004 | 38 |
+| music | 0.053 | 0.008 | 0.004 | 38 |
+| random | 0.053 | 0.008 | 0.004 | 38 |
+| releases | 0.053 | 0.008 | 0.004 | 38 |
+| support | 0.052 | 0.008 | 0.004 | 38 |
+
+== round 1: switch-branch-v1
+| to | refresh kept view | new ListState | drop list left | n |
+|---|---|---|---|---|
+| art | 0.050 | 0.008 | 0.004 | 38 |
+| design | 0.051 | 0.008 | 0.004 | 38 |
+| development | 0.056 | 0.011 | 0.197 | 38 |
+| events | 0.051 | 0.008 | 0.004 | 38 |
+| general | 1.942 | 0.351 | 0.004 | 38 |
+| lobby | 0.049 | 0.008 | 0.004 | 38 |
+| music | 0.050 | 0.008 | 0.004 | 38 |
+| random | 0.052 | 0.008 | 0.004 | 38 |
+| releases | 0.051 | 0.008 | 0.004 | 38 |
+| support | 0.050 | 0.008 | 0.004 | 38 |
+
+== round 1: switch-branch-v2
+| to | refresh kept view | new ListState | drop list left | n |
+|---|---|---|---|---|
+| art | 0.049 | 0.008 | 0.004 | 38 |
+| design | 0.052 | 0.008 | 0.004 | 38 |
+| development | 0.056 | 0.011 | 0.197 | 38 |
+| events | 0.050 | 0.008 | 0.004 | 38 |
+| general | 1.891 | 0.346 | 0.004 | 38 |
+| lobby | 0.050 | 0.008 | 0.004 | 38 |
+| music | 0.050 | 0.008 | 0.004 | 38 |
+| random | 0.051 | 0.008 | 0.004 | 38 |
+| releases | 0.051 | 0.008 | 0.004 | 38 |
+| support | 0.050 | 0.008 | 0.004 | 38 |
+
+== round 1: thread-branch-v2
+thread of 5000 replies, 200 opens
+| ms | open view | new ListState | newest 128 rows | total |
+|---|---|---|---|---|
+| p50 | 0.853 | 0.018 | 0.119 | 0.993 |
+| p95 | 0.896 | 0.024 | 0.132 | 1.041 |
+
+== round 1: search-main-v1
+| query | hits | p50 ms | p95 ms |
+|---|---|---|---|
+| latency | 20 | 17.256 | 18.165 |
+| release notes | 20 | 11.674 | 12.895 |
+| rollback | 20 | 17.155 | 17.960 |
+| テスト | 20 | 0.373 | 0.436 |
+| zzzz | 0 | 0.024 | 0.026 |
+
+== round 1: search-branch-v1
+| query | hits | p50 ms | p95 ms |
+|---|---|---|---|
+| latency | 20 | 17.152 | 18.310 |
+| release notes | 20 | 11.404 | 11.780 |
+| rollback | 20 | 17.125 | 17.870 |
+| テスト | 20 | 0.370 | 0.441 |
+| zzzz | 0 | 0.025 | 0.027 |
+
+== round 1: search-branch-v2
+| query | hits | p50 ms | p95 ms |
+|---|---|---|---|
+| latency | 20 | 22.604 | 23.724 |
+| release notes | 20 | 15.332 | 18.084 |
+| rollback | 20 | 22.679 | 24.252 |
+| テスト | 20 | 0.499 | 0.555 |
+| zzzz | 0 | 0.031 | 0.038 |
+
+== round 2: switch-main-v1
+| to | refresh kept view | new ListState | drop list left | n |
+|---|---|---|---|---|
+| art | 0.054 | 0.008 | 0.004 | 38 |
+| design | 0.057 | 0.008 | 0.004 | 38 |
+| development | 0.064 | 0.011 | 0.215 | 38 |
+| events | 0.054 | 0.008 | 0.004 | 38 |
+| general | 1.968 | 0.400 | 0.004 | 38 |
+| lobby | 0.053 | 0.008 | 0.004 | 38 |
+| music | 0.054 | 0.008 | 0.004 | 38 |
+| random | 0.056 | 0.008 | 0.004 | 38 |
+| releases | 0.055 | 0.008 | 0.004 | 38 |
+| support | 0.054 | 0.008 | 0.004 | 38 |
+
+== round 2: switch-branch-v1
+| to | refresh kept view | new ListState | drop list left | n |
+|---|---|---|---|---|
+| art | 0.049 | 0.008 | 0.004 | 38 |
+| design | 0.052 | 0.008 | 0.004 | 38 |
+| development | 0.057 | 0.011 | 0.208 | 38 |
+| events | 0.050 | 0.008 | 0.004 | 38 |
+| general | 1.910 | 0.371 | 0.004 | 38 |
+| lobby | 0.049 | 0.008 | 0.004 | 38 |
+| music | 0.049 | 0.008 | 0.004 | 38 |
+| random | 0.051 | 0.008 | 0.004 | 38 |
+| releases | 0.050 | 0.008 | 0.004 | 38 |
+| support | 0.049 | 0.008 | 0.004 | 38 |
+
+== round 2: switch-branch-v2
+| to | refresh kept view | new ListState | drop list left | n |
+|---|---|---|---|---|
+| art | 0.048 | 0.008 | 0.004 | 38 |
+| design | 0.051 | 0.008 | 0.004 | 38 |
+| development | 0.055 | 0.011 | 0.193 | 38 |
+| events | 0.049 | 0.008 | 0.004 | 38 |
+| general | 1.860 | 0.342 | 0.004 | 38 |
+| lobby | 0.048 | 0.008 | 0.004 | 38 |
+| music | 0.048 | 0.008 | 0.004 | 38 |
+| random | 0.050 | 0.008 | 0.004 | 38 |
+| releases | 0.049 | 0.008 | 0.004 | 38 |
+| support | 0.049 | 0.008 | 0.004 | 38 |
+
+== round 2: thread-branch-v2
+thread of 5000 replies, 200 opens
+| ms | open view | new ListState | newest 128 rows | total |
+|---|---|---|---|---|
+| p50 | 0.850 | 0.018 | 0.117 | 0.986 |
+| p95 | 0.883 | 0.020 | 0.128 | 1.032 |
+
+== round 2: search-main-v1
+| query | hits | p50 ms | p95 ms |
+|---|---|---|---|
+| latency | 20 | 17.907 | 23.420 |
+| release notes | 20 | 12.053 | 14.076 |
+| rollback | 20 | 17.948 | 19.609 |
+| テスト | 20 | 0.426 | 0.518 |
+| zzzz | 0 | 0.025 | 0.029 |
+
+== round 2: search-branch-v1
+| query | hits | p50 ms | p95 ms |
+|---|---|---|---|
+| latency | 20 | 18.058 | 18.901 |
+| release notes | 20 | 11.632 | 13.043 |
+| rollback | 20 | 17.469 | 19.095 |
+| テスト | 20 | 0.385 | 0.468 |
+| zzzz | 0 | 0.025 | 0.026 |
+
+== round 2: search-branch-v2
+| query | hits | p50 ms | p95 ms |
+|---|---|---|---|
+| latency | 20 | 23.849 | 24.740 |
+| release notes | 20 | 16.711 | 20.971 |
+| rollback | 20 | 23.592 | 25.006 |
+| テスト | 20 | 0.503 | 0.600 |
+| zzzz | 0 | 0.031 | 0.035 |
+
+== the guard: cargo test --release -p yapp-fixtures --test budgets -- --ignored --test-threads 1 --nocapture (branch 6c38919)
+open the 5,000-reply thread: p95 1.049 ms
+switch into general: v1 p95 2.061 ms, v2 p95 2.234 ms
+scroll window in general: v1 p95 0.109 ms, v2 p95 0.128 ms
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 38.40s
