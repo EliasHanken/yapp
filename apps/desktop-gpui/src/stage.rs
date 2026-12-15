@@ -201,15 +201,30 @@ impl Shell {
                     }),
                 )
                 .child(
+                    // The grab handle: a small bar at the bottom edge that shows it can be
+                    // dragged, and lights up under the pointer. The band is wider than the
+                    // bar, so it's easy to catch.
                     div()
                         .id("stage-edge")
                         .absolute()
                         .left_0()
                         .right_0()
-                        .bottom(px(-3.0))
-                        .h(px(6.0))
+                        .bottom(px(-5.0))
+                        .h(px(10.0))
+                        .flex()
+                        .justify_center()
+                        .items_center()
                         .cursor(CursorStyle::ResizeUpDown)
-                        .on_drag(StageDrag, |_, _, _, cx| cx.new(|_| NoPreview)),
+                        .group("stage-edge")
+                        .on_drag(StageDrag, |_, _, _, cx| cx.new(|_| NoPreview))
+                        .child(
+                            div()
+                                .w(px(36.0))
+                                .h(px(4.0))
+                                .rounded_full()
+                                .bg(c.line)
+                                .group_hover("stage-edge", |s| s.bg(c.accent)),
+                        ),
                 )
                 .p(Theme::space(4))
                 .gap(Theme::space(3))
