@@ -34,6 +34,9 @@ use crate::stats::{self, Totals};
 /// How much of what is sent the headless source queues, in ms.
 const SOURCE_QUEUE_MS: u32 = 100;
 
+/// Opus's ceiling for the microphone, in bits per second.
+const VOICE_BITRATE: u64 = 64_000;
+
 pub(crate) struct LiveKitCall {
     /// Shared with each stats read, whose future must stand alone (`'static`).
     room: Arc<Room>,
@@ -149,10 +152,7 @@ impl LiveKitCall {
         options.auto_subscribe = false;
         options.publish_tracks = vec![(
             LocalTrack::Audio(track.clone()),
-            TrackPublishOptions {
-                source: TrackSource::Microphone,
-                ..Default::default()
-            },
+            microphone_publish_options(),
         )];
         let (room, room_events) = Room::connect(&pass.url, &pass.token, options)
             .await
@@ -466,6 +466,14 @@ fn end_of(reason: DisconnectReason) -> CallEnd {
     }
 }
 
+/// How the microphone track is published.
+fn microphone_publish_options() -> TrackPublishOptions {
+    TrackPublishOptions {
+        source: TrackSource::Microphone,
+        ..Default::default()
+    }
+}
+
 /// Sets libwebrtc's part of a noise suppression chain on the microphone track: its own
 /// suppressor and gain control, which run in the device module's audio processing.
 /// Echo cancellation stays on.
@@ -562,6 +570,20 @@ mod tests {
         );
         assert!(!said.contains("secret"), "{said}");
         assert!(said.contains("<redacted>"));
+    }
+
+    #[test]
+    fn the_microphone_goes_out_with_room_for_a_clear_voice() {
+        let options = microphone_publish_options();
+        assert_eq!(options.source, TrackSource::Microphone);
+        let ceiling = options.audio_encoding.map(|e| e.max_bitrate);
+        assert_eq!(ceiling, Some(VOICE_BITRATE));
+        assert!(
+            VOICE_BITRATE > livekit::options::audio::MUSIC.encoding.max_bitrate,
+            "more than the SDK's default"
+        );
+        assert!(options.dtx, "pauses still cost next to nothing");
+        assert!(options.red, "a lost packet is still covered by the next");
     }
 
     #[test]

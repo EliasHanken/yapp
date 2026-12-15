@@ -50,9 +50,12 @@
 
 mod budget;
 mod call;
+#[cfg(test)]
+mod click_tests;
 mod clock;
 pub(crate) mod dfn3;
 mod gain;
+mod gate;
 mod offload;
 mod processor;
 mod resample;

@@ -9,6 +9,7 @@
 use df::tract::{DfParams, DfTract, RuntimeParams};
 use ndarray::{ArrayView2, ArrayViewMut2};
 
+use super::gate::{Gate, GateSettings};
 use super::{FRAME, RATE, Suppressor};
 
 /// The model: DeepFilterNet3's ONNX export, as published (models/README.md).
@@ -21,20 +22,49 @@ const RESET_FRAMES: usize = 10;
 /// Never take more than this away, in dB: 100 is no limit.
 const ATTENUATION_LIMIT_DB: f32 = 100.0;
 
+/// How DFN3 is set up, beyond the model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Tuning {
+    /// Never take more than this away, in dB: 100 is no limit.
+    pub attenuation_limit_db: f32,
+    /// libDF's post-filter, which takes more from what the model already turned
+    /// down; 0 is off.
+    pub post_filter_beta: f32,
+    /// A gate after the model for what is left of clicks while no one speaks.
+    pub gate: Option<GateSettings>,
+}
+
+impl Tuning {
+    pub(crate) const STRONG: Tuning = Tuning {
+        attenuation_limit_db: ATTENUATION_LIMIT_DB,
+        post_filter_beta: 0.0,
+        gate: None,
+    };
+}
+
 pub(crate) struct Dfn3 {
     model: DfTract,
     /// The frame scaled to -1..1, as the model wants it, and its output.
     input: Vec<f32>,
     output: Vec<f32>,
+    /// The model's estimate of the last frame's speech-to-noise ratio, in dB.
+    lsnr: f32,
+    gate: Option<Gate>,
 }
 
 impl Dfn3 {
     /// Sets the model up (about 60 ms, and 50 MB at peak): not on the audio thread.
     pub(crate) fn load() -> Result<Self, String> {
+        Dfn3::load_tuned(Tuning::STRONG)
+    }
+
+    /// [`Self::load`], set up as `tuning` says.
+    pub(crate) fn load_tuned(tuning: Tuning) -> Result<Self, String> {
         let params = DfParams::from_bytes(MODEL).map_err(|e| format!("reading the model: {e}"))?;
         // Thresholds that make every stage run on every frame.
         let runtime = RuntimeParams::default_with_ch(1)
-            .with_atten_lim(ATTENUATION_LIMIT_DB)
+            .with_atten_lim(tuning.attenuation_limit_db)
+            .with_post_filter(tuning.post_filter_beta)
             .with_thresholds(-100.0, 100.0, 100.0);
         let model =
             DfTract::new(params, &runtime).map_err(|e| format!("setting the model up: {e}"))?;
@@ -48,6 +78,8 @@ impl Dfn3 {
             model,
             input: vec![0.0; FRAME],
             output: vec![0.0; FRAME],
+            lsnr: 0.0,
+            gate: tuning.gate.map(Gate::new),
         })
     }
 }
@@ -61,12 +93,21 @@ impl Suppressor for Dfn3 {
             ArrayView2::from_shape((1, FRAME), &self.input),
             ArrayViewMut2::from_shape((1, FRAME), &mut self.output),
         ) {
-            (Ok(noisy), Ok(enhanced)) => self.model.process(noisy, enhanced).is_ok(),
+            (Ok(noisy), Ok(enhanced)) => match self.model.process(noisy, enhanced) {
+                Ok(lsnr) => {
+                    self.lsnr = lsnr;
+                    true
+                }
+                Err(_) => false,
+            },
             _ => false,
         };
         if ran {
             for (out, s) in output.iter_mut().zip(&self.output) {
                 *out = s * 32_768.0;
+            }
+            if let Some(gate) = &mut self.gate {
+                gate.process(self.lsnr, output);
             }
         } else {
             // Shouldn't happen with a model that loaded; pass the audio rather than
@@ -89,6 +130,9 @@ impl Suppressor for Dfn3 {
         for _ in 0..RESET_FRAMES {
             self.process(&silence, &mut out);
         }
+        if let Some(gate) = &mut self.gate {
+            gate.reset();
+        }
     }
 }
 
@@ -106,5 +150,12 @@ mod tests {
             hex, "c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616",
             "models/README.md says where it's from"
         );
+    }
+}
+
+impl Dfn3 {
+    /// The model's estimate of the last frame's speech-to-noise ratio, in dB.
+    pub(crate) fn lsnr(&self) -> f32 {
+        self.lsnr
     }
 }
