@@ -139,6 +139,22 @@ async fn body_4001_chars_is_400(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_message_with_nothing_in_it_is_400(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let t = c.login("bob").await;
+    for body in ["", "  \n "] {
+        let r = c
+            .post(
+                &t,
+                c.s.a_general,
+                json!({"client_message_id": ClientMessageId::new(), "body": body}),
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{body:?}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn missing_or_bad_token_is_401(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let r = c.http.get(c.url("/v1/workspaces")).send().await.unwrap();
