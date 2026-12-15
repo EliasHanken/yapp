@@ -1776,6 +1776,8 @@ impl Shell {
                                         unread: ch.unread,
                                         mentions: ch.mentions,
                                         muted: ch.muted,
+                                        // A voice room lists who's in it instead.
+                                        in_call: false,
                                     },
                                     cx,
                                 );
@@ -1830,6 +1832,7 @@ impl Shell {
                                     // Everything in a conversation is to you already.
                                     mentions: 0,
                                     muted: d.muted,
+                                    in_call: !self.client.voice_in(d.id).is_empty(),
                                 },
                                 cx,
                             )
@@ -1869,6 +1872,7 @@ impl Shell {
             unread,
             mentions,
             muted,
+            in_call,
         } = item;
         let t = self.theme;
         let c = t.colors;
@@ -1877,6 +1881,10 @@ impl Shell {
             (Some(n), Some(m)) => format!("{aria}, {n} unread, {m} mentioning you"),
             (Some(n), None) => format!("{aria}, {n} unread"),
             _ => aria,
+        };
+        let aria = match in_call {
+            true => format!("{aria}, call going"),
+            false => aria,
         };
         let aria = if muted {
             format!("{aria}, muted")
@@ -1930,6 +1938,9 @@ impl Shell {
                         Lead::Avatar(avatar) => avatar,
                     })
                     .child(div().min_w_0().truncate().child(label))
+                    .when(in_call, |d| {
+                        d.child(icon(Icon::Call, 12.0, c.accent).flex_none())
+                    })
                     .when(muted, |d| {
                         d.child(icon(Icon::ChannelMuted, 12.0, c.ink_muted).flex_none())
                     }),
@@ -2325,6 +2336,8 @@ struct SidebarItem {
     mentions: u32,
     /// You muted it: dimmed, and only mentions show.
     muted: bool,
+    /// A conversation with a call going: a phone mark after its name.
+    in_call: bool,
 }
 
 /// What starts a sidebar row.
