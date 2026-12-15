@@ -240,6 +240,7 @@ impl ClientHandle {
 
     fn voice_changed(&self) {
         let _ = self.shared.events.send(ClientEvent::VoiceChanged);
+        crate::declines::recheck(&self.shared);
     }
 }
 

@@ -14,6 +14,7 @@ use gpui::{
 use yapp_domain::{ChannelId, ChannelMedium};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
+use crate::calls::declined_line;
 use crate::form;
 use crate::icons::{Icon, Tooltip, icon};
 use crate::shell::Shell;
@@ -160,6 +161,11 @@ impl Shell {
             .bg(c.surface_side)
             .border_b_1()
             .border_color(c.line);
+        // Only those in a call hear who declined it, and a voice room rings nobody.
+        let declined = match mode {
+            StageMode::Live if !voice_room => self.render_declined(channel),
+            _ => None,
+        };
         // An empty room has nothing to show large: it's a strip with Join.
         let folded = self.stage_folded == Some(channel) || people.is_empty();
         let element = match folded {
@@ -170,6 +176,7 @@ impl Shell {
                 .items_center()
                 .gap(Theme::space(3))
                 .child(self.render_stage_strip(&people, cx))
+                .children(declined)
                 .child(div().flex_1())
                 .child(self.render_stage_actions(mode, channel, voice_room, people.is_empty(), cx)),
             false => {
@@ -207,6 +214,7 @@ impl Shell {
                 .p(Theme::space(4))
                 .gap(Theme::space(3))
                 .child(self.render_stage_tiles(&people, cx))
+                .children(declined.map(|line| div().flex().justify_center().child(line)))
                 .child(div().flex().justify_center().child(
                     self.render_stage_actions(mode, channel, voice_room, people.is_empty(), cx),
                 ))
@@ -223,6 +231,23 @@ impl Shell {
             display_name: crate::calls::person_name(None),
             avatar: None,
         })
+    }
+
+    /// Who declined the call in `channel`, as a quiet line (see [`declined_line`]).
+    fn render_declined(&self, channel: ChannelId) -> Option<AnyElement> {
+        let names: Vec<String> = self
+            .client
+            .declined_in(channel)
+            .into_iter()
+            .map(|user| crate::calls::person_name(self.client.known_user(user).as_ref()))
+            .collect();
+        let line = declined_line(&names)?;
+        let t = self.theme;
+        let element = div()
+            .text_size(px(t.size.small))
+            .text_color(t.colors.ink_muted)
+            .child(line);
+        Some(element.into_any_element())
     }
 
     /// The tiles, centred and wrapping; an empty room says so.

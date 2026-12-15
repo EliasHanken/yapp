@@ -16,6 +16,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use support::{Ctx, PW, Ws, error_code};
 use tokio_tungstenite::tungstenite::Message;
+use uuid::Uuid;
 use yapp_domain::{ChannelId, ClientMessageId, UserId};
 use yapp_protocol::gateway::{RingDto, RingEnd, ServerFrame};
 use yapp_protocol::http::{
@@ -140,6 +141,24 @@ async fn expect_ring_end(ws: &mut Ws, channel: ChannelId, reason: RingEnd) {
             reason
         })
     );
+}
+
+/// The next `call.declined` within `wait`, as (conversation, who), skipping other frames.
+async fn next_declined(ws: &mut Ws, wait: Duration) -> Option<(ChannelId, UserId)> {
+    loop {
+        let frame = match tokio::time::timeout(wait, ws.next()).await {
+            Ok(Some(Ok(Message::Text(t)))) => ServerFrame::decode(&t).unwrap(),
+            Ok(Some(Ok(_))) => continue,
+            _ => return None,
+        };
+        if let Some(ServerFrame::CallDeclined {
+            channel_id,
+            user_id,
+        }) = frame
+        {
+            return Some((channel_id, user_id));
+        }
+    }
 }
 
 async fn expect_no_ring(ws: &mut Ws, why: &str) {
@@ -684,4 +703,205 @@ async fn two_starting_at_once_spend_one_call_start(pool: PgPool) {
         }
     }
     assert_eq!(started, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_graceful_shutdown_records_the_calls_still_going(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let dave = c.group_of_four().await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let answered = c.conversation(&alice, &[c.s.bob]).await;
+    let missed = c.conversation(&carol, &[dave]).await;
+    // Joining voice takes a connected device.
+    let (_alice_ws, _) = c.device(&alice).await;
+    let (_bob_ws, _) = c.device(&bob).await;
+    let (_carol_ws, _) = c.device(&carol).await;
+    let dave_t = c.login("dave").await;
+    let (mut dave_ws, _) = c.device(&dave_t).await;
+    assert_eq!(c.join(&alice, answered).await.status(), StatusCode::OK);
+    assert_eq!(c.join(&bob, answered).await.status(), StatusCode::OK);
+    assert_eq!(c.join(&carol, missed).await.status(), StatusCode::OK);
+    expect_ring(&mut dave_ws, missed, c.s.carol).await;
+    let before = time::OffsetDateTime::now_utc();
+
+    // While the server drains its requests (one may still start or answer a call), the
+    // calls go on: they end only once it's done.
+    let hub = c.srv.state().hub.clone();
+    c.srv.state().shutdown.cancel();
+    tokio::time::sleep(QUIET).await;
+    assert!(hub.call_going(answered) && hub.call_going(missed));
+
+    let (alice_id, carol_id) = (c.s.alice, c.s.carol);
+    let Ctx { srv, pool, .. } = c;
+    srv.shutdown().await.unwrap();
+    let after = time::OffsetDateTime::now_utc();
+    assert!(!hub.call_going(answered) && !hub.call_going(missed));
+    assert!(
+        hub.rings_of(dave).is_empty(),
+        "the ring ended with its call"
+    );
+
+    // Written before shutdown finished, as if everyone had left just then.
+    let records: Vec<(Uuid, Uuid, String, sqlx::types::Json<CallRecordDto>)> = sqlx::query_as(
+        "SELECT channel_id, author_id, body, call FROM messages WHERE call IS NOT NULL",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(records.len(), 2, "one record per call: {records:?}");
+    for (channel, author, body, record) in records {
+        let (channel, author) = (ChannelId::from_uuid(channel), UserId::from_uuid(author));
+        assert!(
+            record.ended_at >= before && record.ended_at <= after,
+            "{record:?}"
+        );
+        if channel == answered {
+            assert_eq!(author, alice_id);
+            assert!(!record.missed, "{record:?}");
+        } else {
+            assert_eq!(channel, missed);
+            assert_eq!(author, carol_id);
+            assert!(record.missed, "{record:?}");
+            assert_eq!(body, "Missed call");
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_people_in_the_call_hear_who_declined(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let dave = c.group_of_four().await;
+    let (alice, bob, carol, dave_t) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+        c.login("dave").await,
+    );
+    let group = c.conversation(&alice, &[c.s.bob, c.s.carol, dave]).await;
+    let (mut alice_ws, _) = c.device(&alice).await;
+    let mut alice_old = c.gateway_with(&alice, &["resume.v1", "voice.v1"]).await;
+    let (mut bob_ws, _) = c.device(&bob).await;
+    let (mut carol_ws, _) = c.device(&carol).await;
+    let (mut dave_ws, _) = c.device(&dave_t).await;
+    assert_eq!(c.join(&alice, group).await.status(), StatusCode::OK);
+    expect_ring(&mut bob_ws, group, c.s.alice).await;
+    expect_ring(&mut carol_ws, group, c.s.alice).await;
+    assert_eq!(c.join(&carol, group).await.status(), StatusCode::OK);
+
+    assert_eq!(c.decline(&bob, group).await, StatusCode::NO_CONTENT);
+    let declined = Some((group, c.s.bob));
+    assert_eq!(
+        next_declined(&mut alice_ws, WAIT).await,
+        declined,
+        "the caller"
+    );
+    assert_eq!(
+        next_declined(&mut carol_ws, WAIT).await,
+        declined,
+        "and the others in it"
+    );
+    expect_ring_end(&mut bob_ws, group, RingEnd::Declined).await;
+    assert_eq!(
+        next_declined(&mut bob_ws, QUIET).await,
+        None,
+        "the decliner isn't in the call"
+    );
+    assert_eq!(
+        next_declined(&mut dave_ws, QUIET).await,
+        None,
+        "nor is dave, still rung"
+    );
+    assert_eq!(
+        next_declined(&mut alice_old, QUIET).await,
+        None,
+        "an app without calls.v1 isn't told"
+    );
+
+    assert_eq!(c.decline(&bob, group).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        next_declined(&mut alice_ws, QUIET).await,
+        None,
+        "declining again declines nothing"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_decline_tells_nothing_a_block_hides(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let dave = c.group_of_four().await;
+    let (alice, bob, carol, dave_t) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+        c.login("dave").await,
+    );
+    let group = c.conversation(&alice, &[c.s.bob, c.s.carol, dave]).await;
+    let (mut alice_ws, _) = c.device(&alice).await;
+    let (_bob_ws, _) = c.device(&bob).await;
+    let (mut carol_ws, _) = c.device(&carol).await;
+    let (mut dave_ws, _) = c.device(&dave_t).await;
+    // bob blocked the caller before the call: it never rings him.
+    c.block(&bob, c.s.alice).await;
+    assert_eq!(c.join(&alice, group).await.status(), StatusCode::OK);
+    expect_ring(&mut carol_ws, group, c.s.alice).await;
+    expect_ring(&mut dave_ws, group, c.s.alice).await;
+
+    // His decline declines nothing, so alice hears nothing.
+    assert_eq!(c.decline(&bob, group).await, StatusCode::NO_CONTENT);
+    // dave blocks her while rung: his ring ends, which isn't a decline either.
+    c.block(&dave_t, c.s.alice).await;
+    expect_ring_end(&mut dave_ws, group, RingEnd::Ended).await;
+    // carol's decline is the first alice hears of: nothing came before it.
+    assert_eq!(c.decline(&carol, group).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        next_declined(&mut alice_ws, WAIT).await,
+        Some((group, c.s.carol))
+    );
+    assert_eq!(next_declined(&mut alice_ws, QUIET).await, None);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_decline_before_the_ring_sounds_tells_nobody(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    c.group_of_four().await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let group = c.conversation(&alice, &[c.s.bob, c.s.carol]).await;
+    let (mut alice_ws, _) = c.device(&alice).await;
+    let (mut bob_ws, _) = c.device(&bob).await;
+    let (_carol_ws, _) = c.device(&carol).await;
+    let session: Uuid =
+        sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1 AND revoked_at IS NULL")
+            .bind(c.s.alice.as_uuid())
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+    // A start whose rings aren't announced yet (its second block check is still going).
+    let hub = &c.srv.state().hub;
+    let (_, started) = hub
+        .join_call(
+            c.s.alice,
+            yapp_domain::SessionId::from_uuid(session),
+            group,
+            (false, false),
+            &[c.s.bob, c.s.carol],
+            || Ok(()),
+        )
+        .unwrap();
+    assert!(started.is_some());
+
+    assert!(hub.decline_ring(c.s.bob, group), "it rang him, unheard");
+    assert_eq!(
+        next_declined(&mut alice_ws, QUIET).await,
+        None,
+        "nobody hears of a ring that never sounded"
+    );
+    expect_no_ring(&mut bob_ws, "nor of its end").await;
 }

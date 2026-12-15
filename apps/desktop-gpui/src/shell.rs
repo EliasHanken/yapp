@@ -462,6 +462,8 @@ impl Shell {
             }
             // Incoming calls (their cards, the stage) are read while rendering.
             Some(ClientEvent::RingChanged { .. }) => {}
+            // Who declined your call (the stage) is read while rendering.
+            Some(ClientEvent::DeclinesChanged { .. }) => {}
             // Settings' Voice page reads the devices while rendering: redraw it if open.
             Some(ClientEvent::AudioDevicesChanged) => {
                 if let Some(modal) = &self.modal {

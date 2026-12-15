@@ -147,14 +147,14 @@ async fn ring_targets(
     Ok(users.into_iter().map(UserId::from_uuid).collect())
 }
 
-/// Decline the call ringing `user` in `channel`: it stops ringing on all their devices.
-/// Declining a call that doesn't ring you changes nothing; a conversation you aren't in
-/// is not found.
+/// Decline the call ringing `user` in `channel`: it stops ringing on all their devices,
+/// and the people in the call are told who declined. Declining a call that doesn't ring
+/// you changes nothing and tells nobody; a conversation you aren't in is not found.
 pub async fn decline(state: &AppState, user: UserId, channel: ChannelId) -> Result<(), AppError> {
     if !voice::can_read(state, user, channel).await? {
         return Err(AppError::NotFound);
     }
-    state.hub.stop_ring(user, channel, RingEnd::Declined);
+    state.hub.decline_ring(user, channel);
     Ok(())
 }
 
@@ -217,32 +217,47 @@ pub(crate) async fn recheck_rings(state: &AppState, users: &[UserId]) {
 }
 
 /// Write each call that ends into its conversation, as the caller's message carrying
-/// the record, and send it to the conversation's people.
-pub fn spawn_recorder(state: AppState) {
+/// the record, and send it to the conversation's people. When `stop` is cancelled (the
+/// server is shutting down and has drained its requests, so none can start or answer a
+/// call any more), every call still going ends then and is written too, before the task
+/// finishes ([`crate::app::RunningServer::shutdown`] waits for it, a while). A crash
+/// still loses the calls going on, and their records.
+pub fn spawn_recorder(
+    state: AppState,
+    stop: tokio_util::sync::CancellationToken,
+) -> tokio::task::JoinHandle<()> {
     let (tx, mut ended) = tokio::sync::mpsc::unbounded_channel();
     state.hub.on_call_end(tx);
     tokio::spawn(async move {
         loop {
-            let call = tokio::select! {
-                _ = state.shutdown.cancelled() => return,
+            tokio::select! {
+                () = stop.cancelled() => break,
                 next = ended.recv() => match next {
-                    Some(call) => call,
+                    Some(call) => write(&state, &call).await,
                     None => return,
                 },
-            };
-            match record(&state, &call).await {
-                Ok(None) => {}
-                Ok(Some(message)) => {
-                    state
-                        .hub
-                        .publish(call.channel, &ServerFrame::MessageCreated { message });
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, channel = %call.channel, "recording a call failed")
-                }
             }
         }
-    });
+        // Ended under the hub's lock, so each call is reported once: either it ended
+        // before (and waits here already) or it ends now.
+        state.hub.end_all_calls();
+        while let Ok(call) = ended.try_recv() {
+            write(&state, &call).await;
+        }
+    })
+}
+
+/// Record `call` and announce the record; a failure is logged.
+async fn write(state: &AppState, call: &CallEnded) {
+    match record(state, call).await {
+        Ok(None) => {}
+        Ok(Some(message)) => {
+            state
+                .hub
+                .publish(call.channel, &ServerFrame::MessageCreated { message });
+        }
+        Err(e) => tracing::warn!(error = %e, channel = %call.channel, "recording a call failed"),
+    }
 }
 
 /// Append `call`'s record to its conversation, authored by whoever started it.
