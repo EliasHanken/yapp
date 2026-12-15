@@ -13,7 +13,9 @@
 //! to 60 a second), so they don't travel as events: each watched share keeps only its
 //! newest frame, and [`ClientEvent::ShareFrame`] says one is waiting. It is said again
 //! only once the UI has taken that one, so a UI that draws slower than frames arrive
-//! gets one event per frame it draws and never a backlog.
+//! gets one event per frame it draws and never a backlog. If that event is lost (a
+//! lagging receiver drops the oldest), it is said again after [`RETELL_AFTER`] frames,
+//! so a watch never freezes.
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -32,14 +34,19 @@ use yapp_protocol::share::ShareKind;
 pub enum ShareTarget {
     Window(u64),
     Screen(u64),
+    /// Whatever the person picks in the system's own picker, which opens now: the only
+    /// way to share on Linux under Wayland (the desktop portal).
+    SystemPicker,
 }
 
 impl ShareTarget {
     /// What others are told you share.
-    pub fn kind(self) -> ShareKind {
+    /// `None` for the system picker: the person may pick either.
+    pub fn kind(self) -> Option<ShareKind> {
         match self {
-            ShareTarget::Window(_) => ShareKind::Window,
-            ShareTarget::Screen(_) => ShareKind::Screen,
+            ShareTarget::Window(_) => Some(ShareKind::Window),
+            ShareTarget::Screen(_) => Some(ShareKind::Screen),
+            ShareTarget::SystemPicker => None,
         }
     }
 }
@@ -152,9 +159,10 @@ impl fmt::Debug for ShareFrame {
 pub enum Picture {
     /// 8 bits each of blue, green, red and alpha; rows of `width * 4` bytes, top first.
     Bgra(Arc<[u8]>),
-    /// The engine's own image, drawn without copying it: what it is depends on the
-    /// engine (LiveKit on macOS hands the decoder's `CVPixelBuffer`; see
-    /// `yapp_media_livekit::pixel_buffer`).
+    /// The engine's own image, converted only if drawn: what it is depends on the
+    /// engine (LiveKit hands the decoder's `CVPixelBuffer` on macOS, see
+    /// `yapp_media_livekit::pixel_buffer`, and decoded I420 elsewhere, see
+    /// `yapp_media_livekit::bgra`).
     Native(Arc<dyn Any + Send + Sync>),
 }
 
@@ -188,17 +196,29 @@ pub(crate) struct FrameSlots {
     watches: AtomicU64,
 }
 
+/// Frames replacing one the UI was told of but didn't take, before it is told again:
+/// the event may have been lost (a lagging event receiver drops the oldest). Half a
+/// second at 60 frames a second; a UI that is only slow takes sooner.
+pub(crate) const RETELL_AFTER: u32 = 30;
+
 #[derive(Debug)]
 struct Slot {
     watch: u64,
     frame: Option<ShareFrame>,
+    /// Frames since the UI was last told, none of them taken.
+    untaken: u32,
 }
 
 impl FrameSlots {
     /// Start keeping `user`'s frames; returns the watch's number for [`Self::put`].
     pub(crate) fn open(&self, user: UserId) -> u64 {
         let watch = self.watches.fetch_add(1, Ordering::Relaxed) + 1;
-        self.lock().insert(user, Slot { watch, frame: None });
+        let slot = Slot {
+            watch,
+            frame: None,
+            untaken: 0,
+        };
+        self.lock().insert(user, slot);
         watch
     }
 
@@ -208,13 +228,16 @@ impl FrameSlots {
     }
 
     /// Keep `frame` as the newest of `user`'s share, if `watch` is still the one open.
-    /// Returns whether to tell the UI: only when it had taken the frame before.
+    /// Returns whether to tell the UI: when it had taken the frame before, or when it
+    /// hasn't for [`RETELL_AFTER`] frames (the event may have been lost).
     pub(crate) fn put(&self, user: UserId, watch: u64, frame: ShareFrame) -> bool {
         let mut slots = self.lock();
         let Some(slot) = slots.get_mut(&user).filter(|s| s.watch == watch) else {
             return false;
         };
-        slot.frame.replace(frame).is_none()
+        let news = slot.frame.replace(frame).is_none() || slot.untaken >= RETELL_AFTER;
+        slot.untaken = if news { 1 } else { slot.untaken + 1 };
+        news
     }
 
     /// The newest frame of `user`'s share, if one came since the last taken.
@@ -267,6 +290,34 @@ mod tests {
             slots.put(ada, watch, frame(3)),
             "taken, so the next is news"
         );
+    }
+
+    #[test]
+    fn a_lost_event_doesnt_freeze_the_watch() {
+        let (slots, ada) = (FrameSlots::default(), UserId::new());
+        let watch = slots.open(ada);
+        assert!(
+            slots.put(ada, watch, frame(1)),
+            "told, but the event is lost"
+        );
+        let quiet = (2..RETELL_AFTER + 1)
+            .filter(|n| slots.put(ada, watch, frame(*n)))
+            .count();
+        assert_eq!(quiet, 0, "a UI that is just slow isn't flooded");
+        assert!(
+            slots.put(ada, watch, frame(RETELL_AFTER + 1)),
+            "untaken for this many frames: told again"
+        );
+        assert_eq!(slots.take(ada).map(|f| f.width), Some(RETELL_AFTER + 1));
+        assert!(slots.put(ada, watch, frame(1)), "and on as before");
+        assert!(!slots.put(ada, watch, frame(2)));
+    }
+
+    #[test]
+    fn the_system_picker_says_what_was_picked_only_later() {
+        assert_eq!(ShareTarget::Window(1).kind(), Some(ShareKind::Window));
+        assert_eq!(ShareTarget::Screen(1).kind(), Some(ShareKind::Screen));
+        assert_eq!(ShareTarget::SystemPicker.kind(), None);
     }
 
     #[test]

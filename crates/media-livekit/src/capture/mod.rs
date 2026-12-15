@@ -61,8 +61,10 @@ pub(crate) fn fit_within(size: FrameSize, max: FrameSize) -> FrameSize {
 
 /// Captures windows and screens.
 pub trait ScreenSource: Send + Sync + fmt::Debug {
-    /// Find `target` and say how big its frames are, without capturing yet. May block
-    /// (call it off the async workers). Must never bring up a permission prompt.
+    /// Find `target` and say how big its frames are, without capturing yet. Called only
+    /// when the person starts a share: for [`ShareTarget::SystemPicker`] it shows the
+    /// system's picker and waits for their choice. May block (call it off the async
+    /// workers). Must never bring up a permission prompt.
     fn open(&self, target: ShareTarget) -> Result<Box<dyn OpenSource>, CaptureError>;
 }
 
@@ -107,6 +109,9 @@ pub enum CaptureError {
     /// Recording). Never asked for here.
     #[error("this needs permission to record the screen")]
     NotPermitted,
+    /// Called off before capture started: nothing was picked, or the call ended.
+    #[error("sharing was called off")]
+    Cancelled,
     #[error("{0}")]
     Failed(String),
 }

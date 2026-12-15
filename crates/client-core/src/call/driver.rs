@@ -50,8 +50,18 @@ const SWITCH_TIMEOUT: Duration = Duration::from_secs(2);
 /// Starting a share finds the window, publishes the track and starts capture; past
 /// this something is stuck, and the share is given up.
 const SHARE_START_TIMEOUT: Duration = Duration::from_secs(15);
+/// With the system picker open, a person is choosing; past this they walked away.
+const PICK_TIMEOUT: Duration = Duration::from_secs(180);
 /// Stopping one stops capture and takes the track out of the call.
 const SHARE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long starting a share of `target` may take.
+fn start_timeout(target: ShareTarget) -> Duration {
+    match target {
+        ShareTarget::SystemPicker => PICK_TIMEOUT,
+        ShareTarget::Window(_) | ShareTarget::Screen(_) => SHARE_START_TIMEOUT,
+    }
+}
 
 /// A call that is up, and what it was last told.
 struct Live {
@@ -405,7 +415,7 @@ impl Driver {
         }
         let starting = live.call.share(target);
         let done = async move {
-            tokio::time::timeout(SHARE_START_TIMEOUT, starting)
+            tokio::time::timeout(start_timeout(target), starting)
                 .await
                 .unwrap_or_else(|_| {
                     Err(CallError::Share("starting the share took too long".into()))
@@ -517,7 +527,7 @@ impl Driver {
     fn announce(&mut self) {
         let sh = &self.sh;
         let want = match self.live.as_ref().map(|live| &live.share) {
-            Some(LiveShare::On(target)) => Claim::Sharing(Some(target.kind())),
+            Some(LiveShare::On(target)) => Claim::Sharing(target.kind()),
             _ => Claim::NotSharing,
         };
         // Only the device holding the seat knows what the server shows of its share.
@@ -914,5 +924,12 @@ mod tests {
         assert!(!retry.due());
         retry.reset();
         assert!(retry.due());
+    }
+
+    #[test]
+    fn the_system_picker_gets_time_for_the_person_to_choose() {
+        assert_eq!(start_timeout(ShareTarget::Window(1)), SHARE_START_TIMEOUT);
+        assert_eq!(start_timeout(ShareTarget::Screen(1)), SHARE_START_TIMEOUT);
+        assert_eq!(start_timeout(ShareTarget::SystemPicker), PICK_TIMEOUT);
     }
 }

@@ -8,14 +8,15 @@
 //! Frames reach client-core as they are decoded. On macOS the decoder (VideoToolbox)
 //! hands IOSurface-backed NV12 `CVPixelBuffer`s, the format GPUI's `surface` draws, and
 //! they are passed on as they are ([`PixelBuffer`]), without a copy. Anything else is
-//! converted to BGRA here.
+//! kept as the decoder's I420 ([`Decoded`]) and converted to BGRA only for a frame the
+//! UI takes ([`bgra`]): a frame replaced before it is drawn costs no conversion.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt as _;
 use livekit::prelude::*;
-use livekit::webrtc::prelude::{BoxVideoFrame, VideoFormatType};
+use livekit::webrtc::prelude::{BoxVideoFrame, I420Buffer, VideoBuffer, VideoFormatType};
 use livekit::webrtc::video_stream::native::NativeVideoStream;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{Picture, ShareFrame, ShareFrames};
@@ -164,9 +165,33 @@ fn share_frame(frame: &BoxVideoFrame) -> ShareFrame {
             picture: Picture::Native(Arc::new(pixels)),
         };
     }
+    ShareFrame {
+        width,
+        height,
+        // A software decoder's frame is I420 already: this takes a reference, no copy.
+        picture: Picture::Native(Arc::new(Decoded(buffer.to_i420()))),
+    }
+}
+
+/// A decoded frame kept as the decoder's I420, for [`bgra`].
+pub struct Decoded(I420Buffer);
+
+/// `frame`'s pixels as BGRA, rows of `width * 4` bytes: converted now, for a frame the
+/// UI draws that way (everywhere but macOS's `surface`).
+pub fn bgra(frame: &ShareFrame) -> Option<Arc<[u8]>> {
+    let Picture::Native(native) = &frame.picture else {
+        return match &frame.picture {
+            Picture::Bgra(pixels) => Some(pixels.clone()),
+            Picture::Native(_) => None,
+        };
+    };
+    let Decoded(buffer) = native.downcast_ref::<Decoded>()?;
+    let (width, height) = (buffer.width(), buffer.height());
     let stride = width * 4;
     let mut bgra = vec![0u8; stride as usize * height as usize];
-    // libyuv's "ARGB" is B, G, R, A in memory.
+    // libyuv's "ARGB" is B, G, R, A in memory. (Through the trait object: the method
+    // is on a trait the SDK doesn't export.)
+    let buffer: &dyn VideoBuffer = buffer;
     buffer.to_argb(
         VideoFormatType::ARGB,
         &mut bgra,
@@ -174,11 +199,7 @@ fn share_frame(frame: &BoxVideoFrame) -> ShareFrame {
         width as i32,
         height as i32,
     );
-    ShareFrame {
-        width,
-        height,
-        picture: Picture::Bgra(Arc::from(bgra)),
-    }
+    Some(Arc::from(bgra))
 }
 
 /// A decoded frame as the decoder left it (macOS): an IOSurface-backed NV12
@@ -224,5 +245,50 @@ pub fn pixel_buffer(
     match &frame.picture {
         Picture::Native(native) => native.downcast_ref::<PixelBuffer>().map(|p| p.0.clone()),
         Picture::Bgra(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use livekit::webrtc::prelude::{VideoFrame, VideoRotation};
+
+    use super::*;
+
+    /// A 4x2 decoded frame, all one colour.
+    fn decoded(y: u8, u: u8, v: u8) -> BoxVideoFrame {
+        let mut buffer = I420Buffer::new(4, 2);
+        let (ys, us, vs) = buffer.data_mut();
+        ys.fill(y);
+        us.fill(u);
+        vs.fill(v);
+        VideoFrame {
+            rotation: VideoRotation::VideoRotation0,
+            timestamp_us: 0,
+            frame_metadata: None,
+            buffer: Box::new(buffer),
+        }
+    }
+
+    #[test]
+    fn a_decoded_frame_is_converted_to_bgra_only_when_asked() {
+        // Mid grey, then a full red: Y, U, V in BT.601 limited range.
+        let grey = share_frame(&decoded(126, 128, 128));
+        assert_eq!((grey.width, grey.height), (4, 2));
+        assert!(
+            matches!(grey.picture, Picture::Native(_)),
+            "not converted on arrival"
+        );
+        let pixels = bgra(&grey).expect("converted when taken");
+        assert_eq!(pixels.len(), 4 * 2 * 4);
+        for px in pixels.chunks(4) {
+            assert!(px[0].abs_diff(128) <= 2 && px[1] == px[0] && px[2] == px[0]);
+            assert_eq!(px[3], 255);
+        }
+        let red = bgra(&share_frame(&decoded(82, 90, 240))).unwrap();
+        assert!(
+            red[2] > 240 && red[1] < 10 && red[0] < 10,
+            "{:?}",
+            &red[..4]
+        );
     }
 }

@@ -69,6 +69,12 @@ impl ScreenSource for ScreenCaptureKit {
         let filter = match target {
             ShareTarget::Window(id) => window_filter(id)?,
             ShareTarget::Screen(id) => screen_filter(id)?,
+            // macOS's own picker (SCContentSharingPicker) comes with the share UI.
+            ShareTarget::SystemPicker => {
+                return Err(CaptureError::Failed(
+                    "the system picker isn't available on macOS yet".into(),
+                ));
+            }
         };
         // SAFETY: a class method of ScreenCaptureKit (macOS 14+) on a valid filter.
         let info = unsafe { SCShareableContent::infoForFilter(&filter) };
@@ -78,7 +84,7 @@ impl ScreenSource for ScreenCaptureKit {
             in_pixels(rect.size.width, rect.size.height, scale).ok_or(CaptureError::NotFound)?;
         let window = match target {
             ShareTarget::Window(id) => u32::try_from(id).ok(),
-            ShareTarget::Screen(_) => None,
+            ShareTarget::Screen(_) | ShareTarget::SystemPicker => None,
         };
         Ok(Box::new(Opened {
             filter,
@@ -163,7 +169,9 @@ fn window_filter(id: u64) -> Result<Retained<SCContentFilter>, CaptureError> {
     })
 }
 
-/// The filter for display `id`, all of it. Needs Screen Recording, already granted.
+/// The filter for display `id`, all of it but this app's own windows: your messages and
+/// the share you are watching (which would show itself, smaller and smaller) don't go
+/// out. Needs Screen Recording, already granted.
 fn screen_filter(id: u64) -> Result<Retained<SCContentFilter>, CaptureError> {
     if !CGPreflightScreenCaptureAccess() {
         return Err(CaptureError::NotPermitted);
@@ -174,11 +182,19 @@ fn screen_filter(id: u64) -> Result<Retained<SCContentFilter>, CaptureError> {
         .iter()
         .find(|d| u64::from(unsafe { d.displayID() }) == id)
         .ok_or(CaptureError::NotFound)?;
-    // SAFETY: a standard initialiser with a display ScreenCaptureKit gave us.
+    let pid = std::process::id() as i32;
+    // SAFETY: plain getters on objects ScreenCaptureKit returned.
+    let ours: Vec<_> = unsafe { all.applications() }
+        .iter()
+        .filter(|app| unsafe { app.processID() } == pid)
+        .collect();
+    // SAFETY: a standard initialiser with a display and applications ScreenCaptureKit
+    // gave us.
     Ok(unsafe {
-        SCContentFilter::initWithDisplay_excludingWindows(
+        SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
             SCContentFilter::alloc(),
             &display,
+            &NSArray::from_retained_slice(&ours),
             &NSArray::new(),
         )
     })

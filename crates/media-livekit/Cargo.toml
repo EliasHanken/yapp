@@ -33,6 +33,11 @@ rtrb = "0.3"
 thread-priority = "3.1"
 thiserror = "2"
 
+# Under Wayland, capture goes through the desktop portal, whose D-Bus answers need a
+# GLib main loop running (the SDK starts one with this feature).
+[target.'cfg(target_os = "linux")'.dependencies]
+livekit = { version = "=0.13.0", default-features = false, features = ["glib-main-loop"] }
+
 # Screen capture on macOS: our own ScreenCaptureKit code (src/capture/mac.rs), from the
 # same objc2 project GPUI uses (Zlib OR Apache-2.0 OR MIT). objc2-core-video is pinned to
 # GPUI's, whose `surface` element draws the decoded frames we hand out.

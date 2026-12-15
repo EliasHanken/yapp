@@ -10,7 +10,7 @@ pub(crate) mod watch;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use livekit::options::{TrackPublishOptions, VideoCodec, VideoEncoding};
+use livekit::options::{TrackPublishOptions, VideoEncoding};
 use livekit::prelude::*;
 use livekit::webrtc::rtp_parameters::DegradationPreference;
 use livekit::webrtc::video_source::native::NativeVideoSource;
@@ -18,8 +18,9 @@ use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use tokio::sync::Mutex;
 use yapp_client_core::call::{CallError, CallEvent, CallEvents, ShareTarget};
 
-use crate::capture::{Capture, CaptureError, FrameOut, FrameSize, ScreenSource};
-use encoding::{ScreenEncoding, screen_encoding};
+use crate::capture::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource};
+use encoding::{CODEC, ScreenEncoding, screen_encoding};
+pub use watch::{Decoded, bgra};
 #[cfg(target_os = "macos")]
 pub use watch::{PixelBuffer, pixel_buffer};
 
@@ -79,7 +80,11 @@ impl Sharer {
                     events.send(CallEvent::ShareEnded(why));
                 }
             };
-            let published = publish(&room, screens, target, ended).await?;
+            let wanted = {
+                let shares = shares.clone();
+                move || shares.load(Ordering::SeqCst) == share
+            };
+            let published = publish(&room, screens, target, ended, wanted).await?;
             // The call closed while this started (`drop_share` couldn't reach it).
             if shares.load(Ordering::SeqCst) != share {
                 unpublish(&room, published).await;
@@ -127,12 +132,17 @@ async fn publish(
     screens: Arc<dyn ScreenSource>,
     target: ShareTarget,
     ended: impl Fn(yapp_client_core::call::ShareEnd) + Send + Sync + 'static,
+    wanted: impl Fn() -> bool + Send + 'static,
 ) -> Result<Published, CallError> {
     // Finding a window asks the window server: not on an async worker.
     let opened = tokio::task::spawn_blocking(move || screens.open(target))
         .await
         .map_err(|e| CallError::Share(format!("finding it stopped: {e}")))?
         .map_err(capture_error)?;
+    // The system picker may have been open for minutes.
+    if !wanted() {
+        return Err(capture_error(CaptureError::Cancelled));
+    }
     let size = opened.size();
     let encoding = screen_encoding(size.width, size.height);
     let resolution = VideoResolution {
@@ -157,7 +167,7 @@ async fn publish(
         ended,
     );
     // Starting capture waits for ScreenCaptureKit's answer: not on an async worker.
-    let capture = tokio::task::spawn_blocking(move || opened.start(out))
+    let capture = tokio::task::spawn_blocking(move || start_if_wanted(opened, out, wanted))
         .await
         .map_err(|e| CallError::Share(format!("starting capture stopped: {e}")));
     let capture = match capture.and_then(|c| c.map_err(capture_error)) {
@@ -184,6 +194,20 @@ async fn publish(
     })
 }
 
+/// Start capturing `opened` into `out`, unless the share was called off meanwhile (the
+/// call ended): then nothing is captured, not even for a moment (macOS shows that it
+/// records the screen).
+fn start_if_wanted(
+    opened: Box<dyn OpenSource>,
+    out: FrameOut,
+    wanted: impl Fn() -> bool,
+) -> Result<Capture, CaptureError> {
+    if !wanted() {
+        return Err(CaptureError::Cancelled);
+    }
+    opened.start(out)
+}
+
 /// Stop capturing, then take the track out of the room.
 async fn unpublish(room: &Room, share: Published) {
     let Published {
@@ -205,7 +229,7 @@ async fn unpublish(room: &Room, share: Published) {
 fn publish_options(encoding: ScreenEncoding) -> TrackPublishOptions {
     TrackPublishOptions {
         source: TrackSource::Screenshare,
-        video_codec: VideoCodec::H264,
+        video_codec: CODEC,
         video_encoding: Some(VideoEncoding {
             max_bitrate: encoding.max_bitrate,
             max_framerate: encoding.max_fps,
@@ -222,13 +246,60 @@ fn capture_error(e: CaptureError) -> CallError {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+
     use super::*;
+
+    /// A source that only notes whether it was started.
+    struct Fake(Arc<AtomicBool>);
+
+    impl OpenSource for Fake {
+        fn size(&self) -> FrameSize {
+            FrameSize {
+                width: 640,
+                height: 360,
+            }
+        }
+
+        fn start(self: Box<Self>, _: FrameOut) -> Result<Capture, CaptureError> {
+            self.0.store(true, Ordering::SeqCst);
+            Ok(Capture::new(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_share_called_off_while_starting_never_captures() {
+        let resolution = VideoResolution {
+            width: 640,
+            height: 360,
+        };
+        let out = || {
+            let size = FrameSize {
+                width: 640,
+                height: 360,
+            };
+            FrameOut::new(
+                NativeVideoSource::new(resolution.clone(), true),
+                size,
+                |_| {},
+            )
+        };
+        let started = Arc::new(AtomicBool::new(false));
+        let called_off = start_if_wanted(Box::new(Fake(started.clone())), out(), || false);
+        assert_eq!(called_off.err(), Some(CaptureError::Cancelled));
+        assert!(!started.load(Ordering::SeqCst), "nothing captured");
+        start_if_wanted(Box::new(Fake(started.clone())), out(), || true).unwrap();
+        assert!(started.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn a_share_is_published_as_one_h264_layer_that_keeps_its_resolution() {
         let options = publish_options(screen_encoding(1920, 1080));
         assert_eq!(options.source, TrackSource::Screenshare);
-        assert!(matches!(options.video_codec, VideoCodec::H264));
+        assert!(matches!(
+            options.video_codec,
+            livekit::options::VideoCodec::H264
+        ));
         assert!(!options.simulcast);
         assert_eq!(
             options.degradation_preference,

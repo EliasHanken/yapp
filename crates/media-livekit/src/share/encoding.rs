@@ -14,14 +14,21 @@
 //! - **H.264.** On macOS it is VideoToolbox's hardware encoder: about 5 ms a frame at
 //!   1080p60 in the spike, where software VP8 took up to two cores and fell to a few
 //!   frames a second (docs/research/screen-capture.md, section 2). Windows and Linux
-//!   watchers' H.264 decoders are still to be checked there (section 7 of that doc).
+//!   watchers' H.264 decoders are still to be checked there (section 7 of that doc,
+//!   #25 and #26). That is a risk: if they fall short, those platforms send VP8
+//!   instead, a change of [`CODEC`] alone.
 //! - **Bitrate cap.** 6 Mbit/s at 1080p, the cap the spike ran 1080p60 with: its moving
 //!   test pattern used about 2 Mbit/s of it, and the encoder never reported bandwidth as
 //!   its limit. Smaller sources get a share of that by their pixels, with a floor for
 //!   small windows full of text. It is a ceiling, not a target: still content costs far
 //!   less.
 
+use livekit::options::VideoCodec;
+
 use crate::capture::{FrameSize, fit_within};
+
+/// The codec shares are sent in (see above).
+pub(crate) const CODEC: VideoCodec = VideoCodec::H264;
 
 /// The largest picture sent: 1080p, either way round (a portrait screen keeps its shape).
 pub(crate) const LONG_SIDE: u32 = 1920;

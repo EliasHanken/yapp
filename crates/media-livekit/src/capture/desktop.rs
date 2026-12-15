@@ -8,6 +8,14 @@
 //! Frames arrive as BGRA in memory and are converted to I420 here, on that thread
 //! (libyuv), then scaled down if the source grew past the share's size.
 //!
+//! Under Wayland capture goes through the desktop portal, which lists nothing: there
+//! only [`ShareTarget::SystemPicker`] shares, and the portal's own picker opens when
+//! the person starts it.
+//!
+//! A whole screen includes this app's own windows here: libwebrtc can leave out one
+//! window (`SetExcludedWindow`), but the SDK doesn't expose it, and the portal decides
+//! for itself.
+//!
 //! Not yet run on Windows or Linux: the first measurements belong to #25 and #26
 //! (frame rate and CPU at 1080p60, and the watcher's H.264 decoder).
 
@@ -21,7 +29,7 @@ use livekit::webrtc::desktop_capturer::{
     DesktopFrame,
 };
 use livekit::webrtc::native::yuv_helper;
-use livekit::webrtc::prelude::{I420Buffer, VideoBuffer as _};
+use livekit::webrtc::prelude::I420Buffer;
 use yapp_client_core::call::{ShareEnd, ShareTarget};
 
 use super::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, fit_within};
@@ -30,8 +38,39 @@ use super::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Between asks for the first frame (Windows Graphics Capture has none at once).
 const PROBE_EVERY: Duration = Duration::from_millis(20);
+/// How long the person may take in the portal's picker (under the call's own limit).
+const PICK_TIMEOUT: Duration = Duration::from_secs(175);
 /// Frames asked for a second.
 const FPS: u32 = 60;
+
+/// What to capture, as the capturer takes it.
+#[derive(Debug, PartialEq)]
+enum Wanted {
+    /// A window or screen from the capturer's source list.
+    Source(DesktopCaptureSourceType, u64),
+    /// Whatever the person picks in the desktop portal (Linux under Wayland).
+    Picker,
+}
+
+/// What `target` means here; `portal` says whether capture goes through the desktop
+/// portal, which lists nothing and shows its own picker instead.
+fn wanted(target: ShareTarget, portal: bool) -> Result<Wanted, CaptureError> {
+    match (target, portal) {
+        (ShareTarget::Window(id), false) => {
+            Ok(Wanted::Source(DesktopCaptureSourceType::Window, id))
+        }
+        (ShareTarget::Screen(id), false) => {
+            Ok(Wanted::Source(DesktopCaptureSourceType::Screen, id))
+        }
+        (ShareTarget::SystemPicker, true) => Ok(Wanted::Picker),
+        (ShareTarget::Window(_) | ShareTarget::Screen(_), true) => Err(CaptureError::Failed(
+            "under Wayland, pick what to share in the system's picker".into(),
+        )),
+        (ShareTarget::SystemPicker, false) => Err(CaptureError::Failed(
+            "there's no system picker to share with here".into(),
+        )),
+    }
+}
 
 /// Captures with the SDK's desktop capturer.
 #[derive(Debug, Default, Clone, Copy)]
@@ -100,9 +139,20 @@ fn run(
     opened: &mpsc::Sender<Result<FrameSize, CaptureError>>,
     start: &mpsc::Receiver<(FrameOut, Arc<AtomicBool>)>,
 ) {
-    let (kind, id) = match target {
-        ShareTarget::Window(id) => (DesktopCaptureSourceType::Window, id),
-        ShareTarget::Screen(id) => (DesktopCaptureSourceType::Screen, id),
+    let wanted = match wanted(target, under_wayland()) {
+        Ok(wanted) => wanted,
+        Err(e) => {
+            let _ = opened.send(Err(e));
+            return;
+        }
+    };
+    let kind = match wanted {
+        Wanted::Source(kind, _) => kind,
+        // Windows and screens alike: the portal asks which.
+        #[cfg(target_os = "linux")]
+        Wanted::Picker => DesktopCaptureSourceType::Generic,
+        #[cfg(not(target_os = "linux"))]
+        Wanted::Picker => unreachable!("the portal is Linux's"),
     };
     let mut options = DesktopCapturerOptions::new(kind);
     options.set_include_cursor(true);
@@ -115,25 +165,36 @@ fn run(
         )));
         return;
     };
-    // Only the source asked for is looked at; nothing else in the list is kept.
-    let Some(source) = capturer
-        .get_source_list()
-        .into_iter()
-        .find(|s| s.id() == id)
-    else {
-        let _ = opened.send(Err(CaptureError::NotFound));
-        return;
+    let source = match wanted {
+        // Only the source asked for is looked at; nothing else in the list is kept.
+        Wanted::Source(_, id) => {
+            let found = capturer
+                .get_source_list()
+                .into_iter()
+                .find(|s| s.id() == id);
+            let Some(source) = found else {
+                let _ = opened.send(Err(CaptureError::NotFound));
+                return;
+            };
+            Some(source)
+        }
+        // Starting shows the portal's picker (its D-Bus answers come on the SDK's GLib
+        // main loop, the `glib-main-loop` feature).
+        Wanted::Picker => None,
     };
     let shared = Arc::new(Mutex::new(Shared::default()));
     let on_frame = shared.clone();
-    let mut i420 = None;
-    capturer.start_capture(Some(source), move |result| {
+    capturer.start_capture(source, move |result| {
         let mut shared = on_frame.lock().unwrap_or_else(|p| p.into_inner());
-        captured(&mut shared, result, &mut i420);
+        captured(&mut shared, result);
     });
 
     let lock = || shared.lock().unwrap_or_else(|p| p.into_inner());
-    let deadline = Instant::now() + OPEN_TIMEOUT;
+    let deadline = Instant::now()
+        + match wanted {
+            Wanted::Source(..) => OPEN_TIMEOUT,
+            Wanted::Picker => PICK_TIMEOUT,
+        };
     let size = loop {
         capturer.capture_frame();
         let now = lock();
@@ -141,7 +202,11 @@ fn run(
             break Ok(size);
         }
         if now.gone {
-            break Err(CaptureError::NotFound);
+            break Err(match wanted {
+                Wanted::Source(..) => CaptureError::NotFound,
+                // The person closed the picker.
+                Wanted::Picker => CaptureError::Cancelled,
+            });
         }
         drop(now);
         if Instant::now() >= deadline {
@@ -174,12 +239,14 @@ fn run(
     }
 }
 
+/// Whether capture goes through the desktop portal: Linux under Wayland, as libwebrtc
+/// decides it.
+fn under_wayland() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
 /// One answer from the capturer: note its size, and send it on once started.
-fn captured(
-    shared: &mut Shared,
-    result: Result<DesktopFrame, SdkError>,
-    i420: &mut Option<I420Buffer>,
-) {
+fn captured(shared: &mut Shared, result: Result<DesktopFrame, SdkError>) {
     let frame = match result {
         Ok(frame) => frame,
         // Nothing new yet, or a hiccup: the next ask may bring one.
@@ -204,11 +271,9 @@ fn captured(
     let Some(out) = &shared.out else {
         return;
     };
-    // Reuse the last frame's buffer when the size is the same.
-    let mut buffer = i420
-        .take()
-        .filter(|b: &I420Buffer| b.width() == width && b.height() == height)
-        .unwrap_or_else(|| I420Buffer::new(width, height));
+    // A new buffer each frame: libwebrtc keeps a reference to the one sent, and the
+    // encoder may still be reading it while the next frame is captured.
+    let mut buffer = I420Buffer::new(width, height);
     let (stride_y, stride_u, stride_v) = buffer.strides();
     let (y, u, v) = buffer.data_mut();
     // libwebrtc's desktop frames are BGRA in memory, which libyuv calls ARGB.
@@ -226,10 +291,38 @@ fn captured(
     );
     let fit = fit_within(FrameSize { width, height }, out.size());
     if fit.width == width && fit.height == height {
-        out.frame(&buffer);
-        *i420 = Some(buffer);
+        out.frame(buffer);
     } else {
         out.frame(buffer.scale(fit.width as i32, fit.height as i32));
-        *i420 = Some(buffer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn under_wayland_only_the_picker_shares() {
+        let window = ShareTarget::Window(7);
+        assert_eq!(
+            wanted(window, false),
+            Ok(Wanted::Source(DesktopCaptureSourceType::Window, 7))
+        );
+        assert_eq!(
+            wanted(ShareTarget::Screen(1), false),
+            Ok(Wanted::Source(DesktopCaptureSourceType::Screen, 1))
+        );
+        assert!(
+            matches!(wanted(window, true), Err(CaptureError::Failed(_))),
+            "an id means nothing to the portal: no picker opens for it"
+        );
+        assert_eq!(wanted(ShareTarget::SystemPicker, true), Ok(Wanted::Picker));
+        assert!(
+            matches!(
+                wanted(ShareTarget::SystemPicker, false),
+                Err(CaptureError::Failed(_))
+            ),
+            "no system picker here"
+        );
     }
 }

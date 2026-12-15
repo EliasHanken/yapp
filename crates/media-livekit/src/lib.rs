@@ -44,7 +44,8 @@
 //! (ScreenCaptureKit on macOS, the SDK's capturer elsewhere; generated frames for
 //! headless calls) and published as one H.264 `screen_share` track, tuned for text
 //! (`share`). Others' shares are received only while watched; on macOS their frames
-//! reach the UI as the decoder's own `CVPixelBuffer`s ([`pixel_buffer`]).
+//! reach the UI as the decoder's own `CVPixelBuffer`s ([`pixel_buffer`]); elsewhere as
+//! decoded I420, converted to BGRA when the UI takes one ([`bgra`]).
 
 mod call;
 pub mod capture;
@@ -65,6 +66,7 @@ use yapp_client_core::call::{
 use yapp_protocol::http::MediaEngine;
 
 pub use headless::{Headless, Hear, SAMPLE_RATE, SAMPLES_PER_FRAME, Say};
+pub use share::{Decoded, bgra};
 #[cfg(target_os = "macos")]
 pub use share::{PixelBuffer, pixel_buffer};
 
