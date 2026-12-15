@@ -1,5 +1,7 @@
 //! How a call is doing (M2a slice 5): the numbers an engine measures, sampled about
-//! once a second while a call is up, and a plain [`CallQuality`] read from them.
+//! once a second while a call is up, and a plain [`CallQuality`] read from them. Screen
+//! shares' video is measured too ([`ShareVideo`], M2b), but [`CallQuality`] is about
+//! the voice only.
 //!
 //! Sampling lives with the call in the driver: it starts when a call comes up, and ends
 //! with it (hang-up, leaving, moving, shutting down), so nothing samples a call that's
@@ -49,6 +51,25 @@ pub struct Reception {
     pub bitrate: Option<u32>,
 }
 
+/// A screen share's video as it is sent or received. What isn't measured (yet) is
+/// `None`, never zero.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ShareVideo {
+    /// Video sent or received, in bits per second, since the last sample.
+    pub bitrate: Option<u32>,
+    /// Frames sent (yours) or decoded (others'), per second, since the last sample.
+    pub frame_rate: Option<f32>,
+    /// The size of the last frame sent or decoded, in pixels.
+    pub size: Option<(u32, u32)>,
+    /// Frames sent or decoded since the share began.
+    pub frames: Option<u64>,
+    /// Frames lost along the way since the share began. Yours: captured but never
+    /// encoded (the encoder skips frames when short of time or bandwidth). Others':
+    /// received but never shown (the decoder dropped them). Frames whose packets were
+    /// lost on the network count on neither side.
+    pub dropped: Option<u64>,
+}
+
 /// A call's numbers as an engine measures them, with people by the media server's name.
 /// What it can't measure (yet: the first sample has nothing to compare with) is `None`,
 /// never zero.
@@ -64,6 +85,18 @@ pub struct MeasuredStats {
     pub codec: Option<String>,
     /// What you hear, from each person.
     pub people: Vec<MeasuredPerson>,
+    /// Your screen share's video, while you share.
+    pub share_sent: Option<ShareVideo>,
+    /// Others' screen shares you receive (only those you watch), by their name.
+    pub shares: Vec<MeasuredShare>,
+}
+
+/// One screen share you receive, with its sharer as an engine names them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeasuredShare {
+    /// For our rooms, a user id.
+    pub identity: String,
+    pub video: ShareVideo,
 }
 
 /// What you hear from one person, as an engine names them.
@@ -88,6 +121,18 @@ pub struct CallStats {
     pub codec: Option<String>,
     /// What you hear from each person, by user id order.
     pub people: Vec<PersonStats>,
+    /// Your screen share's video, while you share.
+    pub share_sent: Option<ShareVideo>,
+    /// Others' screen shares you receive (only those you watch), by user id order.
+    pub shares: Vec<ShareStats>,
+}
+
+/// One screen share you receive in your call.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShareStats {
+    /// Who shares it.
+    pub user: UserId,
+    pub video: ShareVideo,
 }
 
 /// What you hear from one person in your call.
@@ -135,12 +180,25 @@ impl CallStats {
             })
             .collect();
         people.sort_by_key(|p| p.user);
+        let mut shares: Vec<ShareStats> = measured
+            .shares
+            .into_iter()
+            .filter_map(|s| {
+                Some(ShareStats {
+                    user: s.identity.parse().ok()?,
+                    video: s.video,
+                })
+            })
+            .collect();
+        shares.sort_by_key(|s| s.user);
         CallStats {
             round_trip: measured.round_trip,
             sent_bitrate: measured.sent_bitrate,
             received: measured.received,
             codec: measured.codec,
             people,
+            share_sent: measured.share_sent,
+            shares,
         }
     }
 }
@@ -322,5 +380,38 @@ mod tests {
             .map(|p| (p.user, p.reception.bitrate))
             .collect();
         assert_eq!(people, vec![(first, Some(1)), (second, Some(2))]);
+    }
+
+    #[test]
+    fn shares_received_are_ours_only_in_user_order() {
+        let (a, b) = (UserId::new(), UserId::new());
+        let (first, second) = if a < b { (a, b) } else { (b, a) };
+        let share = |identity: String, frames| MeasuredShare {
+            identity,
+            video: ShareVideo {
+                frames: Some(frames),
+                ..ShareVideo::default()
+            },
+        };
+        let sent = ShareVideo {
+            bitrate: Some(1_000_000),
+            ..ShareVideo::default()
+        };
+        let stats = CallStats::of(MeasuredStats {
+            share_sent: Some(sent),
+            shares: vec![
+                share(second.to_string(), 2),
+                share("recorder-bot".into(), 3),
+                share(first.to_string(), 1),
+            ],
+            ..MeasuredStats::default()
+        });
+        assert_eq!(stats.share_sent, Some(sent));
+        let shares: Vec<_> = stats
+            .shares
+            .iter()
+            .map(|s| (s.user, s.video.frames))
+            .collect();
+        assert_eq!(shares, vec![(first, Some(1)), (second, Some(2))]);
     }
 }
