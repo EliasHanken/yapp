@@ -1,4 +1,6 @@
-//! One call: a LiveKit room with our microphone track published.
+//! One call: a LiveKit room with our microphone track published, and a screen share
+//! when asked ([`crate::share`]). The room subscribes to nothing by itself: audio is
+//! subscribed as it's published, others' shares only while watched.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,14 +17,18 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
-    ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass,
+    ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass, ShareFrames,
+    ShareTarget,
 };
 
 use crate::Audio;
+use crate::capture::ScreenSource;
 use crate::devices::{self, IfGone, devices_error};
 use crate::headless::{self, Hear, SAMPLE_RATE};
 use crate::meter;
 use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
+use crate::share::Sharer;
+use crate::share::watch::{Watchers, hear_everyone};
 use crate::stats::{self, Totals};
 
 /// How much of what is sent the headless source queues, in ms.
@@ -56,6 +62,10 @@ pub(crate) struct LiveKitCall {
     sending: Arc<Mutex<bool>>,
     /// The totals the last stats were read at, for the next one's rates.
     totals: Arc<Mutex<Totals>>,
+    /// Your screen share.
+    sharer: Sharer,
+    /// Others' shares you watch.
+    watchers: Arc<Watchers>,
 }
 
 /// Whether each device asked for at connect is the one in use.
@@ -72,6 +82,7 @@ struct Opened {
 impl LiveKitCall {
     pub(crate) async fn connect(
         audio: Audio,
+        screens: Arc<dyn ScreenSource>,
         pass: MediaPass,
         controls: CallControls,
         selection: DeviceSelection,
@@ -134,6 +145,8 @@ impl LiveKitCall {
             track.mute();
         }
         let mut options = RoomOptions::default();
+        // Others' screen shares only when watched: see `crate::share::watch`.
+        options.auto_subscribe = false;
         options.publish_tracks = vec![(
             LocalTrack::Audio(track.clone()),
             TrackPublishOptions {
@@ -157,6 +170,8 @@ impl LiveKitCall {
         };
 
         let room = Arc::new(room);
+        hear_everyone(&room);
+        let watchers = Arc::new(Watchers::default());
         let deafened = Arc::new(AtomicBool::new(controls.deafened));
         let ears = Arc::new(Mutex::new(Vec::new()));
         let (mouth, hear) = match headless {
@@ -175,6 +190,7 @@ impl LiveKitCall {
             )
         });
         let meter = meter::watch(track, events.clone());
+        let events_for_share = events.clone();
         let follower = tokio::spawn(follow(
             room.clone(),
             room_events,
@@ -182,12 +198,15 @@ impl LiveKitCall {
             deafened.clone(),
             hear,
             ears.clone(),
+            watchers.clone(),
         ));
         let (platform, at_start) = match devices {
             Some(opened) => (Some(opened.platform), opened.at_start),
             None => (None, (Ok(()), Ok(()))),
         };
         let call = LiveKitCall {
+            sharer: Sharer::new(screens, events_for_share),
+            watchers,
             room,
             microphone,
             deafened,
@@ -207,6 +226,8 @@ impl LiveKitCall {
     }
 
     fn stop_tasks(&self) {
+        self.sharer.drop_share();
+        self.watchers.clear();
         self.follower.abort();
         self.meter.abort();
         self.noise_watch.abort();
@@ -304,6 +325,25 @@ impl Call for LiveKitCall {
         })
     }
 
+    fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<(), CallError>> {
+        let room = self.room.clone();
+        let sharing = self.sharer.share(room, target);
+        Box::pin(sharing)
+    }
+
+    fn stop_sharing(&self) -> BoxFuture<'static, ()> {
+        let stopping = self.sharer.stop(self.room.clone());
+        Box::pin(stopping)
+    }
+
+    fn watch(&self, identity: &str, frames: ShareFrames) {
+        self.watchers.watch(&self.room, identity, frames);
+    }
+
+    fn unwatch(&self, identity: &str) {
+        self.watchers.unwatch(&self.room, identity);
+    }
+
     fn hang_up(mut self: Box<Self>) -> BoxFuture<'static, ()> {
         Box::pin(async move {
             self.stop_tasks();
@@ -371,14 +411,29 @@ async fn follow(
     deafened: Arc<AtomicBool>,
     hear: Option<Hear>,
     ears: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    watchers: Arc<Watchers>,
 ) {
     while let Some(event) = room_events.recv().await {
         match event {
+            RoomEvent::TrackPublished {
+                publication,
+                participant,
+            } => watchers.published(&publication, &participant),
+            RoomEvent::TrackUnsubscribed {
+                publication,
+                participant,
+                ..
+            }
+            | RoomEvent::TrackUnpublished {
+                publication,
+                participant,
+            } => watchers.unsubscribed(&publication, &participant),
             RoomEvent::TrackSubscribed {
                 track,
                 publication,
                 participant,
             } => {
+                watchers.subscribed(&track, &publication, &participant);
                 hear_or_not(&publication, deafened.load(Ordering::SeqCst));
                 if let (RemoteTrack::Audio(track), Some(hear)) = (track, &hear) {
                     let ear =

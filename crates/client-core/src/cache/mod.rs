@@ -681,6 +681,11 @@ impl Cache {
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9)",
                     )?;
                     for m in &messages {
+                        // A reply only in its thread has no place in the channel; a message
+                        // with neither has nowhere to show.
+                        if m.seq.is_none() && m.thread_root.is_none() {
+                            continue;
+                        }
                         stmt.execute(params![
                             blob(m.id.as_uuid()),
                             blob(m.channel_id.as_uuid()),

@@ -476,10 +476,17 @@ first-use are not built.
   rtkit over D-Bus, as PipeWire does, would fix that and is not built.
 - What the audio thread decides (on time, a burst waited for, late, the dry frame, which
   result goes where) is tested apart from threads and the clock
-  (`src/noise/offload/handover.rs`). Whether a real machine keeps the deadlines (every
-  frame on time, with every core busy, bursts waited for) is a hardware check, run by
-  hand rather than on CI's shared machines:
-  `cargo test --release -p yapp-media-livekit --lib noise::offload::hardware -- --ignored --test-threads=1`.
+  (`src/noise/offload/handover.rs`). The processor goes by an injected clock
+  (`src/noise/clock.rs`): its tests (`src/noise/tests.rs`) run on one that stands still
+  for what comes out (no frame over budget, DFN3's results always waited for), and on
+  one they move for the fallbacks, their thresholds, another chance and gaps in
+  capture. So no default test depends on how fast or loaded the machine is.
+- Whether a real machine keeps up is a hardware check, run by hand rather than on CI's
+  shared machines: the hand-over keeps its deadlines (every frame on time, with every
+  core busy, bursts waited for; `noise::offload::hardware`), and the processor at real
+  time stays on DFN3 in libwebrtc's hook with the fixture's scores, and on RNNoise for a
+  16 kHz headset (`noise::tests::hardware`):
+  `cargo test --release -p yapp-media-livekit --lib hardware -- --ignored --test-threads=1`.
 - Running again after a pause, a fallback or a gap in capture starts each suppressor
   afresh (silence flushed through it, its delay line emptied): nothing from before goes
   out, and the first 40 ms after are silent.

@@ -157,6 +157,14 @@ pub enum ClientEvent {
     /// Your noise suppression choice changed, or what runs in your call (see
     /// [`ClientHandle::noise_suppression`] and [`ClientHandle::noise_suppression_active`]).
     NoiseSuppressionChanged,
+    /// Your own screen share started, stopped or changed (see
+    /// [`ClientHandle::screen_share`]).
+    ShareChanged,
+    /// A new frame of a share you watch is waiting (see [`ClientHandle::share_frame`]).
+    /// Said once until it's taken, however many frames come meanwhile.
+    ShareFrame {
+        user_id: UserId,
+    },
     /// A call in a conversation started ringing you (`ended` is `None`; also when the
     /// conversation now rings for another call), or stopped, and why (see
     /// [`ClientHandle::incoming_calls`]). Rings are kept through a dropped connection;
@@ -378,8 +386,12 @@ impl ClientHandle {
             tokio::spawn(reads::read_sync_loop(shared.clone())),
         ];
         if let Some(call_engine) = config.call_engine.clone() {
-            shared.calls.set_engine(call_engine.clone());
-            tasks.push(tokio::spawn(crate::call::run(shared.clone(), call_engine)));
+            let share_commands = shared.calls.set_engine(call_engine.clone());
+            tasks.push(tokio::spawn(crate::call::run(
+                shared.clone(),
+                call_engine,
+                share_commands,
+            )));
         }
         Ok(ClientHandle {
             shared,
