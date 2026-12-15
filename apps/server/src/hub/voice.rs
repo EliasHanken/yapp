@@ -7,10 +7,15 @@
 //! timer and a reconnect in time cancels it. Changes go to the connections that can read
 //! the channel and negotiated `voice.v1`, queued under the hub's lock so they arrive in
 //! the order they were decided.
+//!
+//! A seat also says what its device is sharing (M2b), which ends with the seat: when it
+//! ends, moves to another channel or moves to another device.
 
+use time::OffsetDateTime;
 use yapp_domain::{ChannelId, MAX_VOICE_PARTICIPANTS, SessionId, UserId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::VoiceStateDto;
+use yapp_protocol::share::{ShareDto, ShareKind};
 
 use super::calls::CallEnded;
 use super::{Conn, ConnId, Hub, Inner, PublishStats, deliver, encode};
@@ -24,6 +29,8 @@ pub(super) struct Seat {
     /// they undeafen.
     self_mute: bool,
     self_deaf: bool,
+    /// What the owning device shares, as it told us.
+    sharing: Option<ShareDto>,
     /// Set while the owning device has no connection: the grace timer that may end the
     /// seat carries this number, so a timer from an earlier drop does nothing.
     dropped: Option<u64>,
@@ -36,6 +43,7 @@ impl Seat {
             channel_id: self.channel,
             self_mute: self.self_mute || self.self_deaf,
             self_deaf: self.self_deaf,
+            sharing: self.sharing,
         }
     }
 }
@@ -206,11 +214,19 @@ impl Hub {
                 return Err(JoinRefused::Full);
             }
             allow(&inner)?;
+            // Joining again from the same device (to retry the microphone) keeps its share.
+            let sharing = inner
+                .seats
+                .by_user
+                .get(&user)
+                .filter(|s| s.channel == channel && s.session == session)
+                .and_then(|s| s.sharing);
             let seat = Seat {
                 channel,
                 session,
                 self_mute,
                 self_deaf,
+                sharing,
                 dropped: None,
             };
             inner.seats.by_user.insert(user, seat);
@@ -249,6 +265,67 @@ impl Hub {
         }
         self.finish_voice(out);
         true
+    }
+
+    /// `user`'s device `session` started sharing in `channel` at `now` (or switched to
+    /// another `kind`, keeping the time it started). False unless that device holds
+    /// their seat there.
+    pub fn start_sharing(
+        &self,
+        user: UserId,
+        session: SessionId,
+        channel: ChannelId,
+        kind: Option<ShareKind>,
+        now: OffsetDateTime,
+    ) -> bool {
+        self.change_sharing(user, session, |seat| {
+            if seat.channel != channel {
+                return false;
+            }
+            let since = seat.sharing.map_or(now, |s| s.since);
+            seat.sharing = Some(ShareDto { kind, since });
+            true
+        })
+    }
+
+    /// `user`'s device `session` stopped sharing. Nothing happens unless it holds their
+    /// seat and shares.
+    pub fn stop_sharing(&self, user: UserId, session: SessionId) {
+        self.change_sharing(user, session, |seat| {
+            seat.sharing = None;
+            true
+        });
+    }
+
+    /// Apply `change` to `user`'s seat if `session` holds it, and tell the channel if
+    /// that changed what others see. False if it isn't there or `change` says no.
+    fn change_sharing(
+        &self,
+        user: UserId,
+        session: SessionId,
+        change: impl FnOnce(&mut Seat) -> bool,
+    ) -> bool {
+        let mut out = Outbox::default();
+        let changed = {
+            let mut inner = self.write();
+            let Some(seat) = inner.seats.by_user.get_mut(&user) else {
+                return false;
+            };
+            if seat.session != session {
+                return false;
+            }
+            let before = seat.state(user);
+            if !change(seat) {
+                return false;
+            }
+            let (now, channel) = (seat.state(user), seat.channel);
+            if now != before {
+                out.tell(&inner, channel, &ServerFrame::VoiceJoined(now));
+            }
+            true
+        };
+        self.finish_voice(out);
+        changed
     }
 
     /// Tell `ended` of every seat that ends from now on, (who, where).

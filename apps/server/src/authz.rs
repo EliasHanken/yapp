@@ -48,6 +48,31 @@ pub async fn can_post(
     can_read(conn, user, channel).await
 }
 
+/// What someone may send into a voice room (M2b). Each right is its own hook, so a
+/// workspace or a role can restrict one later without touching the others or the
+/// protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediaRights {
+    /// Send their microphone.
+    pub speak: bool,
+    /// Share a window or a screen, and its sound.
+    pub share_screen: bool,
+}
+
+/// What `user` may send into `channel`'s voice room. For now, anyone who may join it
+/// (read the channel) may speak and share: the founder's decision for M2b.
+pub async fn media_rights(
+    conn: &mut PgConnection,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<MediaRights, sqlx::Error> {
+    let member = can_read(conn, user, channel).await?;
+    Ok(MediaRights {
+        speak: member,
+        share_screen: member,
+    })
+}
+
 /// Every channel `user` may read, with its latest sequence number.
 pub async fn readable_channels(
     pool: &PgPool,

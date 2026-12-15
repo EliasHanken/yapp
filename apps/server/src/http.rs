@@ -32,6 +32,7 @@ use yapp_protocol::http::{
     SearchResponse, SendGifRequest, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
     StickerDto, StickerListResponse, UpdateProfileRequest, UpdateVoiceRequest,
 };
+use yapp_protocol::share::StartShareRequest;
 
 use crate::invites::{self, Registration};
 
@@ -1457,11 +1458,26 @@ pub async fn voice_media_token(
     State(state): State<AppState>,
     session: AuthedSession,
 ) -> Result<Json<MediaGrantDto>, AppError> {
-    Ok(Json(voice::media_grant(
-        &state,
-        session.user.id,
-        session.session_id,
-    )?))
+    Ok(Json(
+        voice::media_grant(&state, session.user.id, session.session_id).await?,
+    ))
+}
+
+/// `PUT /v1/voice/share`: you started sharing from this device (M2b).
+pub async fn start_share(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<StartShareRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    voice::start_share(&state, session.user.id, session.session_id, req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /v1/voice/share`: you stopped sharing from this device.
+pub async fn stop_share(State(state): State<AppState>, session: AuthedSession) -> StatusCode {
+    voice::stop_share(&state, session.user.id, session.session_id);
+    StatusCode::NO_CONTENT
 }
 
 /// `POST /v1/channels/{id}/call/decline`: stop the conversation's call ringing you, on

@@ -1,11 +1,13 @@
 //! The media service (M2a slice 2), as a port: YAPP's rules for voice media live here,
 //! and a [`MediaBackend`] adapter carries them out on a particular media server.
 //!
-//! The app server decides who may be in which room (a voice seat, see [`crate::voice`]);
-//! the media server carries the audio. Taking a seat hands out a short-lived pass into
-//! that channel's room only. When a seat ends, for whatever reason, the person is taken
-//! out of the room, so a pass outliving the seat doesn't keep them in; and every room is
-//! checked against the seats now and then, which also retries what failed.
+//! The app server decides who may be in which room (a voice seat, see [`crate::voice`])
+//! and what they may send there ([`MediaRights`]); the media server carries the audio
+//! and the shares. Taking a seat hands out a short-lived pass into that channel's room
+//! only, listing the sources it may publish. When a seat ends, for whatever reason, the
+//! person is taken out of the room, so a pass outliving the seat doesn't keep them in;
+//! and every room is checked against the seats now and then, which also retries what
+//! failed.
 //!
 //! Adapters: [`livekit`] (ADR-0009). Our own SFU on str0m would be another
 //! (docs/research/own-sfu.md); nothing outside an adapter names a media server.
@@ -20,8 +22,10 @@ use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::{MediaEngine, MediaGrantDto};
+use yapp_protocol::share::MediaSource;
 
 use crate::app::AppState;
+pub use crate::authz::MediaRights;
 use crate::hub::Hub;
 
 /// How long a pass lets you connect. The media server checks it only when connecting, so
@@ -41,7 +45,7 @@ pub trait MediaBackend: Send + Sync + fmt::Debug {
 
     /// A credential that lets `pass.user` connect to `pass.channel`'s room
     /// ([`Occupant::of`] names it) between `not_before` and `expires_at`: to listen, and
-    /// to send microphone audio only.
+    /// to publish `pass.sources` and nothing else, in that room only.
     fn admit(&self, pass: &Pass) -> Credential;
 
     /// Everyone connected to any room, as the media server sees it.
@@ -58,6 +62,8 @@ pub struct Pass {
     pub channel: ChannelId,
     pub not_before: OffsetDateTime,
     pub expires_at: OffsetDateTime,
+    /// What they may publish there ([`sources`]).
+    pub sources: Vec<MediaSource>,
 }
 
 /// What an adapter hands the app for a [`Pass`]: where to connect, and the secret that
@@ -104,11 +110,29 @@ impl Occupant {
     }
 }
 
-/// A pass into `channel`'s room for `user`, from `now`.
+/// Which right each source needs, in the order a pass lists them. Cameras (M2b slice 6)
+/// are one more row.
+const SOURCES: [(MediaSource, fn(MediaRights) -> bool); 3] = [
+    (MediaSource::Microphone, |r| r.speak),
+    (MediaSource::ScreenShare, |r| r.share_screen),
+    (MediaSource::ScreenShareAudio, |r| r.share_screen),
+];
+
+/// The sources someone with `rights` may publish.
+pub fn sources(rights: MediaRights) -> Vec<MediaSource> {
+    SOURCES
+        .iter()
+        .filter(|(_, needs)| needs(rights))
+        .map(|(source, _)| *source)
+        .collect()
+}
+
+/// A pass into `channel`'s room for `user`, who has `rights` there, from `now`.
 pub fn grant(
     media: &dyn MediaBackend,
     user: UserId,
     channel: ChannelId,
+    rights: MediaRights,
     now: OffsetDateTime,
 ) -> MediaGrantDto {
     let pass = Pass {
@@ -116,6 +140,7 @@ pub fn grant(
         channel,
         not_before: now,
         expires_at: now + GRANT_TTL,
+        sources: sources(rights),
     };
     let Credential { url, token } = media.admit(&pass);
     MediaGrantDto {
@@ -124,6 +149,7 @@ pub fn grant(
         room: Occupant::of(user, channel).room,
         token,
         expires_at: pass.expires_at,
+        sources: pass.sources,
     }
 }
 
@@ -190,6 +216,23 @@ pub fn spawn_revoker(state: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pass_sends_what_the_rights_allow() {
+        use MediaSource::*;
+        let rights = |speak, share_screen| MediaRights {
+            speak,
+            share_screen,
+        };
+        let all = vec![Microphone, ScreenShare, ScreenShareAudio];
+        assert_eq!(sources(rights(true, true)), all);
+        assert_eq!(sources(rights(true, false)), vec![Microphone]);
+        assert_eq!(
+            sources(rights(false, true)),
+            vec![ScreenShare, ScreenShareAudio]
+        );
+        assert!(sources(rights(false, false)).is_empty());
+    }
 
     #[test]
     fn only_our_names_make_a_seat() {

@@ -393,6 +393,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::patch(http::update_voice).delete(http::leave_voice),
         )
         .route("/v1/voice/media-token", post(http::voice_media_token))
+        .route(
+            "/v1/voice/share",
+            axum::routing::put(http::start_share).delete(http::stop_share),
+        )
         .route("/v1/channels/{id}/call/decline", post(http::decline_call))
         .route(
             "/v1/channels/{id}/members/{user_id}",

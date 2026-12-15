@@ -7,6 +7,7 @@ use std::time::Duration;
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, ChannelMedium, SessionId, UserId};
 use yapp_protocol::http::{JoinVoiceRequest, JoinVoiceResponse, MediaGrantDto, UpdateVoiceRequest};
+use yapp_protocol::share::StartShareRequest;
 
 use crate::app::AppState;
 use crate::authz;
@@ -45,10 +46,10 @@ pub async fn join(
         state.hub.leave_voice_in(user, channel);
         return Err(AppError::NotFound);
     }
-    let media = state
-        .media
-        .as_ref()
-        .map(|m| crate::media::grant(m.as_ref(), user, channel, OffsetDateTime::now_utc()));
+    let media = match &state.media {
+        Some(media) => Some(grant(state, media.as_ref(), user, channel).await?),
+        None => None,
+    };
     Ok(JoinVoiceResponse { states, media })
 }
 
@@ -65,21 +66,63 @@ pub(crate) fn refused(refused: JoinRefused) -> AppError {
 
 /// A fresh pass into the room of the seat `session` holds, to reconnect its audio. Not
 /// found without a seat on this device or a media service.
-pub fn media_grant(
+pub async fn media_grant(
     state: &AppState,
     user: UserId,
     session: SessionId,
 ) -> Result<MediaGrantDto, AppError> {
     let media = state.media.as_ref().ok_or(AppError::NotFound)?;
-    match state.hub.voice_seat_of(user) {
-        Some((channel, seat)) if seat == session => Ok(crate::media::grant(
-            media.as_ref(),
-            user,
-            channel,
-            OffsetDateTime::now_utc(),
-        )),
-        _ => Err(AppError::NotFound),
+    let channel = state
+        .hub
+        .voice_seat_here(user, session)
+        .ok_or(AppError::NotFound)?;
+    grant(state, media.as_ref(), user, channel).await
+}
+
+/// A pass for `user` into `channel`'s room, sending what they may send there now.
+async fn grant(
+    state: &AppState,
+    media: &dyn crate::media::MediaBackend,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<MediaGrantDto, AppError> {
+    let rights = media_rights(state, user, channel).await?;
+    let now = OffsetDateTime::now_utc();
+    Ok(crate::media::grant(media, user, channel, rights, now))
+}
+
+/// `session`'s device started sharing (M2b), or switched what it shares: others in its
+/// room see it. Not found without a seat on this device; forbidden where `user` may not
+/// share. The media server carries a share only if the pass allows it: this is what
+/// others are told, as with muting.
+pub async fn start_share(
+    state: &AppState,
+    user: UserId,
+    session: SessionId,
+    req: StartShareRequest,
+) -> Result<(), AppError> {
+    let channel = state
+        .hub
+        .voice_seat_here(user, session)
+        .ok_or(AppError::NotFound)?;
+    if !media_rights(state, user, channel).await?.share_screen {
+        return Err(AppError::Forbidden);
     }
+    let now = OffsetDateTime::now_utc();
+    // The seat may have moved or ended while the rights were looked up.
+    if state
+        .hub
+        .start_sharing(user, session, channel, req.kind, now)
+    {
+        Ok(())
+    } else {
+        Err(AppError::NotFound)
+    }
+}
+
+/// `session`'s device stopped sharing. Fine if it wasn't.
+pub fn stop_share(state: &AppState, user: UserId, session: SessionId) {
+    state.hub.stop_sharing(user, session);
 }
 
 /// Change mute or deafen. Not found if `user` isn't in voice.
@@ -163,6 +206,16 @@ async fn room_if_readable(
             "unknown medium {medium:?}"
         ))),
     }
+}
+
+/// [`authz::media_rights`], on a connection from the pool.
+async fn media_rights(
+    state: &AppState,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<authz::MediaRights, AppError> {
+    let mut conn = state.pool.acquire().await?;
+    Ok(authz::media_rights(&mut conn, user, channel).await?)
 }
 
 pub(crate) async fn can_read(
