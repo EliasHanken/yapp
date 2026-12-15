@@ -11,7 +11,7 @@ use gpui::{
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, div, img, px,
 };
-use yapp_domain::UserId;
+use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
 
@@ -74,6 +74,18 @@ pub(crate) fn share_name(name: &str, kind: Option<ShareKind>) -> String {
     format!("{name}'s {what}")
 }
 
+/// Whether `user`'s share is on screen: the conversation `open` is your call on this
+/// device (`here`), and its stage isn't `folded` away, or the share is `enlarged`.
+pub(crate) fn in_view(
+    user: UserId,
+    open: Option<ChannelId>,
+    here: Option<ChannelId>,
+    folded: Option<ChannelId>,
+    enlarged: Option<UserId>,
+) -> bool {
+    open.is_some_and(|open| here == Some(open) && (folded != Some(open) || enlarged == Some(user)))
+}
+
 /// `shown` as an element filling its box, its shape kept.
 fn picture(shown: &Shown) -> AnyElement {
     match &shown.picture {
@@ -133,10 +145,57 @@ impl Shell {
     }
 
     /// Drop the pictures of shares no longer watched, and give their images back to GPUI.
+    /// One no longer watched isn't enlarged either, so it doesn't fill the main area by
+    /// itself if it's opened again later.
     pub(crate) fn forget_unwatched_videos(&mut self, cx: &mut Context<Self>) {
-        for image in self.share_videos.keep_only(&self.client.watched_shares()) {
+        let watched = self.client.watched_shares();
+        if self
+            .enlarged_share
+            .is_some_and(|user| !watched.contains(&user))
+        {
+            self.enlarged_share = None;
+        }
+        for image in self.share_videos.keep_only(&watched) {
             cx.drop_image(image, None);
         }
+    }
+
+    /// A new picture of `user`'s share is waiting. Taken and drawn only while the share
+    /// is on screen: otherwise it waits, and the app isn't redrawn for every frame of a
+    /// share nobody is looking at (client-core says so again now and then, so it shows
+    /// up to date once you look).
+    pub(crate) fn share_frame_came(&mut self, user: UserId, cx: &mut Context<Self>) {
+        if self.take_share_frame(user, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Take the pictures that waited while their shares were out of view, now that they
+    /// may be in it again (a still screen may send no new one for a long time).
+    pub(crate) fn catch_up_share_videos(&mut self, cx: &mut Context<Self>) {
+        for user in self.client.watched_shares() {
+            self.take_share_frame(user, cx);
+        }
+    }
+
+    /// Take the waiting picture of `user`'s share if the share is on screen: on the
+    /// stage of your call, open here and not folded away, or enlarged. Returns whether
+    /// there was one.
+    fn take_share_frame(&mut self, user: UserId, cx: &mut Context<Self>) -> bool {
+        let in_view = in_view(
+            user,
+            self.channel,
+            self.client.voice_here(),
+            self.stage_folded,
+            self.enlarged_share,
+        );
+        let Some(frame) = in_view.then(|| self.client.share_frame(user)).flatten() else {
+            return false;
+        };
+        if let Some(replaced) = self.share_videos.put(user, &frame) {
+            cx.drop_image(replaced, None);
+        }
+        true
     }
 
     /// Fill the main area with `user`'s share (`None`: back to the stage).
@@ -346,7 +405,6 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use yapp_domain::ChannelId;
     use yapp_protocol::share::ShareDto;
 
     use super::*;
@@ -409,6 +467,43 @@ mod tests {
             None,
             "ada stopped sharing or left"
         );
+    }
+
+    #[test]
+    fn a_share_is_drawn_only_while_its_call_is_on_screen() {
+        let (call, other, ada, bob) = (
+            ChannelId::new(),
+            ChannelId::new(),
+            UserId::new(),
+            UserId::new(),
+        );
+        let here = Some(call);
+        assert!(
+            in_view(ada, Some(call), here, None, None),
+            "the call's stage is open"
+        );
+        assert!(
+            !in_view(ada, Some(other), here, None, None),
+            "you're reading elsewhere"
+        );
+        assert!(
+            !in_view(ada, Some(call), None, None, None),
+            "your call is on another device"
+        );
+        assert!(
+            !in_view(ada, Some(call), here, Some(call), None),
+            "the stage is folded away"
+        );
+        assert!(
+            in_view(ada, Some(call), here, Some(call), Some(ada)),
+            "enlarged, it shows folded or not"
+        );
+        assert!(!in_view(ada, Some(call), here, Some(call), Some(bob)));
+        assert!(
+            in_view(ada, Some(call), here, Some(other), None),
+            "another stage is folded, not this one"
+        );
+        assert!(!in_view(ada, None, here, None, None), "nothing open");
     }
 
     #[test]

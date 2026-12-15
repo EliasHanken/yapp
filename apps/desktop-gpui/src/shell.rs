@@ -520,14 +520,9 @@ impl Shell {
             Some(ClientEvent::ShareChanged) => {
                 self.your_share.changed(self.client.screen_share());
             }
-            // A new picture of a share you watch: take it, and give the one it replaces
-            // back to GPUI.
+            // Many a second: redraws only for a share on screen (it notifies itself).
             Some(ClientEvent::ShareFrame { user_id }) => {
-                if let Some(frame) = self.client.share_frame(user_id)
-                    && let Some(replaced) = self.share_videos.put(user_id, &frame)
-                {
-                    cx.drop_image(replaced, None);
-                }
+                return self.share_frame_came(user_id, cx);
             }
             Some(ClientEvent::CustomEmojiChanged { workspace_id }) => {
                 self.custom_emoji_changed(workspace_id, cx)
@@ -2372,6 +2367,7 @@ impl Render for Shell {
                 let banner = self.render_banner();
                 let header = self.render_header(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
+                self.catch_up_share_videos(cx);
                 // An enlarged share takes the place of the stage, messages and composer.
                 let enlarged =
                     (self.enlarged_share_here()).map(|tile| self.render_enlarged_share(tile, cx));
