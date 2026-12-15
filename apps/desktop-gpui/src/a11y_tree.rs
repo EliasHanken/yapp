@@ -31,6 +31,9 @@ impl A11yNode {
 pub struct A11yTree {
     pub nodes: Vec<A11yNode>,
     pub focus: Option<String>,
+    /// The node announced as focused in place of `focus`, such as the highlighted
+    /// option of a focused list.
+    pub active: Option<String>,
 }
 
 impl A11yTree {
@@ -107,5 +110,6 @@ fn parse(json: &str) -> A11yTree {
     A11yTree {
         nodes,
         focus: text(&root, "gpui_focus"),
+        active: text(&root, "active_descendant_focus"),
     }
 }

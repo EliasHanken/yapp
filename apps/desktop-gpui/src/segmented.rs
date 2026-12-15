@@ -1,0 +1,111 @@
+//! A segmented control: a few choices side by side in one rounded strip, the chosen one
+//! raised. For assistive technology, a radio group of radio buttons. The owner adds
+//! each [`segment`] with its own click handler.
+
+use gpui::{
+    Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+};
+
+use crate::theme::Theme;
+
+/// The strip, named `name` for assistive technology. Add the segments as children.
+pub fn segmented(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    t: &Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::RadioGroup)
+        .aria_label(name)
+        .flex()
+        .p(px(2.0))
+        .gap(px(2.0))
+        .rounded(px(t.radius.md))
+        .bg(t.colors.surface_side)
+        .border_1()
+        .border_color(t.colors.line)
+}
+
+/// One choice in the strip, as wide as its share of it.
+pub fn segment(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    chosen: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    let c = t.colors;
+    let label = label.into();
+    div()
+        .id(id)
+        .role(Role::RadioButton)
+        .aria_label(label.clone())
+        .aria_selected(chosen)
+        .tab_stop(true)
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .justify_center()
+        .py(px(5.0))
+        .px(Theme::space(3))
+        .rounded(px(t.radius.sm))
+        .text_size(px(t.size.small))
+        .cursor_pointer()
+        .border_1()
+        .map(|d| match chosen {
+            true => d
+                .bg(c.surface_base)
+                .border_color(c.line)
+                .text_color(c.ink)
+                .font_weight(FontWeight::SEMIBOLD)
+                .shadow_sm(),
+            false => d
+                .border_color(gpui::transparent_black())
+                .text_color(c.ink_muted)
+                .hover(|s| s.bg(c.surface_hover).text_color(c.ink)),
+        })
+        .focus_visible(|s| s.border_color(c.focus_ring))
+        .child(div().truncate().child(label))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{IntoElement, Render, TestAppContext, Window};
+
+    use super::*;
+    use crate::a11y_tree;
+
+    struct Levels;
+
+    impl Render for Levels {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let t = Theme::load(true);
+            segmented("levels", "Noise suppression", &t)
+                .child(segment("off", "Off", false, &t))
+                .child(segment("standard", "Standard", false, &t))
+                .child(segment("strong", "Strong", true, &t))
+        }
+    }
+
+    #[gpui::test]
+    fn it_is_a_named_radio_group_of_its_choices(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Levels);
+        let tree = a11y_tree::tree(cx);
+        let group = tree.one("RadioGroup");
+        assert_eq!(group.label.as_deref(), Some("Noise suppression"));
+        let labels: Vec<_> = tree
+            .children_of(group)
+            .iter()
+            .map(|n| (n.role.as_str(), n.label.as_deref()))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                ("RadioButton", Some("Off")),
+                ("RadioButton", Some("Standard")),
+                ("RadioButton", Some("Strong")),
+            ]
+        );
+    }
+}
