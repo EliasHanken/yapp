@@ -30,7 +30,9 @@ use crate::form;
 use crate::icons::{Icon, icon, icon_button};
 use crate::members::{MembersEvent, MembersPanel, MembersTarget};
 use crate::message_actions::{can_delete, can_edit};
-use crate::message_list::{MessageList, Refreshed, layout_for, now_ms, shows_pending, time_label};
+use crate::message_list::{
+    MessageList, Refreshed, layout_for, now_ms, row_before, shows_pending, time_label,
+};
 use crate::message_panel;
 use crate::new_direct::{NewDirectDialog, NewDirectEvent};
 use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
@@ -1235,6 +1237,10 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let in_channel = pane == ComposeTarget::Channel;
+        let head = match pane {
+            ComposeTarget::Channel => None,
+            ComposeTarget::Thread => self.thread.as_ref().and_then(|t| t.root_row.clone()),
+        };
         let list = match pane {
             ComposeTarget::Channel => self.list.as_mut(),
             ComposeTarget::Thread => self.thread.as_mut().map(|t| &mut t.list),
@@ -1249,7 +1255,7 @@ impl Shell {
             let time = time_label(row.created_at_ms, &self.tz);
             return self.render_call_record(&row, &call, time.into());
         }
-        let prev = ix.checked_sub(1).and_then(|p| list.row(p));
+        let prev = row_before(ix, head.as_ref(), |p| list.row(p));
         let layout = layout_for(prev.as_ref(), &row, &self.tz);
         let me = self.client.user_id();
         let new_line = in_channel

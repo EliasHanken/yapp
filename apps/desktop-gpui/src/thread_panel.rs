@@ -33,7 +33,7 @@ pub(crate) struct ThreadPanel {
     pub(crate) channel: ChannelId,
     pub(crate) root: MessageId,
     /// The message it's under, as this device holds it.
-    root_row: Option<MessageView>,
+    pub(crate) root_row: Option<MessageView>,
     pub(crate) list: MessageList,
     pub(crate) composer: ComposerState,
     /// Why the replies couldn't be fetched or a reply queued, until the next try.
@@ -105,7 +105,7 @@ impl Shell {
             channel,
             root: root_id,
             root_row: Some(root.clone()),
-            list: MessageList::new(view),
+            list: MessageList::new_thread(view),
             composer: ComposerState::new(input),
             error: None,
             _subs: subs,

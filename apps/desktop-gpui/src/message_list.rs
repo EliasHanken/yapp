@@ -44,6 +44,20 @@ pub fn layout_for(prev: Option<&MessageView>, row: &MessageView, tz: &TimeZone) 
     }
 }
 
+/// The row drawn above row `ix`: the list's own previous row, or for a thread's first
+/// reply the thread's root (its `head`), which sits above the list. So a reply on the
+/// root's day gets no day line, and one from the root's author groups under it.
+pub fn row_before(
+    ix: usize,
+    head: Option<&MessageView>,
+    row: impl FnOnce(usize) -> Option<MessageView>,
+) -> Option<MessageView> {
+    match ix.checked_sub(1) {
+        Some(p) => row(p),
+        None => head.cloned(),
+    }
+}
+
 fn local(ms: i64, tz: &TimeZone) -> Option<jiff::Zoned> {
     Timestamp::from_millisecond(ms)
         .ok()
@@ -89,8 +103,19 @@ pub struct MessageList {
 }
 
 impl MessageList {
+    /// A channel's list: rows sit at the bottom, next to the composer.
     pub fn new(view: TimelineView) -> MessageList {
-        let state = ListState::new(view.len(), ListAlignment::Bottom, px(800.0));
+        MessageList::aligned(view, ListAlignment::Bottom)
+    }
+
+    /// A thread's list: its replies sit right under the root above it, and a long
+    /// thread still follows its newest reply.
+    pub fn new_thread(view: TimelineView) -> MessageList {
+        MessageList::aligned(view, ListAlignment::Top)
+    }
+
+    fn aligned(view: TimelineView, alignment: ListAlignment) -> MessageList {
+        let state = ListState::new(view.len(), alignment, px(800.0));
         state.set_follow_mode(FollowMode::Tail);
         MessageList {
             view,
@@ -237,6 +262,35 @@ mod tests {
         assert!(
             after.header,
             "a message after a call record shows who wrote it"
+        );
+    }
+
+    #[test]
+    fn a_threads_first_reply_follows_its_root() {
+        let tz = TimeZone::UTC;
+        let (a, b) = (UserId::new(), UserId::new());
+        let root = m(a, T0);
+        let first = m(b, T0 + 60_000);
+        let prev = row_before(0, Some(&root), |_| None);
+        assert_eq!(
+            prev.as_ref().map(|p| p.author.id),
+            Some(a),
+            "the root comes first"
+        );
+        let layout = layout_for(prev.as_ref(), &first, &tz);
+        assert_eq!(
+            layout.day_separator, None,
+            "a reply on the root's day needs no day line under it"
+        );
+        let later = row_before(1, Some(&root), |ix| (ix == 0).then(|| first.clone()));
+        assert_eq!(
+            later.map(|p| p.author.id),
+            Some(b),
+            "after the first reply, the list's own row"
+        );
+        assert!(
+            row_before(0, None, |_| None).is_none(),
+            "a channel has no head"
         );
     }
 
