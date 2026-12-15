@@ -60,6 +60,8 @@ impl Shell {
         let (Some(channel), Some(message)) = (self.channel, row.id) else {
             return;
         };
+        // The toolbar that started this goes away with no "pointer left" to clear it.
+        self.over_toolbar = None;
         let colors = input_colors(&self.theme);
         let body = row.body.clone();
         let input = cx.new(|cx| {

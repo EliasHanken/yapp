@@ -384,7 +384,7 @@ pub struct SetRoleRequest {
 #[serde(deny_unknown_fields)]
 pub struct PostMessageRequest {
     pub client_message_id: ClientMessageId,
-    /// May be blank when the message carries files.
+    /// May be blank when the message carries files or a GIF.
     pub body: String,
     /// Files uploaded to this channel by you and not sent yet (at most
     /// [`yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE`]).
@@ -393,6 +393,23 @@ pub struct PostMessageRequest {
     /// The message in this channel this one answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<MessageId>,
+    /// A GIF from the server's GIF provider to go with the text and files: the server
+    /// looks it up, as for [`SendGifRequest`]. A server too old to know this field
+    /// refuses the whole message (unknown fields are), rather than dropping the GIF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gif: Option<GifChoice>,
+}
+
+/// A GIF picked from the server's GIF provider, to send: its id, and the search that
+/// found it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GifChoice {
+    /// [`GifDto::id`], from a search or trending page.
+    pub gif_id: String,
+    /// The search that found it (none from trending), which the provider may want.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
 }
 
 /// The message another answers: where it is, not what it says, so its edits and
@@ -500,6 +517,8 @@ impl CallRecordDto {
 /// `POST /v1/channels/{id}/gifs`: send a GIF from the server's GIF provider as a
 /// message. Only its id: the server looks the GIF up with the provider itself, so a
 /// message can't carry files from anywhere else. Answers like posting a message.
+/// Superseded by [`PostMessageRequest::gif`], which also carries text and files; kept
+/// for apps that still send GIFs this way.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendGifRequest {
     pub client_message_id: ClientMessageId,

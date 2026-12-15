@@ -1,5 +1,6 @@
-//! GIFs (M1.5 slice 6): search and trending through our server, and sending one. The
-//! server asks its GIF provider on our behalf, so the provider never learns who we are.
+//! GIFs (M1.5 slice 6): search and trending through our server, and sending one, with
+//! text and files if wanted, as one message. The server asks its GIF provider on our
+//! behalf, so the provider never learns who we are.
 //!
 //! A GIF's files are loaded from the provider's addresses (https only) by a client that
 //! carries no credentials, and handed to the app as bytes: the app keeps them in memory
@@ -10,8 +11,12 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use yapp_domain::{ChannelId, ClientMessageId};
-use yapp_protocol::http::{GifDto, GifFileDto, GifPageDto, SendGifRequest};
+use yapp_domain::{
+    ChannelId, ClientMessageId, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId,
+};
+use yapp_protocol::http::{
+    AttachmentDto, GifChoice, GifDto, GifFileDto, GifPageDto, PostMessageRequest,
+};
 
 use crate::client::ClientHandle;
 use crate::error::{ClientError, Result};
@@ -25,6 +30,58 @@ const FAVORITES_KEY: &str = "gifs.favorites";
 const RECENTS_KEY: &str = "gifs.recent";
 const FILE_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// A message carrying a GIF, and the text and files that go with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GifMessage {
+    /// The message's idempotency key: sending the same `GifMessage` again (a retry after
+    /// an answer that never came) posts it once.
+    pub client_message_id: ClientMessageId,
+    pub gif: GifDto,
+    /// The search that found it (none from trending), which the provider may want.
+    pub query: Option<String>,
+    /// May be blank.
+    pub text: String,
+    /// Uploaded with [`ClientHandle::upload_attachment`].
+    pub attachments: Vec<AttachmentDto>,
+    /// The message in the same channel this one answers.
+    pub reply_to: Option<MessageId>,
+}
+
+impl GifMessage {
+    /// `gif` on its own, found by `query` (none from trending), with a new key.
+    pub fn new(gif: GifDto, query: Option<String>) -> Self {
+        GifMessage {
+            client_message_id: ClientMessageId::new(),
+            gif,
+            query,
+            text: String::new(),
+            attachments: Vec::new(),
+            reply_to: None,
+        }
+    }
+
+    /// The request, if the text and files may be sent.
+    fn request(&self) -> Result<PostMessageRequest> {
+        let invalid = |why: String| ClientError::InvalidMessage(why);
+        let body = MessageBody::parse_optional(&self.text).map_err(|e| invalid(e.to_string()))?;
+        if self.attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
+            return Err(invalid(format!(
+                "a message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
+            )));
+        }
+        Ok(PostMessageRequest {
+            client_message_id: self.client_message_id,
+            body: body.map(MessageBody::into_string).unwrap_or_default(),
+            attachment_ids: self.attachments.iter().map(|a| a.id).collect(),
+            reply_to: self.reply_to,
+            gif: Some(GifChoice {
+                gif_id: self.gif.id.clone(),
+                query: self.query.clone(),
+            }),
+        })
+    }
+}
+
 impl ClientHandle {
     /// Page `page` (from 1) of GIFs matching `query`; `None` if this server has no GIF
     /// search.
@@ -37,27 +94,18 @@ impl ClientHandle {
         Ok(self.shared.api.gifs("trending", None, page).await?)
     }
 
-    /// Send `gif` in `channel`, found by `query` (none from trending). Needs a
-    /// connection: the server looks the GIF up with its provider when it's sent.
-    pub async fn send_gif(
-        &self,
-        channel: ChannelId,
-        gif: &GifDto,
-        query: Option<&str>,
-    ) -> Result<()> {
-        let req = SendGifRequest {
-            client_message_id: ClientMessageId::new(),
-            gif_id: gif.id.clone(),
-            query: query.map(str::to_owned),
-            reply_to: None,
-        };
-        let message = self.shared.api.send_gif(channel, &req).await?;
-        let sent = message.gif.clone();
-        self.apply_sent(message).await?;
+    /// Send `message` in `channel`: its GIF, with its text and files, as one message.
+    /// Not queued: it needs a connection, as the server looks the GIF up with its
+    /// provider when it's sent. Offline, this fails and nothing is left to go later.
+    pub async fn send_gif(&self, channel: ChannelId, message: GifMessage) -> Result<()> {
+        let req = message.request()?;
+        let sent = self.shared.api.post_message(channel, &req).await?;
+        let gif = sent.gif.clone();
+        self.apply_sent(sent).await?;
         // Recents are a convenience: a failed write only loses this one.
-        if let Some(sent) = sent
+        if let Some(gif) = gif
             && let Err(e) = self
-                .keep_gifs(RECENTS_KEY, |list| remember(list, sent, MAX_RECENT_GIFS))
+                .keep_gifs(RECENTS_KEY, |list| remember(list, gif, MAX_RECENT_GIFS))
                 .await
         {
             tracing::debug!(error = %e, "noting a recent GIF failed");

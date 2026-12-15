@@ -28,6 +28,8 @@ struct Recording {
     failing: Mutex<bool>,
     /// What it was told was sent: (id, the search that found it).
     shared: Mutex<Vec<(String, Option<String>)>>,
+    /// The GIFs it was asked to look up, by id.
+    looked_up: Mutex<Vec<String>>,
 }
 
 /// A GIF whose animated file is at a plain `http` address.
@@ -109,6 +111,7 @@ impl GifProvider for Recording {
 
     fn lookup<'a>(&'a self, id: &'a str) -> BoxFuture<'a, anyhow::Result<Option<GifDto>>> {
         Box::pin(async move {
+            self.looked_up.lock().unwrap().push(id.to_owned());
             Ok(match id {
                 "missing" => None,
                 "plain" => Some(insecure(id)),
@@ -533,5 +536,228 @@ async fn an_edit_can_remove_the_gif_if_text_is_left(pool: PgPool) {
     assert_eq!(
         (edited.body.as_str(), edited.gif.clone()),
         ("just words now", None)
+    );
+}
+
+// A GIF in a composed message: picked into the draft, sent with the text (and files)
+// written under it, as one message through the normal send path.
+
+impl Ctx {
+    async fn post_message(
+        &self,
+        token: &str,
+        ch: yapp_domain::ChannelId,
+        body: serde_json::Value,
+    ) -> reqwest::Response {
+        self.post_json(token, &format!("/v1/channels/{ch}/messages"), &body)
+            .await
+    }
+
+    async fn uploaded(&self, token: &str, name: &str) -> yapp_protocol::http::AttachmentDto {
+        let r = self
+            .http
+            .post(self.url(&format!("/v1/channels/{}/attachments", self.s.a_general)))
+            .query(&[("name", name)])
+            .bearer_auth(token)
+            .body(b"some bytes".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::CREATED);
+        r.json().await.unwrap()
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_message_carries_a_gif_with_its_text_files_and_reply(pool: PgPool) {
+    let provider = Arc::new(Recording::default());
+    let c = Ctx::with_config(pool, with_provider(&provider)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let question: MessageDto = c
+        .post_message(
+            &bob,
+            c.s.a_general,
+            json!({ "client_message_id": ClientMessageId::new(), "body": "how was it?" }),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+    let file = c.uploaded(&alice, "notes.txt").await;
+
+    let cmid = ClientMessageId::new();
+    let post = json!({
+        "client_message_id": cmid,
+        "body": "this, all week",
+        "attachment_ids": [file.id],
+        "reply_to": question.id,
+        "gif": { "gif_id": "happy-cat", "query": "happy" },
+    });
+    let r = c.post_message(&alice, c.s.a_general, post.clone()).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let sent: MessageDto = r.json().await.unwrap();
+    assert_eq!(sent.gif, Some(gif("happy-cat")), "looked up by the server");
+    assert_eq!(sent.body, "this, all week");
+    assert_eq!(
+        sent.attachments.iter().map(|a| a.id).collect::<Vec<_>>(),
+        [file.id]
+    );
+    assert_eq!(sent.reply_to.map(|r| r.id), Some(question.id));
+    assert!(
+        eventually(|| *provider.shared.lock().unwrap()
+            == vec![("happy-cat".to_owned(), Some("happy".to_owned()))])
+        .await,
+        "the provider is told what was sent, and from which search"
+    );
+
+    let again = c.post_message(&alice, c.s.a_general, post).await;
+    assert_eq!(again.status(), StatusCode::OK, "a retry posts nothing new");
+    assert_eq!(again.json::<MessageDto>().await.unwrap().id, sent.id);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        provider.shared.lock().unwrap().len(),
+        1,
+        "nor tells the provider twice"
+    );
+
+    let history: HistoryResponse = c
+        .get(&bob, &format!("/v1/channels/{}/messages", c.s.a_general))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let stored = history.messages.iter().find(|m| m.id == sent.id).unwrap();
+    assert_eq!(
+        (stored.body.as_str(), stored.gif.clone()),
+        ("this, all week", Some(gif("happy-cat")))
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_gif_needs_no_text_but_its_text_follows_the_message_rules(pool: PgPool) {
+    let provider = Arc::new(Recording::default());
+    let c = Ctx::with_config(pool, with_provider(&provider)).await;
+    let alice = c.login("alice").await;
+    let post = |body: &str| {
+        json!({
+            "client_message_id": ClientMessageId::new(),
+            "body": body,
+            "gif": { "gif_id": "wave" },
+        })
+    };
+
+    let r = c.post_message(&alice, c.s.a_general, post("   ")).await;
+    assert_eq!(
+        r.status(),
+        StatusCode::CREATED,
+        "the GIF is enough on its own"
+    );
+    let sent: MessageDto = r.json().await.unwrap();
+    assert_eq!((sent.body.as_str(), sent.gif), ("", Some(gif("wave"))));
+    assert!(eventually(|| provider.shared.lock().unwrap().len() == 1).await);
+
+    provider.looked_up.lock().unwrap().clear();
+    let long = "a".repeat(yapp_domain::MAX_BODY_CHARS + 1);
+    let r = c.post_message(&alice, c.s.a_general, post(&long)).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST, "too long");
+    let r = c.post_message(&alice, c.s.a_general, post("a\u{0}b")).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST, "a NUL");
+    assert!(
+        provider.looked_up.lock().unwrap().is_empty(),
+        "a message refused for its text costs the provider nothing"
+    );
+
+    for id in ["missing", "plain", "../x", ""] {
+        let body = json!({
+            "client_message_id": ClientMessageId::new(),
+            "body": "words",
+            "gif": { "gif_id": id },
+        });
+        let r = c.post_message(&alice, c.s.a_general, body).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "GIF {id:?}");
+    }
+    assert_eq!(
+        provider.shared.lock().unwrap().len(),
+        1,
+        "only the first was sent"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_gif_with_text_follows_the_posting_rules(pool: PgPool) {
+    let provider = Arc::new(Recording::default());
+    let c = Ctx::with_config(pool, with_provider(&provider)).await;
+    let carol = c.login("carol").await;
+    let body = json!({
+        "client_message_id": ClientMessageId::new(),
+        "body": "hi",
+        "gif": { "gif_id": "wave" },
+    });
+    let r = c.post_message(&carol, c.s.a_general, body).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "not in that workspace");
+    assert!(
+        provider.looked_up.lock().unwrap().is_empty(),
+        "someone who can't post here costs the provider nothing"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn without_a_provider_a_message_with_a_gif_is_refused(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let body = json!({
+        "client_message_id": ClientMessageId::new(),
+        "body": "hi",
+        "gif": { "gif_id": "wave" },
+    });
+    let r = c.post_message(&alice, c.s.a_general, body).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(error_code(r).await, "invalid_request");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_text_with_a_gif_is_found_and_mentions_arrive_live(pool: PgPool) {
+    let provider = Arc::new(Recording::default());
+    let c = Ctx::with_config(pool, with_provider(&provider)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let mut ws = c.gateway(&bob).await;
+    let body = json!({
+        "client_message_id": ClientMessageId::new(),
+        "body": "@bob the fireworks tonight",
+        "gif": { "gif_id": "wave" },
+    });
+    let sent: MessageDto = c
+        .post_message(&alice, c.s.a_general, body)
+        .await
+        .json()
+        .await
+        .unwrap();
+
+    // Bob's app finds a mention of him in the text, as in any message.
+    let live = support::next_matching(&mut ws, "the message", |f| match f {
+        yapp_protocol::gateway::ServerFrame::MessageCreated { message } => Some(message),
+        _ => None,
+    })
+    .await;
+    assert_eq!(live.id, sent.id);
+    assert_eq!(
+        (live.body.as_str(), live.gif),
+        ("@bob the fireworks tonight", Some(gif("wave")))
+    );
+
+    let found: yapp_protocol::http::SearchResponse = c
+        .http
+        .get(c.url("/v1/search"))
+        .query(&[("q", "fireworks")])
+        .bearer_auth(&bob)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        found.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
+        [sent.id]
     );
 }

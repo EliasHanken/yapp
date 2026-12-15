@@ -22,7 +22,7 @@ use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanRequest, ChangePasswordRequest,
     CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
     CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse, CustomEmojiDto,
-    CustomEmojiListResponse, EditMessageRequest, GifChange, GifPageDto, HistoryResponse,
+    CustomEmojiListResponse, EditMessageRequest, GifChange, GifChoice, GifPageDto, HistoryResponse,
     JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse,
     ListBansResponse, ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse,
     ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
@@ -1313,7 +1313,9 @@ pub async fn trending_gifs(
     gif_page(&state, &session, &crate::gifs::Browse::Trending, q.page).await
 }
 
-/// `POST /v1/channels/{id}/gifs`: send a GIF from the server's provider, looked up here.
+/// `POST /v1/channels/{id}/gifs`: send a GIF from the server's provider on its own, for
+/// apps from before a message could carry one with its text
+/// ([`PostMessageRequest::gif`]).
 pub async fn send_gif(
     State(state): State<AppState>,
     session: AuthedSession,
@@ -1322,41 +1324,19 @@ pub async fn send_gif(
 ) -> Result<Response, AppError> {
     let channel = parse_channel(&id)?;
     let Json(req) = body.map_err(json_error)?;
-    let gifs = state.gifs.as_ref().ok_or(AppError::NotFound)?;
-    state.limit(RateLimitKind::Messages, session.user.id)?;
-    // Someone who can't post here learns nothing, and costs the provider nothing.
-    let mut conn = state.pool.acquire().await?;
-    let may_post = crate::authz::can_post(&mut conn, session.user.id, channel).await?;
-    drop(conn);
-    if !may_post {
-        return Err(AppError::NotFound);
-    }
-    let gif = gifs.resolve(&req.gif_id).await?;
-    let content = messaging::Content::gif(gif).replying_to(req.reply_to);
-    let outcome = messaging::post_message(
-        &state.pool,
-        session.user.id,
-        channel,
-        req.client_message_id,
-        content,
-    )
-    .await?;
-    let created = matches!(outcome, PostOutcome::Created(_));
-    if created {
-        gifs.report_sent(state.pool.clone(), session.user.id, req.gif_id, req.query);
-    }
-    let (status, message) = match outcome {
-        PostOutcome::Created(m) => (StatusCode::CREATED, m),
-        // Published again, as for any message: see `post_message`.
-        PostOutcome::Replayed(m) => (StatusCode::OK, m),
+    // No provider: no such endpoint.
+    state.gifs.as_ref().ok_or(AppError::NotFound)?;
+    let message = PostMessageRequest {
+        client_message_id: req.client_message_id,
+        body: String::new(),
+        attachment_ids: Vec::new(),
+        reply_to: req.reply_to,
+        gif: Some(GifChoice {
+            gif_id: req.gif_id,
+            query: req.query,
+        }),
     };
-    state.hub.publish(
-        channel,
-        &ServerFrame::MessageCreated {
-            message: message.clone(),
-        },
-    );
-    Ok((status, Json(message)).into_response())
+    post(&state, &session, channel, message).await
 }
 
 async fn gif_page(
@@ -1381,8 +1361,38 @@ pub async fn post_message(
 ) -> Result<Response, AppError> {
     let channel = parse_channel(&id)?;
     let Json(req) = body.map_err(json_error)?;
+    post(&state, &session, channel, req).await
+}
+
+/// Post `req` as the session's message in `channel`: its text and files checked first,
+/// then its GIF (if any) looked up with the server's provider, then the message posted
+/// and published.
+async fn post(
+    state: &AppState,
+    session: &AuthedSession,
+    channel: ChannelId,
+    req: PostMessageRequest,
+) -> Result<Response, AppError> {
     let content = messaging::Content::new(&req.body, req.attachment_ids)?.replying_to(req.reply_to);
     state.limit(RateLimitKind::Messages, session.user.id)?;
+    let (content, chosen) = match req.gif {
+        None => (content, None),
+        Some(choice) => {
+            let gifs = state
+                .gifs
+                .as_ref()
+                .ok_or_else(|| AppError::InvalidRequest("this server has no GIFs".into()))?;
+            // Someone who can't post here learns nothing, and costs the provider nothing.
+            let mut conn = state.pool.acquire().await?;
+            let may_post = crate::authz::can_post(&mut conn, session.user.id, channel).await?;
+            drop(conn);
+            if !may_post {
+                return Err(AppError::NotFound);
+            }
+            let gif = gifs.resolve(&choice.gif_id).await?;
+            (content.with_gif(gif), Some((gifs, choice)))
+        }
+    };
     let outcome = messaging::post_message(
         &state.pool,
         session.user.id,
@@ -1391,30 +1401,31 @@ pub async fn post_message(
         content,
     )
     .await?;
-    Ok(match outcome {
-        PostOutcome::Created(message) => {
-            // Post-commit only: the transaction is already durable.
-            state.hub.publish(
-                channel,
-                &ServerFrame::MessageCreated {
-                    message: message.clone(),
-                },
-            );
-            (StatusCode::CREATED, Json(message)).into_response()
+    let (status, message) = match outcome {
+        PostOutcome::Created(m) => {
+            if let Some((gifs, choice)) = chosen {
+                gifs.report_sent(
+                    state.pool.clone(),
+                    session.user.id,
+                    choice.gif_id,
+                    choice.query,
+                );
+            }
+            (StatusCode::CREATED, m)
         }
-        PostOutcome::Replayed(message) => {
-            // Publish again: the first attempt may have committed and then been cancelled
-            // (timeout, client disconnect) before it published. Clients drop duplicates by
-            // message id, so a second delivery is harmless; a missing one is not.
-            state.hub.publish(
-                channel,
-                &ServerFrame::MessageCreated {
-                    message: message.clone(),
-                },
-            );
-            (StatusCode::OK, Json(message)).into_response()
-        }
-    })
+        // Published again: the first attempt may have committed and then been cancelled
+        // (timeout, client disconnect) before it published. Clients drop duplicates by
+        // message id, so a second delivery is harmless; a missing one is not.
+        PostOutcome::Replayed(m) => (StatusCode::OK, m),
+    };
+    // Post-commit only: the transaction is already durable.
+    state.hub.publish(
+        channel,
+        &ServerFrame::MessageCreated {
+            message: message.clone(),
+        },
+    );
+    Ok((status, Json(message)).into_response())
 }
 
 /// Join a voice channel from this device (M2a), leaving any other.

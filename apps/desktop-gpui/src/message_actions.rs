@@ -5,6 +5,19 @@
 use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_domain::{Role, UserId};
 
+/// Is row `row`'s toolbar shown: while the pointer is on the row (`hovered_row`) or on
+/// the toolbar itself (`over_toolbar`, which reaches above the row), or while its delete
+/// waits for a second click (`confirming`)? Only a shown toolbar is drawn, so a hidden one
+/// never blocks the pointer. See docs/design/hover.md.
+pub fn toolbar_shown(
+    row: i64,
+    hovered_row: Option<i64>,
+    over_toolbar: Option<i64>,
+    confirming: Option<i64>,
+) -> bool {
+    [hovered_row, over_toolbar, confirming].contains(&Some(row))
+}
+
 /// May `me` edit `row`?
 pub fn can_edit(row: &MessageView, me: UserId) -> bool {
     row.author.id == me && is_on_server(row)
@@ -36,6 +49,30 @@ pub fn may_pin(moderator_role: Option<Role>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_toolbar_shows_while_its_row_needs_it() {
+        let (row, other) = (7, 8);
+        assert!(!toolbar_shown(row, None, None, None), "not drawn otherwise");
+        assert!(
+            toolbar_shown(row, Some(row), None, None),
+            "the pointer is on the row"
+        );
+        assert!(
+            !toolbar_shown(row, Some(other), None, None),
+            "on another row"
+        );
+        assert!(
+            toolbar_shown(row, None, Some(row), None),
+            "on the toolbar, above the row"
+        );
+        assert!(
+            !toolbar_shown(row, None, Some(other), None),
+            "another row's toolbar"
+        );
+        assert!(toolbar_shown(row, None, None, Some(row)), "a delete waits");
+        assert!(!toolbar_shown(row, None, None, Some(other)));
+    }
 
     #[test]
     fn owners_and_admins_pin_in_channels_and_anyone_in_a_conversation() {

@@ -1,6 +1,6 @@
 //! The picker's GIFs tab (M1.5 slice 6): GIFs trending now, your favorites, the ones
-//! you sent lately, or a search, from the server's GIF provider; click one to send it,
-//! or its star to keep it as a favorite. It has its own search box, as its results come
+//! you sent lately, or a search, from the server's GIF provider; click one to put it in
+//! the message you're writing (see `draft_gif.rs`), or its star to keep it as a favorite. It has its own search box, as its results come
 //! from elsewhere and are never mixed with emoji or stickers (the provider's terms), and
 //! it names the provider. GIFs sit in two columns at their own shape; the next page
 //! loads as you scroll near the end.
@@ -17,7 +17,6 @@ use yapp_client_core::ClientHandle;
 use yapp_protocol::http::{GifDto, GifPageDto};
 
 use crate::attachments::{IMAGE_MAX_H, IMAGE_MAX_W, fit_within};
-use crate::errors;
 use crate::gif_images::{GifImage, GifImages};
 use crate::gif_library::GifLibrary;
 use crate::remote::Remote;
@@ -36,7 +35,7 @@ const MAX_H: f32 = 260.0;
 const LOAD_WITHIN: f32 = 300.0;
 
 pub enum GifEvent {
-    /// A GIF was picked, to send; found by `query` (none from trending).
+    /// A GIF was picked; found by `query` (none from trending).
     Picked {
         gif: GifDto,
         query: Option<String>,
@@ -382,7 +381,7 @@ const UNAVAILABLE: &str = "This server doesn't offer GIF search.";
 
 /// A GIF's image as far as it has got (an id lets an animated image play: GPUI keeps
 /// its frame there).
-fn gif_face(image: GifImage, id: impl Into<gpui::ElementId>, t: &Theme) -> AnyElement {
+pub(crate) fn gif_face(image: GifImage, id: impl Into<gpui::ElementId>, t: &Theme) -> AnyElement {
     match image {
         GifImage::Ready(image) => img(image).id(id).size_full().into_any_element(),
         GifImage::Loading => div().into_any_element(),
@@ -567,30 +566,6 @@ impl Shell {
         let (client, rt, theme) = (self.client.clone(), self.rt.clone(), self.theme);
         let (images, library) = (self.gif_images.clone(), self.gif_library.clone());
         Some(cx.new(|cx| GifShelf::new(client, rt, theme, images, library, cx)))
-    }
-
-    /// Send `gif` (found by `query`) in the open channel; a failure shows under the
-    /// composer.
-    pub(crate) fn send_gif(&mut self, gif: GifDto, query: Option<String>, cx: &mut Context<Self>) {
-        let Some(channel) = self.channel else {
-            return;
-        };
-        let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.send_gif(channel, &gif, query.as_deref()).await });
-        cx.spawn(async move |this, cx| {
-            let result = job.await;
-            let _ = this.update(cx, |this, cx| {
-                this.composer_error = match result {
-                    Ok(Ok(())) => None,
-                    Ok(Err(e)) => Some(errors::user_message(&e, "the server")),
-                    Err(e) => Some(e.to_string()),
-                };
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     /// A message's GIF, playing at its preview's size (at most an inline image's), with
