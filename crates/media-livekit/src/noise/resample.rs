@@ -81,6 +81,11 @@ impl Resampler {
         self.frame_in
     }
 
+    /// Forgets the input before.
+    pub(crate) fn reset(&mut self) {
+        self.history.fill(0.0);
+    }
+
     /// Resamples one 10 ms frame: `input` is [`Self::frame_in`] long, `output` 10 ms at
     /// the other rate.
     pub(crate) fn process(&mut self, input: &[f32], output: &mut [f32]) {

@@ -26,9 +26,11 @@ marked `YAPP`. They are outside the Cargo workspace (`exclude` in the root
 webrtc-sys (C++ glue and its cxx bridges):
 - `capture_processing.{h,cpp,rs}` (new): a `CaptureProcessorSlot` that holds at most one
   Rust `CaptureProcessor`, and the `CustomProcessing` that forwards to it. Setting,
-  swapping and clearing are safe while audio runs; a replaced processor is dropped on
-  the caller's thread, never the capture thread. A panic in the processor is caught and
-  the audio then passes unprocessed (a panic must not unwind into C++).
+  swapping and clearing are safe while audio runs. The capture thread takes the slot's
+  lock for each frame; others hold it only to swap: a new processor is set up for the
+  current format before it goes in (again if the format changed meanwhile), and a
+  replaced one is dropped after, both on the caller's thread. A panic in the processor
+  is caught and the audio then passes unprocessed (a panic must not unwind into C++).
 - `peer_connection_factory.{h,cpp,rs}`: the factory registers a slot as its audio
   processing's capture post-processor, and returns it (`capture_processor()`).
 - `apm.{h,cpp,rs}`: the standalone `AudioProcessingModule` gets a slot too, so the hook

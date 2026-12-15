@@ -17,9 +17,29 @@
 //! processor stops and libwebrtc's suppressor takes over: Standard proper. Either
 //! way the call reports Standard as what runs.
 //!
-//! Real time: the capture thread never allocates, locks or waits in here. DFN3 (tract
-//! allocates as it infers) runs on a thread of its own ([`offload`]), one frame behind:
-//! that adds 10 ms to its 30 ms. RNNoise, the resamplers and the gain run in place.
+//! Real time: DFN3 (tract allocates as it infers) runs on a thread of its own
+//! ([`offload`]), one frame behind: that adds 10 ms to its 30 ms. RNNoise, the
+//! resamplers and the gain run in place. Per frame, the capture thread doesn't allocate
+//! (a test counts) and takes no lock of ours. What it does do, knowingly:
+//! - takes the hook's lock in libwebrtc's glue (`third_party/README.md`), which
+//!   elsewhere is only held to swap a processor in or out;
+//! - wakes DFN3's thread (`unpark`: a non-blocking syscall when that thread sleeps,
+//!   as it does between frames);
+//! - spins for at most 2 ms when capture hands over several frames at once, so a
+//!   burst isn't sent unprocessed;
+//! - allocates when the capture format changes (the resamplers, buffers, and in C++ the
+//!   gain's audio processing module, on its first frame and at a new rate).
+//!
+//! Off the audio thread, a preset change or a fallback sets libwebrtc's part of the
+//! chain with a short synchronous call into libwebrtc, under [`CallNoise`]'s lock, on
+//! whichever thread applied it (a tokio worker): rare, and quick.
+//!
+//! Running again after a pause (another preset, a fallback, a gap in capture) starts
+//! each suppressor afresh, so nothing from before the pause goes out.
+//!
+//! A panic in the processor (a bug) is caught in it: that frame goes out as captured,
+//! and from then on it reports that it gave up, so the call hands suppression and gain
+//! back to libwebrtc (Standard) instead of sending the raw microphone as Strong.
 //!
 //! Headless calls (bots, tests) have no audio processing module: their audio goes
 //! through [`CaptureNoise`] directly, so Strong runs the same model there; Off and
@@ -53,6 +73,10 @@ pub(crate) trait Suppressor {
 
     /// How far behind its input its output is, in samples.
     fn delay(&self) -> usize;
+
+    /// Forgets the audio it has seen, so what comes out next is only from what goes in
+    /// next: when it runs again after a pause. Without allocating.
+    fn reset(&mut self) {}
 }
 
 /// What a preset turns on.

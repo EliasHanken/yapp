@@ -24,12 +24,26 @@ void CaptureProcessorSlot::set(
     rust::Box<CaptureProcessorWrapper> processor) const {
   std::optional<rust::Box<CaptureProcessorWrapper>> replaced(
       std::move(processor));
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (sample_rate_hz_ > 0) {
-      (*replaced)->initialize(sample_rate_hz_, num_channels_);
+  // The new processor is set up for the current format outside the lock, so
+  // the capture thread never waits on that; it goes in under the lock only if
+  // the format didn't change meanwhile, else it is set up again.
+  int set_up_for = -1;
+  while (true) {
+    int rate, channels, version;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (format_version_ == set_up_for) {
+        processor_.swap(replaced);
+        break;
+      }
+      rate = sample_rate_hz_;
+      channels = num_channels_;
+      version = format_version_;
     }
-    processor_.swap(replaced);
+    if (rate > 0) {
+      (*replaced)->initialize(rate, channels);
+    }
+    set_up_for = version;
   }
   // The one replaced is dropped here: outside the lock, so the capture thread
   // never waits on it.
@@ -45,9 +59,12 @@ void CaptureProcessorSlot::clear() const {
 
 void CaptureProcessorSlot::initialize(int sample_rate_hz,
                                       int num_channels) const {
+  // On the capture thread (or while the APM is set up): the processor in the
+  // slot is set up here, under the lock, which only blocks setting another.
   std::lock_guard<std::mutex> lock(mutex_);
   sample_rate_hz_ = sample_rate_hz;
   num_channels_ = num_channels;
+  ++format_version_;
   if (processor_) {
     (*processor_)->initialize(sample_rate_hz, num_channels);
   }

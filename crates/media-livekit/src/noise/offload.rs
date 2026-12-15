@@ -34,12 +34,17 @@ const IDLE: Duration = Duration::from_millis(50);
 /// A result still missing this long after its frame was handed over is late: three
 /// quarters of a frame, so a call paced at 10 ms with a little jitter still counts it.
 const LATE_AFTER: Duration = Duration::from_micros(7_500);
+/// Frames after a (re)start whose results may come late without counting: the
+/// suppressor's reset comes first (DFN3's takes about 3 ms).
+const STARTING_FRAMES: u64 = 3;
 /// How long the audio thread waits for a result in a burst, at most.
 const BURST_WAIT: Duration = Duration::from_millis(2);
 
 /// A numbered frame, going to the thread or coming back.
 struct Frame {
     number: u64,
+    /// The suppressor forgets what came before this frame ([`Suppressor::reset`]).
+    reset: bool,
     samples: [f32; FRAME],
 }
 
@@ -50,6 +55,8 @@ pub(crate) struct Offloaded {
     stop: Arc<AtomicBool>,
     /// The next frame's number.
     next: u64,
+    /// The first frame since the last (re)start: results for earlier ones are stale.
+    fresh_from: u64,
     /// When the last frame was handed over, if it was (the rings weren't full).
     last_handed: Option<Instant>,
     /// The input, delayed as much as the processed output: what goes out for a missed
@@ -108,6 +115,7 @@ impl Offloaded {
             worker: Some(worker),
             stop,
             next: 0,
+            fresh_from: 0,
             last_handed: None,
             dry: DelayLine::new(delay),
             dry_frame: vec![0.0; FRAME],
@@ -121,7 +129,8 @@ impl Offloaded {
     }
 
     /// Hands `input` ([`FRAME`] samples) over and puts the result for the frame before
-    /// into `output`. For the audio thread: never waits.
+    /// into `output`. For the audio thread: doesn't allocate or lock; waits (spinning)
+    /// at most [`BURST_WAIT`], and only in a burst.
     pub(crate) fn process(&mut self, input: &[f32], output: &mut [f32]) -> Timely {
         self.dry.process(input, &mut self.dry_frame);
         let now = Instant::now();
@@ -129,27 +138,32 @@ impl Offloaded {
         self.next += 1;
         let mut frame = Frame {
             number,
+            reset: number == self.fresh_from,
             samples: [0.0; FRAME],
         };
         frame.samples.copy_from_slice(input);
-        // Full: the thread is stuck. That frame's result will be missing.
-        let handed_before = std::mem::replace(
-            &mut self.last_handed,
-            self.to_worker.push(frame).is_ok().then_some(now),
-        );
+        // Full: the thread is stuck. That frame's result will be missing, and if it was
+        // to start afresh, the next one does.
+        let handed = self.to_worker.push(frame).is_ok();
+        if !handed && number == self.fresh_from {
+            self.fresh_from += 1;
+        }
+        let handed_before = std::mem::replace(&mut self.last_handed, handed.then_some(now));
         if let Some(worker) = &self.worker {
             worker.thread().unpark();
         }
 
-        let Some(due) = number.checked_sub(1) else {
-            // The very first frame: nothing is due yet.
+        let Some(due) = number.checked_sub(1).filter(|due| *due >= self.fresh_from) else {
+            // The first frame since a start: nothing is due yet.
             output.copy_from_slice(&self.dry_frame);
             return Timely::OnTime;
         };
         if self.take(due, output) {
             return Timely::OnTime;
         }
-        let burst = handed_before.is_some_and(|at| now.duration_since(at) < LATE_AFTER);
+        // Just after a (re)start the suppressor also has its reset to do: not late yet.
+        let starting = due < self.fresh_from + STARTING_FRAMES;
+        let burst = starting || handed_before.is_some_and(|at| now.duration_since(at) < LATE_AFTER);
         if !burst {
             output.copy_from_slice(&self.dry_frame);
             return Timely::Late;
@@ -162,6 +176,15 @@ impl Offloaded {
         }
         output.copy_from_slice(&self.dry_frame);
         Timely::Burst
+    }
+
+    /// Starts afresh, as at the first frame: nothing from before goes out. The delay
+    /// line is emptied here, results still to come are dropped as they arrive, and the
+    /// suppressor forgets what it saw before it takes the next frame. For the audio
+    /// thread: when the suppressor runs again after a pause or a gap in capture.
+    pub(crate) fn restart(&mut self) {
+        self.dry.clear();
+        self.fresh_from = self.next;
     }
 
     /// Puts frame `due`'s result into `output` if it's back. Results come in order:
@@ -201,6 +224,9 @@ fn work(
     let mut processed = [0.0; FRAME];
     while !stop.load(Ordering::SeqCst) {
         while let Ok(mut frame) = input.pop() {
+            if frame.reset {
+                suppressor.reset();
+            }
             suppressor.process(&frame.samples, &mut processed);
             frame.samples = processed;
             // Full: the audio thread isn't taking results (it stopped calling); this
@@ -223,6 +249,10 @@ impl DelayLine {
             buffer: vec![0.0; samples.max(1)],
             at: 0,
         }
+    }
+
+    fn clear(&mut self) {
+        self.buffer.fill(0.0);
     }
 
     fn process(&mut self, input: &[f32], output: &mut [f32]) {

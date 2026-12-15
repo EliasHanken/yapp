@@ -7,6 +7,7 @@
 //! never blocks on the control side (it only ever `try_lock`s the slot), and never
 //! frees anything big (an unused model stays until the processor is dropped).
 
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -25,6 +26,17 @@ use super::{FRAME, RATE, Suppressor};
 /// What RNNoise may take of a frame (it takes about 0.03 ms): past this, the machine
 /// can't keep up with even the light suppressor.
 const RNNOISE_BUDGET: Duration = Duration::from_millis(3);
+/// No frame for this long is a gap in capture (muted, a device switch): what the
+/// suppressors hold from before it is stale.
+const GAP: Duration = Duration::from_millis(100);
+
+/// Which suppressor the last frame went through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Used {
+    Neither,
+    Dfn3,
+    Light,
+}
 
 /// What the processor does now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +164,10 @@ pub(crate) struct CaptureNoise {
     /// Too slow this time round; reset when Strong is asked for again.
     dfn3_too_slow: bool,
     gave_up: bool,
+    /// It panicked: for good, as its state can't be trusted.
+    broken: bool,
+    used: Used,
+    last_frame: Option<Instant>,
     /// [`Shared::asked`] as last seen.
     asked: u32,
     /// The capture's rate, and the resamplers to and from 48 kHz when it isn't that.
@@ -159,6 +175,8 @@ pub(crate) struct CaptureNoise {
     resamplers: Option<(Resampler, Resampler)>,
     /// The format can't be processed.
     unsupported: bool,
+    /// The frame as captured, put back if processing it panics.
+    captured: Vec<f32>,
     /// A 48 kHz frame, its result, and channel 0's result for other channels.
     frame: Vec<f32>,
     processed: Vec<f32>,
@@ -185,10 +203,14 @@ impl CaptureNoise {
             rnnoise_budget: Budget::default(),
             dfn3_too_slow: false,
             gave_up: false,
+            broken: false,
+            used: Used::Neither,
+            last_frame: None,
             asked: 0,
             rate: RATE,
             resamplers: None,
             unsupported: false,
+            captured: vec![0.0; FRAME],
             frame: vec![0.0; FRAME],
             processed: vec![0.0; FRAME],
             first_channel: vec![0.0; FRAME],
@@ -217,13 +239,37 @@ impl CaptureNoise {
         }
         let frame = (rate / 100) as usize;
         self.first_channel = vec![0.0; frame];
+        self.captured = vec![0.0; frame];
+        // A new format starts afresh.
+        self.used = Used::Neither;
     }
 
     /// Processes one 10 ms mono frame at the capture's rate, scaled as 16-bit PCM, in
     /// place. Real-time safe.
+    ///
+    /// A panic in here (a bug) is caught: the frame goes out as captured, and from then
+    /// on the processor reports [`Running::GaveUp`], so the call hands noise
+    /// suppression and gain control back to libwebrtc (Standard) rather than send the
+    /// microphone unprocessed while it says Strong.
     pub(crate) fn process_frame(&mut self, samples: &mut [f32]) {
-        let running = self.run(samples);
+        let keep = self.captured.len() == samples.len();
+        if keep {
+            self.captured.copy_from_slice(samples);
+        }
+        let ran = panic::catch_unwind(AssertUnwindSafe(|| self.run(samples)));
+        let running = ran.unwrap_or_else(|_| {
+            self.broken();
+            if keep {
+                samples.copy_from_slice(&self.captured);
+            }
+            Running::GaveUp
+        });
         self.shared.running.store(running as u8, Ordering::SeqCst);
+    }
+
+    fn broken(&mut self) {
+        tracing::error!("noise suppression panicked; libwebrtc's suppressor takes over");
+        self.broken = true;
     }
 
     fn run(&mut self, samples: &mut [f32]) -> Running {
@@ -237,10 +283,24 @@ impl CaptureNoise {
             self.dfn3_budget = Budget::default();
             self.rnnoise_budget = Budget::default();
         }
+        let now = Instant::now();
+        let gap = self
+            .last_frame
+            .replace(now)
+            .is_some_and(|last| now.duration_since(last) > GAP);
+        if gap {
+            self.used = Used::Neither;
+        }
         if !wanted {
+            self.used = Used::Neither;
             return Running::Bypass;
         }
-        if self.gave_up || self.unsupported || samples.len() != (self.rate / 100) as usize {
+        if self.broken
+            || self.gave_up
+            || self.unsupported
+            || samples.len() != (self.rate / 100) as usize
+        {
+            self.used = Used::Neither;
             return Running::GaveUp;
         }
         if self.dfn3.is_none()
@@ -250,6 +310,12 @@ impl CaptureNoise {
         }
         let running = match &mut self.dfn3 {
             Some(dfn3) if !self.dfn3_too_slow && self.resamplers.is_none() => {
+                if self.used != Used::Dfn3 {
+                    // Running again after a pause, a fallback or a gap: nothing from
+                    // before may come out.
+                    dfn3.restart();
+                    self.used = Used::Dfn3;
+                }
                 let timely = dfn3.process(samples, &mut self.processed);
                 samples.copy_from_slice(&self.processed);
                 // A missed frame in a burst isn't the model's fault: it had no time.
@@ -260,6 +326,14 @@ impl CaptureNoise {
             }
             _ => {
                 let started = Instant::now();
+                if self.used != Used::Light {
+                    self.light.reset();
+                    if let Some((up, down)) = &mut self.resamplers {
+                        up.reset();
+                        down.reset();
+                    }
+                    self.used = Used::Light;
+                }
                 match &mut self.resamplers {
                     None => {
                         self.light.process(samples, &mut self.processed);
@@ -295,7 +369,10 @@ impl CaptureNoise {
 
 impl CaptureProcessor for CaptureNoise {
     fn initialize(&mut self, sample_rate_hz: i32, _num_channels: i32) {
-        self.configure(u32::try_from(sample_rate_hz).unwrap_or(0));
+        let rate = u32::try_from(sample_rate_hz).unwrap_or(0);
+        if panic::catch_unwind(AssertUnwindSafe(|| self.configure(rate))).is_err() {
+            self.broken();
+        }
     }
 
     /// Channel 0 is processed; any other gets its result (libwebrtc mixes capture to

@@ -23,4 +23,13 @@ impl Suppressor for Rnnoise {
     fn delay(&self) -> usize {
         FRAME
     }
+
+    /// Silence pushes out what it held (a frame, its window's overlap, the pitch
+    /// filter's past): after six frames (0.2 ms) what is left is below -85 dBFS.
+    fn reset(&mut self) {
+        let (silence, mut out) = ([0.0; FRAME], [0.0; FRAME]);
+        for _ in 0..6 {
+            self.0.process_frame(&mut out, &silence);
+        }
+    }
 }

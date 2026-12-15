@@ -311,6 +311,103 @@ fn other_channels_get_the_first_ones_result() {
     assert_eq!(left, right);
 }
 
+/// Panics on its `n`th frame.
+struct PanicsAt(usize);
+
+impl Suppressor for PanicsAt {
+    fn process(&mut self, input: &[f32], output: &mut [f32]) {
+        assert!(self.0 > 0, "a bug in a suppressor");
+        self.0 -= 1;
+        output.copy_from_slice(input);
+    }
+
+    fn delay(&self) -> usize {
+        0
+    }
+}
+
+#[test]
+fn a_panic_in_the_processor_gives_up_so_libwebrtcs_suppressor_takes_over() {
+    let (processor, control) = CaptureNoise::new(true);
+    let mut processor = processor.with_light(Box::new(PanicsAt(3)));
+    control.want(true);
+    let noisy = fixture("keyboard-noisy.wav");
+    for (n, chunk) in noisy.chunks(FRAME).take(10).enumerate() {
+        let mut frame = chunk.to_vec();
+        CaptureProcessor::process(&mut processor, 0, &mut frame);
+        if n >= 3 {
+            assert_eq!(control.running(), Running::GaveUp, "frame {n}");
+            assert_eq!(frame, chunk, "frame {n}: the audio passes as captured");
+        }
+    }
+    // Not even a fresh choice of Strong brings a broken processor back.
+    control.want(false);
+    control.want(true);
+    let mut frame = noisy[..FRAME].to_vec();
+    processor.process_frame(&mut frame);
+    assert_eq!(control.running(), Running::GaveUp);
+}
+
+/// Feeds `frames` frames of `audio` (silence if `None`) at real time; returns the
+/// loudest sample that came out.
+fn loudest_out(processor: &mut CaptureNoise, audio: Option<&[f32]>, frames: usize) -> f32 {
+    let mut loudest = 0.0f32;
+    let start = Instant::now();
+    for k in 0..frames {
+        let due = start + Duration::from_millis(10 * k as u64);
+        thread::sleep(due.saturating_duration_since(Instant::now()));
+        let mut frame = match audio {
+            Some(a) => a[(k * FRAME) % (a.len() - FRAME)..][..FRAME].to_vec(),
+            None => vec![0.0; FRAME],
+        };
+        processor.process_frame(&mut frame);
+        loudest = frame.iter().fold(loudest, |m, s| m.max(s.abs()));
+    }
+    loudest
+}
+
+/// Quieter than any microphone's own noise: -78 dBFS.
+const NOTHING: f32 = 4.0;
+
+#[test]
+fn resuming_strong_sends_nothing_from_before_the_pause() {
+    let _heavy = heavy();
+    // Talking, which every suppressor lets through.
+    let noisy = fixture("keyboard-noisy.wav")[60_000..].to_vec();
+    for dfn3 in [true, false] {
+        let (mut processor, control) = CaptureNoise::new(false);
+        if dfn3 {
+            control.offer_dfn3(Ok(offloaded_dfn3()));
+        }
+        control.want(true);
+        let ran = if dfn3 {
+            Running::Dfn3
+        } else {
+            Running::Rnnoise
+        };
+
+        // Switched away and back: Off for a moment, then Strong on silence.
+        let talking = loudest_out(&mut processor, Some(&noisy), 80);
+        assert!(talking > 1_000.0, "{ran:?}: {talking}");
+        control.want(false);
+        let _ = loudest_out(&mut processor, None, 3);
+        control.want(true);
+        let after_switch = loudest_out(&mut processor, None, 10);
+        assert_eq!(control.running(), ran);
+        assert!(
+            after_switch < NOTHING,
+            "{ran:?} after a switch: {after_switch}"
+        );
+
+        // A gap in capture (muted: libwebrtc stops capturing), then silence.
+        assert!(loudest_out(&mut processor, Some(&noisy), 80) > 1_000.0);
+        thread::sleep(Duration::from_millis(300));
+        let after_gap = loudest_out(&mut processor, None, 10);
+        assert_eq!(control.running(), ran);
+        assert!(after_gap < NOTHING, "{ran:?} after a gap: {after_gap}");
+    }
+}
+
 /// Counts allocations made on threads that ask it to, and says where the first was.
 #[allow(unsafe_code)]
 mod counting {

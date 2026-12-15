@@ -36,7 +36,9 @@ namespace livekit_ffi {
 // module (APM) runs it on every captured 10 ms frame, after its own echo
 // cancellation, noise suppression and gain control, before encoding. Empty, it
 // leaves the audio as it is. A processor can be set, swapped and cleared at any
-// time; the swap waits for a frame in progress to finish.
+// time: it is set up for the current format before it goes in, and the capture
+// thread only ever waits for the swap itself. The swap waits for a frame in
+// progress to finish.
 class CaptureProcessorSlot {
  public:
   void set(rust::Box<CaptureProcessorWrapper> processor) const;
@@ -51,6 +53,9 @@ class CaptureProcessorSlot {
   mutable std::optional<rust::Box<CaptureProcessorWrapper>> processor_;
   mutable int sample_rate_hz_ = 0;
   mutable int num_channels_ = 0;
+  // Counts format changes, so a processor set up outside the lock is known to
+  // be set up for the format in force when it goes in.
+  mutable int format_version_ = 0;
 };
 
 // The webrtc::CustomProcessing an APM owns; it hands every call on to a slot

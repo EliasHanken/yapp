@@ -462,10 +462,17 @@ first-use are not built.
   Echo cancellation is on in all three. For Strong, gain control moves after the model
   (a standalone AGC2), so it doesn't lift the noise first.
 - tract allocates while it infers, so DFN3 runs on a thread of its own, one 10 ms frame
-  behind, fed through wait-free rings. The audio thread never allocates, locks or
-  waits (a test counts allocations on it), except a spin of at most 2 ms when capture
-  hands over several frames at once. A frame whose result isn't back goes out
+  behind, fed through wait-free rings. Per frame the audio thread doesn't allocate (a
+  test counts) or take our locks. It does take the hook's own lock (held elsewhere
+  only for a swap), wake DFN3's thread (a syscall), spin for at most 2 ms when capture
+  hands over several frames at once, and allocate when the capture format changes
+  (`src/noise/mod.rs` lists these). A frame whose result isn't back goes out
   unprocessed, delayed as much, so the audio stays continuous.
+- Running again after a pause, a fallback or a gap in capture starts each suppressor
+  afresh (silence flushed through it, its delay line emptied): nothing from before goes
+  out, and the first 40 ms after are silent.
+- A panic in our processor is caught there: it gives up for the rest of the call, so
+  libwebrtc's suppressor and gain take over and the app shows Standard.
 - Fallbacks, all reported to the app as Standard (`noise_suppression_active()`), which
   Settings shows on Strong's row:
   - Capture at 8, 16 or 32 kHz (a Bluetooth headset in call mode, a 32 kHz USB mic):

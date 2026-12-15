@@ -115,3 +115,29 @@ fn a_processor_that_panics_leaves_the_audio_passing_instead_of_aborting() {
         assert!(peak(&frame) > 7_000);
     }
 }
+
+#[test]
+fn setting_a_processor_never_holds_up_the_capture_thread() {
+    /// Takes its time to set up, as a processor that allocates might.
+    struct SlowStart;
+    impl CaptureProcessor for SlowStart {
+        fn initialize(&mut self, _: i32, _: i32) {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        fn process(&mut self, _: usize, _: &mut [f32]) {}
+    }
+    let mut apm = AudioProcessingModule::new(false, false, false, false);
+    let slot = apm.capture_post_processor();
+    // The format is known: a new processor is set up as it is set.
+    apm.process_stream(&mut tone(0), RATE, 1).unwrap();
+    let setting = std::thread::spawn(move || slot.set(Box::new(SlowStart)));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let started = std::time::Instant::now();
+    apm.process_stream(&mut tone(1), RATE, 1).unwrap();
+    let took = started.elapsed();
+    setting.join().unwrap();
+    assert!(
+        took < std::time::Duration::from_millis(100),
+        "the capture thread waited {took:?} for a processor being set up"
+    );
+}
