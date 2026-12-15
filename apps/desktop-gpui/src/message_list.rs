@@ -33,7 +33,10 @@ pub fn layout_for(prev: Option<&MessageView>, row: &MessageView, tz: &TimeZone) 
     };
     let header = new_day
         || prev.is_none_or(|p| {
-            p.author.id != row.author.id || row.created_at_ms - p.created_at_ms >= GROUP_GAP_MS
+            // A call record is a line of its own, not a message to group under.
+            p.call.is_some()
+                || p.author.id != row.author.id
+                || row.created_at_ms - p.created_at_ms >= GROUP_GAP_MS
         });
     RowLayout {
         day_separator: new_day.then(|| day_label(row.created_at_ms, tz)),
@@ -214,6 +217,25 @@ mod tests {
 
     // 2025-01-06 09:00:00 UTC
     const T0: i64 = 1_736_154_000_000;
+
+    #[test]
+    fn a_call_record_stands_apart_from_messages() {
+        let tz = TimeZone::UTC;
+        let a = UserId::new();
+        let record = MessageView {
+            call: Some(yapp_protocol::http::CallRecordDto {
+                started_at: time::OffsetDateTime::UNIX_EPOCH,
+                ended_at: time::OffsetDateTime::UNIX_EPOCH,
+                missed: true,
+            }),
+            ..m(a, T0)
+        };
+        let after = layout_for(Some(&record), &m(a, T0 + 1000), &tz);
+        assert!(
+            after.header,
+            "a message after a call record shows who wrote it"
+        );
+    }
 
     #[test]
     fn groups_by_author_within_five_minutes_and_separates_days() {

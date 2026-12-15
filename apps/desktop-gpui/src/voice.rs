@@ -281,30 +281,6 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Join, for an open voice channel you aren't in on this device.
-    pub(crate) fn render_voice_join(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.fixture {
-            return None;
-        }
-        let ch = self.current_channel()?;
-        if ch.medium != ChannelMedium::Voice || self.client.voice_here() == Some(ch.id) {
-            return None;
-        }
-        let channel = ch.id;
-        let t = self.theme;
-        // In this room on another of your devices: joining moves the seat here.
-        let label = match self.client.my_voice_channel() == Some(channel) {
-            true => "Join here",
-            false => "Join voice",
-        };
-        Some(
-            form::primary_button("join-voice", label, true, &t)
-                .py(px(4.0))
-                .on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)))
-                .into_any_element(),
-        )
-    }
-
     /// How loud `user` is speaking in your call now, if they are.
     pub(crate) fn speaking_level(&self, user: yapp_domain::UserId) -> Option<f32> {
         self.client
@@ -336,6 +312,8 @@ impl Shell {
             .flat_map(|w| w.channels.iter())
             .find(|ch| ch.id == channel)
             .map(|ch| ch.name.clone())
+            // A call in a direct or group conversation goes by its people.
+            .or_else(|| self.direct_name(channel))
             .unwrap_or_default();
         let choice = self.client.voice_choice();
         let here = self.client.voice_here() == Some(channel);
@@ -577,7 +555,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn join_voice(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+    pub(crate) fn join_voice(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         let client = self.client.clone();
         self.voice_job(async move { client.join_voice(channel).await }, cx);
     }

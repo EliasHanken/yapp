@@ -138,6 +138,9 @@ pub struct Shell {
     pub(crate) workspaces: Vec<WorkspaceView>,
     /// Direct-message conversations, newest first; shown with every workspace.
     pub(crate) directs: Vec<DirectView>,
+    /// The conversation whose call stage you folded down to a strip of faces: only that
+    /// one, so another call (or this one, once you've moved on) starts unfolded.
+    pub(crate) stage_folded: Option<ChannelId>,
     pub(crate) ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
@@ -299,6 +302,7 @@ impl Shell {
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
             directs: Vec::new(),
+            stage_folded: None,
             ws_ix: 0,
             channel: None,
             list: None,
@@ -452,7 +456,7 @@ impl Shell {
                     self.call_details.close();
                 }
             }
-            // Incoming calls aren't shown yet (slice 8, the UI half).
+            // Incoming calls (their cards, the stage) are read while rendering.
             Some(ClientEvent::RingChanged { .. }) => {}
             // Settings' Voice page reads the devices while rendering: redraw it if open.
             Some(ClientEvent::AudioDevicesChanged) => {
@@ -1155,6 +1159,10 @@ impl Shell {
         let Some(row) = list.row(ix) else {
             return div().h(px(t.size.body * 1.45)).into_any_element();
         };
+        if let Some(call) = row.call {
+            let time = time_label(row.created_at_ms, &self.tz);
+            return self.render_call_record(&row, &call, time.into());
+        }
         let prev = ix.checked_sub(1).and_then(|p| list.row(p));
         let layout = layout_for(prev.as_ref(), &row, &self.tz);
         let me = self.client.user_id();
@@ -1786,6 +1794,8 @@ impl Shell {
                                         unread: ch.unread,
                                         mentions: ch.mentions,
                                         muted: ch.muted,
+                                        // A voice room lists who's in it instead.
+                                        in_call: false,
                                     },
                                     cx,
                                 );
@@ -1840,6 +1850,7 @@ impl Shell {
                                     // Everything in a conversation is to you already.
                                     mentions: 0,
                                     muted: d.muted,
+                                    in_call: !self.client.voice_in(d.id).is_empty(),
                                 },
                                 cx,
                             )
@@ -1879,6 +1890,7 @@ impl Shell {
             unread,
             mentions,
             muted,
+            in_call,
         } = item;
         let t = self.theme;
         let c = t.colors;
@@ -1887,6 +1899,10 @@ impl Shell {
             (Some(n), Some(m)) => format!("{aria}, {n} unread, {m} mentioning you"),
             (Some(n), None) => format!("{aria}, {n} unread"),
             _ => aria,
+        };
+        let aria = match in_call {
+            true => format!("{aria}, call going"),
+            false => aria,
         };
         let aria = if muted {
             format!("{aria}, muted")
@@ -1940,6 +1956,9 @@ impl Shell {
                         Lead::Avatar(avatar) => avatar,
                     })
                     .child(div().min_w_0().truncate().child(label))
+                    .when(in_call, |d| {
+                        d.child(icon(Icon::Call, 12.0, c.accent).flex_none())
+                    })
                     .when(muted, |d| {
                         d.child(icon(Icon::ChannelMuted, 12.0, c.ink_muted).flex_none())
                     }),
@@ -2048,7 +2067,7 @@ impl Shell {
                     .child(title),
             )
             .child(self.render_topic(cx))
-            .children(self.render_voice_join(cx))
+            .children(self.render_call_button(cx))
             .children(self.render_block_toggle(cx))
             .when_some(self.channel.filter(|_| !self.fixture), |d, channel| {
                 let (glyph, label) = if self.is_muted(channel) {
@@ -2232,6 +2251,7 @@ impl Render for Shell {
                 let wide = window.viewport_size().width >= px(INSPECTOR_MIN_WINDOW);
                 let banner = self.render_banner();
                 let header = self.render_header(cx);
+                let stage = self.render_stage(cx);
                 let body = self.render_body(cx);
                 let composer = match self.render_blocked_note() {
                     Some(note) => note,
@@ -2253,12 +2273,14 @@ impl Render for Shell {
                             .flex_col()
                             .child(header)
                             .children(banner)
+                            .children(stage)
                             .child(body)
                             .child(composer),
                     )
                     .when(self.inspector && wide, |d| d.child(self.render_details(cx)))
             }
         };
+        let root = root.children(self.render_incoming_calls(cx));
         root.when_some(self.modal.as_ref(), |d, modal| {
             d.child(
                 div()
@@ -2332,6 +2354,8 @@ struct SidebarItem {
     mentions: u32,
     /// You muted it: dimmed, and only mentions show.
     muted: bool,
+    /// A conversation with a call going: a phone mark after its name.
+    in_call: bool,
 }
 
 /// What starts a sidebar row.
