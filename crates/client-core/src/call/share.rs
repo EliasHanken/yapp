@@ -1,0 +1,310 @@
+//! Screen sharing in a call (M2b slice 2): what you share, the shares you watch, and
+//! the frames of those shares on their way to the UI.
+//!
+//! The engine captures and publishes; client-core decides when. A share lives with the
+//! call: it ends when you stop it, when the call ends (leaving, the seat moving to
+//! another channel or device, the connection lost for good), and when the engine says
+//! the source went away (the window closed). It is never started again by itself: after
+//! the call comes back you share again yourself (AGENT.md §15.1). What the server shows
+//! others follows it ([`super::announce`]).
+//!
+//! Watching is on demand (M2b decision 1): a share is received only once you ask to
+//! watch it, and only while its sharer is in your call and sharing. Frames are many (up
+//! to 60 a second), so they don't travel as events: each watched share keeps only its
+//! newest frame, and [`ClientEvent::ShareFrame`] says one is waiting. It is said again
+//! only once the UI has taken that one, so a UI that draws slower than frames arrive
+//! gets one event per frame it draws and never a backlog.
+
+use std::any::Any;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use yapp_domain::UserId;
+use yapp_protocol::http::VoiceStateDto;
+use yapp_protocol::share::ShareKind;
+
+/// What to share: one window, or a whole screen, by the platform's own id for it (the
+/// `CGWindowID` or `CGDirectDisplayID` on macOS; the engine's source list on Windows and
+/// Linux).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShareTarget {
+    Window(u64),
+    Screen(u64),
+}
+
+impl ShareTarget {
+    /// What others are told you share.
+    pub fn kind(self) -> ShareKind {
+        match self {
+            ShareTarget::Window(_) => ShareKind::Window,
+            ShareTarget::Screen(_) => ShareKind::Screen,
+        }
+    }
+}
+
+/// Your own share, as this device carries it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ScreenShare {
+    /// Not sharing; and why the last share stopped, if one did since the client started.
+    #[default]
+    Off,
+    Stopped(ShareStop),
+    /// Capture is starting; nothing is sent yet.
+    Starting(ShareTarget),
+    /// Captured and sent to the call.
+    On(ShareTarget),
+}
+
+impl ScreenShare {
+    /// What is captured or about to be, if anything.
+    pub fn target(&self) -> Option<ShareTarget> {
+        match self {
+            ScreenShare::Starting(target) | ScreenShare::On(target) => Some(*target),
+            ScreenShare::Off | ScreenShare::Stopped(_) => None,
+        }
+    }
+}
+
+/// Why your share stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShareStop {
+    /// You stopped it.
+    You,
+    /// The seat left this device's call: you left, or moved to another channel or
+    /// another of your devices.
+    Left,
+    /// The call dropped. Sharing doesn't resume by itself when it comes back.
+    CallLost,
+    /// What you shared went away: the window closed, or the screen was unplugged.
+    SourceClosed,
+    /// The server says you may not share here.
+    NotAllowed,
+    /// Capture failed partway.
+    Failed(String),
+}
+
+/// Starting a share didn't work.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ShareError {
+    /// There's no call up on this device to share into.
+    #[error("you're not in a call on this device")]
+    NotInCall,
+    /// Another share is still starting.
+    #[error("a share is already starting")]
+    Busy,
+    /// The share stopped before it started (the call ended, or you stopped it).
+    #[error("the share stopped before it started")]
+    Stopped,
+    /// Capturing or sending didn't work: the window is gone, permission is missing, or
+    /// this app can't share on this platform.
+    #[error("couldn't share: {0}")]
+    Failed(String),
+}
+
+/// Why an engine ended a share by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShareEnd {
+    /// The window closed, or the screen went away.
+    SourceClosed,
+    /// Capture failed and stopped.
+    Failed(String),
+}
+
+impl From<ShareEnd> for ShareStop {
+    fn from(end: ShareEnd) -> Self {
+        match end {
+            ShareEnd::SourceClosed => ShareStop::SourceClosed,
+            ShareEnd::Failed(why) => ShareStop::Failed(why),
+        }
+    }
+}
+
+/// One picture of a share.
+#[derive(Clone)]
+pub struct ShareFrame {
+    pub width: u32,
+    pub height: u32,
+    pub picture: Picture,
+}
+
+impl fmt::Debug for ShareFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let picture = match self.picture {
+            Picture::Bgra(_) => "bgra",
+            Picture::Native(_) => "native",
+        };
+        f.debug_struct("ShareFrame")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("picture", &picture)
+            .finish()
+    }
+}
+
+/// A frame's pixels.
+#[derive(Clone)]
+pub enum Picture {
+    /// 8 bits each of blue, green, red and alpha; rows of `width * 4` bytes, top first.
+    Bgra(Arc<[u8]>),
+    /// The engine's own image, drawn without copying it: what it is depends on the
+    /// engine (LiveKit on macOS hands the decoder's `CVPixelBuffer`; see
+    /// `yapp_media_livekit::pixel_buffer`).
+    Native(Arc<dyn Any + Send + Sync>),
+}
+
+/// Where an engine hands the frames of a share being watched. Cheap to clone; frames
+/// sent after the watch ended go nowhere.
+#[derive(Clone)]
+pub struct ShareFrames(Arc<dyn Fn(ShareFrame) + Send + Sync>);
+
+impl ShareFrames {
+    /// Frames go to `receive` (for tests of an engine).
+    pub fn new(receive: impl Fn(ShareFrame) + Send + Sync + 'static) -> Self {
+        ShareFrames(Arc::new(receive))
+    }
+
+    pub fn send(&self, frame: ShareFrame) {
+        (self.0)(frame);
+    }
+}
+
+impl fmt::Debug for ShareFrames {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ShareFrames")
+    }
+}
+
+/// The newest frame of each share being watched, until the UI takes it.
+#[derive(Debug, Default)]
+pub(crate) struct FrameSlots {
+    slots: Mutex<HashMap<UserId, Slot>>,
+    /// Numbers watches, so a frame from one that ended doesn't land in the next.
+    watches: AtomicU64,
+}
+
+#[derive(Debug)]
+struct Slot {
+    watch: u64,
+    frame: Option<ShareFrame>,
+}
+
+impl FrameSlots {
+    /// Start keeping `user`'s frames; returns the watch's number for [`Self::put`].
+    pub(crate) fn open(&self, user: UserId) -> u64 {
+        let watch = self.watches.fetch_add(1, Ordering::Relaxed) + 1;
+        self.lock().insert(user, Slot { watch, frame: None });
+        watch
+    }
+
+    /// Stop keeping `user`'s frames, and drop the one waiting.
+    pub(crate) fn close(&self, user: UserId) {
+        self.lock().remove(&user);
+    }
+
+    /// Keep `frame` as the newest of `user`'s share, if `watch` is still the one open.
+    /// Returns whether to tell the UI: only when it had taken the frame before.
+    pub(crate) fn put(&self, user: UserId, watch: u64, frame: ShareFrame) -> bool {
+        let mut slots = self.lock();
+        let Some(slot) = slots.get_mut(&user).filter(|s| s.watch == watch) else {
+            return false;
+        };
+        slot.frame.replace(frame).is_none()
+    }
+
+    /// The newest frame of `user`'s share, if one came since the last taken.
+    pub(crate) fn take(&self, user: UserId) -> Option<ShareFrame> {
+        self.lock().get_mut(&user)?.frame.take()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<UserId, Slot>> {
+        self.slots.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// Of the shares you asked to watch, those still there to watch: the sharer is in your
+/// call's `room` (everyone in it) and sharing. The rest are forgotten, so a share that
+/// ends isn't received again when its sharer shares next; you open that one yourself.
+pub(crate) fn still_watchable(
+    wanted: &HashSet<UserId>,
+    room: &[VoiceStateDto],
+    me: UserId,
+) -> HashSet<UserId> {
+    room.iter()
+        .filter(|s| s.user_id != me && s.sharing.is_some() && wanted.contains(&s.user_id))
+        .map(|s| s.user_id)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yapp_domain::ChannelId;
+    use yapp_protocol::share::ShareDto;
+
+    fn frame(width: u32) -> ShareFrame {
+        ShareFrame {
+            width,
+            height: 10,
+            picture: Picture::Bgra(Arc::from(vec![0u8; width as usize * 40])),
+        }
+    }
+
+    #[test]
+    fn the_ui_hears_of_a_frame_only_once_it_took_the_last() {
+        let (slots, ada) = (FrameSlots::default(), UserId::new());
+        let watch = slots.open(ada);
+        assert!(slots.put(ada, watch, frame(1)), "the first is news");
+        assert!(!slots.put(ada, watch, frame(2)), "not taken yet: no news");
+        assert_eq!(slots.take(ada).map(|f| f.width), Some(2), "the newest");
+        assert!(slots.take(ada).is_none(), "taken");
+        assert!(
+            slots.put(ada, watch, frame(3)),
+            "taken, so the next is news"
+        );
+    }
+
+    #[test]
+    fn frames_of_an_ended_watch_go_nowhere() {
+        let (slots, ada) = (FrameSlots::default(), UserId::new());
+        let old = slots.open(ada);
+        slots.close(ada);
+        assert!(!slots.put(ada, old, frame(1)), "closed");
+        assert!(slots.take(ada).is_none());
+        let new = slots.open(ada);
+        assert!(
+            !slots.put(ada, old, frame(1)),
+            "a late frame of the old watch"
+        );
+        assert!(slots.take(ada).is_none());
+        assert!(slots.put(ada, new, frame(2)));
+    }
+
+    #[test]
+    fn a_share_is_watched_only_while_its_sharer_is_in_your_call_and_sharing() {
+        let (me, ada, bob, cy) = (UserId::new(), UserId::new(), UserId::new(), UserId::new());
+        let room = ChannelId::new();
+        let seat = |user, sharing: bool| VoiceStateDto {
+            user_id: user,
+            channel_id: room,
+            self_mute: false,
+            self_deaf: false,
+            sharing: sharing.then_some(ShareDto {
+                kind: Some(ShareKind::Window),
+                since: time::OffsetDateTime::UNIX_EPOCH,
+            }),
+        };
+        let wanted = HashSet::from([ada, bob, cy, me]);
+        let watchable = still_watchable(
+            &wanted,
+            &[seat(me, true), seat(ada, true), seat(bob, false)],
+            me,
+        );
+        assert_eq!(
+            watchable,
+            HashSet::from([ada]),
+            "bob stopped, cy isn't in the call, and you don't watch yourself"
+        );
+    }
+}
