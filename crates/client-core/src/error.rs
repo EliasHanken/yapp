@@ -23,6 +23,9 @@ pub enum ClientError {
     WrongPassword,
     #[error("this invite can't be used: it is unknown, used up, revoked or expired")]
     InvalidInvite,
+    /// What was given isn't an invite link or code at all, so it never reached the server.
+    #[error("that isn't an invite link or code")]
+    NotAnInvite,
     #[error("that username is taken")]
     UsernameTaken,
     #[error("{0}")]

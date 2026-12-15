@@ -175,6 +175,15 @@ pub fn check_new_password(password: &str, confirm: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Why `invite` can't be sent yet: nothing was pasted. Anything else is left to the
+/// client, which tells a mistyped invite from one the server turns down.
+pub fn check_invite(invite: &str) -> Result<(), String> {
+    if invite.trim().is_empty() {
+        return Err("Paste the invite link you were sent.".into());
+    }
+    Ok(())
+}
+
 /// A small text button. Its text names it; a symbol (like "×") needs an `.aria_label`.
 pub fn link(
     id: impl Into<gpui::ElementId>,
@@ -476,5 +485,14 @@ mod tests {
             Err("The passwords don't match.".into())
         );
         assert_eq!(check_new_password("long enough", "long enough"), Ok(()));
+    }
+
+    #[test]
+    fn an_empty_invite_asks_for_the_link_before_sending() {
+        assert_eq!(
+            check_invite("  "),
+            Err("Paste the invite link you were sent.".into())
+        );
+        assert_eq!(check_invite("yapp_i_abc"), Ok(()));
     }
 }
