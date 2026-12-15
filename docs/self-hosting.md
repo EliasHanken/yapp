@@ -98,11 +98,29 @@ The server refuses plain HTTP on a public address. Without `YAPP_TLS_CERT` and
 
 ### Behind a reverse proxy instead
 
-If a proxy (Caddy, nginx) on the same machine already does TLS, drop the two `YAPP_TLS_*`
-lines and run `serve --bind 127.0.0.1:7171`. The proxy must pass WebSocket upgrades on
-`/v1/gateway`. One known limit: the server then sees every client as the proxy's address,
-so the per-address login limit applies to everyone at once. It doesn't read forwarded
-headers yet. The per-account limits still work.
+If a proxy (Caddy, nginx, `tailscale serve`) on the same machine already does TLS, drop
+the two `YAPP_TLS_*` lines and run `serve --bind 127.0.0.1:7171 --trusted-proxy
+127.0.0.1`. The proxy must pass WebSocket upgrades on `/v1/gateway`.
+
+Every connection then comes from the proxy, so `--trusted-proxy` tells the server to take
+the client's address from the `X-Forwarded-For` header the proxy adds. Without it, the
+server sees everyone as the proxy's address: one person's mistyped passwords would hit
+the login limit for all, and a network one person signed in from would count as everyone's.
+
+- Give the address the proxy connects from, or a range (`10.0.0.0/8`). Repeat the flag
+  for more, or list them comma-separated in `YAPP_TRUSTED_PROXIES` in `yapp.env`.
+- Only connections from those addresses are believed. The server reads the header from
+  the right, skips your trusted proxies and takes the first other address; whatever a
+  client put further left is ignored. Your proxy must add or replace the header (Caddy,
+  nginx with `$proxy_add_x_forwarded_for`, and `tailscale serve` all do).
+- A value it can't read (not an IP address, or one with a port) falls back to the proxy's
+  address, logged at debug level without the header's contents. The `Forwarded` header
+  isn't read.
+- `tailscale serve` also sends `Tailscale-User-Login` and similar identity headers. YAPP
+  ignores them: people sign in to YAPP with their own accounts.
+- Never trust an address that untrusted clients could connect from directly, or they can
+  choose their own address. If the server is reachable only through the proxy, as with
+  `--bind 127.0.0.1`, that holds.
 
 ### Voice audio (optional, early)
 

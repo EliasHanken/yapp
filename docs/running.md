@@ -45,6 +45,10 @@ Uploaded files are stored under `--data-dir` (default `./yapp-data`, or `YAPP_DA
 
 - `serve --bind ADDR` changes the address. A non-loopback address is refused unless you
   pass `--insecure-dev-allow-nonlocal`, which prints a warning (threat model T7).
+- Sharing a development server with friends through `tailscale serve` (or any other
+  proxy on this machine)? Add `--trusted-proxy 127.0.0.1`, or every friend shares one
+  login limit as the proxy's address. See self-hosting.md, "Behind a reverse proxy
+  instead".
 - The demo seed creates `alice`, `bob` and `carol`, with passwords
   `password-<name>-dev`.
   - Workspace "Dev Collective" has channels `general`, `development` and `private`

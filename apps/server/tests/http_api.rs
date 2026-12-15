@@ -331,6 +331,16 @@ fn ipv6_limit_keys_cover_the_whole_slash_64() {
     );
 }
 
+#[test]
+fn addresses_on_a_private_ipv6_network_are_told_apart() {
+    // A tailnet (fd7a:115c:a1e0::/48) or any other unique-local network hands one
+    // address to each device, all in one /64: grouping by /64 would merge them.
+    use yapp_server::http::login_limit_keys;
+    let a: std::net::IpAddr = "fd7a:115c:a1e0::1a01:5208".parse().unwrap();
+    let b: std::net::IpAddr = "fd7a:115c:a1e0::2b02:6309".parse().unwrap();
+    assert_ne!(login_limit_keys(a, "alice"), login_limit_keys(b, "alice"));
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn an_address_the_server_does_not_have_says_so_distinctly(pool: PgPool) {
     let c = Ctx::new(pool).await;

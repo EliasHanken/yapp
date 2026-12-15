@@ -1,13 +1,12 @@
 //! HTTP handlers for the v1 API (ADR-0007). Authorization happens in the repository
 //! functions; handlers only authenticate, validate and translate.
 
-use std::net::SocketAddr;
 use std::time::Instant;
 
 use axum::Json;
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, State};
+use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -37,6 +36,7 @@ use crate::invites::{self, Registration};
 
 use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
+use crate::client_addr::ClientIp;
 use crate::error::AppError;
 use crate::messaging::{self, Page, PostOutcome};
 use crate::presence;
@@ -87,18 +87,18 @@ pub fn login_limit_keys(ip: std::net::IpAddr, username: &str) -> Vec<String> {
 }
 
 /// The rate-limit identity of a client address: IPv4 as-is (IPv4-mapped IPv6 unwrapped),
-/// IPv6 truncated to its /64, which one subscriber typically controls entirely.
+/// public IPv6 truncated to its /64, which one subscriber typically controls entirely.
+/// A unique-local IPv6 address (fc00::/7) is kept whole: on a private network such as a
+/// tailnet, every device has its own address within one shared /64.
 fn client_key(ip: std::net::IpAddr) -> String {
     use std::net::IpAddr;
-    match ip {
+    match ip.to_canonical() {
         IpAddr::V4(v4) => v4.to_string(),
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => v4.to_string(),
-            None => {
-                let s = v6.segments();
-                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
-            }
-        },
+        IpAddr::V6(v6) if v6.is_unique_local() => v6.to_string(),
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
     }
 }
 
@@ -108,17 +108,17 @@ fn parse_channel(id: &str) -> Result<ChannelId, AppError> {
 
 pub async fn login(
     State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ClientIp(ip): ClientIp,
     headers: HeaderMap,
     body: Result<Json<LoginRequest>, JsonRejection>,
 ) -> Result<Json<LoginResponse>, AppError> {
     let Json(req) = body.map_err(json_error)?;
     let username = Username::parse(&req.username).map_err(|_| AppError::Unauthorized)?;
-    let keys = login_limit_keys(peer.ip(), username.as_str());
+    let keys = login_limit_keys(ip, username.as_str());
     let limited = |r: auth::RetryAfter| AppError::RateLimited { retry_after_s: r.0 };
     state.login_ip_limiter.check(&keys[0]).map_err(limited)?;
     state.login_limiter.check(&keys[1]).map_err(limited)?;
-    let client = client_key(peer.ip());
+    let client = client_key(ip);
     let standing = auth::login_standing(&state.pool, &username, &client).await?;
     let subject = match standing.user {
         Some(id) => auth::LoginSubject::Account(id),
@@ -332,7 +332,7 @@ pub async fn join_workspace(
 /// Create an account with an invite; the answer signs it in.
 pub async fn register(
     State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ClientIp(ip): ClientIp,
     headers: HeaderMap,
     body: Result<Json<RegisterRequest>, JsonRejection>,
 ) -> Result<Json<LoginResponse>, AppError> {
@@ -341,7 +341,7 @@ pub async fn register(
     // valid code, a password hash): limit them per address like logins.
     state
         .login_ip_limiter
-        .check(&format!("register:{}", client_key(peer.ip())))
+        .check(&format!("register:{}", client_key(ip)))
         .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
     let invalid = |e: &dyn std::fmt::Display| AppError::InvalidRequest(e.to_string());
     let registration = Registration {
@@ -354,7 +354,7 @@ pub async fn register(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
     let label = auth::session_label(user_agent);
-    let client = client_key(peer.ip());
+    let client = client_key(ip);
     let meta = auth::SessionMeta {
         label: label.as_deref(),
         client: Some(&client),

@@ -77,6 +77,8 @@ pub struct Config {
     pub calls_per_user: (usize, Duration),
     /// How long a call rings someone who doesn't answer or decline.
     pub ring_timeout: Duration,
+    /// Reverse proxies whose `X-Forwarded-For` names the client (`--trusted-proxy`).
+    pub trusted_proxies: crate::client_addr::TrustedProxies,
     /// Tests only: holds joins of conversations' calls between their checks and the hub.
     pub call_join_pause: Option<Arc<crate::calls::JoinPause>>,
 }
@@ -107,6 +109,7 @@ impl Default for Config {
             // stays free, while ringing anyone over and over is held to one a minute.
             calls_per_user: (5, Duration::from_secs(5 * 60)),
             ring_timeout: crate::calls::RING_TIMEOUT,
+            trusted_proxies: Default::default(),
             call_join_pause: None,
         }
     }
