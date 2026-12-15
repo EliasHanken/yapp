@@ -8,8 +8,9 @@
 //! Permission: a window of this process needs none (macOS 14.4's
 //! `getCurrentProcessShareableContent`). Anything else needs Screen Recording; it is
 //! looked for only when already granted (`CGPreflightScreenCaptureAccess`, which never
-//! prompts), and refused with [`CaptureError::NotPermitted`] otherwise. The system
-//! picker, which needs no permission, is slice 3's.
+//! prompts), and refused with [`CaptureError::NotPermitted`] otherwise. What the app
+//! shares with is the system's own picker (`SCContentSharingPicker`, [`pick`]), which
+//! needs no permission: the person's choice in it is the permission.
 //!
 //! While a share runs, App Nap is held off ([`KeepAwake`]): with the screen locked or the
 //! app hidden, macOS slowed a sharing process to about 8 frames a second after ~28 s.
@@ -19,11 +20,11 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use block2::RcBlock;
-use dispatch2::{DispatchQueue, DispatchRetained};
+use dispatch2::{DispatchQueue, DispatchRetained, MainThreadBound, run_on_main};
 use livekit::webrtc::video_frame::native::NativeBuffer;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
+use objc2::{AllocAnyThread, DefinedClass, Message as _, define_class, msg_send};
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{
     CGPreflightScreenCaptureAccess, CGWindowListCopyWindowInfo, CGWindowListOption,
@@ -34,10 +35,12 @@ use objc2_foundation::{
     NSProcessInfo, NSString,
 };
 use objc2_screen_capture_kit::{
-    SCContentFilter, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate,
-    SCStreamErrorCode, SCStreamOutput, SCStreamOutputType,
+    SCContentFilter, SCContentSharingPicker, SCContentSharingPickerConfiguration,
+    SCContentSharingPickerMode, SCContentSharingPickerObserver, SCShareableContent,
+    SCShareableContentStyle, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamErrorCode,
+    SCStreamOutput, SCStreamOutputType,
 };
-use yapp_client_core::call::{ShareEnd, ShareTarget};
+use yapp_client_core::call::{ShareEnd, SharePicking, ShareSupport, ShareTarget};
 
 use super::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, fit_within};
 
@@ -49,19 +52,41 @@ const FPS: i32 = 60;
 const QUEUE_DEPTH: isize = 5;
 /// ScreenCaptureKit answers within a moment; past this it won't.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the person may take in the system's picker (client-core gives up at 180 s).
+const PICK_TIMEOUT: Duration = Duration::from_secs(175);
 
 /// Captures with ScreenCaptureKit (macOS 14.4 and later).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ScreenCaptureKit;
 
+/// What sharing is here: the system's picker, on a macOS `recent_enough` for our
+/// capture (14.4, for this process's own windows without permission).
+fn support(recent_enough: bool) -> ShareSupport {
+    match recent_enough {
+        true => ShareSupport {
+            picking: SharePicking::System,
+            system_audio: false,
+        },
+        false => ShareSupport::unavailable("Sharing needs macOS 14.4 or later."),
+    }
+}
+
+fn at_least(major: isize, minor: isize) -> bool {
+    let version = NSOperatingSystemVersion {
+        majorVersion: major,
+        minorVersion: minor,
+        patchVersion: 0,
+    };
+    NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(version)
+}
+
 impl ScreenSource for ScreenCaptureKit {
+    fn support(&self) -> ShareSupport {
+        support(at_least(14, 4))
+    }
+
     fn open(&self, target: ShareTarget) -> Result<Box<dyn OpenSource>, CaptureError> {
-        let at_least = NSOperatingSystemVersion {
-            majorVersion: 14,
-            minorVersion: 4,
-            patchVersion: 0,
-        };
-        if !NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(at_least) {
+        if !at_least(14, 4) {
             return Err(CaptureError::Failed(
                 "sharing needs macOS 14.4 or later".into(),
             ));
@@ -69,12 +94,7 @@ impl ScreenSource for ScreenCaptureKit {
         let filter = match target {
             ShareTarget::Window(id) => window_filter(id)?,
             ShareTarget::Screen(id) => screen_filter(id)?,
-            // macOS's own picker (SCContentSharingPicker) comes with the share UI.
-            ShareTarget::SystemPicker => {
-                return Err(CaptureError::Failed(
-                    "the system picker isn't available on macOS yet".into(),
-                ));
-            }
+            ShareTarget::SystemPicker => pick()?,
         };
         // SAFETY: a class method of ScreenCaptureKit (macOS 14+) on a valid filter.
         let info = unsafe { SCShareableContent::infoForFilter(&filter) };
@@ -84,13 +104,147 @@ impl ScreenSource for ScreenCaptureKit {
             in_pixels(rect.size.width, rect.size.height, scale).ok_or(CaptureError::NotFound)?;
         let window = match target {
             ShareTarget::Window(id) => u32::try_from(id).ok(),
-            ShareTarget::Screen(_) | ShareTarget::SystemPicker => None,
+            ShareTarget::SystemPicker => picked_window(&filter),
+            ShareTarget::Screen(_) => None,
         };
         Ok(Box::new(Opened {
             filter,
             size,
             window,
         }))
+    }
+}
+
+/// What the person picked in the system's picker, on its way to our thread.
+struct Picked(Retained<SCContentFilter>);
+
+// SAFETY: an SCContentFilter is immutable once made, and ScreenCaptureKit takes it on any
+// thread.
+unsafe impl Send for Picked {}
+
+/// The system picker's answer.
+enum Answer {
+    Picked(Picked),
+    /// Closed without a choice.
+    Cancelled,
+    Failed(String),
+}
+
+/// Show macOS's own picker (`SCContentSharingPicker`) and wait for the person's choice:
+/// one window or one whole display (M2b decision 2). ScreenCaptureKit captures what
+/// they pick without Screen Recording permission, and nothing is listed or captured
+/// before they choose.
+///
+/// The picker is AppKit UI, so it is shown from the main thread, whose run loop GPUI
+/// runs; this thread only waits for the answer.
+fn pick() -> Result<Retained<SCContentFilter>, CaptureError> {
+    let (tx, rx) = mpsc::channel();
+    let observer = run_on_main(move |mtm| {
+        let observer = PickerObserver::new(tx);
+        // SAFETY: the shared picker and a fresh configuration, used as documented, on
+        // the main thread; the observer is kept alive until it is removed below.
+        unsafe {
+            let config = SCContentSharingPickerConfiguration::<objc2::runtime::AnyObject>::new();
+            config.setAllowedPickerModes(
+                SCContentSharingPickerMode::SingleWindow
+                    | SCContentSharingPickerMode::SingleDisplay,
+            );
+            let picker = SCContentSharingPicker::sharedPicker();
+            picker.setDefaultConfiguration(&config);
+            picker.addObserver(ProtocolObject::from_ref(&*observer));
+            picker.setActive(true);
+            picker.present();
+        }
+        MainThreadBound::new(observer, mtm)
+    });
+    let answer = rx.recv_timeout(PICK_TIMEOUT);
+    run_on_main(move |mtm| {
+        let observer = observer.into_inner(mtm);
+        // SAFETY: as above; the picker is put away once it has answered.
+        unsafe {
+            let picker = SCContentSharingPicker::sharedPicker();
+            picker.removeObserver(ProtocolObject::from_ref(&*observer));
+            picker.setActive(false);
+        }
+    });
+    match answer {
+        Ok(Answer::Picked(Picked(filter))) => Ok(filter),
+        Ok(Answer::Cancelled) => Err(CaptureError::Cancelled),
+        Ok(Answer::Failed(why)) => Err(CaptureError::Failed(why)),
+        Err(_) => Err(CaptureError::Failed(
+            "nothing was picked in the system's picker".into(),
+        )),
+    }
+}
+
+/// The window picked in the system's picker, to notice when it closes. macOS says
+/// which window a filter holds only from 15.2; before that a closed window's share
+/// stays on its last picture until stopped.
+fn picked_window(filter: &SCContentFilter) -> Option<u32> {
+    // SAFETY: plain getters on a filter ScreenCaptureKit gave us; `includedWindows`
+    // exists from macOS 15.2, which is checked first.
+    unsafe {
+        if filter.style() != SCShareableContentStyle::Window || !at_least(15, 2) {
+            return None;
+        }
+        filter.includedWindows().firstObject().map(|w| w.windowID())
+    }
+}
+
+pub struct ObserverIvars {
+    answer: std::sync::Mutex<Option<mpsc::Sender<Answer>>>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "YappSharePickerObserver"]
+    #[ivars = ObserverIvars]
+    struct PickerObserver;
+
+    unsafe impl NSObjectProtocol for PickerObserver {}
+
+    unsafe impl SCContentSharingPickerObserver for PickerObserver {
+        #[unsafe(method(contentSharingPicker:didCancelForStream:))]
+        fn did_cancel(&self, _picker: &SCContentSharingPicker, _stream: Option<&SCStream>) {
+            self.answer(Answer::Cancelled);
+        }
+
+        #[unsafe(method(contentSharingPicker:didUpdateWithFilter:forStream:))]
+        fn did_pick(
+            &self,
+            _picker: &SCContentSharingPicker,
+            filter: &SCContentFilter,
+            _stream: Option<&SCStream>,
+        ) {
+            self.answer(Answer::Picked(Picked(filter.retain())));
+        }
+
+        #[unsafe(method(contentSharingPickerStartDidFailWithError:))]
+        fn did_fail(&self, error: &NSError) {
+            self.answer(Answer::Failed(error.localizedDescription().to_string()));
+        }
+    }
+);
+
+impl PickerObserver {
+    fn new(answer: mpsc::Sender<Answer>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(ObserverIvars {
+            answer: std::sync::Mutex::new(Some(answer)),
+        });
+        // SAFETY: NSObject's init on a freshly allocated instance.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    /// The first answer counts; the picker may say more, which goes nowhere.
+    fn answer(&self, answer: Answer) {
+        let mut slot = self
+            .ivars()
+            .answer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(tx) = slot.take() {
+            let _ = tx.send(answer);
+        }
     }
 }
 
@@ -457,5 +611,15 @@ mod tests {
         assert_eq!(in_pixels(0.6, 0.6, 1.0), size(2, 2), "never under 2x2");
         assert_eq!(in_pixels(0.0, 0.0, 2.0), None, "nothing on screen");
         assert_eq!(in_pixels(640.0, 0.0, 2.0), None);
+    }
+
+    #[test]
+    fn on_a_recent_macos_the_system_picks_and_on_an_older_one_it_says_why() {
+        assert_eq!(support(true).picking, SharePicking::System);
+        assert!(!support(true).system_audio, "not yet (M2b decision 4)");
+        assert_eq!(
+            support(false).picking,
+            SharePicking::Unavailable("Sharing needs macOS 14.4 or later.".into())
+        );
     }
 }

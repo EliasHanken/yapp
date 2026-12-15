@@ -30,7 +30,7 @@ use livekit::webrtc::desktop_capturer::{
 };
 use livekit::webrtc::native::yuv_helper;
 use livekit::webrtc::prelude::I420Buffer;
-use yapp_client_core::call::{ShareEnd, ShareTarget};
+use yapp_client_core::call::{ShareEnd, SharePicking, ShareSource, ShareSupport, ShareTarget};
 
 use super::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, fit_within};
 
@@ -72,11 +72,79 @@ fn wanted(target: ShareTarget, portal: bool) -> Result<Wanted, CaptureError> {
     }
 }
 
+/// How the person picks what to share; `portal` as for [`wanted`].
+fn support(portal: bool) -> ShareSupport {
+    ShareSupport {
+        picking: match portal {
+            true => SharePicking::System,
+            false => SharePicking::List,
+        },
+        system_audio: false,
+    }
+}
+
+/// What the app's own picker offers, from the capturer's lists of `windows` and
+/// `screens` (each an id and a title, in the capturer's order): windows by title (one
+/// without a title can't be told apart from the others, so it's left out), then screens
+/// by name, or numbered where they have none.
+fn offered(windows: Vec<(u64, String)>, screens: Vec<(u64, String)>) -> Vec<ShareSource> {
+    let windows = windows.into_iter().filter_map(|(id, title)| {
+        let title = title.trim();
+        (!title.is_empty()).then(|| ShareSource {
+            target: ShareTarget::Window(id),
+            title: title.to_owned(),
+        })
+    });
+    let screens = screens.into_iter().enumerate().map(|(n, (id, title))| {
+        let title = match title.trim() {
+            "" => format!("Screen {}", n + 1),
+            named => named.to_owned(),
+        };
+        ShareSource {
+            target: ShareTarget::Screen(id),
+            title,
+        }
+    });
+    windows.chain(screens).collect()
+}
+
+/// The capturer's list of `kind`: each source's id and title. Listing reads only names,
+/// never pictures.
+fn listed(kind: DesktopCaptureSourceType) -> Vec<(u64, String)> {
+    let mut options = DesktopCapturerOptions::new(kind);
+    // Never used on macOS (the app lists nothing there), but never a picker either.
+    #[cfg(target_os = "macos")]
+    options.set_sck_system_picker(false);
+    options.set_include_cursor(false);
+    DesktopCapturer::new(options)
+        .map(|capturer| {
+            (capturer.get_source_list().into_iter())
+                .map(|s| (s.id(), s.title()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Captures with the SDK's desktop capturer.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DesktopCapture;
 
 impl ScreenSource for DesktopCapture {
+    fn support(&self) -> ShareSupport {
+        support(under_wayland())
+    }
+
+    fn sources(&self) -> Result<Vec<ShareSource>, CaptureError> {
+        // The portal lists nothing: its own picker opens when a share starts.
+        if under_wayland() {
+            return Ok(Vec::new());
+        }
+        Ok(offered(
+            listed(DesktopCaptureSourceType::Window),
+            listed(DesktopCaptureSourceType::Screen),
+        ))
+    }
+
     fn open(&self, target: ShareTarget) -> Result<Box<dyn OpenSource>, CaptureError> {
         // The capturer lives on its own thread from start to end: libwebrtc calls back
         // on the thread that asks for frames, and the capturer isn't `Send`.
@@ -300,6 +368,44 @@ fn captured(shared: &mut Shared, result: Result<DesktopFrame, SdkError>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn under_wayland_the_system_picks_and_elsewhere_the_app_lists() {
+        assert_eq!(support(true).picking, SharePicking::System);
+        assert_eq!(support(false).picking, SharePicking::List);
+        assert!(!support(false).system_audio, "not yet (M2b decision 4)");
+    }
+
+    #[test]
+    fn the_picker_offers_titled_windows_then_screens_by_name_or_number() {
+        let windows = vec![
+            (11, "Notes".to_owned()),
+            (12, "  ".to_owned()),
+            (13, String::new()),
+            (14, " Budget.ods ".to_owned()),
+        ];
+        let screens = vec![
+            (0, String::new()),
+            (1, "DELL U2720Q".to_owned()),
+            (2, String::new()),
+        ];
+        let offered = offered(windows, screens);
+        let seen: Vec<_> = offered
+            .iter()
+            .map(|s| (s.target, s.title.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (ShareTarget::Window(11), "Notes"),
+                (ShareTarget::Window(14), "Budget.ods"),
+                (ShareTarget::Screen(0), "Screen 1"),
+                (ShareTarget::Screen(1), "DELL U2720Q"),
+                (ShareTarget::Screen(2), "Screen 3"),
+            ],
+            "a window without a title can't be told apart from the others: left out"
+        );
+    }
 
     #[test]
     fn under_wayland_only_the_picker_shares() {

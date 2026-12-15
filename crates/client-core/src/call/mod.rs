@@ -38,7 +38,8 @@ pub use devices::{
 pub(crate) use driver::run;
 pub use noise::NoiseSuppression;
 pub use share::{
-    Picture, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames, ShareStop, ShareTarget,
+    Picture, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames, SharePicking, ShareSource,
+    ShareStop, ShareSupport, ShareTarget,
 };
 pub use stats::{CallQuality, CallStats, MeasuredPerson, MeasuredStats, PersonStats, Reception};
 
@@ -56,6 +57,19 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
     /// The microphones and speakers there are now. Must not open them: listing happens
     /// outside calls too, and must never start the microphone or ask for permission.
     fn audio_devices(&self) -> BoxFuture<'_, Result<AudioDeviceLists, CallError>>;
+
+    /// What this device can share, and how the person picks it. Must be quick and never
+    /// ask the OS for a permission. Engines that can't share say so (the default).
+    fn share_support(&self) -> ShareSupport {
+        ShareSupport::unavailable("This app can't share a screen.")
+    }
+
+    /// The windows and screens there are to share now, for the app's own picker
+    /// ([`SharePicking::List`]); none where the system picks ([`SharePicking::System`]).
+    /// Must never capture anything or ask for a permission.
+    fn share_sources(&self) -> BoxFuture<'_, Result<Vec<ShareSource>, CallError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 
     /// Join the room `pass` lets you into, publish the microphone, and play what others
     /// send. `controls` and `devices` hold from the first moment: a muted join never
@@ -251,6 +265,10 @@ pub enum CallError {
     /// A screen couldn't be shared: capture or publishing failed, or the engine can't.
     #[error("{0}")]
     Share(String),
+    /// Sharing was called off before it started: the person closed the system's picker
+    /// without a choice, or the call ended meanwhile.
+    #[error("sharing was called off")]
+    ShareCancelled,
 }
 
 /// The audio connection for the voice seat this device holds.
@@ -487,6 +505,27 @@ impl ClientHandle {
             return Err(ShareError::Failed("this app can't share a screen".into()));
         }
         answer.await.unwrap_or(Err(ShareError::Stopped))
+    }
+
+    /// What this device can share, and how the person picks it (from the app's call
+    /// engine; without one, nothing).
+    pub fn share_support(&self) -> ShareSupport {
+        match self.shared.calls.engine() {
+            Some(engine) => engine.share_support(),
+            None => ShareSupport::unavailable("This app can't share a screen."),
+        }
+    }
+
+    /// The windows and screens there are to share now, for the app's own picker. Empty
+    /// where the system picks, or without a call engine.
+    pub async fn share_sources(&self) -> Result<Vec<ShareSource>, ShareError> {
+        let Some(engine) = self.shared.calls.engine().cloned() else {
+            return Ok(Vec::new());
+        };
+        engine
+            .share_sources()
+            .await
+            .map_err(|e| ShareError::Failed(e.to_string()))
     }
 
     /// Stop sharing. Done once capture has stopped; fine if you weren't sharing.

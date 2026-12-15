@@ -51,6 +51,49 @@ impl ShareTarget {
     }
 }
 
+/// A window or screen this device can share, as its engine lists them for the app's
+/// own picker (where there is no system picker: Windows, and Linux without Wayland).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareSource {
+    /// [`ShareTarget::Window`] or [`ShareTarget::Screen`].
+    pub target: ShareTarget,
+    /// The window's title, or the screen's name.
+    pub title: String,
+}
+
+/// How a person picks what to share on this device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SharePicking {
+    /// In the system's own picker ([`ShareTarget::SystemPicker`]): macOS, and Linux
+    /// under Wayland. It offers windows and whole screens, and needs no permission to
+    /// list them.
+    System,
+    /// In the app's own list of windows and screens
+    /// ([`crate::ClientHandle::share_sources`]).
+    List,
+    /// This device can't share, and why, in words for the person.
+    Unavailable(String),
+}
+
+/// What this device can share, from its engine (Settings shows it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareSupport {
+    pub picking: SharePicking,
+    /// Whether the sound of what is shared can go with it. Not yet on any platform
+    /// (M2b decision 4).
+    pub system_audio: bool,
+}
+
+impl ShareSupport {
+    /// No sharing here, because `why`.
+    pub fn unavailable(why: impl Into<String>) -> Self {
+        ShareSupport {
+            picking: SharePicking::Unavailable(why.into()),
+            system_audio: false,
+        }
+    }
+}
+
 /// Your own share, as this device carries it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum ScreenShare {
@@ -101,6 +144,9 @@ pub enum ShareError {
     /// Another share is still starting.
     #[error("a share is already starting")]
     Busy,
+    /// Nothing was picked: the person closed the system's picker. Not a failure.
+    #[error("nothing was picked to share")]
+    Cancelled,
     /// The share stopped before it started (the call ended, or you stopped it).
     #[error("the share stopped before it started")]
     Stopped,

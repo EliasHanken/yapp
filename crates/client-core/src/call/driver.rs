@@ -444,6 +444,11 @@ impl Driver {
                 set_share(&self.sh, ScreenShare::On(target));
                 let _ = reply.send(Ok(()));
             }
+            // Nothing was picked: you called it off, which isn't a failure.
+            Err(CallError::ShareCancelled) => {
+                set_share(&self.sh, ScreenShare::Stopped(ShareStop::You));
+                let _ = reply.send(Err(ShareError::Cancelled));
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "couldn't start sharing");
                 // Whatever it got as far as goes.

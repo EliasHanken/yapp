@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use livekit::webrtc::prelude::{VideoBuffer, VideoFrame, VideoRotation};
 use livekit::webrtc::video_source::native::NativeVideoSource;
-use yapp_client_core::call::{ShareEnd, ShareTarget};
+use yapp_client_core::call::{ShareEnd, ShareSource, ShareSupport, ShareTarget};
 
 pub use pattern::TestPattern;
 
@@ -61,6 +61,17 @@ pub(crate) fn fit_within(size: FrameSize, max: FrameSize) -> FrameSize {
 
 /// Captures windows and screens.
 pub trait ScreenSource: Send + Sync + fmt::Debug {
+    /// What it can share, and how the person picks. Quick, and never asks the OS for a
+    /// permission.
+    fn support(&self) -> ShareSupport;
+
+    /// The windows and screens to offer in the app's own picker; none where the system
+    /// picks. May block (call it off the async workers). Never captures anything and
+    /// never brings up a permission prompt.
+    fn sources(&self) -> Result<Vec<ShareSource>, CaptureError> {
+        Ok(Vec::new())
+    }
+
     /// Find `target` and say how big its frames are, without capturing yet. Called only
     /// when the person starts a share: for [`ShareTarget::SystemPicker`] it shows the
     /// system's picker and waits for their choice. May block (call it off the async
@@ -191,6 +202,10 @@ struct Unsupported;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 impl ScreenSource for Unsupported {
+    fn support(&self) -> ShareSupport {
+        ShareSupport::unavailable("Sharing isn't available on this platform yet.")
+    }
+
     fn open(&self, _: ShareTarget) -> Result<Box<dyn OpenSource>, CaptureError> {
         Err(CaptureError::Failed(
             "sharing isn't available on this platform".into(),

@@ -61,7 +61,7 @@ use std::sync::Arc;
 
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, Connected,
-    DeviceSelection, MediaPass,
+    DeviceSelection, MediaPass, ShareSource, ShareSupport,
 };
 use yapp_protocol::http::MediaEngine;
 
@@ -140,6 +140,21 @@ impl CallEngine for LiveKitEngine {
             tokio::task::spawn_blocking(devices::list)
                 .await
                 .map_err(|e| CallError::Devices(format!("listing them stopped: {e}")))?
+        })
+    }
+
+    fn share_support(&self) -> ShareSupport {
+        self.screens.support()
+    }
+
+    fn share_sources(&self) -> BoxFuture<'_, Result<Vec<ShareSource>, CallError>> {
+        let screens = self.screens.clone();
+        Box::pin(async move {
+            // Listing asks the window server: not on an async worker.
+            tokio::task::spawn_blocking(move || screens.sources())
+                .await
+                .map_err(|e| CallError::Share(format!("listing them stopped: {e}")))?
+                .map_err(|e| CallError::Share(e.to_string()))
         })
     }
 

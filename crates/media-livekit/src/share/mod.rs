@@ -88,9 +88,7 @@ impl Sharer {
             // The call closed while this started (`drop_share` couldn't reach it).
             if shares.load(Ordering::SeqCst) != share {
                 unpublish(&room, published).await;
-                return Err(CallError::Share(
-                    "the call ended while sharing started".into(),
-                ));
+                return Err(CallError::ShareCancelled);
             }
             *now = Some(published);
             Ok(())
@@ -241,7 +239,10 @@ fn publish_options(encoding: ScreenEncoding) -> TrackPublishOptions {
 }
 
 fn capture_error(e: CaptureError) -> CallError {
-    CallError::Share(e.to_string())
+    match e {
+        CaptureError::Cancelled => CallError::ShareCancelled,
+        e => CallError::Share(e.to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -290,6 +291,18 @@ mod tests {
         assert!(!started.load(Ordering::SeqCst), "nothing captured");
         start_if_wanted(Box::new(Fake(started.clone())), out(), || true).unwrap();
         assert!(started.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_picker_closed_without_a_choice_is_called_off_not_failed() {
+        assert!(matches!(
+            capture_error(CaptureError::Cancelled),
+            CallError::ShareCancelled
+        ));
+        assert!(matches!(
+            capture_error(CaptureError::NotFound),
+            CallError::Share(why) if why.contains("isn't there")
+        ));
     }
 
     #[test]
