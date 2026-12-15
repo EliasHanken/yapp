@@ -11,6 +11,7 @@
 
 mod devices;
 mod driver;
+mod noise;
 mod report;
 mod speaking;
 mod stats;
@@ -28,6 +29,7 @@ pub use devices::{
     DeviceKind, DeviceSelection, find_device,
 };
 pub(crate) use driver::run;
+pub use noise::NoiseSuppression;
 pub use stats::{CallQuality, CallStats, MeasuredPerson, MeasuredStats, PersonStats, Reception};
 
 use crate::client::ClientHandle;
@@ -51,7 +53,9 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
     /// can't be used doesn't fail the call: [`Connected`] says which, and the call uses
     /// what it can (a picked device that is gone gives way to the system default). What
     /// happens to the call afterwards arrives on `events` until it ends; that includes
-    /// [`CallEvent::DevicesChanged`] whenever the devices there are change.
+    /// [`CallEvent::DevicesChanged`] whenever the devices there are change, and
+    /// [`CallEvent::NoiseSuppression`] once the call knows what suppresses noise in it,
+    /// and whenever that changes.
     fn connect(
         &self,
         pass: MediaPass,
@@ -71,7 +75,8 @@ pub struct Connected {
 /// A connected call. Dropping it without [`Call::hang_up`] may leave the media server
 /// thinking you're there until it notices you've gone.
 pub trait Call: Send {
-    /// Start or stop sending and hearing. Takes effect at once, without reconnecting.
+    /// Start or stop sending and hearing, or change noise suppression. Takes effect at
+    /// once, without reconnecting.
     fn apply(&self, controls: CallControls);
 
     /// Switch the microphone or the speakers to `device` (`None`: the system default)
@@ -119,6 +124,8 @@ pub struct CallControls {
     pub send: bool,
     /// Hear nobody: others' audio is neither played nor fetched.
     pub deafened: bool,
+    /// How much noise to take out of what the microphone sends.
+    pub noise_suppression: NoiseSuppression,
 }
 
 /// Why a call ended without us hanging up.
@@ -153,6 +160,9 @@ pub enum CallEvent {
     /// the system's default moved): all of them now. Client-core switches the call if
     /// that changes what it should use.
     DevicesChanged(AudioDeviceLists),
+    /// What suppresses noise in the call now: the preset asked for, or a lighter one the
+    /// engine fell back to (a headset capturing at a low rate, or a machine too slow).
+    NoiseSuppression(NoiseSuppression),
 }
 
 /// Someone speaking, as the engine names them: for our rooms the identity is a user id.
@@ -249,6 +259,10 @@ struct CallsInner {
     switch_failed: [Option<String>; 2],
     /// How the call is doing; `None` without one.
     stats: Option<CallStats>,
+    /// Your noise suppression choice once read or set; `None` until then.
+    noise_choice: Option<NoiseSuppression>,
+    /// What suppresses noise in the call, as its engine says; `None` without one.
+    noise_active: Option<NoiseSuppression>,
 }
 
 impl Calls {
@@ -298,6 +312,28 @@ impl Calls {
 
     pub(crate) fn stats(&self) -> Option<CallStats> {
         self.lock().stats.clone()
+    }
+
+    pub(crate) fn noise_choice(&self) -> Option<NoiseSuppression> {
+        self.lock().noise_choice
+    }
+
+    pub(crate) fn set_noise_choice(&self, choice: NoiseSuppression) {
+        self.lock().noise_choice = Some(choice);
+    }
+
+    /// Keeps `choice` as read from the preferences, unless one was set meanwhile.
+    pub(crate) fn remember_noise_choice(&self, choice: NoiseSuppression) {
+        self.lock().noise_choice.get_or_insert(choice);
+    }
+
+    pub(crate) fn noise_active(&self) -> Option<NoiseSuppression> {
+        self.lock().noise_active
+    }
+
+    /// Returns whether it changed.
+    pub(crate) fn set_noise_active(&self, active: Option<NoiseSuppression>) -> bool {
+        std::mem::replace(&mut self.lock().noise_active, active) != active
     }
 
     pub(crate) fn set_engine(&self, engine: Arc<dyn CallEngine>) {

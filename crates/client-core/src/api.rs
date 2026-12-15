@@ -30,6 +30,7 @@ use yapp_protocol::http::{
     StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto,
     WorkspaceDto,
 };
+use yapp_protocol::share::StartShareRequest;
 use yapp_protocol::version::{FEATURES, FEATURES_HEADER};
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
@@ -606,6 +607,16 @@ impl Api {
 
     pub(crate) async fn leave_voice(&self) -> Result<(), ApiError> {
         self.send(reqwest::Method::DELETE, "/v1/voice").await
+    }
+
+    pub(crate) async fn start_share(&self, req: &StartShareRequest) -> Result<(), ApiError> {
+        self.send_json(reqwest::Method::PUT, "/v1/voice/share", req)
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn stop_share(&self) -> Result<(), ApiError> {
+        self.send(reqwest::Method::DELETE, "/v1/voice/share").await
     }
 
     /// Stop the conversation's call ringing you, on all your devices.

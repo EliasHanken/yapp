@@ -1,0 +1,224 @@
+{
+  "schema": 2,
+  "machine_id": "win-markus",
+  "machine": {
+    "os": "Windows",
+    "os_version": "11 (26300)",
+    "cpu": "AMD Ryzen 7 9800X3D 8-Core Processor",
+    "ram_bytes": 33490894848,
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "git_commit": "1e7eb69ed3e97e0b29d4502d84f2539a25b3820c",
+    "profile": "release",
+    "display_hz": null
+  },
+  "app": {
+    "exe": "target\\release\\yapp-gpui.exe",
+    "args": [],
+    "mode": "scroll",
+    "fixture": "benchmarks\\out\\fixture-v1.sqlite3"
+  },
+  "runs": [
+    {
+      "run": 1,
+      "marks_ns": {
+        "first_frame": 233301600,
+        "interactive": 274027500,
+        "process_start": 100
+      },
+      "metrics": {
+        "duration_s": 20.0020774,
+        "frame_max_ms": 51.9692,
+        "frame_n": 876.0,
+        "frame_over_16_7": 560.0,
+        "frame_over_33_4": 220.0,
+        "frame_p50_ms": 33.2401,
+        "frame_p95_ms": 33.6467,
+        "frame_p99_ms": 36.258,
+        "refresh_hz": 239.9999808000015,
+        "rows_passed": 4.0,
+        "schema": 2.0,
+        "scrolled_px": 60006.2322
+      },
+      "pids": []
+    },
+    {
+      "run": 2,
+      "marks_ns": {
+        "first_frame": 208746100,
+        "interactive": 249522400,
+        "process_start": 200
+      },
+      "metrics": {
+        "duration_s": 20.0016286,
+        "frame_max_ms": 33.5513,
+        "frame_n": 4775.0,
+        "frame_over_16_7": 3.0,
+        "frame_over_33_4": 1.0,
+        "frame_p50_ms": 4.1717,
+        "frame_p95_ms": 4.5903,
+        "frame_p99_ms": 4.7687,
+        "refresh_hz": 239.9999808000015,
+        "rows_passed": 1.0,
+        "schema": 2.0,
+        "scrolled_px": 60004.88579999999
+      },
+      "pids": []
+    },
+    {
+      "run": 3,
+      "marks_ns": {
+        "first_frame": 210963900,
+        "interactive": 249707400,
+        "process_start": 100
+      },
+      "metrics": {
+        "duration_s": 20.0024528,
+        "frame_max_ms": 41.158,
+        "frame_n": 4774.0,
+        "frame_over_16_7": 3.0,
+        "frame_over_33_4": 2.0,
+        "frame_p50_ms": 4.1731,
+        "frame_p95_ms": 4.560899999999999,
+        "frame_p99_ms": 4.7599,
+        "refresh_hz": 239.9999808000015,
+        "rows_passed": 1.0,
+        "schema": 2.0,
+        "scrolled_px": 60007.3584
+      },
+      "pids": []
+    },
+    {
+      "run": 4,
+      "marks_ns": {
+        "first_frame": 212972300,
+        "interactive": 249853800,
+        "process_start": 100
+      },
+      "metrics": {
+        "duration_s": 20.0030601,
+        "frame_max_ms": 33.9815,
+        "frame_n": 4774.0,
+        "frame_over_16_7": 3.0,
+        "frame_over_33_4": 2.0,
+        "frame_p50_ms": 4.1696,
+        "frame_p95_ms": 4.6018,
+        "frame_p99_ms": 4.8261,
+        "refresh_hz": 239.9999808000015,
+        "rows_passed": 1.0,
+        "schema": 2.0,
+        "scrolled_px": 60009.18029999994
+      },
+      "pids": []
+    },
+    {
+      "run": 5,
+      "marks_ns": {
+        "first_frame": 211363600,
+        "interactive": 249550000,
+        "process_start": 100
+      },
+      "metrics": {
+        "duration_s": 20.0038904,
+        "frame_max_ms": 33.7895,
+        "frame_n": 4777.0,
+        "frame_over_16_7": 3.0,
+        "frame_over_33_4": 1.0,
+        "frame_p50_ms": 4.1719,
+        "frame_p95_ms": 4.5795,
+        "frame_p99_ms": 4.8042,
+        "refresh_hz": 239.9999808000015,
+        "rows_passed": 1.0,
+        "schema": 2.0,
+        "scrolled_px": 60011.67119999987
+      },
+      "pids": []
+    }
+  ],
+  "summary_warmup_runs": 0,
+  "summary": {
+    "duration_s": {
+      "median": 20.0024528,
+      "p95": 20.0038904,
+      "min": 20.0016286,
+      "max": 20.0038904,
+      "n": 5
+    },
+    "frame_max_ms": {
+      "median": 33.9815,
+      "p95": 51.9692,
+      "min": 33.5513,
+      "max": 51.9692,
+      "n": 5
+    },
+    "frame_n": {
+      "median": 4774.0,
+      "p95": 4777.0,
+      "min": 876.0,
+      "max": 4777.0,
+      "n": 5
+    },
+    "frame_over_16_7": {
+      "median": 3.0,
+      "p95": 560.0,
+      "min": 3.0,
+      "max": 560.0,
+      "n": 5
+    },
+    "frame_over_33_4": {
+      "median": 2.0,
+      "p95": 220.0,
+      "min": 1.0,
+      "max": 220.0,
+      "n": 5
+    },
+    "frame_p50_ms": {
+      "median": 4.1719,
+      "p95": 33.2401,
+      "min": 4.1696,
+      "max": 33.2401,
+      "n": 5
+    },
+    "frame_p95_ms": {
+      "median": 4.5903,
+      "p95": 33.6467,
+      "min": 4.560899999999999,
+      "max": 33.6467,
+      "n": 5
+    },
+    "frame_p99_ms": {
+      "median": 4.8042,
+      "p95": 36.258,
+      "min": 4.7599,
+      "max": 36.258,
+      "n": 5
+    },
+    "refresh_hz": {
+      "median": 239.9999808000015,
+      "p95": 239.9999808000015,
+      "min": 239.9999808000015,
+      "max": 239.9999808000015,
+      "n": 5
+    },
+    "rows_passed": {
+      "median": 1.0,
+      "p95": 4.0,
+      "min": 1.0,
+      "max": 4.0,
+      "n": 5
+    },
+    "schema": {
+      "median": 2.0,
+      "p95": 2.0,
+      "min": 2.0,
+      "max": 2.0,
+      "n": 5
+    },
+    "scrolled_px": {
+      "median": 60007.3584,
+      "p95": 60011.67119999987,
+      "min": 60004.88579999999,
+      "max": 60011.67119999987,
+      "n": 5
+    }
+  }
+}
