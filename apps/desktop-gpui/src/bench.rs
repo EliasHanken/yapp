@@ -1,7 +1,9 @@
 //! Benchmark modes (docs/benchmarks/README.md). Results go to `YAPP_BENCH_OUT` as JSON
-//! with top-level numeric fields, which `yapp-bench` collects per run.
+//! with top-level numeric fields, which `yapp-bench` collects per run, and for
+//! `--bench-switch` a `switches` list with every switch's channels and times.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
@@ -76,10 +78,18 @@ pub fn out_path() -> Option<PathBuf> {
     std::env::var_os("YAPP_BENCH_OUT").map(PathBuf::from)
 }
 
-/// Write a result object. `fields` are top-level numeric metrics.
-pub fn write(mode: Mode, fields: &[(String, f64)]) -> std::io::Result<()> {
+/// Output format. 2: `--bench-switch` adds `switches`.
+const SCHEMA: u32 = 2;
+
+/// Write a result object. `fields` are top-level numeric metrics; `extra` holds
+/// anything else (the `switches` list).
+pub fn write(
+    mode: Mode,
+    fields: &[(String, f64)],
+    extra: serde_json::Map<String, serde_json::Value>,
+) -> std::io::Result<()> {
     let mut obj = serde_json::Map::new();
-    obj.insert("schema".into(), 1.into());
+    obj.insert("schema".into(), SCHEMA.into());
     obj.insert("toolkit".into(), "gpui".into());
     obj.insert(
         "mode".into(),
@@ -112,6 +122,7 @@ pub fn write(mode: Mode, fields: &[(String, f64)]) -> std::io::Result<()> {
             obj.insert(k.clone(), n.into());
         }
     }
+    obj.extend(extra);
     let text = serde_json::to_string_pretty(&serde_json::Value::Object(obj))?;
     match out_path() {
         Some(p) => std::fs::write(p, text),
@@ -195,9 +206,38 @@ struct ScrollRun {
 
 struct SwitchRun {
     channels: Vec<ChannelId>,
-    done: usize,
-    painted_ms: Vec<f64>,
-    next_frame_ms: Vec<f64>,
+    /// Every channel's name, for the per-switch results.
+    names: HashMap<ChannelId, String>,
+    samples: Vec<SwitchSample>,
+}
+
+/// One switch of `--bench-switch`.
+struct SwitchSample {
+    /// The channel open before (none if nothing was).
+    from: Option<ChannelId>,
+    to: ChannelId,
+    painted_ms: f64,
+    next_frame_ms: f64,
+}
+
+/// The `switches` list of `YAPP_BENCH_OUT`, in order, with channels by name (or id if
+/// unnamed). `yapp-bench` reports per-channel times from it.
+fn switches_json(
+    samples: &[SwitchSample],
+    names: &HashMap<ChannelId, String>,
+) -> serde_json::Value {
+    let name = |id: ChannelId| names.get(&id).cloned().unwrap_or_else(|| id.to_string());
+    samples
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "from": s.from.map(name).unwrap_or_default(),
+                "to": name(s.to),
+                "painted_ms": s.painted_ms,
+                "next_frame_ms": s.next_frame_ms,
+            })
+        })
+        .collect()
 }
 
 fn ms(d: Duration) -> f64 {
@@ -223,12 +263,15 @@ impl Shell {
                 self.schedule_scroll(run, window, cx);
             }
             Mode::Switch => {
-                let channels: Vec<ChannelId> = self
+                let all: Vec<_> = self
                     .client
                     .workspaces()
                     .unwrap_or_default()
                     .into_iter()
                     .flat_map(|w| w.channels)
+                    .collect();
+                let channels: Vec<ChannelId> = all
+                    .iter()
                     .filter(|c| c.latest_seq.get() > 0)
                     .map(|c| c.id)
                     .take(SWITCH_CHANNELS)
@@ -241,9 +284,8 @@ impl Shell {
                 }
                 let run = SwitchRun {
                     channels,
-                    done: 0,
-                    painted_ms: Vec::with_capacity(SWITCHES),
-                    next_frame_ms: Vec::with_capacity(SWITCHES),
+                    names: all.into_iter().map(|c| (c.id, c.name)).collect(),
+                    samples: Vec::with_capacity(SWITCHES),
                 };
                 self.switch_step(run, window, cx);
             }
@@ -291,16 +333,18 @@ impl Shell {
         if let Some(r) = window.refresh_interval(cx) {
             fields.push(("refresh_hz".into(), 1.0 / r.as_secs_f64()));
         }
-        finish(Mode::Scroll, &fields, cx);
+        finish(Mode::Scroll, &fields, serde_json::Map::new(), cx);
     }
 
     /// One channel switch of `--bench-switch`: dispatch, then wait for the first frame
     /// painted after it, and record dispatch → end of that paint (`painted_*`) and
-    /// dispatch → the next frame boundary (`next_frame_*`).
+    /// dispatch → the next frame boundary (`next_frame_*`), with the channels.
     fn switch_step(&mut self, run: SwitchRun, window: &mut Window, cx: &mut Context<Self>) {
-        if run.done == SWITCHES {
-            let (Some(p), Some(n)) = (summarize(&run.painted_ms), summarize(&run.next_frame_ms))
-            else {
+        let done = run.samples.len();
+        if done == SWITCHES {
+            let painted: Vec<f64> = run.samples.iter().map(|s| s.painted_ms).collect();
+            let next_frame: Vec<f64> = run.samples.iter().map(|s| s.next_frame_ms).collect();
+            let (Some(p), Some(n)) = (summarize(&painted), summarize(&next_frame)) else {
                 fail("no switches recorded");
             };
             let mut fields = summary_fields("painted_", &p);
@@ -309,11 +353,20 @@ impl Shell {
             if let Some(r) = window.refresh_interval(cx) {
                 fields.push(("refresh_hz".into(), 1.0 / r.as_secs_f64()));
             }
-            finish(Mode::Switch, &fields, cx);
+            let mut extra = serde_json::Map::new();
+            extra.insert("switches".into(), switches_json(&run.samples, &run.names));
+            finish(Mode::Switch, &fields, extra, cx);
             return;
         }
         // Start at the second channel so the first switch leaves the initial one.
-        let target = run.channels[(run.done + 1) % run.channels.len()];
+        let target = run.channels[(done + 1) % run.channels.len()];
+        let from = self.channel;
+        // Progress on stderr, which `yapp-bench` keeps: a stalled run shows where it stopped.
+        eprintln!(
+            "yapp-gpui bench: switch {}/{SWITCHES} into {}",
+            done + 1,
+            run.names.get(&target).map_or("?", String::as_str)
+        );
         let t0 = Instant::now();
         self.select_channel(target, cx);
         let this = cx.entity().downgrade();
@@ -324,17 +377,25 @@ impl Shell {
             move |painted_at, window, cx| {
                 let now = Instant::now();
                 let mut run = run;
-                run.painted_ms.push(ms(painted_at - t0));
-                run.next_frame_ms.push(ms(now - t0));
-                run.done += 1;
+                run.samples.push(SwitchSample {
+                    from,
+                    to: target,
+                    painted_ms: ms(painted_at - t0),
+                    next_frame_ms: ms(now - t0),
+                });
                 let _ = this.update(cx, |s, cx| s.switch_step(run, window, cx));
             },
         );
     }
 }
 
-fn finish(mode: Mode, fields: &[(String, f64)], cx: &mut App) {
-    if let Err(e) = write(mode, fields) {
+fn finish(
+    mode: Mode,
+    fields: &[(String, f64)],
+    extra: serde_json::Map<String, serde_json::Value>,
+    cx: &mut App,
+) {
+    if let Err(e) = write(mode, fields, extra) {
         fail(&format!("writing YAPP_BENCH_OUT: {e}"));
     }
     cx.quit();
@@ -361,6 +422,34 @@ mod tests {
         assert_eq!(s.over_33_4, 67); // 34..=100
         assert_eq!(summarize(&[]), None);
         assert_eq!(summarize(&[8.3]).unwrap().p99, 8.3);
+    }
+
+    #[test]
+    fn switches_are_written_one_by_one_with_channel_names() {
+        let (general, design, gone) = (ChannelId::new(), ChannelId::new(), ChannelId::new());
+        let names = HashMap::from([(general, "general".to_owned()), (design, "design".into())]);
+        let sample = |from, to, painted_ms| SwitchSample {
+            from,
+            to,
+            painted_ms,
+            next_frame_ms: painted_ms + 1.5,
+        };
+        let json = switches_json(
+            &[
+                sample(Some(design), general, 41.0),
+                sample(Some(general), design, 3.0),
+                sample(None, gone, 2.0),
+            ],
+            &names,
+        );
+        assert_eq!(
+            json,
+            serde_json::json!([
+                {"from": "design", "to": "general", "painted_ms": 41.0, "next_frame_ms": 42.5},
+                {"from": "general", "to": "design", "painted_ms": 3.0, "next_frame_ms": 4.5},
+                {"from": "", "to": gone.to_string(), "painted_ms": 2.0, "next_frame_ms": 3.5},
+            ])
+        );
     }
 
     #[test]

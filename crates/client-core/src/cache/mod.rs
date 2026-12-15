@@ -32,7 +32,7 @@ pub use view::{ChannelView, DeliveryState, MessageView, Quote, Quoted};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -264,6 +264,18 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        16 => {
+            // v17: an index of the rows channel views list, so refreshing a long
+            // channel's view reads no message rows.
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE INDEX messages_live ON messages (channel_id, seq)
+                     WHERE seq IS NOT NULL AND NOT deleted;
+                 PRAGMA user_version = 17;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         15 => {
