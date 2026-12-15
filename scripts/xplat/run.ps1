@@ -29,10 +29,17 @@ function Have($cmd) { [bool](Get-Command $cmd -ErrorAction SilentlyContinue) }
 # Windows PowerShell 5.1 the transcript doesn't record one that writes straight to the
 # console. The 2>&1 sits on the program itself: on a script block, 5.1 logs every stderr
 # line twice, with an error record. $LASTEXITCODE is still the program's. No named
-# parameters here or in Run, so arguments like -p pass through untouched.
-function Native { $exe, $rest = $args; & $exe @rest 2>&1 | ForEach-Object { "$_" } | Out-Host }
+# parameters here or in Run, so arguments like -p pass through untouched. The rest is
+# always an array: a lone argument would be a string, and splatting a string passes it
+# one character at a time.
+function Native {
+    $exe = $args[0]
+    $rest = @($args | Select-Object -Skip 1)
+    & $exe @rest 2>&1 | ForEach-Object { "$_" } | Out-Host
+}
 function Run { # <key> <program> <args>
-    $key, $rest = $args
+    $key = $args[0]
+    $rest = @($args | Select-Object -Skip 1)
     Native @rest
     if ($LASTEXITCODE -eq 0) { Record $key "pass" } else { Record $key "FAIL" }
 }
@@ -50,8 +57,9 @@ function Finish($code) {
     # The log is meant to be committed: drop the checkout's path, the profile path, the
     # user name and the machine name (the transcript header records the last three; cargo
     # prints the first two). Paths come as C:\x, C:/x, /c/x (Git Bash) and C:\\x (Rust's
-    # {:?}); the checkout first, as it may sit under the profile. Case-insensitive, as
-    # Windows paths are.
+    # {:?}); the checkout first, as it may sit under the profile. Paths match in any case,
+    # as Windows paths do; names only as written, so a host named like the machine id
+    # (win-<name>) doesn't blank it.
     $scrub = [ordered]@{}
     foreach ($pair in @(@((Get-Location).Path, "<repo>"), @($env:USERPROFILE, "<redacted>"))) {
         $path = $pair[0]
@@ -61,10 +69,12 @@ function Finish($code) {
         $scrub["/" + $path.Substring(0, 1) + $path.Substring(2).Replace("\", "/")] = $pair[1]
         $scrub[$path.Replace("\", "\\")] = $pair[1]
     }
-    foreach ($name in @($env:COMPUTERNAME, $env:USERNAME)) { if ($name) { $scrub[$name] = "<redacted>" } }
     $text = Get-Content -Raw $Log
     foreach ($secret in $scrub.Keys) {
         $text = [regex]::Replace($text, [regex]::Escape($secret), $scrub[$secret], "IgnoreCase")
+    }
+    foreach ($name in @($env:COMPUTERNAME, $env:USERNAME)) {
+        if ($name) { $text = $text.Replace($name, "<redacted>") }
     }
     Set-Content -Encoding utf8 -NoNewline -Path $Log -Value $text
     Compress-Archive -Force -Path $Log -DestinationPath "$Log.zip"
