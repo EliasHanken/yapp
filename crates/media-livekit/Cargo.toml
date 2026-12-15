@@ -29,6 +29,8 @@ ndarray = "0.16"
 nnnoiseless = { version = "=0.5.2", default-features = false }
 # Wait-free rings between the audio thread and DFN3's own thread.
 rtrb = "0.3"
+# DFN3's thread runs above normal priority, so busy cores don't make it miss its 10 ms.
+thread-priority = "3.1"
 
 [dev-dependencies]
 # AGPL server used only to run the end-to-end test; dev-dependencies are not part of

@@ -17,7 +17,7 @@ use super::{CaptureNoise, FRAME, Running, Suppressor};
 
 /// Held by the tests that run models or keep time, so they don't slow each other down
 /// into a fallback.
-fn heavy() -> std::sync::MutexGuard<'static, ()> {
+pub(super) fn heavy() -> std::sync::MutexGuard<'static, ()> {
     static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
     HEAVY.lock().unwrap_or_else(|p| p.into_inner())
 }

@@ -18,7 +18,10 @@
 //! way the call reports Standard as what runs.
 //!
 //! Real time: DFN3 (tract allocates as it infers) runs on a thread of its own
-//! ([`offload`]), one frame behind: that adds 10 ms to its 30 ms. RNNoise, the
+//! ([`offload`]), one frame behind: that adds 10 ms to its 30 ms. That thread runs at
+//! the highest priority a program gets without privileges (time-critical on Windows, as
+//! libwebrtc's audio threads; the top of the normal range on macOS; on Linux, normal):
+//! at normal priority, every core busy (a game) kept it from its frame. RNNoise, the
 //! resamplers and the gain run in place. Per frame, the capture thread doesn't allocate
 //! (a test counts) and takes no lock of ours. What it does do, knowingly:
 //! - takes the hook's lock in libwebrtc's glue (`third_party/README.md`), which

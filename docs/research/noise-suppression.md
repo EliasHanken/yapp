@@ -468,6 +468,13 @@ first-use are not built.
   hands over several frames at once, and allocate when the capture format changes
   (`src/noise/mod.rs` lists these). A frame whose result isn't back goes out
   unprocessed, delayed as much, so the audio stays continuous.
+- DFN3's thread runs at the highest priority a program gets without privileges:
+  time-critical on Windows (as libwebrtc's audio threads), the top of the normal range
+  on macOS. At normal priority, with every core busy (a game, a build) it waited its
+  turn and missed about half its frames (Windows CI, and a Mac with spinning threads;
+  `every_core_busy_doesnt_make_results_late` now checks it). Linux gives no higher
+  priority without a privilege, so there it stays normal; asking rtkit over D-Bus, as
+  PipeWire does, would fix that and is not built.
 - Running again after a pause, a fallback or a gap in capture starts each suppressor
   afresh (silence flushed through it, its delay line emptied): nothing from before goes
   out, and the first 40 ms after are silent.
@@ -510,8 +517,8 @@ cost_per_frame -- --ignored --nocapture` and the tests named):
 processing (the hook itself is tested in a standalone module, and a call's switching
 headless); a real Bluetooth headset at 16 or 8 kHz (the resampling path is tested on
 WAVs); the gain after DFN3 on real voices; slower machines, where the fallback
-thresholds are guesses; and Windows and Linux, where the patch, tract 0.22 and the
-model were not built (CI's jobs are the first check).
+thresholds are guesses; and real Windows and Linux machines (CI builds and tests the
+patch, tract 0.22 and the model there; on a shared runner, not a real call).
 
 ## Sources
 

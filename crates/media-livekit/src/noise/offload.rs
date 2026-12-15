@@ -16,6 +16,13 @@
 //! after a hiccup. In a burst the audio thread waits a moment for the result
 //! ([`BURST_WAIT`], spinning: DFN3 takes about half a millisecond a frame), so a burst
 //! doesn't let the noise through.
+//!
+//! The thread runs at the highest priority the system gives a program without
+//! privileges, as the audio thread does: woken each 10 ms, it must run at once even when
+//! every core is busy (a game, a build). At normal priority it waits its turn behind
+//! them (up to a scheduler quantum, tens of milliseconds on Windows) and misses its
+//! frame. It needs about half a millisecond a frame, and a suppressor too slow for the
+//! machine is stopped by the caller's budget, so it can't hog a core.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -28,9 +35,6 @@ use super::{FRAME, Suppressor};
 
 /// Frames the rings hold each way: room for capture catching up on 80 ms at once.
 const RING_FRAMES: usize = 8;
-/// How long the thread sleeps when there's nothing to do, at most (it is woken for each
-/// frame).
-const IDLE: Duration = Duration::from_millis(50);
 /// A result still missing this long after its frame was handed over is late: three
 /// quarters of a frame, so a call paced at 10 ms with a little jitter still counts it.
 const LATE_AFTER: Duration = Duration::from_micros(7_500);
@@ -91,13 +95,18 @@ impl Offloaded {
             .name("yapp-noise".into())
             .spawn({
                 let stop = stop.clone();
-                move || match make() {
-                    Ok(suppressor) => {
-                        let _ = ready.send(Ok(suppressor.delay()));
-                        work(suppressor, worker_in, worker_out, &stop);
+                move || {
+                    if let Err(e) = raise_priority() {
+                        tracing::info!(error = %e, "noise suppression runs at normal priority");
                     }
-                    Err(e) => {
-                        let _ = ready.send(Err(e));
+                    match make() {
+                        Ok(suppressor) => {
+                            let _ = ready.send(Ok(suppressor.delay()));
+                            work(suppressor, worker_in, worker_out, &stop);
+                        }
+                        Err(e) => {
+                            let _ = ready.send(Err(e));
+                        }
                     }
                 }
             })
@@ -233,8 +242,23 @@ fn work(
             // one is dropped.
             let _ = output.push(frame);
         }
-        thread::park_timeout(IDLE);
+        // Woken for each frame, and to stop.
+        thread::park();
     }
+}
+
+/// Raises the calling thread to the highest priority the system gives a program without
+/// privileges: time-critical in the normal class on Windows (as libwebrtc's audio
+/// threads), the top of the normal policy's range on macOS. On Linux it asks for the
+/// least niceness, which needs a privilege a program usually lacks: there it fails and
+/// the thread stays at normal priority.
+pub(super) fn raise_priority() -> Result<(), String> {
+    use thread_priority::{ThreadPriority, set_current_thread_priority};
+    #[cfg(windows)]
+    let highest = ThreadPriority::Os(thread_priority::WinAPIThreadPriority::TimeCritical.into());
+    #[cfg(not(windows))]
+    let highest = ThreadPriority::Max;
+    set_current_thread_priority(highest).map_err(|e| format!("raising its priority: {e:?}"))
 }
 
 /// A fixed delay, sample by sample.
@@ -277,7 +301,10 @@ mod tests {
     impl Suppressor for Negate {
         fn process(&mut self, input: &[f32], output: &mut [f32]) {
             let wait = *self.0.lock().unwrap_or_else(|p| p.into_inner());
-            thread::sleep(wait);
+            // Not for no time: on Windows that gives the thread's turn away.
+            if !wait.is_zero() {
+                thread::sleep(wait);
+            }
             for (o, i) in output.iter_mut().zip(input) {
                 *o = -i;
             }
@@ -292,14 +319,20 @@ mod tests {
         (0..FRAME).map(|i| (n * FRAME + i) as f32).collect()
     }
 
-    /// Calls `process` every 10 ms, as the audio thread does.
+    /// Calls `process` every 10 ms, as the audio thread does, and at its priority.
     fn paced(offloaded: &mut Offloaded, frames: std::ops::Range<usize>) -> Vec<(Vec<f32>, Timely)> {
+        // As far as it may: not on Linux, usually.
+        let _ = raise_priority();
         let start = Instant::now();
         frames
             .enumerate()
             .map(|(k, n)| {
                 let due = start + Duration::from_millis(10 * k as u64);
-                thread::sleep(due.saturating_duration_since(Instant::now()));
+                let wait = due.saturating_duration_since(Instant::now());
+                // Not for no time: on Windows that gives the thread's turn away.
+                if !wait.is_zero() {
+                    thread::sleep(wait);
+                }
                 let mut out = vec![0.0; FRAME];
                 let timely = offloaded.process(&frame(n), &mut out);
                 (out, timely)
@@ -309,26 +342,21 @@ mod tests {
 
     #[test]
     fn results_come_one_frame_behind_and_on_time() {
+        let _heavy = super::super::tests::heavy();
         let wait = Arc::new(Mutex::new(Duration::ZERO));
         let mut offloaded = Offloaded::start(move || Ok(Box::new(Negate(wait)))).unwrap();
         assert_eq!(offloaded.delay(), FRAME, "one frame behind");
         let out = paced(&mut offloaded, 0..20);
-        let mut late = 0;
         for (n, (samples, timely)) in out.iter().enumerate().skip(1) {
-            if *timely != Timely::OnTime {
-                // A busy machine (a shared CI runner) can keep the thread from waking
-                // in time now and then; the budget allows for a few a second.
-                late += 1;
-                continue;
-            }
+            assert_eq!(*timely, Timely::OnTime, "frame {n}");
             let want: Vec<f32> = frame(n - 1).iter().map(|s| -s).collect();
             assert_eq!(samples, &want, "frame {n} gives frame {}'s result", n - 1);
         }
-        assert!(late <= 3, "{late} of 19 frames missed");
     }
 
     #[test]
     fn a_result_not_back_in_time_is_late_and_the_dry_frame_goes_out_instead() {
+        let _heavy = super::super::tests::heavy();
         let wait = Arc::new(Mutex::new(Duration::ZERO));
         let mut offloaded = Offloaded::start({
             let wait = wait.clone();
@@ -352,22 +380,72 @@ mod tests {
         // Fast again: back on time, and in step (late results were dropped).
         *wait.lock().unwrap() = Duration::ZERO;
         let again = paced(&mut offloaded, 15..40);
-        let on_time = again
+        // The thread finishes the slow frame it's on and the ones queued behind it
+        // (within 50 ms); from then on every result is on time.
+        for (k, (samples, timely)) in again.iter().enumerate().skip(5) {
+            assert_eq!(*timely, Timely::OnTime, "frame {}", 15 + k);
+            let want: Vec<f32> = frame(15 + k - 1).iter().map(|s| -s).collect();
+            assert_eq!(samples, &want, "frame {}", 15 + k);
+        }
+    }
+
+    /// Like a game or a build on every core: normal-priority threads that never wait.
+    struct BusyCores {
+        stop: Arc<AtomicBool>,
+        threads: Vec<JoinHandle<()>>,
+    }
+
+    impl BusyCores {
+        fn start() -> BusyCores {
+            let stop = Arc::new(AtomicBool::new(false));
+            let cores = thread::available_parallelism().map_or(4, |n| n.get());
+            let threads = (0..cores * 2)
+                .map(|_| {
+                    let stop = stop.clone();
+                    thread::spawn(move || {
+                        while !stop.load(Ordering::Relaxed) {
+                            std::hint::spin_loop();
+                        }
+                    })
+                })
+                .collect();
+            BusyCores { stop, threads }
+        }
+    }
+
+    impl Drop for BusyCores {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            for thread in self.threads.drain(..) {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(
+        target_os = "linux",
+        ignore = "Linux gives a program no higher priority without a privilege"
+    )]
+    fn every_core_busy_doesnt_make_results_late() {
+        let _heavy = super::super::tests::heavy();
+        let wait = Arc::new(Mutex::new(Duration::ZERO));
+        let mut offloaded = Offloaded::start(move || Ok(Box::new(Negate(wait)))).unwrap();
+        let _busy = BusyCores::start();
+        let out = paced(&mut offloaded, 0..100);
+        let missed: Vec<(usize, Timely)> = out
             .iter()
             .enumerate()
-            .filter(|(_, (_, timely))| *timely == Timely::OnTime)
-            .inspect(|(k, (samples, _))| {
-                let want: Vec<f32> = frame(15 + k - 1).iter().map(|s| -s).collect();
-                assert_eq!(samples, &want, "frame {}", 15 + k);
-            })
-            .count();
-        // The first few may still be dropping late results; then on time (a busy
-        // machine may miss the odd one).
-        assert!(on_time >= 18, "{on_time} of 25 on time");
+            .skip(1)
+            .filter(|(_, (_, timely))| *timely != Timely::OnTime)
+            .map(|(n, (_, timely))| (n, *timely))
+            .collect();
+        assert!(missed.is_empty(), "missed {missed:?}");
     }
 
     #[test]
     fn frames_handed_over_at_once_are_missed_but_not_late() {
+        let _heavy = super::super::tests::heavy();
         let wait = Arc::new(Mutex::new(Duration::from_millis(1)));
         let mut offloaded = Offloaded::start(move || Ok(Box::new(Negate(wait)))).unwrap();
         let _ = paced(&mut offloaded, 0..5);
