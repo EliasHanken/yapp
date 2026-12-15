@@ -471,10 +471,15 @@ first-use are not built.
 - DFN3's thread runs at the highest priority a program gets without privileges:
   time-critical on Windows (as libwebrtc's audio threads), the top of the normal range
   on macOS. At normal priority, with every core busy (a game, a build) it waited its
-  turn and missed about half its frames (Windows CI, and a Mac with spinning threads;
-  `every_core_busy_doesnt_make_results_late` now checks it). Linux gives no higher
-  priority without a privilege, so there it stays normal; asking rtkit over D-Bus, as
-  PipeWire does, would fix that and is not built.
+  turn and missed about half its frames (Windows CI, and a Mac with spinning threads).
+  Linux gives no higher priority without a privilege, so there it stays normal; asking
+  rtkit over D-Bus, as PipeWire does, would fix that and is not built.
+- What the audio thread decides (on time, a burst waited for, late, the dry frame, which
+  result goes where) is tested apart from threads and the clock
+  (`src/noise/offload/handover.rs`). Whether a real machine keeps the deadlines (every
+  frame on time, with every core busy, bursts waited for) is a hardware check, run by
+  hand rather than on CI's shared machines:
+  `cargo test --release -p yapp-media-livekit --lib noise::offload::hardware -- --ignored --test-threads=1`.
 - Running again after a pause, a fallback or a gap in capture starts each suppressor
   afresh (silence flushed through it, its delay line emptied): nothing from before goes
   out, and the first 40 ms after are silent.
