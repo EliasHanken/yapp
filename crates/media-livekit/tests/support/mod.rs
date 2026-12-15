@@ -18,7 +18,7 @@ use url::Url;
 use yapp_client_core::call::CallState;
 use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelKind, ChannelMedium, UserId};
-use yapp_media_livekit::{Headless, LiveKitEngine, SAMPLE_RATE};
+use yapp_media_livekit::{Headless, LiveKitEngine, SAMPLE_RATE, Say};
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::auth::hash_password;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
@@ -114,6 +114,8 @@ pub struct Ear {
 #[derive(Default)]
 struct Heard {
     last_loud: Option<Instant>,
+    /// When each loud stretch began (loud after a tenth of a second without).
+    onsets: Vec<Instant>,
     /// The last half second, oldest first.
     recent: Vec<i16>,
 }
@@ -129,7 +131,14 @@ impl Ear {
             let mut by = ear.by.lock().unwrap();
             let heard = by.entry(who.to_owned()).or_default();
             if samples.iter().any(|s| s.unsigned_abs() > LOUD) {
-                heard.last_loud = Some(Instant::now());
+                let now = Instant::now();
+                if heard
+                    .last_loud
+                    .is_none_or(|at| now - at > Duration::from_millis(100))
+                {
+                    heard.onsets.push(now);
+                }
+                heard.last_loud = Some(now);
             }
             heard.recent.extend_from_slice(samples);
             let extra = heard.recent.len().saturating_sub(KEEP);
@@ -143,6 +152,14 @@ impl Ear {
         by.get(&who.to_string())
             .and_then(|h| h.last_loud)
             .is_some_and(|at| at > since)
+    }
+
+    /// When `who` was first heard loud at or after `since`, after a tenth of a second
+    /// without.
+    pub fn onset_after(&self, who: UserId, since: Instant) -> Option<Instant> {
+        let by = self.by.lock().unwrap();
+        let heard = by.get(&who.to_string())?;
+        heard.onsets.iter().copied().find(|at| *at >= since)
     }
 
     /// How much of the last half second from `who` is a tone at `hz` (see
@@ -247,10 +264,16 @@ impl Stack {
 
     /// Signs `name` in on a device of their own that says a tone at `hz`.
     pub async fn sign_in(&self, name: &'static str, hz: f64) -> Person {
+        self.sign_in_saying(name, hz, Headless::tone(hz)).await
+    }
+
+    /// Signs `name` in on a device of their own that says `say` (a tone at `hz`, at
+    /// least now and then).
+    pub async fn sign_in_saying(&self, name: &'static str, hz: f64, say: Say) -> Person {
         let id = self.member(name).await;
         let ear = Ear::new();
         let engine = LiveKitEngine::headless(Headless {
-            say: Headless::tone(hz),
+            say,
             hear: Some(ear.hear()),
         });
         let config = ClientConfig {

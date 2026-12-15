@@ -137,6 +137,17 @@ The app server checks this when it starts and refuses to run if LiveKit isn't re
 or doesn't revoke tokens. Start LiveKit first. Keep the two servers' clocks in sync (NTP):
 LiveKit refuses removals from a server whose clock is more than a minute off.
 
+Also have LiveKit say who is speaking every 100 ms rather than its default 400 ms, and
+without averaging two of those, so the speaking ring on someone's avatar follows their
+voice instead of lagging up to a second behind. It only sends an update when someone's
+level changes, so this costs little:
+
+```yaml
+audio:
+  update_interval: 100
+  smooth_intervals: 1
+```
+
 ## 6. The first account
 
 ```sh

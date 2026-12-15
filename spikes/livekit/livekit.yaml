@@ -13,3 +13,7 @@ logging:
 # so they can't rejoin with them. See docs/research/livekit-spike.md.
 token_revocation:
   enabled: true
+# Who is speaking, judged every 100 ms without averaging, as in docs/self-hosting.md.
+audio:
+  update_interval: 100
+  smooth_intervals: 1

@@ -50,7 +50,7 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 rusqlite = "0.43"
 tempfile = "3"
 anyhow = "1"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 tokio-util = "0.7"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 
