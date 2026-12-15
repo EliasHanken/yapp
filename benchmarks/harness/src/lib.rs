@@ -5,3 +5,5 @@ pub mod marks;
 pub mod proc_tree;
 pub mod redact;
 pub mod stats;
+pub mod switches;
+pub mod tail;

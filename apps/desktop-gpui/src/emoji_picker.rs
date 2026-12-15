@@ -683,7 +683,7 @@ impl Shell {
                     EmojiEvent::Sticker(sticker) => this.send_sticker(sticker.clone(), cx),
                     EmojiEvent::Gif { gif, query } => match target {
                         EmojiTarget::Edit => this.edit_gif_picked(gif.clone(), query.clone(), cx),
-                        _ => this.send_gif(gif.clone(), query.clone(), cx),
+                        _ => this.put_gif_in_draft(gif.clone(), query.clone(), cx),
                     },
                     EmojiEvent::Dismiss => {}
                 }

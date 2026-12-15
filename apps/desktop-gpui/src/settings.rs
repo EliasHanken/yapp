@@ -1,6 +1,6 @@
 //! Account panel (⌘, or click your name): change your password, see and sign out the
-//! devices signed in to your account, see who you blocked (`safety`), and, for instance
-//! admins, invite people and see who hit rate limits.
+//! devices signed in to your account, see who you blocked (`safety`), this device's voice
+//! and sounds, and, for instance admins, invite people and see who hit rate limits.
 
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
@@ -16,7 +16,6 @@ use yapp_protocol::http::{InviteDto, RateLimitHitDto, SessionDto, UserDto};
 use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::icons::{Icon, icon, icon_button};
-use crate::noise_suppression::NoiseControl;
 use crate::profile_editor::{Dismiss, ProfileEditor};
 use crate::remote::Remote;
 use crate::shell::input_colors;
@@ -24,6 +23,7 @@ use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
 
 mod safety;
+mod sounds;
 mod voice;
 
 /// The settings window's tabs, in order.
@@ -34,6 +34,7 @@ pub enum SettingsTab {
     Devices,
     Blocked,
     Voice,
+    Sounds,
     Invites,
     RateLimits,
 }
@@ -60,7 +61,7 @@ impl SettingsTab {
             },
             TabGroup {
                 title: "This device",
-                tabs: vec![SettingsTab::Voice],
+                tabs: vec![SettingsTab::Voice, SettingsTab::Sounds],
             },
             TabGroup {
                 title: "This server",
@@ -81,6 +82,7 @@ impl SettingsTab {
             SettingsTab::Devices => Icon::Devices,
             SettingsTab::Blocked => Icon::Blocked,
             SettingsTab::Voice => Icon::Mic,
+            SettingsTab::Sounds => Icon::ChannelUnmuted,
             SettingsTab::Invites => Icon::Invites,
             SettingsTab::RateLimits => Icon::RateLimits,
         }
@@ -93,6 +95,7 @@ impl SettingsTab {
             SettingsTab::Devices => "Devices",
             SettingsTab::Blocked => "Blocked",
             SettingsTab::Voice => "Voice",
+            SettingsTab::Sounds => "Sounds",
             SettingsTab::Invites => "Invites",
             SettingsTab::RateLimits => "Rate limits",
         }
@@ -134,6 +137,8 @@ pub struct SettingsPanel {
     password_result: Option<Result<String, String>>,
     changing: bool,
     voice: voice::VoicePage,
+    /// Why the last sound setting didn't save.
+    sounds_result: Option<String>,
     tab: SettingsTab,
     profile: Entity<ProfileEditor>,
     focus: FocusHandle,
@@ -147,7 +152,6 @@ impl SettingsPanel {
         client: ClientHandle,
         theme: Theme,
         workspace: Option<(WorkspaceId, String)>,
-        noise: NoiseControl,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -170,7 +174,7 @@ impl SettingsPanel {
                 cx.emit(SettingsEvent::Dismiss)
             }));
         }
-        let voice = voice::VoicePage::new(noise, theme, cx);
+        let voice = voice::VoicePage::new(theme, cx);
         let mut panel = SettingsPanel {
             theme,
             rt,
@@ -188,6 +192,7 @@ impl SettingsPanel {
             password_result: None,
             changing: false,
             voice,
+            sounds_result: None,
             tab: SettingsTab::Profile,
             profile,
             focus: cx.focus_handle(),
@@ -733,6 +738,7 @@ impl Render for SettingsPanel {
             SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
             SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),
             SettingsTab::Voice => self.render_voice(cx).into_any_element(),
+            SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits().into_any_element(),
             SettingsTab::Invites => match self.render_invites(cx) {
                 Some(invites) => invites.into_any_element(),
@@ -799,7 +805,7 @@ mod tests {
         };
         let device = TabGroup {
             title: "This device",
-            tabs: vec![Voice],
+            tabs: vec![Voice, Sounds],
         };
         assert_eq!(
             SettingsTab::groups(false),

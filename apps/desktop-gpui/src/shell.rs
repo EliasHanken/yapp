@@ -123,8 +123,6 @@ pub struct Shell {
     /// The chat can't be shown (reading the cache failed).
     load_error: Option<String>,
     pub(crate) client: ClientHandle,
-    /// This session's noise suppression, as settings show it.
-    noise: crate::noise_suppression::NoiseControl,
     pub(crate) fixture: bool,
     signing_out: bool,
     /// The status menu above the user card is open.
@@ -143,6 +141,9 @@ pub struct Shell {
     /// The conversation whose call stage you folded down to a strip of faces: only that
     /// one, so another call (or this one, once you've moved on) starts unfolded.
     pub(crate) stage_folded: Option<ChannelId>,
+    /// The call stage's height once you've dragged its edge (`None`: a share of the
+    /// window).
+    pub(crate) stage_height: Option<f32>,
     pub(crate) ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
@@ -177,8 +178,10 @@ pub struct Shell {
     pub(crate) window_active: bool,
     /// Files picked or dropped to go with the next message.
     pub(crate) pending_files: Vec<PendingFile>,
-    /// Those files are uploading (sending is blocked meanwhile).
-    pub(crate) uploading: bool,
+    /// GIFs picked to go with the next message, one per channel.
+    pub(crate) draft_gifs: crate::draft_gif::DraftGifs,
+    /// A draft with files or a GIF is being sent (another send waits for it).
+    pub(crate) sending: bool,
     /// Local copies of messages' files, as fetched.
     pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
     /// Local copies of profile pictures and banners, as fetched.
@@ -219,6 +222,10 @@ pub struct Shell {
     /// Views of channels visited before, kept across switches (see `views.rs`).
     views: HashMap<ChannelId, ChannelView>,
     pub(crate) probe: Rc<Cell<Option<Instant>>>,
+    /// Rings, joins, mute and messages (see `sounds.rs`).
+    pub(crate) sounds: crate::sounds::Sounds,
+    /// Checks back when a call you started would stop ringing unanswered.
+    pub(crate) call_timeout: Option<Task<()>>,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -265,6 +272,7 @@ impl Shell {
                     crate::motion::refresh(&mut this.motion_checked, cx);
                 } else {
                     this.let_go_of_talk_key();
+                    this.note_mentions_seen();
                 }
                 this.mark_seen_if_watching(cx);
             }),
@@ -298,7 +306,6 @@ impl Shell {
             rt,
             load_error: None,
             connection: client.connection(),
-            noise: crate::noise_suppression::NoiseControl::new(client.clone()),
             client,
             fixture,
             signing_out: false,
@@ -310,6 +317,7 @@ impl Shell {
             workspaces: Vec::new(),
             directs: Vec::new(),
             stage_folded: None,
+            stage_height: None,
             ws_ix: 0,
             channel: None,
             list: None,
@@ -340,7 +348,8 @@ impl Shell {
             window_active: window.is_window_active(),
             motion_checked: None,
             pending_files: Vec::new(),
-            uploading: false,
+            draft_gifs: Default::default(),
+            sending: false,
             local_files: HashMap::new(),
             profile_images: ProfileImages::default(),
             channel_members: Default::default(),
@@ -355,6 +364,11 @@ impl Shell {
             history_complete: HashSet::new(),
             views: HashMap::new(),
             probe,
+            // Never in tests (no audio hardware there) or a fixture.
+            sounds: crate::sounds::Sounds::new(
+                !cfg!(test) && !fixture && crate::sounds::Sounds::allowed_by_env(),
+            ),
+            call_timeout: None,
             _subs: subs,
             _tasks: Vec::new(),
         };
@@ -363,6 +377,12 @@ impl Shell {
             shell.watch_idle(cx);
         }
         shell.reload_workspaces();
+        // What sounds compare against: opening the app plays nothing, and mentions
+        // from before it opened aren't news.
+        shell.observe_sounds(cx);
+        if !shell.window_active {
+            shell.note_mentions_seen();
+        }
         if let Some((ws, ch)) = shell.initial_channel() {
             shell.ws_ix = ws;
             shell.select_channel(ch, cx);
@@ -433,7 +453,9 @@ impl Shell {
     fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
         match ev {
             Some(ClientEvent::MessagesChanged { channel_id }) => {
+                let unread_before = self.unread_of(channel_id);
                 self.refresh_unread(channel_id);
+                self.message_sound(channel_id, unread_before);
                 if self.channel == Some(channel_id) {
                     self.refresh_list();
                     self.mark_seen_if_watching(cx);
@@ -445,12 +467,13 @@ impl Shell {
                 self.channel_members.forget();
                 self.refresh_list();
             }
-            // Statuses are read while rendering (the open panel redraws with us).
-            Some(ClientEvent::PresenceChanged) => {}
+            // Statuses are read while rendering (the open panel redraws with us); yours
+            // going Do Not Disturb silences a ring.
+            Some(ClientEvent::PresenceChanged) => self.sounds.status_changed(&self.client),
             // Whose messages are hidden is read while rendering.
             Some(ClientEvent::BlocksChanged) => {}
-            // Who is in voice is read while rendering.
-            Some(ClientEvent::VoiceChanged) => {}
+            // Who is in voice is read while rendering; it may call for a sound.
+            Some(ClientEvent::VoiceChanged) => self.observe_sounds(cx),
             // The call's state (voice bar) and who is speaking (rings) are read while
             // rendering; a call that ends closes its details (below).
             Some(ClientEvent::CallChanged | ClientEvent::SpeakingChanged) => {
@@ -465,12 +488,14 @@ impl Shell {
                     self.call_details.close();
                 }
             }
-            // Incoming calls (their cards, the stage) are read while rendering.
-            Some(ClientEvent::RingChanged { .. }) => {}
-            // Who declined your call (the stage) is read while rendering.
-            Some(ClientEvent::DeclinesChanged { .. }) => {}
-            // Settings' Voice page reads the devices while rendering: redraw it if open.
-            Some(ClientEvent::AudioDevicesChanged) => {
+            // Incoming calls (their cards, the stage) and who declined your call are
+            // read while rendering; the ring itself is a sound.
+            Some(ClientEvent::RingChanged { .. } | ClientEvent::DeclinesChanged { .. }) => {
+                self.observe_sounds(cx)
+            }
+            // Settings' Voice page reads the devices and noise suppression while
+            // rendering: redraw it if open.
+            Some(ClientEvent::AudioDevicesChanged | ClientEvent::NoiseSuppressionChanged) => {
                 if let Some(modal) = &self.modal {
                     let page = modal.view.entity_id();
                     let app: &mut gpui::App = cx;
@@ -499,6 +524,7 @@ impl Shell {
                 // Who can read a channel may have changed with it.
                 self.channel_members.forget();
                 self.channels_changed(cx);
+                self.observe_sounds(cx);
             }
         }
         cx.notify();
@@ -591,7 +617,7 @@ impl Shell {
         self.highlighted = None;
         self.loading_older = false;
         self.confirm_delete = None;
-        if !self.uploading {
+        if !self.sending {
             self.pending_files.clear();
         }
         // An edit belongs to the channel being left.
@@ -745,6 +771,13 @@ impl Shell {
             Layer::QuickReactions => self.reacting.is_some(),
             Layer::PendingDelete => self.confirm_delete.is_some(),
             Layer::Suggestions => self.shortcode.is_some() || self.mention.is_some(),
+            // Not while it's being sent: it can't be taken back then.
+            Layer::DraftGif => {
+                !self.sending
+                    && self
+                        .channel
+                        .is_some_and(|c| self.draft_gifs.get(c).is_some())
+            }
             Layer::Reply => self.replying_to.is_some(),
             Layer::Selection => self.text_selection.is_some(),
             Layer::Highlight => self.highlighted.is_some(),
@@ -793,9 +826,7 @@ impl Shell {
         }
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let workspace = (self.workspaces.get(self.ws_ix)).map(|w| (w.id, w.name.clone()));
-        let noise = self.noise.clone();
-        let panel =
-            cx.new(|cx| SettingsPanel::new(rt, client, theme, workspace, noise, window, cx));
+        let panel = cx.new(|cx| SettingsPanel::new(rt, client, theme, workspace, window, cx));
         let sub = cx.subscribe_in(
             &panel,
             window,
@@ -850,7 +881,12 @@ impl Shell {
         self.open_modal(ModalKind::ChannelEditor, dialog, sub, window, cx);
     }
 
-    fn open_new_item(&mut self, item: NewItem, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_new_item(
+        &mut self,
+        item: NewItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let dialog = cx.new(|cx| NewItemDialog::new(rt, client, theme, item, window, cx));
         let sub = cx.subscribe_in(
@@ -2303,7 +2339,7 @@ impl Render for Shell {
                 let wide = window.viewport_size().width >= px(INSPECTOR_MIN_WINDOW);
                 let banner = self.render_banner();
                 let header = self.render_header(cx);
-                let stage = self.render_stage(cx);
+                let stage = self.render_stage(window, cx);
                 let body = self.render_body(cx);
                 let composer = match self.render_blocked_note() {
                     Some(note) => note,
@@ -2323,11 +2359,20 @@ impl Render for Shell {
                             .h_full()
                             .flex()
                             .flex_col()
-                            .child(header)
-                            .children(banner)
-                            .children(stage)
-                            .child(body)
-                            .child(composer),
+                            .map(|d| {
+                                if crate::welcome::welcome_shown(
+                                    self.workspaces.len(),
+                                    self.channel.is_some(),
+                                ) {
+                                    d.child(self.render_welcome(cx))
+                                } else {
+                                    d.child(header)
+                                        .children(banner)
+                                        .children(stage)
+                                        .child(body)
+                                        .child(composer)
+                                }
+                            }),
                     )
                     .when(self.inspector && wide, |d| d.child(self.render_details(cx)))
             }

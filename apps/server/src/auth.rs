@@ -96,7 +96,8 @@ pub(crate) fn random_token(prefix: &str) -> anyhow::Result<String> {
 pub struct SessionMeta<'a> {
     /// Shown in the session list (from the User-Agent).
     pub label: Option<&'a str>,
-    /// The client network ([`login_standing`] trusts it later).
+    /// The client's exact address ([`login_standing`] trusts it later); see
+    /// [`crate::client_addr::Client::network`].
     pub client: Option<&'a str>,
 }
 
@@ -499,7 +500,7 @@ pub const TRUST_DAYS: i32 = 30;
 pub struct LoginStanding {
     /// The account, if `username` names one.
     pub user: Option<UserId>,
-    /// It signed in from this client in the last [`TRUST_DAYS`], in a session that was
+    /// It signed in from this exact address in the last [`TRUST_DAYS`], in a session that was
     /// not signed out remotely or ended by a password change.
     pub trusted: bool,
 }

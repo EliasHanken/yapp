@@ -14,6 +14,7 @@ use hmac::{KeyInit, Mac};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use yapp_protocol::http::MediaEngine;
+use yapp_protocol::share::MediaSource;
 
 use super::{BoxFuture, Credential, MediaBackend, Occupant, Pass};
 
@@ -138,6 +139,11 @@ impl MediaBackend for LiveKit {
 
     fn admit(&self, pass: &Pass) -> Credential {
         let who = Occupant::of(pass.user, pass.channel);
+        let sources: Vec<&str> = pass
+            .sources
+            .iter()
+            .filter_map(|s| track_source(*s))
+            .collect();
         let claims = json!({
             "iss": self.config.api_key,
             "sub": who.identity,
@@ -147,9 +153,9 @@ impl MediaBackend for LiveKit {
                 "room": who.room,
                 "roomJoin": true,
                 "canSubscribe": true,
-                "canPublish": true,
+                "canPublish": !sources.is_empty(),
                 "canPublishData": false,
-                "canPublishSources": ["microphone"],
+                "canPublishSources": sources,
             },
         });
         Credential {
@@ -183,6 +189,17 @@ impl MediaBackend for LiveKit {
             self.remove(who).await?;
             Ok(())
         })
+    }
+}
+
+/// LiveKit's name for `source` in a token's `canPublishSources`, if it has one.
+fn track_source(source: MediaSource) -> Option<&'static str> {
+    match source {
+        MediaSource::Microphone => Some("microphone"),
+        MediaSource::ScreenShare => Some("screen_share"),
+        MediaSource::ScreenShareAudio => Some("screen_share_audio"),
+        MediaSource::Camera => Some("camera"),
+        MediaSource::Unknown => None,
     }
 }
 

@@ -384,7 +384,7 @@ pub struct SetRoleRequest {
 #[serde(deny_unknown_fields)]
 pub struct PostMessageRequest {
     pub client_message_id: ClientMessageId,
-    /// May be blank when the message carries files.
+    /// May be blank when the message carries files or a GIF.
     pub body: String,
     /// Files uploaded to this channel by you and not sent yet (at most
     /// [`yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE`]).
@@ -393,6 +393,23 @@ pub struct PostMessageRequest {
     /// The message in this channel this one answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<MessageId>,
+    /// A GIF from the server's GIF provider to go with the text and files: the server
+    /// looks it up, as for [`SendGifRequest`]. A server too old to know this field
+    /// refuses the whole message (unknown fields are), rather than dropping the GIF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gif: Option<GifChoice>,
+}
+
+/// A GIF picked from the server's GIF provider, to send: its id, and the search that
+/// found it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GifChoice {
+    /// [`GifDto::id`], from a search or trending page.
+    pub gif_id: String,
+    /// The search that found it (none from trending), which the provider may want.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
 }
 
 /// The message another answers: where it is, not what it says, so its edits and
@@ -500,6 +517,8 @@ impl CallRecordDto {
 /// `POST /v1/channels/{id}/gifs`: send a GIF from the server's GIF provider as a
 /// message. Only its id: the server looks the GIF up with the provider itself, so a
 /// message can't carry files from anywhere else. Answers like posting a message.
+/// Superseded by [`PostMessageRequest::gif`], which also carries text and files; kept
+/// for apps that still send GIFs this way.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendGifRequest {
     pub client_message_id: ClientMessageId,
@@ -803,6 +822,9 @@ pub enum RateLimitKind {
     Gifs,
     /// Starting calls in conversations (M2a slice 8); joining one going on is free.
     Calls,
+    /// Showing yourself louder in voice (M2b): unmuting, undeafening, starting or
+    /// switching a share.
+    Voice,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,
@@ -837,6 +859,9 @@ pub struct VoiceStateDto {
     pub self_mute: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub self_deaf: bool,
+    /// What they're sharing (M2b, `share.v1`); left out when nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<crate::share::ShareDto>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -879,6 +904,10 @@ pub struct MediaGrantDto {
     /// Connecting with it fails after this.
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: OffsetDateTime,
+    /// What it lets you send (`share.v1`); the media server refuses the rest. Passes
+    /// from older servers don't say, and are the microphone's.
+    #[serde(default = "crate::share::sources_before_sharing")]
+    pub sources: Vec<crate::share::MediaSource>,
 }
 
 impl std::fmt::Debug for MediaGrantDto {
@@ -889,6 +918,7 @@ impl std::fmt::Debug for MediaGrantDto {
             .field("room", &self.room)
             .field("token", &Redacted)
             .field("expires_at", &self.expires_at)
+            .field("sources", &self.sources)
             .finish()
     }
 }

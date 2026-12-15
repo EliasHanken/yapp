@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::MediaEngine;
+use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
 use yapp_server::media::{MediaBackend, Occupant, Pass};
 
@@ -118,17 +119,23 @@ fn verified_claims(token: &str) -> Value {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap()
 }
 
-#[tokio::test]
-async fn a_pass_is_a_signed_token_for_one_room_and_the_microphone() {
-    let lk = livekit("http://127.0.0.1:9");
-    assert_eq!(lk.engine(), MediaEngine::LiveKit);
+fn pass(sources: Vec<MediaSource>) -> Pass {
     let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
-    let pass = Pass {
+    Pass {
         user: UserId::new(),
         channel: ChannelId::new(),
         not_before: now,
         expires_at: now + time::Duration::seconds(60),
-    };
+        sources,
+    }
+}
+
+#[tokio::test]
+async fn a_pass_is_a_signed_token_for_one_room_and_the_microphone() {
+    let lk = livekit("http://127.0.0.1:9");
+    assert_eq!(lk.engine(), MediaEngine::LiveKit);
+    let pass = pass(vec![MediaSource::Microphone]);
+    let now = pass.not_before;
 
     let cred = lk.admit(&pass);
     assert_eq!(cred.url, "wss://media.example.test");
@@ -146,8 +153,70 @@ async fn a_pass_is_a_signed_token_for_one_room_and_the_microphone() {
     assert_eq!(video["roomJoin"], true);
     assert_eq!(video["canSubscribe"], true);
     assert_eq!(video["canPublish"], true);
-    assert_eq!(video["canPublishSources"], json!(["microphone"]));
+    assert_eq!(
+        video["canPublishSources"],
+        json!(["microphone"]),
+        "without sharing in the pass, LiveKit refuses a screen share"
+    );
     assert!(video.get("roomAdmin").is_none(), "no admin powers");
+}
+
+#[tokio::test]
+async fn a_pass_with_sharing_also_publishes_a_screen_and_its_sound() {
+    let lk = livekit("http://127.0.0.1:9");
+    let pass = pass(vec![
+        MediaSource::Microphone,
+        MediaSource::ScreenShare,
+        MediaSource::ScreenShareAudio,
+    ]);
+    let claims = verified_claims(&lk.admit(&pass).token);
+    let video = &claims["video"];
+    assert_eq!(video["canPublish"], true);
+    assert_eq!(
+        video["canPublishSources"],
+        json!(["microphone", "screen_share", "screen_share_audio"])
+    );
+}
+
+#[tokio::test]
+async fn a_pass_that_sends_nothing_publishes_nothing() {
+    let lk = livekit("http://127.0.0.1:9");
+    let claims = verified_claims(&lk.admit(&pass(Vec::new())).token);
+    assert_eq!(claims["video"]["canPublish"], false);
+    assert_eq!(claims["video"]["canPublishSources"], json!([]));
+    let unknown = pass(vec![MediaSource::Unknown]);
+    let claims = verified_claims(&lk.admit(&unknown).token);
+    assert_eq!(
+        claims["video"]["canPublish"], false,
+        "a source LiveKit has no name for grants nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_pass_grants_its_own_room_and_nothing_wider() {
+    let lk = livekit("http://127.0.0.1:9");
+    let pass = pass(vec![MediaSource::Microphone, MediaSource::ScreenShare]);
+    let claims = verified_claims(&lk.admit(&pass).token);
+    let video = claims["video"].as_object().unwrap();
+    assert_eq!(
+        video["room"],
+        pass.channel.to_string(),
+        "this channel's room"
+    );
+    let mut granted: Vec<&str> = video.keys().map(String::as_str).collect();
+    granted.sort_unstable();
+    assert_eq!(
+        granted,
+        [
+            "canPublish",
+            "canPublishData",
+            "canPublishSources",
+            "canSubscribe",
+            "room",
+            "roomJoin"
+        ],
+        "no admin, listing, creating, recording or other rooms"
+    );
 }
 
 #[tokio::test]

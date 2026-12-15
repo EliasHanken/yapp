@@ -116,7 +116,8 @@ macro_rules! select_messages {
 }
 pub(crate) use select_messages;
 
-/// What a new message carries: text, files, or both; and what it answers, if anything.
+/// What a new message carries: text, files, a GIF, or a mix; and what it answers, if
+/// anything.
 pub struct Content {
     body: String,
     attachments: Vec<AttachmentId>,
@@ -125,13 +126,12 @@ pub struct Content {
 }
 
 impl Content {
-    /// Validate a send: the text may be blank only if there are files.
+    /// Validate a send's text and files. The text may be blank here: a message with
+    /// nothing in it is refused when it's posted ([`post_message`]), as a GIF may yet
+    /// join it ([`Content::with_gif`]).
     pub fn new(text: &str, attachments: Vec<AttachmentId>) -> Result<Self, AppError> {
         let body = MessageBody::parse_optional(text)
             .map_err(|e| AppError::InvalidRequest(e.to_string()))?;
-        if body.is_none() && attachments.is_empty() {
-            return Err(AppError::InvalidRequest(BodyError::Empty.to_string()));
-        }
         if attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
             return Err(AppError::InvalidRequest(format!(
                 "a message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
@@ -145,14 +145,11 @@ impl Content {
         })
     }
 
-    /// A GIF on its own, as the server's GIF provider has it
-    /// ([`crate::gifs::Gifs::resolve`]).
-    pub fn gif(gif: GifDto) -> Self {
+    /// With `gif`, as the server's GIF provider has it ([`crate::gifs::Gifs::resolve`]).
+    pub fn with_gif(self, gif: GifDto) -> Self {
         Content {
-            body: String::new(),
-            attachments: Vec::new(),
-            reply_to: None,
             gif: Some(gif),
+            ..self
         }
     }
 
@@ -162,6 +159,10 @@ impl Content {
             reply_to: message,
             ..self
         }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.body.is_empty() && self.attachments.is_empty() && self.gif.is_none()
     }
 }
 
@@ -176,7 +177,7 @@ impl From<MessageBody> for Content {
     }
 }
 
-/// Post a message: authorize, lock the channel row, deduplicate by
+/// Post a message, which must carry something: authorize, lock the channel row, deduplicate by
 /// `(author, client_message_id)`, assign the next seq, attach its files, commit, then
 /// return.
 pub async fn post_message(
@@ -187,6 +188,9 @@ pub async fn post_message(
     content: impl Into<Content>,
 ) -> Result<PostOutcome, AppError> {
     let content = content.into();
+    if content.is_empty() {
+        return Err(AppError::InvalidRequest(BodyError::Empty.to_string()));
+    }
     match try_post(pool, author, channel, client_message_id, &content).await {
         // A concurrent insert of the same key in a different channel: look again.
         Err(PostError::Db(e)) if is_unique_violation(&e) => {

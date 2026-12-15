@@ -1,0 +1,10 @@
+{
+  "os": "Windows",
+  "os_version": "11 (26300)",
+  "cpu": "AMD Ryzen 7 9800X3D 8-Core Processor",
+  "ram_bytes": 33490894848,
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "git_commit": "5901090f70a2feab2e5d61d5a7de483f1f483700",
+  "profile": "release",
+  "display_hz": null
+}

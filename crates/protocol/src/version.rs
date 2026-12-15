@@ -21,8 +21,20 @@ pub const DIRECTORY: &str = "directory.v1";
 /// it ignore it, as any unknown frame).
 pub const CALLS: &str = "calls.v1";
 
+/// Screen sharing (M2b): `sources` in media passes, `sharing` in voice states, and
+/// `PUT`/`DELETE /v1/voice/share` (see [`crate::share`]). Older apps ignore the fields.
+pub const SHARE: &str = "share.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
-pub const FEATURES: &[&str] = &["resume.v1", PRESENCE, VOICE, TYPING, DIRECTORY, CALLS];
+pub const FEATURES: &[&str] = &[
+    "resume.v1",
+    PRESENCE,
+    VOICE,
+    TYPING,
+    DIRECTORY,
+    CALLS,
+    SHARE,
+];
 
 /// The version to speak with a peer requesting `client`, if supported.
 pub fn negotiate(client: u32) -> Option<u32> {

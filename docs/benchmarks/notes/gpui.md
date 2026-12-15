@@ -74,6 +74,8 @@ channels, search button and retry buttons, with a visible focus ring.
   - `painted_*`: dispatch → end of the first paint showing the target channel.
   - `next_frame_*`: dispatch → the next frame callback. This is a conservative bound
     that includes waiting for the next vsync.
+  - `switches`: every switch with its `from` and `to` channel names and both times, for
+    per-channel results (schema 2). Each switch is logged to stderr as it starts.
   - The channel index is built on the UI thread on a channel's first visit (`open_channel`); revisits refresh the kept view (`views.rs`), as Tauri does. See "Workload parity" in `docs/benchmarks/README.md`.
 
 ### Known gaps (evidence for ADR-0008)

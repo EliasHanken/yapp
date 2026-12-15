@@ -68,8 +68,16 @@ rm -rf "$tmp" "$dest"
 mkdir -p "$tmp"
 if command -v unzip >/dev/null; then
     unzip -q "$zip" -d "$tmp"
-else
+elif command -v 7z >/dev/null; then
     7z x -bd -y -o"$tmp" "$zip" >/dev/null
+elif [[ -n "${SYSTEMROOT:-}" ]] && command -v cygpath >/dev/null &&
+    [[ -x "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" ]]; then
+    # Git for Windows has neither unzip nor 7z (CI's runner has 7z). Windows' own tar is
+    # bsdtar, which reads zips; Git Bash's `tar` is GNU tar, which doesn't.
+    "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$zip" -C "$tmp"
+else
+    echo "libwebrtc.sh: can't unpack $zip: install unzip or 7z (on Windows, System32\\tar.exe also works)" >&2
+    exit 1
 fi
 mv "$tmp/$triple" "$dest"
 rm -rf "$tmp"

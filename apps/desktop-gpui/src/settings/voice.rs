@@ -26,7 +26,6 @@ use super::SettingsPanel;
 use crate::dropdown::{Dropdown, Picked};
 use crate::errors;
 use crate::form;
-use crate::noise_suppression::NoiseControl;
 use crate::push_to_talk::key_label;
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
@@ -44,7 +43,6 @@ pub(super) struct VoicePage {
     check_devices: (Option<String>, Option<String>),
     /// While the page is open: the input sensitivity, read once as it opens.
     sensitivity: Option<Entity<Sensitivity>>,
-    noise: NoiseControl,
     advanced_open: bool,
     /// Waiting for the push-to-talk key to be pressed.
     capturing_talk_key: bool,
@@ -54,7 +52,7 @@ pub(super) struct VoicePage {
 }
 
 impl VoicePage {
-    pub(super) fn new(noise: NoiseControl, theme: Theme, cx: &mut Context<SettingsPanel>) -> Self {
+    pub(super) fn new(theme: Theme, cx: &mut Context<SettingsPanel>) -> Self {
         let mic = cx.new(|cx| Dropdown::new("voice-mic", "Microphone", theme, cx));
         let speakers = cx.new(|cx| Dropdown::new("voice-speakers", "Speakers", theme, cx));
         let subs = vec![
@@ -71,7 +69,6 @@ impl VoicePage {
             check: None,
             check_devices: (None, None),
             sensitivity: None,
-            noise,
             advanced_open: false,
             capturing_talk_key: false,
             result: None,

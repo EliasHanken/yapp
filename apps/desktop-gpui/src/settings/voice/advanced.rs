@@ -3,8 +3,8 @@
 //!
 //! Echo cancellation and automatic gain aren't offered: calls always run both (see
 //! `yapp-media-livekit`'s `open_devices`), and turning them per device needs the call
-//! engine's audio options passed through client-core, which the noise suppression work
-//! is changing now. They join this section once that lands.
+//! engine's audio options passed through client-core, next to the noise suppression
+//! preset that now goes that way (`CallControls`). They join this section next.
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,

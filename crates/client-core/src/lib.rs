@@ -24,11 +24,13 @@ mod reads;
 mod rings;
 mod search;
 mod session;
+mod sound_prefs;
 mod stickers;
 mod tls;
 mod typing;
 mod voice;
 
+pub use call::NoiseSuppression;
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, NewAccount,
 };
@@ -39,6 +41,7 @@ pub use profiles::ProfileImage;
 pub use rings::IncomingCall;
 pub use search::{MAX_REVEAL_PAGES, ParsedQuery, Revealed, SearchScope};
 pub use session::TokenStore;
+pub use sound_prefs::{SoundGroup, SoundPrefs};
 pub use stickers::Stickers;
 pub use voice::{VoiceChoice, VoiceInput};
 pub use yapp_protocol::gateway::RingEnd;

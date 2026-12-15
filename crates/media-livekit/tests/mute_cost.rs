@@ -59,6 +59,7 @@ async fn what_unmuting_costs_with_a_muted_track_and_with_a_new_one() {
             channel: room,
             not_before: now - time::Duration::seconds(5),
             expires_at: now + time::Duration::minutes(5),
+            sources: vec![yapp_protocol::share::MediaSource::Microphone],
         })
     };
 

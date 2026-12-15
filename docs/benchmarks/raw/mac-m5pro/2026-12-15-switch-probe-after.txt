@@ -1,0 +1,16 @@
+commit: 960e467 (with the messages_live index; cache schema v17)
+command: cargo run --release -p yapp-gpui --example switch_probe -- <copy of benchmarks/out/fixture-v1.sqlite3>
+machine: mac-m5pro (Apple M5 Pro, macOS 27.0.1), rustc 1.100.0, release
+
+| to | refresh kept view | new ListState | drop list left | n |
+|---|---|---|---|---|
+| art | 0.049 | 0.008 | 0.004 | 38 |
+| design | 0.052 | 0.008 | 0.004 | 38 |
+| development | 0.058 | 0.012 | 0.193 | 38 |
+| events | 0.050 | 0.008 | 0.004 | 38 |
+| general | 1.842 | 0.361 | 0.004 | 38 |
+| lobby | 0.049 | 0.008 | 0.004 | 38 |
+| music | 0.049 | 0.008 | 0.004 | 38 |
+| random | 0.050 | 0.008 | 0.004 | 38 |
+| releases | 0.050 | 0.008 | 0.004 | 38 |
+| support | 0.049 | 0.008 | 0.004 | 38 |

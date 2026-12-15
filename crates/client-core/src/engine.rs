@@ -13,7 +13,9 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_util::sync::CancellationToken;
 use yapp_domain::{ChannelId, Seq};
 use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, close};
-use yapp_protocol::http::{ListWorkspacesResponse, SetActivityRequest, UserDto};
+use yapp_protocol::http::{
+    ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
+};
 use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION};
 
 use crate::api::{Api, ApiError, Page, code_name};
@@ -584,10 +586,14 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
         .api
         .post_message(
             it.channel_id,
-            it.client_message_id,
-            &it.body,
-            it.attachments,
-            it.reply_to,
+            &PostMessageRequest {
+                client_message_id: it.client_message_id,
+                body: it.body,
+                attachment_ids: it.attachments,
+                reply_to: it.reply_to,
+                // GIFs aren't queued: they're sent at once (see `gifs.rs`).
+                gif: None,
+            },
         )
         .await;
     let stored = match result {

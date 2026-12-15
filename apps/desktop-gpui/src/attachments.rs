@@ -6,11 +6,11 @@ use std::path::PathBuf;
 use gpui::{
     AnyElement, Context, FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement,
     ObjectFit, ParentElement as _, PathPromptOptions, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::error::ClientError;
-use yapp_domain::{ChannelId, MAX_ATTACHMENTS_PER_MESSAGE};
+use yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE;
 use yapp_protocol::http::AttachmentDto;
 
 use crate::errors;
@@ -206,60 +206,6 @@ impl Shell {
     fn show_composer_error(&mut self, message: String, cx: &mut Context<Self>) {
         self.composer_error = Some(message);
         cx.notify();
-    }
-
-    /// Upload the picked files, then send them with `text`. The draft and the files stay
-    /// until it is sent, so nothing is lost if an upload fails.
-    pub(crate) fn send_with_files(
-        &mut self,
-        channel: ChannelId,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.uploading {
-            return;
-        }
-        self.uploading = true;
-        self.composer_error = None;
-        let files: Vec<PathBuf> = self.pending_files.iter().map(|f| f.path.clone()).collect();
-        let client = self.client.clone();
-        let reply_to = self.replying_to.as_ref().map(|r| r.id);
-        let job = self.rt.spawn(async move {
-            let mut uploaded = Vec::with_capacity(files.len());
-            for file in &files {
-                uploaded.push(client.upload_attachment(channel, file).await?);
-            }
-            match reply_to {
-                Some(to) => client.send_reply(channel, to, &text, uploaded).await,
-                None => client.send_message_with(channel, &text, uploaded).await,
-            }
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = job.await;
-            let _ = this.update_in(cx, |s, window, cx| {
-                s.uploading = false;
-                match result {
-                    Ok(Ok(_)) => {
-                        s.pending_files.clear();
-                        // Only the reply just sent: another may have begun meanwhile.
-                        if s.replying_to.as_ref().map(|r| r.id) == reply_to {
-                            s.replying_to = None;
-                        }
-                        s.composer.update(cx, |c, cx| c.clear(window, cx));
-                    }
-                    Ok(Err(e)) => {
-                        s.composer_error = Some(format!(
-                            "Not sent: {}",
-                            errors::user_message(&e, "the server")
-                        ))
-                    }
-                    Err(e) => s.composer_error = Some(format!("Not sent: {e}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     /// The local copy of `file` if it's here; otherwise start fetching it (the list
@@ -555,7 +501,7 @@ impl Shell {
     pub(crate) fn render_pending_files(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let uploading = self.uploading;
+        let sending = self.sending;
         div()
             .flex()
             .flex_wrap()
@@ -580,7 +526,7 @@ impl Shell {
                     .text_size(px(t.size.small))
                     .children(thumbnail)
                     .child(div().max_w(px(220.0)).truncate().child(name))
-                    .when(!uploading, |d| {
+                    .when(!sending, |d| {
                         d.child(
                             form::link(("pending-remove", i), "×", c.ink_muted, &t)
                                 .aria_label("Remove file")
@@ -593,12 +539,12 @@ impl Shell {
                         )
                     })
             }))
-            .when(uploading, |d| {
+            .when(sending, |d| {
                 d.child(
                     div()
                         .text_size(px(t.size.small))
                         .text_color(c.ink_muted)
-                        .child("Uploading…"),
+                        .child("Sending…"),
                 )
             })
     }
