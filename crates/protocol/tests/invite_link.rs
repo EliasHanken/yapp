@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use yapp_protocol::invite::{InviteLink, link, parse};
+use yapp_protocol::invite::{InviteLink, is_loopback, link, parse};
 
 #[test]
 fn links_are_the_server_origin_then_the_code() {
@@ -35,5 +35,28 @@ fn a_pasted_link_or_bare_code_is_understood() {
         "yapp_s_abc",
     ] {
         assert_eq!(parse(junk), None, "{junk:?}");
+    }
+}
+
+#[test]
+fn a_link_to_this_computer_is_told_apart() {
+    for local in [
+        "http://127.0.0.1:7292",
+        "http://127.8.9.10",
+        "http://localhost:7171",
+        "HTTP://LOCALHOST",
+        "http://app.localhost",
+        "http://[::1]:7171",
+    ] {
+        assert!(is_loopback(local), "{local}");
+    }
+    for elsewhere in [
+        "https://chat.example.org",
+        "https://host.tail1.ts.net",
+        "http://10.0.0.5:7171",
+        "http://[fd7a:115c:a1e0::1]:7171",
+        "https://localhost.example.org",
+    ] {
+        assert!(!is_loopback(elsewhere), "{elsewhere}");
     }
 }

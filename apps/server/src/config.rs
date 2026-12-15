@@ -18,6 +18,65 @@ pub fn check_bind(addr: SocketAddr, tls: bool, allow_insecure: bool) -> anyhow::
     }
 }
 
+/// The address people outside reach this server at (`--public-origin`), such as
+/// `https://chat.example.org`: what invite links start with. Only a scheme (http or
+/// https), host and port; a trailing `/` is dropped and the rest is normalized the way
+/// clients write origins. Empty or missing means not set.
+pub fn public_origin(value: Option<&str>) -> anyhow::Result<Option<String>> {
+    let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let url = reqwest::Url::parse(value)
+        .map_err(|e| anyhow::anyhow!("{value:?} isn't an address ({e})"))?;
+    anyhow::ensure!(
+        matches!(url.scheme(), "https" | "http"),
+        "{value:?} must start with https:// (or http://)"
+    );
+    anyhow::ensure!(
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "{value:?} must be only the address, like https://chat.example.org: \
+         no path, query or user"
+    );
+    Ok(Some(url.origin().ascii_serialization()))
+}
+
+#[cfg(test)]
+mod public_origin_tests {
+    use super::*;
+
+    #[test]
+    fn a_public_origin_is_a_bare_http_address() {
+        let ok = |v: &str| public_origin(Some(v)).unwrap().unwrap();
+        assert_eq!(ok("https://chat.example.org"), "https://chat.example.org");
+        assert_eq!(ok("https://chat.example.org/"), "https://chat.example.org");
+        assert_eq!(
+            ok(" HTTPS://Chat.Example.org:443 "),
+            "https://chat.example.org"
+        );
+        assert_eq!(
+            ok("https://host.tail1.ts.net:8443"),
+            "https://host.tail1.ts.net:8443"
+        );
+        assert_eq!(ok("http://10.0.0.5:7171"), "http://10.0.0.5:7171");
+        assert!(public_origin(None).unwrap().is_none());
+        assert!(public_origin(Some("  ")).unwrap().is_none());
+        for bad in [
+            "chat.example.org",
+            "ftp://chat.example.org",
+            "https://chat.example.org/yapp",
+            "https://chat.example.org/?x=1",
+            "https://chat.example.org/#top",
+            "https://me@chat.example.org",
+        ] {
+            assert!(public_origin(Some(bad)).is_err(), "{bad} should be refused");
+        }
+    }
+}
+
 /// The media service's settings, from `serve`'s flags and the secret from the
 /// environment: all of them, or none (no media service).
 pub fn media_config(

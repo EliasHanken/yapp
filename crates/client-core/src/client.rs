@@ -435,6 +435,7 @@ impl ClientHandle {
             custom_emoji: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),
+            public_origin: Default::default(),
             typists: Default::default(),
             directory_order: Default::default(),
         })
@@ -991,7 +992,7 @@ impl ClientHandle {
         };
         let created = self.shared.api.create_invite(&req).await?;
         Ok(CreatedInvite {
-            link: yapp_protocol::invite::link(&self.origin(), &created.code),
+            link: yapp_protocol::invite::link(&self.link_origin(), &created.code),
             invite: created.invite,
         })
     }
@@ -1112,7 +1113,7 @@ impl ClientHandle {
             .create_workspace_invite(workspace, &req)
             .await?;
         Ok(CreatedInvite {
-            link: yapp_protocol::invite::link(&self.origin(), &created.code),
+            link: yapp_protocol::invite::link(&self.link_origin(), &created.code),
             invite: created.invite,
         })
     }
@@ -1139,7 +1140,7 @@ impl ClientHandle {
     pub async fn join_workspace(&self, invite: &str) -> Result<WorkspaceId> {
         let parsed = yapp_protocol::invite::parse(invite).ok_or(ClientError::NotAnInvite)?;
         if let Some(server) = parsed.server
-            && server.trim_end_matches('/') != self.origin()
+            && !self.is_this_server(&server)
         {
             return Err(ClientError::Refused(format!(
                 "this invite is for another server ({server})"
@@ -1150,9 +1151,33 @@ impl ClientHandle {
         Ok(workspace)
     }
 
-    /// This server's origin, as invite links name it.
+    /// This server's origin, as this client reaches it.
     fn origin(&self) -> String {
         self.shared.api.base().origin().ascii_serialization()
+    }
+
+    /// Where people outside reach this server, as the server said in `ready`.
+    fn public_origin(&self) -> Option<String> {
+        self.shared
+            .public_origin
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The origin invite links name: the server's public one when it gave one, so a
+    /// link made on `127.0.0.1` behind a proxy works for others; otherwise this client's.
+    fn link_origin(&self) -> String {
+        self.public_origin().unwrap_or_else(|| self.origin())
+    }
+
+    /// Whether an invite link naming `server` is for this server: the address this
+    /// client uses, or the public one.
+    fn is_this_server(&self, server: &str) -> bool {
+        let Some(server) = crate::engine::web_origin(server) else {
+            return false;
+        };
+        server == self.origin() || self.public_origin().is_some_and(|p| p == server)
     }
 
     pub async fn invites(&self) -> Result<Vec<InviteDto>> {

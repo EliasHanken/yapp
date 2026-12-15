@@ -84,6 +84,12 @@ enum Command {
             value_delimiter = ','
         )]
         per_address_ipv6: Vec<String>,
+        /// The address people reach this server at, such as `https://chat.example.org`
+        /// (or a tailnet's `https://<machine>.<tailnet>.ts.net`). Clients put it in the
+        /// invite links they make; without it, a link names the address the inviter's
+        /// app is connected to, which is `127.0.0.1` behind a proxy on the same machine.
+        #[arg(long, env = "YAPP_PUBLIC_ORIGIN")]
+        public_origin: Option<String>,
     },
     /// Insert development data (applies migrations first).
     Seed {
@@ -176,7 +182,18 @@ async fn main() -> anyhow::Result<()> {
             gif_content_filter,
             trusted_proxies,
             per_address_ipv6,
+            public_origin,
         } => {
+            let public_origin = config::public_origin(public_origin.as_deref())
+                .context("--public-origin / YAPP_PUBLIC_ORIGIN")?;
+            match &public_origin {
+                Some(origin) if yapp_protocol::invite::is_loopback(origin) => tracing::warn!(
+                    %origin,
+                    "the public origin is this machine: invite links will only work here"
+                ),
+                Some(origin) => tracing::info!(%origin, "invite links name this address"),
+                None => {}
+            }
             let trusted_proxies = TrustedProxies::parse(&trusted_proxies)
                 .context("--trusted-proxy / YAPP_TRUSTED_PROXIES")?;
             let per_address_ipv6 = PerAddressIpv6::parse(&per_address_ipv6)
@@ -246,6 +263,7 @@ async fn main() -> anyhow::Result<()> {
                 gifs,
                 trusted_proxies,
                 per_address_ipv6,
+                public_origin,
                 ..Default::default()
             };
             yapp_server::app::serve(pool, bind, config, tls).await
