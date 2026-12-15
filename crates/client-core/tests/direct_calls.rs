@@ -67,7 +67,7 @@ fn records(c: &ClientHandle, channel: ChannelId) -> Vec<MessageView> {
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_call_rings_the_other_person_and_answering_joins_it(pool: PgPool) {
-    let env = Env::new(pool).await;
+    let mut env = Env::new(pool).await;
     let (alice, bob) = (env.client("alice").await, env.client("bob").await);
     online(&[&alice, &bob]).await;
     let dm = conversation(&alice, &bob, env.s.bob).await;
@@ -100,11 +100,12 @@ async fn a_call_rings_the_other_person_and_answering_joins_it(pool: PgPool) {
         bob.search("Call", 10).unwrap().is_empty(),
         "records aren't found by searching"
     );
+    env.stop_server().await;
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn declining_on_one_device_stops_the_ring_on_the_others(pool: PgPool) {
-    let env = Env::new(pool).await;
+    let mut env = Env::new(pool).await;
     let alice = env.client("alice").await;
     let laptop = env.client("bob").await;
     let desktop = ClientHandle::login(env.config(env.origin(), "bob-desktop"), "bob", PW)
@@ -127,6 +128,7 @@ async fn declining_on_one_device_stops_the_ring_on_the_others(pool: PgPool) {
     );
     assert!(ringing(&laptop).is_empty());
     assert_eq!(alice.voice_here(), Some(dm), "alice's call goes on");
+    env.stop_server().await;
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -135,7 +137,7 @@ async fn an_unanswered_call_stops_ringing_and_is_recorded_missed(pool: PgPool) {
         ring_timeout: Duration::from_millis(400),
         ..support::server_config()
     };
-    let env = Env::with_config(pool, config).await;
+    let mut env = Env::with_config(pool, config).await;
     let (alice, bob) = (env.client("alice").await, env.client("bob").await);
     online(&[&alice, &bob]).await;
     let dm = conversation(&alice, &bob, env.s.bob).await;
@@ -151,11 +153,12 @@ async fn an_unanswered_call_stops_ringing_and_is_recorded_missed(pool: PgPool) {
     let recorded = || async { records(&bob, dm).len() == 1 };
     assert!(eventually(T, recorded).await);
     assert!(records(&bob, dm)[0].call.unwrap().missed);
+    env.stop_server().await;
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_reconnect_keeps_a_ring_going_without_a_flicker(pool: PgPool) {
-    let env = Env::new(pool).await;
+    let mut env = Env::new(pool).await;
     let (alice, bob) = (env.client("alice").await, env.client("bob").await);
     online(&[&alice, &bob]).await;
     let dm = conversation(&alice, &bob, env.s.bob).await;
@@ -189,11 +192,12 @@ async fn a_reconnect_keeps_a_ring_going_without_a_flicker(pool: PgPool) {
         );
     }
     assert_eq!(ringing(&bob), vec![(dm, env.s.alice)], "still ringing");
+    env.stop_server().await;
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_decline_the_server_refuses_keeps_ringing(pool: PgPool) {
-    let env = Env::new(pool).await;
+    let mut env = Env::new(pool).await;
     let (alice, bob) = (env.client("alice").await, env.client("bob").await);
     online(&[&alice, &bob]).await;
     let dm = conversation(&alice, &bob, env.s.bob).await;
@@ -214,6 +218,7 @@ async fn a_decline_the_server_refuses_keeps_ringing(pool: PgPool) {
         vec![(dm, env.s.alice)],
         "this device rings on, as the others do"
     );
+    env.stop_server().await;
 }
 
 /// Waits for the next `DeclinesChanged` for `channel`, skipping other events.
@@ -237,7 +242,7 @@ async fn declines_event(
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn the_caller_learns_who_declined_until_the_call_ends(pool: PgPool) {
-    let env = Env::new(pool).await;
+    let mut env = Env::new(pool).await;
     let (alice, bob) = (env.client("alice").await, env.client("bob").await);
     online(&[&alice, &bob]).await;
     let dm = conversation(&alice, &bob, env.s.bob).await;
@@ -256,6 +261,7 @@ async fn the_caller_learns_who_declined_until_the_call_ends(pool: PgPool) {
     alice.leave_voice().await.unwrap();
     declines_event(&mut alice_events, dm).await;
     assert!(alice.declined_in(dm).is_empty());
+    env.stop_server().await;
 }
 
 /// alice, bob and carol's group (carol joins alice and bob's workspace), once all three
@@ -283,7 +289,7 @@ async fn group_call(env: &Env) -> (ClientHandle, ClientHandle, ClientHandle, Cha
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn you_dont_see_someone_you_blocked_decline(pool: PgPool) {
-    let env = Env::new(pool).await;
+    let mut env = Env::new(pool).await;
     let (alice, bob, carol, group) = group_call(&env).await;
     carol.block(env.s.bob).await.unwrap();
     carol.join_voice(group).await.unwrap();
@@ -294,11 +300,12 @@ async fn you_dont_see_someone_you_blocked_decline(pool: PgPool) {
     declines_event(&mut carol_events, group).await;
     assert_eq!(alice.declined_in(group), vec![env.s.bob]);
     assert!(carol.declined_in(group).is_empty(), "carol blocked bob");
+    env.stop_server().await;
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn leaving_a_call_others_stay_in_forgets_who_declined_it(pool: PgPool) {
-    let env = Env::new(pool).await;
+    let mut env = Env::new(pool).await;
     let (alice, bob, carol, group) = group_call(&env).await;
     carol.join_voice(group).await.unwrap();
     let (mut alice_events, mut carol_events) = (alice.events(), carol.events());
@@ -317,11 +324,12 @@ async fn leaving_a_call_others_stay_in_forgets_who_declined_it(pool: PgPool) {
         vec![env.s.bob],
         "alice is still in it"
     );
+    env.stop_server().await;
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_reconnect_forgets_who_declined(pool: PgPool) {
-    let env = Env::new(pool).await;
+    let mut env = Env::new(pool).await;
     let (alice, bob) = (env.client("alice").await, env.client("bob").await);
     online(&[&alice, &bob]).await;
     let dm = conversation(&alice, &bob, env.s.bob).await;
@@ -341,4 +349,5 @@ async fn a_reconnect_forgets_who_declined(pool: PgPool) {
     assert!(alice.declined_in(dm).is_empty());
     online(&[&alice]).await;
     assert_eq!(alice.voice_here(), Some(dm), "still in the call");
+    env.stop_server().await;
 }

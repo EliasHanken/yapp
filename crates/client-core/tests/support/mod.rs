@@ -77,6 +77,10 @@ impl Env {
             .unwrap()
     }
 
+    /// Shut the test server down gracefully. A test that ends with calls or rings still
+    /// going should end with this: otherwise the server's tasks are still running when
+    /// `#[sqlx::test]` deletes the test database, and with several tests in parallel
+    /// its shared connections run out, so cleanup waits out sqlx's 30 s timeout.
     pub async fn stop_server(&mut self) {
         if let Some(srv) = self.srv.take() {
             srv.shutdown().await.unwrap();
