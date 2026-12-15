@@ -15,13 +15,17 @@ pub fn report_path(path: &Path, root: &Path, home: Option<&Path>) -> String {
     path.display().to_string()
 }
 
-/// [`report_path`] against the current directory and `$HOME` (`%USERPROFILE%` on Windows).
+/// [`report_path`] against the current directory and `$HOME` (`%USERPROFILE%` on Windows),
+/// then [`scrub`]bed (Git Bash's `$HOME` doesn't prefix a Windows path).
 pub fn for_report(path: &Path) -> String {
     let root = std::env::current_dir().unwrap_or_default();
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(std::path::PathBuf::from);
-    report_path(path, &root, home.as_deref())
+    scrub(
+        &report_path(path, &root, home.as_deref()),
+        &Identity::current(),
+    )
 }
 
 /// What identifies the person and machine in free text: the home directory, the user
@@ -29,14 +33,33 @@ pub fn for_report(path: &Path) -> String {
 /// from their logs).
 #[derive(Debug, Clone, Default)]
 pub struct Identity {
-    pub home: Option<String>,
+    /// The home directory as text may show it: as given, with doubled backslashes (`{:?}`)
+    /// and with forward slashes. Longest first.
+    pub homes: Vec<String>,
     pub user: Option<String>,
     /// The host name, and its short form before the first dot.
     pub hosts: Vec<String>,
 }
 
 impl Identity {
-    /// This machine's: `$HOME` / `%USERPROFILE%`, `$USER` / `%USERNAME%` (`id -un` as a
+    /// `homes` with their spellings added; a home shorter than two characters (`/`) is
+    /// left out, since scrubbing it would mangle every path.
+    pub fn with_homes(homes: &[&str], user: Option<String>, hosts: Vec<String>) -> Identity {
+        let mut all: Vec<String> = homes
+            .iter()
+            .filter(|h| h.len() >= 2)
+            .flat_map(|h| [h.to_string(), h.replace('\\', "\\\\"), h.replace('\\', "/")])
+            .collect();
+        all.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+        all.dedup();
+        Identity {
+            homes: all,
+            user,
+            hosts,
+        }
+    }
+
+    /// This machine's: `$HOME` and `%USERPROFILE%`, `$USER` / `%USERNAME%` (`id -un` as a
     /// fallback), and the OS host name plus `%COMPUTERNAME%`.
     pub fn current() -> Identity {
         let var = |names: &[&str]| {
@@ -54,11 +77,12 @@ impl Identity {
             .filter_map(|h| h.split_once('.').map(|(s, _)| s.to_owned()))
             .collect();
         hosts.extend(short);
-        Identity {
-            home: var(&["HOME", "USERPROFILE"]),
-            user,
-            hosts,
-        }
+        let homes: Vec<String> = ["HOME", "USERPROFILE"]
+            .iter()
+            .filter_map(|n| var(&[n]))
+            .collect();
+        let homes: Vec<&str> = homes.iter().map(String::as_str).collect();
+        Identity::with_homes(&homes, user, hosts)
     }
 }
 
@@ -82,10 +106,9 @@ pub fn scrub(text: &str, id: &Identity) -> String {
     // The longer form first, so `laptop.local` doesn't become `<host>.local`.
     hosts.sort_by_key(|h| std::cmp::Reverse(h.len()));
     let replacements = id
-        .home
-        .as_deref()
-        .map(|h| (h, "~"))
-        .into_iter()
+        .homes
+        .iter()
+        .map(|h| (h.as_str(), "~"))
         .chain(hosts.into_iter().map(|h| (h, "<host>")))
         .chain(id.user.as_deref().map(|u| (u, "<user>")));
     let mut out = text.to_owned();

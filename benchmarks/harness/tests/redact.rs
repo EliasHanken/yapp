@@ -35,7 +35,7 @@ use yapp_bench::redact::{Identity, scrub};
 
 fn someone() -> Identity {
     Identity {
-        home: Some("/Users/someone".into()),
+        homes: vec!["/Users/someone".into()],
         user: Some("someone".into()),
         hosts: vec!["someones-laptop.local".into(), "someones-laptop".into()],
     }
@@ -48,31 +48,38 @@ fn scrub_drops_home_user_and_host_like_the_xplat_logs() {
         scrub(text, &someone()),
         "error: ~/src/yapp/x.rs on <host> (<host>) by <user>\n"
     );
-    let windows = Identity {
-        home: Some(r"C:\Users\markus".into()),
-        user: Some("markus".into()),
-        hosts: vec!["DESKTOP-1234".into()],
-    };
+    // Git Bash's `HOME` and Windows' `USERPROFILE` name the same folder; a profile
+    // folder can differ from the user name, and `{:?}` doubles backslashes.
+    let windows = Identity::with_homes(
+        &["/c/Users/markus.PC", r"C:\Users\markus.PC"],
+        Some("markus".into()),
+        vec!["DESKTOP-1234".into()],
+    );
     assert_eq!(
         scrub(
-            r"C:\Users\markus\yapp\target\release\yapp-gpui.exe on DESKTOP-1234",
+            r"C:\Users\markus.PC\yapp\target\release\yapp-gpui.exe on DESKTOP-1234",
             &windows
         ),
         r"~\yapp\target\release\yapp-gpui.exe on <host>"
     );
+    assert_eq!(
+        scrub(
+            r#"path: "C:\\Users\\markus.PC\\yapp" and C:/Users/markus.PC/x"#,
+            &windows
+        ),
+        r#"path: "~\\yapp" and ~/x"#
+    );
+    assert_eq!(scrub("/c/Users/markus.PC/yapp", &windows), "~/yapp");
 }
 
 #[test]
 fn scrub_ignores_unknown_or_empty_parts() {
-    let none = Identity {
-        home: None,
-        user: Some(String::new()),
-        hosts: vec![String::new()],
-    };
-    assert_eq!(scrub("nothing to hide", &none), "nothing to hide");
+    let none = Identity::with_homes(&["", "/"], Some(String::new()), vec![String::new()]);
+    // A home of `/` (some services) would turn every slash into `~`.
+    assert_eq!(scrub("nothing/to hide", &none), "nothing/to hide");
     // The current machine's identity is found at all (home and user are always set
     // where the benchmarks run).
     let me = Identity::current();
-    assert!(me.home.is_some());
+    assert!(!me.homes.is_empty());
     assert!(me.user.as_deref().is_some_and(|u| !u.is_empty()));
 }

@@ -134,6 +134,9 @@ struct Running {
     marks: mpsc::Receiver<(String, u64)>,
 }
 
+/// The longest piece of a stderr line read at once.
+const MAX_LINE: u64 = 64 * 1024;
+
 /// The tail of one run's stderr, filled by a reader thread line by line, each line
 /// scrubbed before it is kept.
 struct StderrCapture {
@@ -158,12 +161,19 @@ impl StderrCapture {
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stream);
             let mut line = Vec::new();
-            while matches!(reader.read_until(b'\n', &mut line), Ok(n) if n > 0) {
-                let text = redact::scrub(&String::from_utf8_lossy(&line), &this.identity);
-                if let Ok(mut tail) = this.tail.lock() {
-                    tail.push(text.as_bytes());
+            loop {
+                // A line longer than this is kept in pieces rather than buffered whole.
+                let read = (&mut reader).take(MAX_LINE).read_until(b'\n', &mut line);
+                if !line.is_empty() {
+                    let text = redact::scrub(&String::from_utf8_lossy(&line), &this.identity);
+                    if let Ok(mut tail) = this.tail.lock() {
+                        tail.push(text.as_bytes());
+                    }
+                    line.clear();
                 }
-                line.clear();
+                if !matches!(read, Ok(n) if n > 0) {
+                    break;
+                }
             }
             this.done.store(true, Ordering::SeqCst);
         });
@@ -459,7 +469,11 @@ fn desktop(a: DesktopArgs) -> Result<()> {
         machine: machine::describe(),
         app: AppInfo {
             exe: yapp_bench::redact::for_report(&a.app),
-            args: a.app_args.split_whitespace().map(str::to_owned).collect(),
+            args: a
+                .app_args
+                .split_whitespace()
+                .map(|arg| redact::scrub(arg, &identity))
+                .collect(),
             mode: a.mode,
             fixture: a.fixture.as_deref().map(yapp_bench::redact::for_report),
         },
