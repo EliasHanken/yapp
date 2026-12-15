@@ -16,7 +16,7 @@ use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
 use crate::authz;
 use crate::error::AppError;
-use crate::hub::{KillReason, KillSwitch, Registration};
+use crate::hub::{Audience, KillReason, KillSwitch, Registration};
 use crate::messaging::{self, MAX_PAGE, Page};
 use crate::presence;
 use crate::voice;
@@ -121,6 +121,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
     let wants_typing = features.iter().any(|f| f == version::TYPING);
     let wants_directory = features.iter().any(|f| f == version::DIRECTORY);
     let wants_calls = features.iter().any(|f| f == version::CALLS);
+    let wants_threads = features.iter().any(|f| f == version::THREADS);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
         .await
@@ -146,6 +147,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         wants_typing,
         wants_directory,
         wants_calls,
+        wants_threads,
     });
     let result = async {
         // Read the choice again now that a change would reach this connection: one made
@@ -171,7 +173,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         send_frame(socket, &ready, state.config.send_timeout)
             .await
             .map_err(|_| close::BAD_FRAME)?;
-        resume(socket, state, &session, &hello, &readable).await?;
+        resume(socket, state, &session, &hello, &readable, wants_threads).await?;
         if wants_presence {
             // After resume, so it's fresh; changes since registering are queued behind it.
             let statuses = hub.statuses(&watchers);
@@ -245,6 +247,7 @@ async fn resume(
     session: &AuthedSession,
     hello: &Hello,
     readable: &HashMap<ChannelId, Seq>,
+    wants_threads: bool,
 ) -> Result<(), u16> {
     for (channel, cursor) in &hello.resume {
         let Some(latest) = readable.get(channel).copied() else {
@@ -288,7 +291,10 @@ async fn resume(
             .await
             .map_err(|_| close::SERVER_RESTART)?;
             for message in page {
-                after = message.seq;
+                // History pages hold only channel messages, which all have a seq.
+                if let Some(seq) = message.seq {
+                    after = seq;
+                }
                 send_frame(
                     socket,
                     &ServerFrame::MessageCreated { message },
@@ -312,6 +318,7 @@ async fn resume(
                 *channel,
                 cursor.get() == 0,
                 since,
+                wants_threads,
             )
             .await?;
         }
@@ -321,7 +328,8 @@ async fn resume(
 
 /// Send the edits and deletes a client missed in `channel`, then `channel.revised`
 /// (ADR-0004 amendment). A client with nothing cached (`fresh`) fetches current state
-/// anyway, so it only gets the marker.
+/// anyway, so it only gets the marker. Changes to thread-only replies go only to a
+/// client that speaks threads (`threads`), as `thread.reply_updated`.
 async fn send_revisions(
     socket: &mut WebSocket,
     state: &AppState,
@@ -329,6 +337,7 @@ async fn send_revisions(
     channel: ChannelId,
     fresh: bool,
     since: Option<u64>,
+    threads: bool,
 ) -> Result<(), u16> {
     let up_to = messaging::last_rev(&state.pool, channel)
         .await
@@ -346,13 +355,13 @@ async fn send_revisions(
                     .map_err(|_| close::SERVER_RESTART)?;
             for message in page {
                 after = message.rev;
-                send_frame(
-                    socket,
-                    &ServerFrame::MessageUpdated { message },
-                    state.config.send_timeout,
-                )
-                .await
-                .map_err(|_| close::BAD_FRAME)?;
+                let (frame, audience) = crate::threads::updated(message);
+                if audience == Audience::Threads && !threads {
+                    continue;
+                }
+                send_frame(socket, &frame, state.config.send_timeout)
+                    .await
+                    .map_err(|_| close::BAD_FRAME)?;
             }
             if !more {
                 break;

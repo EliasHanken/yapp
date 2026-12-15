@@ -27,9 +27,11 @@ use yapp_protocol::http::{
     MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto,
     RateLimitHitDto, RateLimitHitsResponse, ReactionsResponse, RegisterRequest, SearchResponse,
     SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
-    StickerListResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto, WorkspaceDto,
+    StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto,
+    WorkspaceDto,
 };
 use yapp_protocol::share::StartShareRequest;
+use yapp_protocol::version::{FEATURES, FEATURES_HEADER};
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
 #[derive(Clone)]
@@ -109,6 +111,24 @@ pub(crate) enum Page {
 
 pub(crate) const PAGE_LIMIT: u32 = 100;
 
+/// `url` asking for `page` (by seq, or in a thread by thread seq).
+fn paged(mut url: Url, page: Page) -> Url {
+    {
+        let mut q = url.query_pairs_mut();
+        q.append_pair("limit", &PAGE_LIMIT.to_string());
+        match page {
+            Page::Latest => {}
+            Page::Before(s) => {
+                q.append_pair("before_seq", &s.get().to_string());
+            }
+            Page::After(s) => {
+                q.append_pair("after_seq", &s.get().to_string());
+            }
+        }
+    }
+    url
+}
+
 /// The User-Agent the server labels this client's sessions with, e.g.
 /// `YAPP desktop (macos)`.
 pub(crate) fn user_agent(client_name: &str) -> String {
@@ -128,9 +148,17 @@ pub(crate) fn http_client(
     extra_roots: &[Vec<u8>],
 ) -> Result<Http, ClientError> {
     let tls = crate::tls::client_config(extra_roots)?;
+    // HTTP has no `hello`: every request says what this app speaks, so the server may
+    // answer with what older apps can't read (replies only in a thread, ADR-0015).
+    let mut headers = reqwest::header::HeaderMap::new();
+    // Feature names are ASCII tokens, always a valid header value.
+    if let Ok(features) = reqwest::header::HeaderValue::from_str(&FEATURES.join(", ")) {
+        headers.insert(FEATURES_HEADER, features);
+    }
     let client = reqwest::Client::builder()
         .tls_backend_preconfigured(rustls::ClientConfig::clone(&tls))
         .user_agent(user_agent)
+        .default_headers(headers)
         .timeout(timeout)
         .connect_timeout(timeout)
         // Never route bearer tokens through an environment proxy or follow redirects.
@@ -310,20 +338,29 @@ impl Api {
         channel: ChannelId,
         page: Page,
     ) -> Result<HistoryResponse, ApiError> {
-        let mut url = join(&self.base, &format!("/v1/channels/{channel}/messages"));
-        {
-            let mut q = url.query_pairs_mut();
-            q.append_pair("limit", &PAGE_LIMIT.to_string());
-            match page {
-                Page::Latest => {}
-                Page::Before(s) => {
-                    q.append_pair("before_seq", &s.get().to_string());
-                }
-                Page::After(s) => {
-                    q.append_pair("after_seq", &s.get().to_string());
-                }
-            }
-        }
+        let url = paged(
+            join(&self.base, &format!("/v1/channels/{channel}/messages")),
+            page,
+        );
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    /// A page of the thread under `root`, by thread seq.
+    pub(crate) async fn thread_page(
+        &self,
+        channel: ChannelId,
+        root: MessageId,
+        page: Page,
+    ) -> Result<ThreadPageResponse, ApiError> {
+        let path = format!("/v1/channels/{channel}/threads/{root}/messages");
+        let url = paged(join(&self.base, &path), page);
         let resp = self
             .http
             .get(url)

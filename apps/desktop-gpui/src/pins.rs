@@ -122,7 +122,7 @@ impl Shell {
             match job.await {
                 Ok(Ok(messages)) => Ok(messages
                     .iter()
-                    .map(|m| {
+                    .filter_map(|m| {
                         let place = entries.iter().find(|e| e.id == m.channel_id);
                         message_panel::server_row(m, place, &tz)
                     })

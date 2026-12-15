@@ -256,7 +256,7 @@ async fn reconnecting_catches_up_with_your_own_marks(pool: PgPool) {
     let mut ws = connect(
         &c,
         &bob,
-        BTreeMap::from([(ch, held.seq)]),
+        BTreeMap::from([(ch, held.seq.unwrap())]),
         BTreeMap::from([(ch, held.rev)]),
     )
     .await;

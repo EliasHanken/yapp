@@ -15,6 +15,7 @@ pub mod emoji;
 mod engine;
 pub mod error;
 pub mod gifs;
+mod input_sensitivity;
 mod moderation;
 pub mod paths;
 mod presence;
@@ -35,6 +36,7 @@ pub use client::{
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::ClientError;
+pub use input_sensitivity::{InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};
 pub use profiles::ProfileImage;
 pub use rings::IncomingCall;
 pub use search::{MAX_REVEAL_PAGES, ParsedQuery, Revealed, SearchScope};

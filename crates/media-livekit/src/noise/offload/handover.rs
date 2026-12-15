@@ -6,6 +6,7 @@
 use std::time::{Duration, Instant};
 
 use super::super::FRAME;
+use super::super::clock::Clock;
 
 /// A result still missing this long after its frame was handed over is late: three
 /// quarters of a frame, so a call paced at 10 ms with a little jitter still counts it.
@@ -34,10 +35,6 @@ pub(crate) enum Timely {
     Burst,
     /// Missed: the suppressor had a frame's time, or its worker is stuck.
     Late,
-}
-
-pub(super) trait Clock {
-    fn now(&self) -> Instant;
 }
 
 /// The way to the worker and back. For the audio thread: none of it may block.

@@ -17,6 +17,7 @@ pub mod custom_emoji;
 pub mod db;
 pub mod direct;
 pub mod error;
+pub mod features;
 pub mod frames;
 pub mod gateway;
 pub mod gifs;
@@ -42,6 +43,7 @@ pub mod stickers;
 pub mod storage;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod threads;
 pub mod tls;
 pub mod typing;
 pub mod voice;

@@ -55,19 +55,20 @@ pub fn mention_row(mention: &Mention, place: Option<&ChannelEntry>, tz: &TimeZon
     }
 }
 
-/// The listed form of a message from the server (saved or pinned).
-pub fn server_row(m: &MessageDto, place: Option<&ChannelEntry>, tz: &TimeZone) -> PanelRow {
-    PanelRow {
+/// The listed form of a message from the server (saved or pinned); `None` for a reply
+/// only in a thread, which the app can't open in place yet (ADR-0015).
+pub fn server_row(m: &MessageDto, place: Option<&ChannelEntry>, tz: &TimeZone) -> Option<PanelRow> {
+    Some(PanelRow {
         channel: m.channel_id,
         target: Target::Remote {
             message: m.id,
-            seq: m.seq,
+            seq: m.seq?,
         },
         message: Some(m.id),
         title: title(&m.author.display_name, place),
         text: preview(&m.body, m.attachments.len(), m.gif.is_some()),
         when: moment_label((m.created_at.unix_timestamp_nanos() / 1_000_000) as i64, tz),
-    }
+    })
 }
 
 /// What the panel lists, and how.
@@ -348,6 +349,9 @@ mod tests {
                 reply_to: None,
                 gif: None,
                 call: None,
+                thread_root: None,
+                thread_seq: None,
+                thread: None,
             },
         }
     }
@@ -373,7 +377,7 @@ mod tests {
         let m = MessageDto {
             id: MessageId::new(),
             channel_id: ChannelId::new(),
-            seq: yapp_domain::Seq::try_from(4).unwrap(),
+            seq: Some(yapp_domain::Seq::try_from(4).unwrap()),
             author: mention("").message.author,
             client_message_id: yapp_domain::ClientMessageId::new(),
             body: String::new(),
@@ -393,16 +397,27 @@ mod tests {
             reactions: None,
             gif: None,
             call: None,
+            thread_root: None,
+            thread_seq: None,
+            thread: None,
         };
-        let row = server_row(&m, None, &TimeZone::UTC);
+        let row = server_row(&m, None, &TimeZone::UTC).unwrap();
         assert_eq!(
             row.target,
             Target::Remote {
                 message: m.id,
-                seq: m.seq
+                seq: m.seq.unwrap()
             }
         );
         assert_eq!((row.message, row.text.as_str()), (Some(m.id), "A file"));
         assert_eq!(row.when, "1 Jan 1970, 00:00");
+        // A reply only in a thread isn't listed: it can't be opened in place yet.
+        let in_thread = MessageDto {
+            seq: None,
+            thread_root: Some(MessageId::new()),
+            thread_seq: Some(yapp_domain::Seq::try_from(1).unwrap()),
+            ..m
+        };
+        assert!(server_row(&in_thread, None, &TimeZone::UTC).is_none());
     }
 }

@@ -3,9 +3,9 @@
 //!
 //! [`CaptureNoise`] lives where the audio is (libwebrtc's capture thread, or a headless
 //! call's sender); [`NoiseControl`] is how the call steers it and reads what it does.
-//! They share only atomics and a slot the model is handed over in: the audio thread
-//! never blocks on the control side (it only ever `try_lock`s the slot), and never
-//! frees anything big (an unused model stays until the processor is dropped).
+//! They share only atomics, a clock, and a slot the model is handed over in: the audio
+//! thread never blocks on the control side (it only ever `try_lock`s the slot), and
+//! never frees anything big (an unused model stays until the processor is dropped).
 
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use livekit::webrtc::native::capture_processing::CaptureProcessor;
 
 use super::budget::Budget;
+use super::clock::{self, Clock, SharedClock};
 use super::dfn3::Dfn3;
 use super::gain::Gain;
 use super::offload::{Offloaded, Timely};
@@ -77,6 +78,8 @@ struct Shared {
     offer: Mutex<Option<Offloaded>>,
     /// Where DFN3 is: a [`Model`].
     model: AtomicU8,
+    /// What the processor and DFN3's hand-over time frames by.
+    clock: SharedClock,
 }
 
 /// Where DFN3 is, for a processor.
@@ -111,6 +114,14 @@ impl NoiseControl {
     /// was done already. Meanwhile the processor runs RNNoise, and reports
     /// [`Running::Starting`]. Returns at once.
     pub(crate) fn load_dfn3(&self) {
+        self.load(|| Ok(Box::new(Dfn3::load()?)));
+    }
+
+    /// [`Self::load_dfn3`], with the model made by `make`.
+    pub(super) fn load<F>(&self, make: F)
+    where
+        F: FnOnce() -> Result<Box<dyn Suppressor>, String> + Send + 'static,
+    {
         let claimed = self.0.model.compare_exchange(
             Model::NotLoaded as u8,
             Model::Loading as u8,
@@ -124,7 +135,7 @@ impl NoiseControl {
         let loading = thread::Builder::new()
             .name("yapp-noise-load".into())
             .spawn(move || {
-                let started = Offloaded::start(|| Ok(Box::new(Dfn3::load()?)));
+                let started = Offloaded::start(control.0.clock.clone(), make);
                 control.offer_dfn3(started);
             });
         if let Err(e) = loading {
@@ -187,12 +198,20 @@ impl CaptureNoise {
     /// A processor and its control. `gain`: level the audio after suppressing (device
     /// calls, whose own gain control Strong turns off).
     pub(crate) fn new(gain: bool) -> (CaptureNoise, NoiseControl) {
+        CaptureNoise::with_clock(gain, clock::system())
+    }
+
+    /// [`Self::new`], timing frames by `clock`: whether one is over its budget, and a gap
+    /// in capture. DFN3's hand-over goes by the same clock when the control loads it;
+    /// one [offered](NoiseControl::offer_dfn3) should have been started with it too.
+    pub(crate) fn with_clock(gain: bool, clock: SharedClock) -> (CaptureNoise, NoiseControl) {
         let shared = Arc::new(Shared {
             wanted: AtomicBool::new(false),
             asked: AtomicU32::new(0),
             running: AtomicU8::new(Running::Starting as u8),
             offer: Mutex::new(None),
             model: AtomicU8::new(Model::NotLoaded as u8),
+            clock,
         });
         let mut processor = CaptureNoise {
             shared: shared.clone(),
@@ -283,7 +302,7 @@ impl CaptureNoise {
             self.dfn3_budget = Budget::default();
             self.rnnoise_budget = Budget::default();
         }
-        let now = Instant::now();
+        let now = self.shared.clock.now();
         let gap = self
             .last_frame
             .replace(now)
@@ -325,7 +344,7 @@ impl CaptureNoise {
                 Running::Dfn3
             }
             _ => {
-                let started = Instant::now();
+                let started = self.shared.clock.now();
                 if self.used != Used::Light {
                     self.light.reset();
                     if let Some((up, down)) = &mut self.resamplers {
@@ -345,10 +364,8 @@ impl CaptureNoise {
                         down.process(&self.processed, samples);
                     }
                 }
-                if self
-                    .rnnoise_budget
-                    .record(started.elapsed() > RNNOISE_BUDGET)
-                {
+                let took = self.shared.clock.now().duration_since(started);
+                if self.rnnoise_budget.record(took > RNNOISE_BUDGET) {
                     self.gave_up = true;
                 }
                 let loading = self.shared.model.load(Ordering::SeqCst) == Model::Loading as u8;

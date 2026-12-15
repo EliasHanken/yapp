@@ -1,7 +1,8 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (a panel, a menu, an enlarged share, an edit, quick reactions, a pending delete, suggestions, a
-//! GIF in the draft, a reply, a text selection, a highlight). Text boxes see Escape first; the composer and
-//! the edit box hand it here, so it works the same from them.
+//! press (a panel, a menu, an enlarged share, an edit, quick reactions, a pending delete,
+//! suggestions, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
+//! boxes see Escape first; the composer and the edit box hand it here, so it works the same
+//! from them.
 
 use gpui::{Context, Window};
 
@@ -20,12 +21,13 @@ pub(crate) enum Layer {
     Suggestions,
     DraftGif,
     Reply,
+    Thread,
     Selection,
     Highlight,
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 12] = [
+    const TOP_FIRST: [Layer; 13] = [
         Layer::Panel,
         Layer::StatusMenu,
         Layer::CallDetails,
@@ -36,6 +38,7 @@ impl Layer {
         Layer::Suggestions,
         Layer::DraftGif,
         Layer::Reply,
+        Layer::Thread,
         Layer::Selection,
         Layer::Highlight,
     ];
@@ -61,13 +64,16 @@ impl Shell {
             Layer::QuickReactions => self.reacting = None,
             Layer::PendingDelete => self.confirm_delete = None,
             Layer::Suggestions => {
-                self.shortcode = None;
-                self.mention = None;
+                let writing_in = self.writing_in();
+                if let Some(composer) = self.composer_mut(writing_in) {
+                    composer.stop_suggesting();
+                }
             }
             Layer::DraftGif => self.remove_draft_gif(cx),
             Layer::Reply => {
-                self.cancel_reply(cx);
+                self.cancel_reply(self.writing_in(), cx);
             }
+            Layer::Thread => self.close_thread(window, cx),
             Layer::Selection => self.clear_text_selection(),
             Layer::Highlight => self.clear_highlight(),
         }

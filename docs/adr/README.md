@@ -21,5 +21,6 @@ evidence), **deferred** (direction recorded, decided at a later milestone),
 | [0012](0012-repository-workflow.md) | Repository workflow, protection and conventions | accepted (founder, 2026-12-14) |
 | [0013](0013-calls-in-conversations.md) | Calls in direct messages and groups | proposed |
 | [0014](0014-gifs-in-composed-messages.md) | GIFs in composed messages | proposed |
+| [0015](0015-threads.md) | Threads | accepted (founder, 2026-12-15) |
 
 Template: [0000-template.md](0000-template.md).
