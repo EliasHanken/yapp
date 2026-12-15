@@ -11,6 +11,8 @@
 - Nothing here opened a microphone or played a sound. Everything ran on WAV files.
 - Shipped as M2a slice 10: see [Shipped](#shipped) for what was built, where it
   departs from the recommendation below, and its measurements.
+- Followed up after the first real call: Opus's bitrate and key clicks, see
+  [After the first real call](#after-the-first-real-call).
 
 ## Verdict
 
@@ -531,6 +533,161 @@ headless); a real Bluetooth headset at 16 or 8 kHz (the resampling path is teste
 WAVs); the gain after DFN3 on real voices; slower machines, where the fallback
 thresholds are guesses; and real Windows and Linux machines (CI builds and tests the
 patch, tract 0.22 and the model there; on a shared runner, not a real call).
+
+## After the first real call
+
+2026-12-15, the founder on a Mac and Markus on Windows, over Tailscale: "voice works
+nice", but crispness and keyboard sounds "could be done better". Both were looked into
+offline and headless, on the reference Mac. No microphone was opened and no real call
+was made. Debug build with the repo's optimised DSP crates. Where a call was needed, it
+was headless, through a LiveKit in Docker on 127.0.0.1.
+
+### Crispness
+
+**What the audio path does to a voice**, from reading the code:
+- **Strong doesn't stack suppressors.** Strong turns off libwebrtc's suppressor and the
+  gain control before our hook ([Shipped](#shipped)'s table), so DFN3 gets the raw
+  capture after echo cancellation.
+  - `open_devices` asks for noise suppression in `configure_audio_processing`, but on
+    desktop that only switches the platform's built-in (hardware) effects, and
+    `prefer_hardware_processing: false` keeps those off.
+  - The device track starts with libwebrtc's suppressor and gain control on. The
+    preset's chain is then stored on the track (`SetAudioProcessingOptions`: "accepted
+    and stored; active senders reapply them", per libwebrtc's header).
+  - As before, this isn't checked with a real microphone.
+- **DFN3 barely changes a clean voice.** On clean speech over a -55 dBFS noise floor,
+  SI-SDR is 33.5 dB (mean of 96 clips) and the level moves by -0.24 dB (fixture).
+- **Echo cancellation costs the top band.** AEC3 at 48 kHz took about 40 dB off 16 to
+  24 kHz in the spike (section 3.4). It stays, because echo cancellation does.
+- **No resampling at 48 kHz.** Capture at 48 kHz isn't resampled. Only the RNNoise
+  fallback resamples, at 8, 16 or 32 kHz.
+- **Opus mode is fixed.** libwebrtc encodes mono Opus in its VoIP mode, and the SDK
+  offers no way to choose.
+
+**The bitrate.** Opus was thought to run at libwebrtc's speech default. It doesn't:
+with no `audio_encoding`, LiveKit's SDK sets a ceiling of 48 kbit/s, its MUSIC preset
+(`local_participant.rs`).
+
+Measured with `tests/voice_bitrate.rs`: the fixture's speech, round and round, through
+a private LiveKit, 4 s at each ceiling after 3 s to settle. "Sent" is the RTP payload
+in libwebrtc's stats. RED carries each packet twice, so it is about double the target.
+
+| ceiling | encoder target | sent | above 8 kHz, heard against said |
+|---|---|---|---|
+| none (SDK) | 48.0 kbit/s | 94.2 kbit/s | -0.1 dB |
+| 24 kbit/s | 24.0 | 48.7 | -0.6 dB |
+| 32 kbit/s | 32.0 | 64.0 | -0.6 dB |
+| 48 kbit/s | 48.0 | 94.5 | +0.1 dB |
+| **64 kbit/s** | 64.0 | 123.7 | -0.2 dB |
+| 96 kbit/s | 96.0 | 195.2 | -0.3 dB |
+
+- The encoder runs at whatever ceiling is set.
+- No ceiling loses the band above 8 kHz.
+- SI-SDR of heard against said came out at 7.5 dB at every ceiling, and as low below
+  4 kHz. It measures the jitter buffer's timing and the alignment, not Opus, so it was
+  dropped.
+- **What these numbers can't say: whether 64 kbit/s sounds clearer than 48.** PESQ and
+  ViSQOL weren't available here (their Python packages aren't installed, and installing
+  them was not asked for), and nobody listened.
+
+**Built:** `VOICE_BITRATE` = 64 kbit/s, an explicit constant in `call.rs`
+(`microphone_publish_options`, tested). DTX and RED stay on.
+- Cost: about 30 kbit/s more sent per speaker (94 to 124 kbit/s of payload). Each
+  listener receives that much more per speaker they hear.
+- It is a listening experiment, and reverting it is one line.
+
+### Key clicks
+
+What Strong did with DFN3 before this:
+- **No attenuation limit.** It is 100 dB, which libDF reads as no limit, so there was
+  nothing to raise.
+- **No post-filter.**
+- **Every stage on every frame.**
+
+**Test audio.** Synthetic keys (`src/noise/click_tests.rs`):
+- Each key is a press and a release 80 to 120 ms later, at half the amplitude.
+- Each click is 4 ms of high-passed noise decaying with a 0.8 ms time constant, peak
+  -6 dBFS.
+- There is a key every 100 to 200 ms, seeded, so every run is the same.
+- They run over the speech fixture, with white noise at -55 dBFS under everything:
+  over digital silence DFN3 takes clicks out completely (about 90 dB), which no real
+  microphone gives it.
+
+**How each click is measured.** What a click changed in the output is the output with
+clicks minus the output without them, over the click's window (the click and 20 ms of
+smear). A click counts as "over speech" when the clean speech there is above -40 dBFS.
+
+**Real keyboards, too:** the keyboard fixture, and the spike's mix set (24 clips each
+of keyboard, babble, fan and street at 5 dB SNR, already downloaded, outside the repo).
+
+Synthetic clicks and the keyboard fixture (`what_takes_key_clicks_out`):
+
+| | clicks, no one speaking: removed median / least, loudest left | clicks over speech: median / least | speech alone: SI-SDR, level | speech changed (difference below the speech) | keyboard fixture: removed in pauses, SI-SDR |
+|---|---|---|---|---|---|
+| DFN3, no post-filter (before) | 53.5 / 30.5 dB, -49.3 dBFS | 20.7 / 17.7 dB | 36.4 dB, -0.24 dB | | 37.1 dB, 18.0 dB |
+| **post-filter 0.02 (Strong now)** | 56.6 / 30.5 dB, **-53.8 dBFS** | 20.8 / 17.9 dB | 36.3 dB, -0.24 dB | 66.3 dB | **42.9 dB**, 17.9 dB |
+| post-filter 0.05 | 57.4 / 30.3 dB, -53.7 dBFS | 20.8 / 17.9 dB | 36.3 dB, -0.24 dB | 61.9 dB | 46.2 dB, 17.8 dB |
+| post-filter 0.1 | 57.2 / 30.1 dB, -53.5 dBFS | 20.8 / 17.9 dB | 36.2 dB, -0.24 dB | 59.0 dB | 49.5 dB, 17.7 dB |
+| gate 5 dB, hold 200 ms, 20 dB ¹ | 71.2 / **15.6** dB, -43.9 dBFS | 20.7 / 17.7 dB | 35.2 dB, -0.24 dB | | 57.1 dB, 17.7 dB |
+| gate 0 dB, hold 200 ms, 20 dB ¹ | 71.2 / 30.5 dB, -49.3 dBFS | 20.7 / 17.7 dB | 35.7 dB, -0.24 dB | | 57.1 dB, 18.0 dB |
+| gate 5 dB, hold 100 ms, 20 dB ¹ | 72.7 / 13.1 dB, -43.9 dBFS | 20.7 / 17.7 dB | 35.2 dB, -0.24 dB | | 57.1 dB, 17.6 dB |
+| gate 5 dB, hold 400 ms, 20 dB ¹ | 55.5 / 23.6 dB, -47.9 dBFS | 20.7 / 17.7 dB | 35.2 dB, -0.24 dB | | 54.3 dB, 17.7 dB |
+| RNNoise | 23.3 / 0.6 dB, -8.4 dBFS | 15.1 / 6.3 dB | 14.0 dB, -0.09 dB | | 27.9 dB, 11.6 dB |
+
+¹ A gate after DFN3 that turns its output down by 20 dB while DFN3's own speech
+estimate (its local SNR, about -15 dB with no one speaking and mostly above +5 dB in
+words) stays under the threshold, and for the hold after. It opens in 1 ms and closes
+over 10 ms. Its code and these rows are in this branch's first commit (`cb32b2b`,
+`src/noise/gate.rs`), not on main.
+
+The mix set (`on_the_mix_set`, means of 24 clips each):
+
+| | keyboard: removed in pauses, SI-SDR | babble | fan | street | clean speech alone, SI-SDR (keyboard clips) |
+|---|---|---|---|---|---|
+| no post-filter (before) | 45.0 dB, 17.7 dB | 32.4, 11.8 | 47.2, 14.1 | 50.0, 17.0 | 33.5 dB |
+| **post-filter 0.02 (Strong now)** | **54.1 dB**, 17.7 dB | 38.5, 11.8 | 52.1, 14.1 | 65.3, 16.9 | 33.4 dB |
+| post-filter 0.05 | 56.3, 17.7 | 40.9, 11.7 | 53.7, 14.0 | 66.8, 16.9 | 33.4 dB |
+| post-filter 0.1 | 58.1, 17.6 | 43.1, 11.6 | 55.0, 13.9 | 67.9, 16.8 | 33.3 dB |
+| gate 0 dB, 200 ms, 20 dB ¹ | 60.1, 17.7 | 50.1, 11.8 | 67.1, 14.0 | 70.0, 16.9 | 33.4 dB |
+
+What this shows:
+- **Clicks over speech are what's left.** DFN3 takes about 20 dB off a click while
+  someone talks (17.7 dB at worst), and no option here changes that. In pauses it
+  takes off 30 dB at worst and 54 dB typically.
+- **The post-filter is a clear win.** At 0.02 (libDF's own default) it takes 9 dB more
+  of a real keyboard out of the pauses (45.0 to 54.1 dB), and 5 to 15 dB more of the
+  other noises. The loudest click left in a pause goes from -49.3 to -53.8 dBFS. The
+  speech is unchanged within 0.1 dB SI-SDR. Stronger settings add up to 4 dB more and
+  start to cost SI-SDR (0.1 to 0.2 dB).
+- **The gate is not clearly better.**
+  - It takes much more out of pauses (the mix set's keyboard: 60.1 dB).
+  - Its worst click gets worse at a 5 dB threshold (15.6 dB removed instead of 30.5):
+    a click can open it.
+  - It costs the quiet edges of words, which are below -40 dBFS and so outside
+    "speech changed": SI-SDR on the fixture drops 0.7 to 1.2 dB.
+  - On top of the post-filter (5 dB, 200 ms, 20 dB) its worst click was just as bad:
+    15.6 dB removed, -44.0 dBFS left.
+  - So it wasn't built.
+
+**Built:** Strong runs DFN3 with its post-filter at 0.02 (`POST_FILTER_BETA` in
+`src/noise/dfn3.rs`, tested by
+`strong_takes_more_keyboard_out_of_the_pauses_and_keeps_the_speech`). Standard and Off
+don't run DFN3, so they don't change. Through LiveKit (`tests/noise_suppression.rs`, one
+run), the far side now hears alice's pauses at -90.3 dBFS with Strong (-85 before) and
+her voice at -18.3 dBFS (-17.8 with Off).
+
+**Options for clicks over speech, not tried:**
+- **A transient detector** on the band above a few kHz that ducks only the click's few
+  milliseconds. Plosives (p, t, k) look like clicks, so it needs listening tests.
+- **A bigger or newer model.** That runs into the size budget, which is already strained.
+- **The OS's own voice processing** (macOS Voice Isolation, Windows Voice Clarity;
+  section 3). That means our own capture path.
+
+**Not measured:**
+- How any of this sounds to a person.
+- PESQ or another perceptual score.
+- Real keyboards through a real microphone and the device path.
+- Windows and Linux. CI will run the tests there; the numbers are from the Mac.
 
 ## Sources
 

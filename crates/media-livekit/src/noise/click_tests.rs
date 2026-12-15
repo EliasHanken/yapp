@@ -6,10 +6,9 @@
 
 use std::ops::Range;
 
-use super::dfn3::{Dfn3, Tuning};
-use super::gate::GateSettings;
+use super::dfn3::Dfn3;
 use super::rnnoise::Rnnoise;
-use super::tests::{db, fixture, run, score, si_sdr};
+use super::tests::{db, fixture, power, run, score, si_sdr};
 use super::{FRAME, Suppressor};
 
 /// Same numbers every run: a tiny xorshift, seeded.
@@ -96,14 +95,19 @@ fn aligned(output: &[f32], delay: usize) -> Vec<f32> {
 /// microphone gives it.
 pub(super) fn speech_over_a_noise_floor() -> (Vec<f32>, Vec<f32>) {
     let clean = fixture("keyboard-clean.wav");
-    let mut rng = Rng(11);
+    let floored = over_a_noise_floor(&clean, 11);
+    (clean, floored)
+}
+
+/// `clean` with white noise at -55 dBFS under it.
+fn over_a_noise_floor(clean: &[f32], seed: u64) -> Vec<f32> {
+    let mut rng = Rng(seed);
     // Uniform in -a..a has RMS a/sqrt(3).
     let a = 32_768.0 * 10f64.powf(-55.0 / 20.0) * 3f64.sqrt();
-    let floored = clean
+    clean
         .iter()
         .map(|s| s + (rng.signed() * a) as f32)
-        .collect();
-    (clean, floored)
+        .collect()
 }
 
 /// What a suppressor did to the clicks and the speech.
@@ -205,74 +209,74 @@ pub(super) fn speech_unchanged(out: &[f32], before: &[f32], clean: &[f32]) -> f6
     db(sum(before) / sum(&diff).max(1e-3))
 }
 
-fn dfn3(tuning: Tuning) -> Box<dyn FnMut() -> Box<dyn Suppressor>> {
-    Box::new(move || Box::new(Dfn3::load_tuned(tuning).unwrap()) as Box<dyn Suppressor>)
+/// DFN3 as Strong runs it, or with its post-filter at `beta` instead.
+fn dfn3(beta: Option<f32>) -> Box<dyn FnMut() -> Box<dyn Suppressor>> {
+    Box::new(move || {
+        let model = match beta {
+            None => Dfn3::load(),
+            Some(beta) => Dfn3::load_with_post_filter(beta),
+        };
+        Box::new(model.unwrap()) as Box<dyn Suppressor>
+    })
 }
 
-/// Strong's options, side by side: for docs/research/noise-suppression.md. Run with
-/// `cargo test -p yapp-media-livekit --lib what_takes_key_clicks_out -- --ignored --nocapture`.
+#[test]
+fn strong_takes_more_keyboard_out_of_the_pauses_and_keeps_the_speech() {
+    let mut strong = dfn3(None);
+    let real = score(&run(strong().as_mut(), &fixture("keyboard-noisy.wav")));
+    let (clean, input) = speech_over_a_noise_floor();
+    let clicks = keyboard(clean.len(), 16_000.0, 7);
+    let clicks = score_clicks(strong.as_mut(), &clean, &input, &clicks);
+    eprintln!(
+        "Strong: keyboard fixture {:.1} dB removed, SI-SDR {:.1} dB; clicks in pauses: \
+         loudest left {:.1} dBFS; speech alone SI-SDR {:.1} dB",
+        real.noise_removed, real.si_sdr, clicks.pause_loudest_dbfs, clicks.speech_si_sdr
+    );
+    // Without the post-filter: 37.1 dB, -49.3 dBFS. With it: 42.9 dB, -53.8 dBFS.
+    assert!(real.noise_removed >= 40.0, "{:.1} dB", real.noise_removed);
+    assert!(
+        clicks.pause_loudest_dbfs <= -52.0,
+        "{:.1} dBFS",
+        clicks.pause_loudest_dbfs
+    );
+    // And the speech as it was: 18.0 and 36.4 dB without it, 17.9 and 36.3 with.
+    assert!(real.si_sdr >= 17.5, "{:.1} dB", real.si_sdr);
+    assert!(
+        clicks.speech_si_sdr >= 35.5,
+        "{:.1} dB",
+        clicks.speech_si_sdr
+    );
+}
+
+/// Strong's options side by side, for docs/research/noise-suppression.md ("Key
+/// clicks"). Run with `cargo test -p yapp-media-livekit --lib what_takes_key_clicks_out
+/// -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement; run by hand"]
 fn what_takes_key_clicks_out() {
     let (clean, input) = speech_over_a_noise_floor();
     let clicks = keyboard(clean.len(), 16_000.0, 7);
     let noisy = fixture("keyboard-noisy.wav");
-    let gate = |threshold_db, hold, depth_db| {
-        Some(GateSettings {
-            threshold_db,
-            hold,
-            depth_db,
-        })
-    };
     let mut rows: Vec<(String, Box<dyn FnMut() -> Box<dyn Suppressor>>)> = vec![
-        ("DFN3 (Strong today)".into(), dfn3(Tuning::STRONG)),
+        ("DFN3, no post-filter".into(), dfn3(Some(0.0))),
+        ("Strong".into(), dfn3(None)),
         (
             "RNNoise".into(),
             Box::new(|| Box::new(Rnnoise::new()) as Box<dyn Suppressor>),
         ),
     ];
-    for beta in [0.02f32, 0.1] {
-        rows.push((
-            format!("post-filter {beta}"),
-            dfn3(Tuning {
-                post_filter_beta: beta,
-                ..Tuning::STRONG
-            }),
-        ));
+    for beta in [0.05f32, 0.1] {
+        rows.push((format!("DFN3, post-filter {beta}"), dfn3(Some(beta))));
     }
-    for (t, hold, depth) in [
-        (5.0, 20, 20.0),
-        (5.0, 20, 30.0),
-        (0.0, 20, 20.0),
-        (10.0, 20, 20.0),
-        (5.0, 10, 20.0),
-        (5.0, 40, 20.0),
-    ] {
-        rows.push((
-            format!("gate {t} dB, hold {} ms, {depth} dB", hold * 10),
-            dfn3(Tuning {
-                gate: gate(t, hold, depth),
-                ..Tuning::STRONG
-            }),
-        ));
-    }
-    rows.push((
-        "post-filter 0.02 + gate 5 dB, 200 ms, 20 dB".into(),
-        dfn3(Tuning {
-            post_filter_beta: 0.02,
-            gate: gate(5.0, 20, 20.0),
-            ..Tuning::STRONG
-        }),
-    ));
     eprintln!(
-        "| | clicks, no one speaking: removed median / least, loudest left | clicks over speech: median / least | speech SI-SDR, level | speech unchanged vs today | keyboard fixture: removed, SI-SDR |"
+        "| | clicks, no one speaking: removed median / least, loudest left | clicks over speech: median / least | speech SI-SDR, level | speech unchanged against no post-filter | keyboard fixture: removed, SI-SDR |"
     );
-    let mut today: Option<Vec<f32>> = None;
+    let mut before: Option<Vec<f32>> = None;
     for (name, make) in &mut rows {
         let s = score_clicks(make.as_mut(), &clean, &input, &clicks);
         let real = score(&run(make().as_mut(), &noisy));
-        let unchanged = today.as_ref().map_or("".into(), |t| {
-            format!("{:.1} dB", speech_unchanged(&s.speech_out, t, &clean))
+        let unchanged = before.as_ref().map_or(String::new(), |b| {
+            format!("{:.1} dB", speech_unchanged(&s.speech_out, b, &clean))
         });
         eprintln!(
             "| {name} | {:.1} / {:.1} dB, {:.1} dBFS | {:.1} / {:.1} dB | {:.1} dB, {:+.2} dB | {unchanged} | {:.1} dB, {:.1} dB |",
@@ -286,17 +290,17 @@ fn what_takes_key_clicks_out() {
             real.noise_removed,
             real.si_sdr
         );
-        if today.is_none() {
-            today = Some(s.speech_out);
+        if before.is_none() {
+            before = Some(s.speech_out);
         }
     }
 }
 
-/// The same options on the noise suppression spike's mix set (96 clips: VoiceBank
-/// speech at 5 dB SNR over real keyboards, babble, fans and streets; see
+/// The post-filter on the noise suppression spike's mix set (96 clips: VoiceBank speech
+/// at 5 dB SNR over real keyboards, babble, fans and streets; see
 /// docs/research/noise-suppression.md, section 2), which isn't in the repository. Run
 /// with `YAPP_NOISE_MIX_SET=~/.cache/yapp/noise-suppression/sets/mix cargo test -p
-/// yapp-media-livekit --lib on_the_mix_set -- --ignored --nocapture`.
+/// yapp-media-livekit --lib on_the_mix_set -- --ignored --nocapture` (about 10 minutes).
 #[test]
 #[ignore = "a measurement on audio outside the repository; run by hand"]
 fn on_the_mix_set() {
@@ -311,77 +315,33 @@ fn on_the_mix_set() {
             .collect();
         x[..x.len() / FRAME * FRAME].to_vec()
     };
-    let variants: Vec<(&str, Tuning)> = vec![
-        ("Strong today", Tuning::STRONG),
-        (
-            "post-filter 0.02",
-            Tuning {
-                post_filter_beta: 0.02,
-                ..Tuning::STRONG
-            },
-        ),
-        (
-            "post-filter 0.05",
-            Tuning {
-                post_filter_beta: 0.05,
-                ..Tuning::STRONG
-            },
-        ),
-        (
-            "post-filter 0.1",
-            Tuning {
-                post_filter_beta: 0.1,
-                ..Tuning::STRONG
-            },
-        ),
-        (
-            "gate 0 dB, 200 ms, 20 dB",
-            Tuning {
-                gate: Some(GateSettings {
-                    threshold_db: 0.0,
-                    hold: 20,
-                    depth_db: 20.0,
-                }),
-                ..Tuning::STRONG
-            },
-        ),
-    ];
     let mut names: Vec<String> = std::fs::read_dir(dir.join("noisy"))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
     eprintln!(
-        "| | noise | noise removed in pauses, mean | SI-SDR, mean | speech alone (-55 dBFS floor): SI-SDR, mean |"
+        "| post-filter | noise | noise removed in pauses, mean | SI-SDR, mean | speech alone (-55 dBFS floor): SI-SDR, mean |"
     );
-    for (variant, tuning) in &variants {
+    for beta in [0.0f32, 0.02, 0.05, 0.1] {
         for noise in ["keyboard", "babble", "fan", "street"] {
             let (mut removed, mut sdr, mut alone, mut n) = (0.0, 0.0, 0.0, 0.0);
             for name in names.iter().filter(|n| n.starts_with(noise)) {
                 let noisy = read(dir.join("noisy").join(name));
                 let clean = read(dir.join("clean").join(name));
-                let mut model = Dfn3::load_tuned(*tuning).unwrap();
+                let mut model = Dfn3::load_with_post_filter(beta).unwrap();
                 let delay = model.delay();
                 let out = aligned(&run(&mut model, &noisy), delay);
                 let quiet = [14_400..48_000, clean.len() - 19_200..clean.len()];
-                removed += db(super::tests::power(&noisy, &quiet)
-                    / super::tests::power(&out, &quiet).max(1e-6));
+                removed += db(power(&noisy, &quiet) / power(&out, &quiet).max(1e-6));
                 sdr += si_sdr(&out, &clean);
-                let mut rng = Rng(3);
-                let a = 32_768.0 * 10f64.powf(-55.0 / 20.0) * 3f64.sqrt();
-                let floored: Vec<f32> = clean
-                    .iter()
-                    .map(|s| s + (rng.signed() * a) as f32)
-                    .collect();
-                let out = aligned(
-                    &run(&mut Dfn3::load_tuned(*tuning).unwrap(), &floored),
-                    delay,
-                );
-                alone += si_sdr(&out, &clean);
+                let floored = over_a_noise_floor(&clean, 3);
+                let mut model = Dfn3::load_with_post_filter(beta).unwrap();
+                alone += si_sdr(&aligned(&run(&mut model, &floored), delay), &clean);
                 n += 1.0;
             }
             eprintln!(
-                "| {variant} | {noise} | {:.1} dB | {:.1} dB | {:.1} dB |",
+                "| {beta} | {noise} | {:.1} dB | {:.1} dB | {:.1} dB |",
                 removed / n,
                 sdr / n,
                 alone / n

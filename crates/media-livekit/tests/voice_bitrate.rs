@@ -1,18 +1,21 @@
 //! What Opus's bitrate ceiling does to a voice: speech (tests/fixtures/keyboard-clean.wav,
 //! its spoken part, round and round) published at several ceilings through a real
-//! LiveKit, and what a listener decodes compared with what was sent. For the choice of
-//! `VOICE_BITRATE` in src/call.rs (docs/research/noise-suppression.md, "Crispness").
+//! LiveKit: what the encoder aims for, what goes out, and whether a listener still
+//! hears the band above 8 kHz. For the choice of `VOICE_BITRATE` in src/call.rs
+//! (docs/research/noise-suppression.md, "Crispness").
 //!
 //! A measurement, not a check: it prints the numbers. No microphone and no audio
 //! processing: the talker sends through `NativeAudioSource`, so this is Opus and the
 //! network alone. Each ceiling gets rooms of its own, so the encoder starts afresh.
 //!
-//! Ignored by default (about a minute). With a LiveKit running as in tests/calls.rs:
+//! Ignored by default (about a minute). With a LiveKit running as in tests/calls.rs, and
+//! no YAPP server using it meanwhile: a server's reconciling takes out participants it
+//! didn't admit, as these are.
 //!
 //! ```sh
 //! YAPP_TEST_LIVEKIT_URL=ws://127.0.0.1:17890 YAPP_TEST_LIVEKIT_KEY=devkey \
 //!   YAPP_TEST_LIVEKIT_SECRET=secret \
-//!   cargo test --release -p yapp-media-livekit --test voice_bitrate -- --ignored --nocapture
+//!   cargo test -p yapp-media-livekit --test voice_bitrate -- --ignored --nocapture
 //! ```
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

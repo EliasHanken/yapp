@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use livekit::options::AudioEncoding;
 use livekit::prelude::*;
 use livekit::rtc_engine::lk_runtime::LkRuntime;
 use livekit::webrtc::audio_source::AudioSourceOptions;
@@ -34,7 +35,11 @@ use crate::stats::{self, Totals};
 /// How much of what is sent the headless source queues, in ms.
 const SOURCE_QUEUE_MS: u32 = 100;
 
-/// Opus's ceiling for the microphone, in bits per second.
+/// Opus's ceiling for the microphone, in bits per second. Without one, LiveKit's SDK
+/// sets 48 kbit/s (its MUSIC preset); 64 leaves Opus more bits for the same voice, for
+/// about 30 kbit/s more sent per speaker (RED sends each packet twice). The encoder runs
+/// at the ceiling (measured, tests/voice_bitrate.rs); whether people hear a difference
+/// is untested (docs/research/noise-suppression.md, "Crispness").
 const VOICE_BITRATE: u64 = 64_000;
 
 pub(crate) struct LiveKitCall {
@@ -466,10 +471,15 @@ fn end_of(reason: DisconnectReason) -> CallEnd {
     }
 }
 
-/// How the microphone track is published.
+/// How the microphone track is published: with [`VOICE_BITRATE`], and the SDK's DTX
+/// (next to nothing sent in pauses) and RED (each packet also carries the one before,
+/// so a single lost packet is recovered).
 fn microphone_publish_options() -> TrackPublishOptions {
     TrackPublishOptions {
         source: TrackSource::Microphone,
+        audio_encoding: Some(AudioEncoding {
+            max_bitrate: VOICE_BITRATE,
+        }),
         ..Default::default()
     }
 }
@@ -583,7 +593,7 @@ mod tests {
             "more than the SDK's default"
         );
         assert!(options.dtx, "pauses still cost next to nothing");
-        assert!(options.red, "a lost packet is still covered by the next");
+        assert!(options.red, "a single lost packet is still recovered");
     }
 
     #[test]
