@@ -62,6 +62,7 @@ icons! {
     Check => "check",
     Fold => "chevron-up",
     Unfold => "chevron-down",
+    Disclose => "chevron-right",
     Close => "x",
     Deafen => "headphone-off",
     Delete => "trash-2",
@@ -94,6 +95,7 @@ icons! {
     Settings => "settings",
     SignOut => "log-out",
     Voice => "volume-2",
+    NoiseSuppression => "audio-lines",
 }
 
 /// Serves the bundled icons to GPUI (`Application::with_assets`).
