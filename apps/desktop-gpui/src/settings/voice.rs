@@ -7,16 +7,20 @@
 
 mod advanced;
 mod devices;
+mod meter;
 mod mic_check;
 mod noise;
+mod sensitivity;
+
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, Entity, IntoElement, KeyDownEvent,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     div, prelude::FluentBuilder as _, px,
 };
+use yapp_client_core::VoiceInput;
 use yapp_client_core::call::{AudioDeviceId, DeviceChoice, DeviceKind};
-use yapp_client_core::{ClientHandle, VoiceInput};
 
 use super::SettingsPanel;
 use crate::dropdown::{Dropdown, Picked};
@@ -28,6 +32,7 @@ use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
 use devices::device_rows;
 use mic_check::MicCheck;
+use sensitivity::Sensitivity;
 
 /// The page's own state, kept by the settings panel.
 pub(super) struct VoicePage {
@@ -37,6 +42,8 @@ pub(super) struct VoicePage {
     check: Option<Entity<MicCheck>>,
     /// The microphone and speakers `check` opened, by name.
     check_devices: (Option<String>, Option<String>),
+    /// While the page is open: the input sensitivity, read once as it opens.
+    sensitivity: Option<Entity<Sensitivity>>,
     noise: NoiseControl,
     advanced_open: bool,
     /// Waiting for the push-to-talk key to be pressed.
@@ -47,11 +54,7 @@ pub(super) struct VoicePage {
 }
 
 impl VoicePage {
-    pub(super) fn new(
-        client: &ClientHandle,
-        theme: Theme,
-        cx: &mut Context<SettingsPanel>,
-    ) -> Self {
+    pub(super) fn new(noise: NoiseControl, theme: Theme, cx: &mut Context<SettingsPanel>) -> Self {
         let mic = cx.new(|cx| Dropdown::new("voice-mic", "Microphone", theme, cx));
         let speakers = cx.new(|cx| Dropdown::new("voice-speakers", "Speakers", theme, cx));
         let subs = vec![
@@ -67,7 +70,8 @@ impl VoicePage {
             speakers,
             check: None,
             check_devices: (None, None),
-            noise: NoiseControl::new(client.clone()),
+            sensitivity: None,
+            noise,
             advanced_open: false,
             capturing_talk_key: false,
             result: None,
@@ -75,12 +79,19 @@ impl VoicePage {
         }
     }
 
-    /// The page closed: let go of the microphone at once.
+    /// The page closed: let go of the microphone at once, and save a sensitivity still
+    /// waiting (as [`Sensitivity`] goes).
     pub(super) fn closed(&mut self) {
         self.check = None;
+        self.sensitivity = None;
         self.capturing_talk_key = false;
+        self._subs.truncate(DROPDOWN_SUBS);
     }
 }
+
+/// The subscriptions to the dropdowns, which last as long as the page's state; others
+/// come and go with the page.
+const DROPDOWN_SUBS: usize = 2;
 
 /// Why picking a device didn't work: one that went away between listing and the click
 /// is named as a device, not as something you lost access to.
@@ -128,6 +139,11 @@ impl SettingsPanel {
     /// The Voice page opened: list the devices (which never opens them) and open the
     /// microphone for the meter (which may ask the system for permission, once).
     pub(super) fn voice_page_opened(&mut self, cx: &mut Context<Self>) {
+        let sensitivity = self.open_sensitivity(cx);
+        self.voice
+            ._subs
+            .push(cx.observe(&sensitivity, |_, _, cx| cx.notify()));
+        self.voice.sensitivity = Some(sensitivity);
         let client = self.client.clone();
         let job = self
             .rt
@@ -142,11 +158,30 @@ impl SettingsPanel {
         self.sync_check(cx);
     }
 
+    /// The input sensitivity, read from client-core once, saved there as it changes.
+    fn open_sensitivity(&self, cx: &mut Context<Self>) -> Entity<Sensitivity> {
+        let (client, rt) = (self.client.clone(), self.rt.clone());
+        let value = client.input_sensitivity();
+        let save: sensitivity::Save = Arc::new(move |value| {
+            let client = client.clone();
+            // Detached on purpose: a save started as the page closes still finishes.
+            drop(rt.spawn(async move {
+                if let Err(e) = client.set_input_sensitivity(value).await {
+                    log::warn!("couldn't save the input sensitivity: {e}");
+                }
+            }));
+        });
+        cx.new(|_| Sensitivity::new(value, save))
+    }
+
     /// Open the meter and check on the devices picked now, unless they're already.
     fn sync_check(&mut self, cx: &mut Context<Self>) {
         if self.tab != super::SettingsTab::Voice {
             return;
         }
+        let Some(sensitivity) = self.voice.sensitivity.clone() else {
+            return;
+        };
         let devices = self.client.audio_devices();
         let wanted = (
             devices::test_device(&devices.input),
@@ -158,8 +193,9 @@ impl SettingsPanel {
         // The old one lets go of the microphone before the new one opens it.
         self.voice.check = None;
         let (input, output) = wanted.clone();
-        let (client, rt, theme) = (self.client.clone(), self.rt.clone(), self.theme);
-        self.voice.check = Some(cx.new(|cx| MicCheck::new(input, output, client, rt, theme, cx)));
+        let (client, theme) = (self.client.clone(), self.theme);
+        self.voice.check =
+            Some(cx.new(|cx| MicCheck::new(input, output, client, sensitivity, theme, cx)));
         self.voice.check_devices = wanted;
     }
 

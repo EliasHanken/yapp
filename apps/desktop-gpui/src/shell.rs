@@ -123,6 +123,8 @@ pub struct Shell {
     /// The chat can't be shown (reading the cache failed).
     load_error: Option<String>,
     pub(crate) client: ClientHandle,
+    /// This session's noise suppression, as settings show it.
+    noise: crate::noise_suppression::NoiseControl,
     pub(crate) fixture: bool,
     signing_out: bool,
     /// The status menu above the user card is open.
@@ -296,6 +298,7 @@ impl Shell {
             rt,
             load_error: None,
             connection: client.connection(),
+            noise: crate::noise_suppression::NoiseControl::new(client.clone()),
             client,
             fixture,
             signing_out: false,
@@ -790,7 +793,9 @@ impl Shell {
         }
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let workspace = (self.workspaces.get(self.ws_ix)).map(|w| (w.id, w.name.clone()));
-        let panel = cx.new(|cx| SettingsPanel::new(rt, client, theme, workspace, window, cx));
+        let noise = self.noise.clone();
+        let panel =
+            cx.new(|cx| SettingsPanel::new(rt, client, theme, workspace, noise, window, cx));
         let sub = cx.subscribe_in(
             &panel,
             window,

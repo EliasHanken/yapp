@@ -27,13 +27,19 @@ Settings → This device → Voice, in five sections, top to bottom:
 - The meter runs only while the Voice page is open; leaving the page or closing settings
   closes the microphone at once. Opening the page the first time is what makes the system
   ask for microphone permission.
-- It uses cpal on the device you picked (matched by name; the system default otherwise,
-  with a note). A call's audio goes through LiveKit's device module instead, which can't
+- It uses cpal on the device you picked (matched by name; otherwise the system default,
+  and the page says "Testing your system default microphone"). A call's audio goes through LiveKit's device module instead, which can't
   be listened to outside a room, so **the test hears the raw microphone**, before echo
   cancellation, noise suppression and gain. The page says so: "You'll hear your raw
   microphone; calls add noise suppression."
 - "Check my mic" records 5 s and plays it back on your speakers. It's off during a call,
-  where the playback would go into the call.
+  where the playback would go into the call; a check running when a call starts stops,
+  and its recording is thrown away.
+- The audio callbacks never lock or allocate: the level goes out through atomics, the
+  recording through a bounded channel of fixed blocks, and playback is owned by the
+  speakers' callback. Any sample format cpal offers is converted to `f32`.
+- The meter is its own cached view, redrawn only when the level moves by half a decibel
+  (so not at all in silence). The input sensitivity is read once as the page opens.
 - A microphone the system won't give us returns silence rather than an error; after 3 s of
   pure silence the page points at the privacy settings.
 
@@ -41,10 +47,12 @@ Settings → This device → Voice, in five sections, top to bottom:
 
 - **Devices, mode, push-to-talk key:** wired, as before.
 - **Noise suppression:** UI only, against `src/noise_suppression.rs`, a stand-in for
-  client-core's API being built alongside (the choice is kept in memory for the run).
+  client-core's API being built alongside (the choice is kept in memory for the signed-in session, so it resets on sign-out).
   Wiring it is in that file's header.
 - **Input sensitivity:** kept per device in client-core (`InputSensitivity`), shown on
-  the meter, and set by dragging its line or with the arrow keys. Calls don't apply it
+  the meter, and set by dragging its line or with the arrow keys. A line is saved once it
+  stays put; picking Automatic saves at once and drops a line still waiting; closing the
+  page saves one still waiting. Calls don't apply it
   yet, and the page says so: sending silence below the line needs a hook in the audio
   path, which the noise suppression work adds. The speaking ring still uses the engine's
   own -30 dBFS (after processing).

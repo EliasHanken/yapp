@@ -16,6 +16,7 @@ use yapp_protocol::http::{InviteDto, RateLimitHitDto, SessionDto, UserDto};
 use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::icons::{Icon, icon, icon_button};
+use crate::noise_suppression::NoiseControl;
 use crate::profile_editor::{Dismiss, ProfileEditor};
 use crate::remote::Remote;
 use crate::shell::input_colors;
@@ -146,6 +147,7 @@ impl SettingsPanel {
         client: ClientHandle,
         theme: Theme,
         workspace: Option<(WorkspaceId, String)>,
+        noise: NoiseControl,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -168,7 +170,7 @@ impl SettingsPanel {
                 cx.emit(SettingsEvent::Dismiss)
             }));
         }
-        let voice = voice::VoicePage::new(&client, theme, cx);
+        let voice = voice::VoicePage::new(noise, theme, cx);
         let mut panel = SettingsPanel {
             theme,
             rt,
@@ -288,10 +290,10 @@ impl SettingsPanel {
     /// Tab and Shift+Tab: between the password fields on Account, and through all the
     /// controls on other pages (they have no text fields).
     fn step_focus(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        match (self.tab, by > 0) {
-            (SettingsTab::Account, _) => form::step_focus(&self.fields(), by, window, cx),
-            (_, true) => window.focus_next(cx),
-            (_, false) => window.focus_prev(cx),
+        match self.tab {
+            SettingsTab::Account => form::step_focus(&self.fields(), by, window, cx),
+            // Round inside the dialog, never to the app behind it.
+            _ => form::step_focus_within(&self.focus, by > 0, window, cx),
         }
         cx.notify();
     }

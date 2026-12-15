@@ -12,25 +12,16 @@ use gpui::{
 };
 
 use super::super::SettingsPanel;
-use super::{caption, voice_error};
+use super::caption;
 use crate::icons::{Icon, icon};
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
 
 impl SettingsPanel {
     fn set_sensitivity_automatic(&mut self, automatic: bool, cx: &mut Context<Self>) {
-        let sensitivity = yapp_client_core::InputSensitivity {
-            automatic,
-            ..self.client.input_sensitivity()
-        };
-        if let Some(check) = &self.voice.check {
-            check.update(cx, |check, cx| check.set_sensitivity(sensitivity, cx));
+        if let Some(sensitivity) = &self.voice.sensitivity {
+            sensitivity.update(cx, |s, cx| s.set_automatic(automatic, cx));
         }
-        let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.set_input_sensitivity(sensitivity).await });
-        self.after_voice_change(job, voice_error, cx);
     }
 
     pub(super) fn render_advanced(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -73,7 +64,11 @@ impl SettingsPanel {
 
     fn render_sensitivity(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let automatic = self.client.input_sensitivity().automatic;
+        let automatic = self
+            .voice
+            .sensitivity
+            .as_ref()
+            .is_none_or(|s| s.read(cx).value().automatic);
         let hint = if automatic {
             "YAPP decides when you're speaking."
         } else {

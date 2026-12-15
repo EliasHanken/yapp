@@ -1,57 +1,53 @@
-//! The input meter and "Check my mic", under the microphone dropdown. Its own view, so
-//! the meter's redraws (about 30 a second while the page is open) don't redraw the
-//! rest of the settings.
+//! "Check my mic" and the input meter, under the microphone dropdown: the meter
+//! ([`MicMeter`]), the button, and what to say about them. It holds the microphone open
+//! (through [`MicTest`]) for as long as it lives.
 //!
-//! With a manual input sensitivity, the meter is also its slider: the line on it is the
-//! threshold, dragged with the pointer or moved with the arrow keys.
+//! It looks at the microphone about 30 times a second, but redraws only when what it
+//! shows changes: the meter by a visible step, the button and notes when their words do.
 
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext as _, Context, DragMoveEvent, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _,
-    px, relative,
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
+use yapp_client_core::ClientHandle;
 use yapp_client_core::call::CallState;
-use yapp_client_core::{ClientHandle, InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};
 
+use super::meter::{METER_HEIGHT, MicMeter};
+use super::sensitivity::Sensitivity;
 use crate::form;
 use crate::mic_test::level::{self, FLOOR_DB};
 use crate::mic_test::{CHECK_LENGTH, MicTest, Status};
 use crate::theme::Theme;
 
-/// How often the meter is redrawn.
+/// How often the microphone's level is looked at.
 const FRAME: Duration = Duration::from_millis(33);
 
-/// A threshold dragged or keyed is saved once it has stayed put this long.
-const SAVE_AFTER: Duration = Duration::from_millis(400);
-
-/// What's being dragged: the threshold line.
-struct ThresholdDrag;
-
-/// Nothing follows the pointer while dragging the threshold: the line itself moves.
-struct NoPreview;
-
-impl Render for NoPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
+/// Everything the button and notes show: redrawn only when it changes.
+#[derive(Debug, Clone, PartialEq)]
+struct Shown {
+    label: String,
+    can_check: bool,
+    in_call: bool,
+    note: Option<String>,
+    manual: bool,
 }
 
 pub(in crate::settings) struct MicCheck {
     theme: Theme,
     client: ClientHandle,
-    rt: tokio::runtime::Handle,
     test: MicTest,
-    /// What the meter shows, in dBFS, and when it was last drawn.
-    shown_db: f32,
-    drawn_at: Instant,
+    meter: Entity<MicMeter>,
+    sensitivity: Entity<Sensitivity>,
+    /// The level the meter is falling from, in dBFS, and when it was last looked at.
+    level_db: f32,
+    looked_at: Instant,
     opened_at: Instant,
-    sensitivity: InputSensitivity,
-    slider_focus: FocusHandle,
+    shown: Shown,
     _frames: Task<()>,
-    _save: Option<Task<()>>,
+    _observe: Subscription,
 }
 
 impl MicCheck {
@@ -61,7 +57,7 @@ impl MicCheck {
         input: Option<String>,
         output: Option<String>,
         client: ClientHandle,
-        rt: tokio::runtime::Handle,
+        sensitivity: Entity<Sensitivity>,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -73,200 +69,124 @@ impl MicCheck {
                 }
             }
         });
+        let observe = cx.observe(&sensitivity, |this, _, cx| this.refresh(cx));
+        let meter = cx.new(|cx| MicMeter::new(sensitivity.clone(), theme, cx));
         let now = Instant::now();
-        MicCheck {
+        let mut check = MicCheck {
             theme,
-            sensitivity: client.input_sensitivity(),
             client,
-            rt,
             test: MicTest::start(input, output),
-            shown_db: FLOOR_DB,
-            drawn_at: now,
+            meter,
+            sensitivity,
+            level_db: FLOOR_DB,
+            looked_at: now,
             opened_at: now,
-            slider_focus: cx.focus_handle().tab_stop(true),
+            shown: Shown {
+                label: String::new(),
+                can_check: false,
+                in_call: false,
+                note: None,
+                manual: false,
+            },
             _frames: frames,
-            _save: None,
-        }
-    }
-
-    /// The sensitivity changed elsewhere on the page (automatic or manual).
-    pub(in crate::settings) fn set_sensitivity(
-        &mut self,
-        sensitivity: InputSensitivity,
-        cx: &mut Context<Self>,
-    ) {
-        self.sensitivity = sensitivity;
-        cx.notify();
+            _observe: observe,
+        };
+        check.shown = check.to_show(cx);
+        check
     }
 
     fn frame(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         let heard = self.test.take_peak_db();
-        self.shown_db = level::falling(self.shown_db, heard, now - self.drawn_at);
-        self.drawn_at = now;
-        cx.notify();
-    }
-
-    /// Move the threshold to `db`, and save it once it stays there.
-    fn set_threshold(&mut self, db: i8, cx: &mut Context<Self>) {
-        if db == self.sensitivity.threshold_db {
-            return;
+        self.level_db = level::falling(self.level_db, heard, now - self.looked_at);
+        self.looked_at = now;
+        let db = self.level_db;
+        self.meter.update(cx, |m, cx| m.show(db, cx));
+        let in_call = self.client.call_state() != CallState::Idle;
+        if cancel_for_call(&self.test.status(), in_call) {
+            self.test.cancel();
         }
-        self.sensitivity = self.sensitivity.with_threshold(db);
-        let (client, sensitivity) = (self.client.clone(), self.sensitivity);
-        let rt = self.rt.clone();
-        self._save = Some(cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(SAVE_AFTER).await;
-            let saved = rt
-                .spawn(async move { client.set_input_sensitivity(sensitivity).await })
-                .await;
-            if let Ok(Err(e)) = saved {
-                log::warn!("couldn't save the input sensitivity: {e}");
-            }
-        }));
-        cx.notify();
+        self.refresh(cx);
     }
 
-    fn in_call(&self) -> bool {
-        self.client.call_state() != CallState::Idle
-    }
-
-    fn render_meter(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = self.theme;
-        let c = t.colors;
-        let manual = !self.sensitivity.automatic;
-        let threshold = self.sensitivity.threshold_db;
-        let level = level::fraction(self.shown_db);
-        let mark = level::fraction(f32::from(threshold));
-        let loud_enough = !manual || self.shown_db >= f32::from(threshold);
-        let bar = div()
-            .relative()
-            .w_full()
-            .h(px(8.0))
-            .rounded_full()
-            .bg(c.line)
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .h_full()
-                    .w(relative(level))
-                    .rounded_full()
-                    .bg(if loud_enough { c.accent } else { c.ink_muted }),
-            );
-        // A band taller than the bar, so the line is easy to catch.
-        let meter = div()
-            .id("mic-meter")
-            .relative()
-            .w_full()
-            .h(px(20.0))
-            .flex()
-            .items_center()
-            .child(bar);
-        if !manual {
-            return meter
-                .role(Role::Meter)
-                .aria_label("Input level")
-                .into_any_element();
+    /// Redraw the button and notes if what they say changed.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let shown = self.to_show(cx);
+        if shown != self.shown {
+            self.shown = shown;
+            cx.notify();
         }
-        meter
-            .role(Role::Slider)
-            .aria_label("Input sensitivity")
-            .aria_value(SharedString::from(format!("{threshold} dB")))
-            .aria_numeric_value(f64::from(threshold))
-            .aria_min_numeric_value(f64::from(THRESHOLD_MIN_DB))
-            .aria_max_numeric_value(f64::from(THRESHOLD_MAX_DB))
-            .track_focus(&self.slider_focus)
-            .cursor_pointer()
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                let to = keyed_threshold(this.sensitivity.threshold_db, &ev.keystroke.key);
-                if let Some(db) = to {
-                    cx.stop_propagation();
-                    this.set_threshold(db, cx);
-                }
-            }))
-            .on_drag(ThresholdDrag, |_, _, _, cx: &mut App| cx.new(|_| NoPreview))
-            .on_drag_move(
-                cx.listener(|this, e: &DragMoveEvent<ThresholdDrag>, _, cx| {
-                    let width = f32::from(e.bounds.size.width).max(1.0);
-                    let x = f32::from(e.event.position.x - e.bounds.left());
-                    this.set_threshold(level::threshold_at(x / width), cx);
-                }),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(relative(mark))
-                    .ml(px(-1.0))
-                    .w(px(2.0))
-                    .h_full()
-                    .rounded_full()
-                    .bg(if self.slider_focus.is_focused(window) {
-                        c.focus_ring
-                    } else {
-                        c.ink
-                    }),
-            )
-            .into_any_element()
+    }
+
+    fn to_show(&self, cx: &Context<Self>) -> Shown {
+        let status = self.test.status();
+        let in_call = self.client.call_state() != CallState::Idle;
+        Shown {
+            label: check_label(&status),
+            can_check: !in_call && matches!(status, Status::Listening | Status::CheckFailed(_)),
+            in_call,
+            note: meter_note(
+                &status,
+                self.test.heard_anything(),
+                self.opened_at.elapsed(),
+                self.test.is_as_asked(),
+            ),
+            manual: !self.sensitivity.read(cx).value().automatic,
+        }
     }
 }
 
 impl Render for MicCheck {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
-        let status = self.test.status();
-        let busy = matches!(status, Status::Recording(_) | Status::Playing(_));
-        let in_call = self.in_call();
-        let can_check =
-            !busy && !in_call && matches!(status, Status::Listening | Status::CheckFailed(_));
-        let note = meter_note(
-            &status,
-            self.test.heard_anything(),
-            self.opened_at.elapsed(),
-            self.test.is_as_asked(),
-        );
+        let shown = &self.shown;
         let caption = |text: SharedString| {
             div()
                 .text_size(px(t.size.caption))
                 .text_color(c.ink_muted)
                 .child(text)
         };
+        let mut meter_style = StyleRefinement::default();
+        meter_style = meter_style.w_full().h(METER_HEIGHT);
         div()
             .flex()
             .flex_col()
             .gap(Theme::space(2))
-            .child(self.render_meter(window, cx))
+            .child(self.meter.clone().cached(meter_style))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(Theme::space(3))
                     .child(
-                        form::secondary_button("mic-check", check_label(&status), &t)
+                        form::secondary_button("mic-check", shown.label.clone(), &t)
                             .flex_none()
                             .py(px(5.0))
-                            .when(!can_check, |b| b.opacity(0.6).cursor_default())
-                            .when(can_check, |b| {
+                            .when(!shown.can_check, |b| b.opacity(0.6).cursor_default())
+                            .when(shown.can_check, |b| {
                                 b.on_click(cx.listener(|this, _, _, cx| {
                                     this.test.check();
-                                    cx.notify();
+                                    this.refresh(cx);
                                 }))
                             }),
                     )
                     .child(caption(
-                        if in_call { IN_CALL_NOTE } else { RAW_NOTE }.into(),
+                        if shown.in_call {
+                            IN_CALL_NOTE
+                        } else {
+                            RAW_NOTE
+                        }
+                        .into(),
                     )),
             )
-            .children(note.map(|n| {
+            .children(shown.note.clone().map(|n| {
                 div()
                     .text_size(px(t.size.caption))
                     .text_color(c.warning)
                     .child(n)
             }))
-            .when(!self.sensitivity.automatic, |d| {
+            .when(shown.manual, |d| {
                 d.child(caption(
                     "The line is your input sensitivity: below it, others would hear silence \
                      (calls don't apply it yet)."
@@ -307,25 +227,18 @@ pub(super) fn meter_note(
              privacy settings, and that it isn't muted."
                 .into(),
         ),
-        _ if !as_asked => {
-            Some("Testing the system default: your microphone wasn't found for the test.".into())
-        }
+        _ if !as_asked => Some(
+            "Testing your system default microphone: the one you picked wasn't found under \
+             its name."
+                .into(),
+        ),
         _ => None,
     }
 }
 
-/// The threshold after pressing `key` on the slider at `db`; `None` for other keys.
-pub(super) fn keyed_threshold(db: i8, key: &str) -> Option<i8> {
-    let to = match key {
-        "right" | "up" => db.saturating_add(1),
-        "left" | "down" => db.saturating_sub(1),
-        "pageup" => db.saturating_add(6),
-        "pagedown" => db.saturating_sub(6),
-        "home" => THRESHOLD_MIN_DB,
-        "end" => THRESHOLD_MAX_DB,
-        _ => return None,
-    };
-    Some(to.clamp(THRESHOLD_MIN_DB, THRESHOLD_MAX_DB))
+/// Whether a check must stop because a call is on: its playback would go into it.
+pub(super) fn cancel_for_call(status: &Status, in_call: bool) -> bool {
+    in_call && matches!(status, Status::Recording(_) | Status::Playing(_))
 }
 
 /// What the check plays back, said plainly.
@@ -377,26 +290,14 @@ mod tests {
     }
 
     #[test]
-    fn the_arrows_move_the_threshold_by_a_decibel_and_pages_by_six() {
-        use yapp_client_core::{THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};
-        assert_eq!(keyed_threshold(-40, "right"), Some(-39));
-        assert_eq!(keyed_threshold(-40, "up"), Some(-39));
-        assert_eq!(keyed_threshold(-40, "left"), Some(-41));
-        assert_eq!(keyed_threshold(-40, "down"), Some(-41));
-        assert_eq!(keyed_threshold(-40, "pageup"), Some(-34));
-        assert_eq!(keyed_threshold(-40, "pagedown"), Some(-46));
-        assert_eq!(keyed_threshold(-40, "home"), Some(THRESHOLD_MIN_DB));
-        assert_eq!(keyed_threshold(-40, "end"), Some(THRESHOLD_MAX_DB));
-        assert_eq!(
-            keyed_threshold(-1, "pageup"),
-            Some(THRESHOLD_MAX_DB),
-            "within range"
+    fn a_call_starting_stops_a_running_check() {
+        assert!(cancel_for_call(&Status::Recording(0.4), true));
+        assert!(cancel_for_call(&Status::Playing(0.1), true));
+        assert!(
+            !cancel_for_call(&Status::Listening, true),
+            "nothing to stop"
         );
-        assert_eq!(
-            keyed_threshold(THRESHOLD_MIN_DB, "left"),
-            Some(THRESHOLD_MIN_DB)
-        );
-        assert_eq!(keyed_threshold(-40, "a"), None);
+        assert!(!cancel_for_call(&Status::Recording(0.4), false), "no call");
     }
 
     #[test]
@@ -423,7 +324,10 @@ mod tests {
         );
         assert_eq!(
             meter_note(&Status::Listening, true, Duration::ZERO, false).as_deref(),
-            Some("Testing the system default: your microphone wasn't found for the test.")
+            Some(
+                "Testing your system default microphone: the one you picked wasn't found \
+                 under its name."
+            )
         );
     }
 }

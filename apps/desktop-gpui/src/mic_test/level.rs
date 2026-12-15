@@ -46,6 +46,13 @@ pub fn falling(shown: f32, heard: f32, elapsed: Duration) -> f32 {
     heard.max(fallen)
 }
 
+/// Whether the meter would look different showing `now` rather than `before`: it's
+/// drawn in steps of half a decibel, a few pixels wide.
+pub fn visibly_changed(before: f32, now: f32) -> bool {
+    let step = |db: f32| (db * 2.0).round();
+    step(before) != step(now)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +108,13 @@ mod tests {
             FLOOR_DB,
             "not below the floor"
         );
+    }
+
+    #[test]
+    fn the_meter_redraws_only_for_a_visible_change() {
+        assert!(!visibly_changed(FLOOR_DB, FLOOR_DB), "silence stays still");
+        assert!(!visibly_changed(-20.0, -20.1));
+        assert!(visibly_changed(-20.0, -20.6));
+        assert!(visibly_changed(-20.0, -10.0));
     }
 }

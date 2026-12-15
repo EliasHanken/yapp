@@ -2,12 +2,18 @@
 //! has them open (a call's own come from LiveKit's device module, which offers no way
 //! to listen without joining a room). Streams stay on the thread that opened them:
 //! cpal's can't move between threads on every platform.
+//!
+//! The callbacks run on the system's audio thread: they never lock or allocate. Each
+//! converts to `f32` through a buffer made when the stream is, a block at a time.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
-use cpal::{FromSample, SampleFormat, SizedSample};
+use cpal::{FromSample, I24, SampleFormat, SizedSample, U24};
+
+/// Frames converted at a time; a bigger block from the system goes in several.
+const BLOCK_FRAMES: usize = 1024;
 
 /// An open stream, and whether it has failed for good (unplugged, taken away).
 pub struct Stream {
@@ -15,8 +21,8 @@ pub struct Stream {
     broken: Arc<AtomicBool>,
     /// Its frames a second.
     pub rate: u32,
-    /// Whether it's the device asked for (`false`: that one wasn't found, and this is
-    /// the system default).
+    /// Whether it's the device asked for (`false`: that one wasn't found by name, and
+    /// this is the system default).
     pub as_asked: bool,
 }
 
@@ -26,12 +32,31 @@ impl Stream {
     }
 }
 
+/// Builds the stream for the device's sample format, as `build` does for one type.
+macro_rules! for_format {
+    ($format:expr, $build:ident ( $($arg:expr),* )) => {
+        match $format {
+            SampleFormat::F32 => $build::<f32>($($arg),*),
+            SampleFormat::F64 => $build::<f64>($($arg),*),
+            SampleFormat::I8 => $build::<i8>($($arg),*),
+            SampleFormat::I16 => $build::<i16>($($arg),*),
+            SampleFormat::I24 => $build::<I24>($($arg),*),
+            SampleFormat::I32 => $build::<i32>($($arg),*),
+            SampleFormat::U8 => $build::<u8>($($arg),*),
+            SampleFormat::U16 => $build::<u16>($($arg),*),
+            SampleFormat::U24 => $build::<U24>($($arg),*),
+            SampleFormat::U32 => $build::<u32>($($arg),*),
+            other => Err(format!("unsupported sample format {other}")),
+        }
+    };
+}
+
 /// Opens the microphone named `name` (the default when it's `None` or not found) and
 /// hands each block it hears to `heard`, as interleaved frames of its channel count.
-pub fn open_input(
-    name: Option<&str>,
-    mut heard: impl FnMut(&[f32], usize) + Send + 'static,
-) -> Result<Stream, String> {
+pub fn open_input<F>(name: Option<&str>, heard: F) -> Result<Stream, String>
+where
+    F: FnMut(&[f32], usize) + Send + 'static,
+{
     let host = cpal::default_host();
     let named = name.and_then(|name| {
         host.input_devices()
@@ -45,22 +70,8 @@ pub fn open_input(
     let config = device.default_input_config().map_err(|e| e.to_string())?;
     let format = config.sample_format();
     let config: cpal::StreamConfig = config.into();
-    let channels = usize::from(config.channels);
     let broken = Arc::new(AtomicBool::new(false));
-    let mut scratch: Vec<f32> = Vec::new();
-    let mut on_data = move |data: &[f32]| heard(data, channels);
-    let stream = match format {
-        SampleFormat::F32 => build_input::<f32>(&device, &config, &broken, move |d| on_data(d)),
-        SampleFormat::I16 => build_input::<i16>(&device, &config, &broken, move |d: &[i16]| {
-            convert(d, &mut scratch);
-            on_data(&scratch)
-        }),
-        SampleFormat::I32 => build_input::<i32>(&device, &config, &broken, move |d: &[i32]| {
-            convert(d, &mut scratch);
-            on_data(&scratch)
-        }),
-        other => Err(format!("unsupported sample format {other}")),
-    }?;
+    let stream = for_format!(format, build_input(&device, &config, &broken, heard))?;
     stream.play().map_err(|e| e.to_string())?;
     Ok(Stream {
         _stream: stream,
@@ -95,12 +106,7 @@ where
     let config: cpal::StreamConfig = config.into();
     let fill = make_fill(config.sample_rate);
     let broken = Arc::new(AtomicBool::new(false));
-    let stream = match format {
-        SampleFormat::F32 => build_output::<f32>(&device, &config, &broken, fill),
-        SampleFormat::I16 => build_output::<i16>(&device, &config, &broken, fill),
-        SampleFormat::I32 => build_output::<i32>(&device, &config, &broken, fill),
-        other => Err(format!("unsupported sample format {other}")),
-    }?;
+    let stream = for_format!(format, build_output(&device, &config, &broken, fill))?;
     stream.play().map_err(|e| e.to_string())?;
     Ok(Stream {
         _stream: stream,
@@ -110,29 +116,32 @@ where
     })
 }
 
-fn convert<T>(data: &[T], out: &mut Vec<f32>)
-where
-    T: SizedSample,
-    f32: FromSample<T>,
-{
-    out.clear();
-    out.extend(data.iter().map(|s| s.to_sample::<f32>()));
-}
-
 fn build_input<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     broken: &Arc<AtomicBool>,
-    mut on_data: impl FnMut(&[T]) + Send + 'static,
+    mut heard: impl FnMut(&[f32], usize) + Send + 'static,
 ) -> Result<cpal::Stream, String>
 where
     T: SizedSample,
+    f32: FromSample<T>,
 {
+    let channels = usize::from(config.channels).max(1);
+    let block = BLOCK_FRAMES * channels;
+    let mut scratch = vec![0.0_f32; block];
     let broken = Arc::clone(broken);
     device
         .build_input_stream::<T, _, _>(
             *config,
-            move |data: &[T], _| on_data(data),
+            move |data: &[T], _| {
+                for part in data.chunks(block) {
+                    let out = &mut scratch[..part.len()];
+                    for (o, s) in out.iter_mut().zip(part) {
+                        *o = s.to_sample::<f32>();
+                    }
+                    heard(out, channels);
+                }
+            },
             move |e: cpal::Error| fail(&broken, &e),
             None,
         )
@@ -148,17 +157,20 @@ fn build_output<T>(
 where
     T: SizedSample + FromSample<f32>,
 {
-    let channels = usize::from(config.channels);
+    let channels = usize::from(config.channels).max(1);
+    let block = BLOCK_FRAMES * channels;
+    let mut scratch = vec![0.0_f32; block];
     let broken = Arc::clone(broken);
-    let mut scratch: Vec<f32> = Vec::new();
     device
         .build_output_stream::<T, _, _>(
             *config,
             move |out: &mut [T], _| {
-                scratch.resize(out.len(), 0.0);
-                fill(&mut scratch, channels);
-                for (o, s) in out.iter_mut().zip(&scratch) {
-                    *o = T::from_sample(*s);
+                for part in out.chunks_mut(block) {
+                    let samples = &mut scratch[..part.len()];
+                    fill(samples, channels);
+                    for (o, s) in part.iter_mut().zip(samples.iter()) {
+                        *o = T::from_sample(*s);
+                    }
                 }
             },
             move |e: cpal::Error| fail(&broken, &e),
