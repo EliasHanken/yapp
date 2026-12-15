@@ -50,12 +50,14 @@ pub mod ffi {
         include!("livekit/webrtc.h");
         include!("livekit/peer_connection.h");
         include!("livekit/audio_track.h");
+        include!("livekit/capture_processing.h");
 
         type RtcConfiguration = crate::peer_connection::ffi::RtcConfiguration;
         type PeerConnectionState = crate::peer_connection::ffi::PeerConnectionState;
         type SignalingState = crate::peer_connection::ffi::SignalingState;
         type IceConnectionState = crate::peer_connection::ffi::IceConnectionState;
         type IceGatheringState = crate::peer_connection::ffi::IceGatheringState;
+        type CaptureProcessorSlot = crate::capture_processing::ffi::CaptureProcessorSlot;
         type AudioTrackSource = crate::audio_track::ffi::AudioTrackSource;
         type VideoTrackSource = crate::video_track::ffi::VideoTrackSource;
         type RtpCapabilities = crate::rtp_parameters::ffi::RtpCapabilities;
@@ -97,6 +99,8 @@ pub mod ffi {
         ) -> SharedPtr<PeerConnectionFactory>;
 
         fn zero_playout_delay_enabled(self: &PeerConnectionFactory) -> bool;
+
+        fn capture_processor(self: &PeerConnectionFactory) -> SharedPtr<CaptureProcessorSlot>;
 
         fn create_peer_connection(
             self: &PeerConnectionFactory,

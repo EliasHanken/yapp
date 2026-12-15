@@ -1,0 +1,73 @@
+/*
+ * Copyright 2026 LiveKit, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+
+#include "api/audio/audio_processing.h"
+#include "rust/cxx.h"
+
+namespace livekit_ffi {
+class CaptureProcessorSlot;
+class CaptureProcessorWrapper;
+}  // namespace livekit_ffi
+#include "webrtc-sys/src/capture_processing.rs.h"
+
+namespace livekit_ffi {
+
+// Where an application's capture post-processor sits. The audio processing
+// module (APM) runs it on every captured 10 ms frame, after its own echo
+// cancellation, noise suppression and gain control, before encoding. Empty, it
+// leaves the audio as it is. A processor can be set, swapped and cleared at any
+// time; the swap waits for a frame in progress to finish.
+class CaptureProcessorSlot {
+ public:
+  void set(rust::Box<CaptureProcessorWrapper> processor) const;
+  void clear() const;
+
+  // Called by the APM, on its capture thread.
+  void initialize(int sample_rate_hz, int num_channels) const;
+  void process(webrtc::AudioBuffer* audio) const;
+
+ private:
+  mutable std::mutex mutex_;
+  mutable std::optional<rust::Box<CaptureProcessorWrapper>> processor_;
+  mutable int sample_rate_hz_ = 0;
+  mutable int num_channels_ = 0;
+};
+
+// The webrtc::CustomProcessing an APM owns; it hands every call on to a slot
+// that outlives the APM's own copy.
+class CaptureProcessorForwarder : public webrtc::CustomProcessing {
+ public:
+  explicit CaptureProcessorForwarder(std::shared_ptr<CaptureProcessorSlot> slot)
+      : slot_(std::move(slot)) {}
+
+  void Initialize(int sample_rate_hz, int num_channels) override;
+  void Process(webrtc::AudioBuffer* audio) override;
+  std::string ToString() const override;
+  void SetRuntimeSetting(
+      webrtc::AudioProcessing::RuntimeSetting setting) override;
+
+ private:
+  std::shared_ptr<CaptureProcessorSlot> slot_;
+};
+
+}  // namespace livekit_ffi

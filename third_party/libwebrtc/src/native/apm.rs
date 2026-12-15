@@ -15,6 +15,7 @@
 use cxx::UniquePtr;
 use webrtc_sys::apm::ffi as sys_apm;
 
+use super::capture_processing::CapturePostProcessor;
 use crate::{RtcError, RtcErrorType};
 
 pub struct AudioProcessingModule {
@@ -104,6 +105,11 @@ impl AudioProcessingModule {
         }
 
         Ok(())
+    }
+
+    /// Runs after this module's own processing, in `process_stream`.
+    pub fn capture_post_processor(&self) -> CapturePostProcessor {
+        CapturePostProcessor::new(self.sys_handle.capture_processor())
     }
 
     pub fn set_stream_delay_ms(&mut self, delay_ms: i32) -> Result<(), RtcError> {

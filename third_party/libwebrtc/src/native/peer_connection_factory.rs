@@ -21,6 +21,7 @@ use webrtc_sys::{peer_connection_factory as sys_pcf, rtc_error as sys_err, webrt
 
 use crate::{
     audio_source::native::NativeAudioSource,
+    imp::capture_processing::CapturePostProcessor,
     audio_track::RtcAudioTrack,
     imp::{audio_track as imp_at, peer_connection as imp_pc, video_track as imp_vt},
     peer_connection::PeerConnection,
@@ -102,6 +103,10 @@ impl PeerConnectionFactory {
             enable_warp,
         );
         Self { sys_handle }
+    }
+
+    pub fn capture_post_processor(&self) -> CapturePostProcessor {
+        CapturePostProcessor::new(self.sys_handle.capture_processor())
     }
 
     #[cfg(test)]

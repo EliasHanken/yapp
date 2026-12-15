@@ -26,6 +26,17 @@ pub struct RtcAudioTrack {
 
 impl RtcAudioTrack {
     media_stream_track!();
+
+    /// Changes echo cancellation, noise suppression and gain control for this track
+    /// while it is sent, without replacing it. A device track's processing runs in the
+    /// shared audio processing module, so the last track changed decides for all.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_audio_processing_options(
+        &self,
+        options: crate::audio_source::AudioSourceOptions,
+    ) -> Result<(), crate::RtcError> {
+        self.handle.set_audio_processing_options(options)
+    }
 }
 
 impl Debug for RtcAudioTrack {

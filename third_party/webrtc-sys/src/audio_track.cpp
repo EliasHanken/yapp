@@ -72,6 +72,16 @@ void AudioTrack::add_sink(const std::shared_ptr<NativeAudioSink>& sink) const {
   sinks_.push_back(sink);
 }
 
+rust::String AudioTrack::set_audio_processing_options(
+    const AudioSourceOptions& options) const {
+  webrtc::AudioProcessingOptionsResult result =
+      track()->SetAudioProcessingOptions(to_native_audio_options(options));
+  if (result.ok()) {
+    return rust::String();
+  }
+  return rust::String(result.message.empty() ? "rejected" : result.message);
+}
+
 void AudioTrack::remove_sink(
     const std::shared_ptr<NativeAudioSink>& sink) const {
   webrtc::MutexLock lock(&mutex_);

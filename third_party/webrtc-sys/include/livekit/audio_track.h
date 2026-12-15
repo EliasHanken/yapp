@@ -56,6 +56,8 @@ class AudioTrack : public MediaStreamTrack {
 
   void add_sink(const std::shared_ptr<NativeAudioSink>& sink) const;
   void remove_sink(const std::shared_ptr<NativeAudioSink>& sink) const;
+  rust::String set_audio_processing_options(
+      const AudioSourceOptions& options) const;
 
  private:
   webrtc::AudioTrackInterface* track() const {

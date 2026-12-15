@@ -23,6 +23,7 @@
 #include "api/video_codecs/video_encoder_factory.h"
 #include "modules/audio_processing/aec3/echo_canceller3.h"
 #include "modules/audio_processing/audio_buffer.h"
+#include "livekit/capture_processing.h"
 
 namespace livekit_ffi {
 
@@ -63,7 +64,14 @@ class AudioProcessingModule {
 
   int set_stream_delay_ms(int delay_ms);
 
+  // Runs after this module's own processing, as in a factory's.
+  std::shared_ptr<CaptureProcessorSlot> capture_processor() const {
+    return capture_processor_;
+  }
+
  private:
+  std::shared_ptr<CaptureProcessorSlot> capture_processor_ =
+      std::make_shared<CaptureProcessorSlot>();
   webrtc::scoped_refptr<webrtc::AudioProcessing> apm_;
 };
 

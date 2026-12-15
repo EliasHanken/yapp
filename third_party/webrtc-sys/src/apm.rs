@@ -18,6 +18,9 @@ use crate::impl_thread_safety;
 pub mod ffi {
     unsafe extern "C++" {
         include!("livekit/apm.h");
+        include!("livekit/capture_processing.h");
+
+        type CaptureProcessorSlot = crate::capture_processing::ffi::CaptureProcessorSlot;
 
         type AudioProcessingModule;
 
@@ -42,6 +45,8 @@ pub mod ffi {
         ) -> i32;
 
         fn set_stream_delay_ms(self: Pin<&mut AudioProcessingModule>, delay: i32) -> i32;
+
+        fn capture_processor(self: &AudioProcessingModule) -> SharedPtr<CaptureProcessorSlot>;
 
         fn create_apm(
             echo_canceller_enabled: bool,

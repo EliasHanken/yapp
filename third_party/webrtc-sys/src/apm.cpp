@@ -27,6 +27,8 @@ namespace livekit_ffi {
 AudioProcessingModule::AudioProcessingModule(
     const AudioProcessingConfig& config) {
   apm_ = webrtc::BuiltinAudioProcessingBuilder()
+             .SetCapturePostProcessing(
+                 std::make_unique<CaptureProcessorForwarder>(capture_processor_))
              .Build(webrtc::CreateEnvironment());
 
   apm_->ApplyConfig(config.ToWebrtcConfig());

@@ -22,6 +22,7 @@
 #include "api/task_queue/task_queue_factory.h"
 #include "livekit/adm_proxy.h"
 #include "livekit/audio_device_controller.h"
+#include "livekit/capture_processing.h"
 #include "media_stream.h"
 #include "rtp_parameters.h"
 #include "rust/cxx.h"
@@ -81,6 +82,9 @@ class PeerConnectionFactory {
 
   std::shared_ptr<RtcRuntime> rtc_runtime() const { return rtc_runtime_; }
   std::shared_ptr<AudioDeviceController> audio_device() const;
+  // The post-processor slot of this factory's audio processing: it sees what the
+  // microphone captured, after echo cancellation, before encoding.
+  std::shared_ptr<CaptureProcessorSlot> capture_processor() const;
   bool zero_playout_delay_enabled() const;
 
  private:
@@ -91,6 +95,8 @@ class PeerConnectionFactory {
   std::shared_ptr<RtcRuntime> rtc_runtime_;
   webrtc::scoped_refptr<AdmProxy> adm_proxy_;
   std::shared_ptr<AudioDeviceController> audio_device_;
+  std::shared_ptr<CaptureProcessorSlot> capture_processor_ =
+      std::make_shared<CaptureProcessorSlot>();
   webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> peer_factory_;
   // Not owned: the media engine inside peer_factory_ owns it, so it lives as
   // long as peer_factory_ does.

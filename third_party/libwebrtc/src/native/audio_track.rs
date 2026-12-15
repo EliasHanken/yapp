@@ -17,7 +17,9 @@ use sys_at::ffi::audio_to_media;
 use webrtc_sys::audio_track as sys_at;
 
 use super::media_stream_track::impl_media_stream_track;
+use crate::audio_source::AudioSourceOptions;
 use crate::media_stream_track::RtcTrackState;
+use crate::{RtcError, RtcErrorType};
 
 #[derive(Clone)]
 pub struct RtcAudioTrack {
@@ -29,5 +31,14 @@ impl RtcAudioTrack {
 
     pub fn sys_handle(&self) -> SharedPtr<sys_at::ffi::MediaStreamTrack> {
         audio_to_media(self.sys_handle.clone())
+    }
+
+    pub fn set_audio_processing_options(&self, options: AudioSourceOptions) -> Result<(), RtcError> {
+        let refused = self.sys_handle.set_audio_processing_options(&options.into());
+        if refused.is_empty() {
+            Ok(())
+        } else {
+            Err(RtcError { error_type: RtcErrorType::InvalidState, message: refused })
+        }
     }
 }

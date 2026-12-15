@@ -217,6 +217,7 @@ mod tests {
 pub mod native {
     use super::PeerConnectionFactory;
     use crate::{
+        imp::capture_processing::CapturePostProcessor,
         audio_source::native::NativeAudioSource, audio_track::RtcAudioTrack,
         video_source::native::NativeVideoSource, video_track::RtcVideoTrack,
     };
@@ -286,6 +287,10 @@ pub mod native {
         fn release_platform_adm(&self);
         fn platform_adm_ref_count(&self) -> i32;
         fn is_platform_adm_active(&self) -> bool;
+
+        /// The post-processor slot of the audio processing that device capture goes
+        /// through: what the microphone captured, after echo cancellation.
+        fn capture_post_processor(&self) -> CapturePostProcessor;
     }
 
     impl PeerConnectionFactoryExt for PeerConnectionFactory {
@@ -427,6 +432,10 @@ pub mod native {
 
         fn is_platform_adm_active(&self) -> bool {
             self.handle.is_platform_adm_active()
+        }
+
+        fn capture_post_processor(&self) -> CapturePostProcessor {
+            self.handle.capture_post_processor()
         }
     }
 }

@@ -44,6 +44,12 @@ pub mod ffi {
 
         fn add_sink(self: &AudioTrack, sink: &SharedPtr<NativeAudioSink>);
         fn remove_sink(self: &AudioTrack, sink: &SharedPtr<NativeAudioSink>);
+        /// Changes the track's echo cancellation, noise suppression and gain control
+        /// while it is sent. Returns why not, or an empty string once accepted.
+        fn set_audio_processing_options(
+            self: &AudioTrack,
+            options: &AudioSourceOptions,
+        ) -> String;
         fn new_native_audio_sink(
             observer: Box<AudioSinkWrapper>,
             sample_rate: i32,
