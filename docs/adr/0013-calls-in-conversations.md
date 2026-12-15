@@ -142,7 +142,8 @@ and a `body` that summarises it in plain words ("Missed call", "Call, 45 s",
   and their records; nothing half-written is left behind.
 - Those in a call learn who declined as it happens; it isn't repeated on reconnecting,
   nor to someone who joins later. client-core keeps it per call (`declined_in`,
-  `ClientEvent::DeclinesChanged`) until the call ends (nobody is in it) or the
-  connection drops; the stage says "Bob declined", "Bob and Carol declined".
+  `ClientEvent::DeclinesChanged`) while you're in it: it goes when you leave, when the
+  call ends, and when the connection drops. Like typing, it leaves out people you
+  blocked. The stage says "Bob declined", "Bob and Carol declined".
 - The ring sound and OS notifications are the app's (later). The 30 s ring timeout and
   the rate limit are `Config` fields (`ring_timeout`, `calls_per_user`).

@@ -863,3 +863,45 @@ async fn a_decline_tells_nothing_a_block_hides(pool: PgPool) {
     );
     assert_eq!(next_declined(&mut alice_ws, QUIET).await, None);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_decline_before_the_ring_sounds_tells_nobody(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    c.group_of_four().await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let group = c.conversation(&alice, &[c.s.bob, c.s.carol]).await;
+    let (mut alice_ws, _) = c.device(&alice).await;
+    let (mut bob_ws, _) = c.device(&bob).await;
+    let (_carol_ws, _) = c.device(&carol).await;
+    let session: Uuid =
+        sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1 AND revoked_at IS NULL")
+            .bind(c.s.alice.as_uuid())
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+    // A start whose rings aren't announced yet (its second block check is still going).
+    let hub = &c.srv.state().hub;
+    let (_, started) = hub
+        .join_call(
+            c.s.alice,
+            yapp_domain::SessionId::from_uuid(session),
+            group,
+            (false, false),
+            &[c.s.bob, c.s.carol],
+            || Ok(()),
+        )
+        .unwrap();
+    assert!(started.is_some());
+
+    assert!(hub.decline_ring(c.s.bob, group), "it rang him, unheard");
+    assert_eq!(
+        next_declined(&mut alice_ws, QUIET).await,
+        None,
+        "nobody hears of a ring that never sounded"
+    );
+    expect_no_ring(&mut bob_ws, "nor of its end").await;
+}

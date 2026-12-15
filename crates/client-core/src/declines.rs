@@ -1,8 +1,9 @@
 //! Who declined a call you're in (M2a slice 8, ADR-0013). When someone a conversation's
 //! call rang declines it, the server tells the people in the call (`call.declined`), so
 //! the caller's app can say "Bob declined". Held in memory per call, in the order they
-//! declined; it goes when the call ends (nobody is in it any more) and when the
-//! connection drops, since the server doesn't repeat it.
+//! declined, only while you're in it: it goes when you leave (someone joining later
+//! isn't told either), when the call ends, and when the connection drops, since the
+//! server doesn't repeat it.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -13,11 +14,15 @@ use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 
 impl ClientHandle {
-    /// Who declined the call going on in `channel` (a direct or group conversation),
-    /// first to decline first. Known only while you're in the call (you're told as it
-    /// happens); [`ClientEvent::DeclinesChanged`] says when this changes.
+    /// Who declined the call you're in in `channel` (a direct or group conversation),
+    /// first to decline first; not people you've blocked. Known only while you're in
+    /// the call (you're told as it happens); [`ClientEvent::DeclinesChanged`] says when
+    /// this changes.
     pub fn declined_in(&self, channel: ChannelId) -> Vec<UserId> {
-        self.shared.declines.of(channel)
+        let sh = &self.shared;
+        let mut people = sh.declines.of(channel);
+        people.retain(|u| !sh.blocks.contains(*u));
+        people
     }
 }
 
@@ -28,17 +33,12 @@ pub(crate) fn declined(sh: &Shared, channel: ChannelId, user: UserId) {
     }
 }
 
-/// Who is in voice changed: calls nobody is in any more are over, and so is who
-/// declined them.
-pub(crate) fn calls_ended(sh: &Shared) {
-    let over: Vec<ChannelId> = sh
-        .declines
-        .channels()
-        .into_iter()
-        .filter(|channel| sh.voice.in_channel(*channel).is_empty())
-        .collect();
-    for channel in over {
-        if sh.declines.clear(channel) {
+/// Who is in voice changed: who declined a call you're no longer in (you left, or it
+/// ended) goes.
+pub(crate) fn recheck(sh: &Shared) {
+    let mine = sh.voice.of(sh.user.id).map(|seat| seat.channel_id);
+    for channel in sh.declines.channels() {
+        if Some(channel) != mine && sh.declines.clear(channel) {
             changed(sh, channel);
         }
     }

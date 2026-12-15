@@ -467,12 +467,13 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::voice::learn_unknown(sh, states.iter().map(|s| s.user_id));
             sh.voice.replace(sh.user.id, states);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
-            crate::declines::calls_ended(sh);
+            crate::declines::recheck(sh);
         }
         ServerFrame::VoiceJoined(seat) => {
             crate::voice::learn_unknown(sh, [seat.user_id]);
             sh.voice.joined(sh.user.id, seat);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
+            crate::declines::recheck(sh);
         }
         ServerFrame::VoiceLeft {
             user_id,
@@ -480,7 +481,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         } => {
             sh.voice.left_channel(user_id, channel_id);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
-            crate::declines::calls_ended(sh);
+            crate::declines::recheck(sh);
         }
         ServerFrame::VoiceSeat { channel_id } => {
             sh.voice.set_here(channel_id);
