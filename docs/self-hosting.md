@@ -121,6 +121,19 @@ the login limit for all, and a network one person signed in from would count as 
 - Never trust an address that untrusted clients could connect from directly, or they can
   choose their own address. If the server is reachable only through the proxy, as with
   `--bind 127.0.0.1`, that holds.
+- IPv6 clients are limited per /64, since a device may pick any address in its /64.
+  On a tailnet every device has an address Tailscale assigned, all in one /64, so
+  friends connecting over IPv6 would share a limit again. Add `--per-address-ipv6
+  fd7a:115c:a1e0::/48` (or `YAPP_PER_ADDRESS_IPV6`) to count each tailnet address on its
+  own. Only list ranges where the network hands out the addresses; on a LAN where
+  devices choose their own, each new address would get fresh attempts.
+
+For `tailscale serve` in front of a server on 127.0.0.1:7171:
+
+```sh
+yapp-server serve --bind 127.0.0.1:7171 \
+  --trusted-proxy 127.0.0.1 --per-address-ipv6 fd7a:115c:a1e0::/48
+```
 
 ### Voice audio (optional, early)
 

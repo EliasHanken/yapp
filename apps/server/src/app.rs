@@ -79,6 +79,8 @@ pub struct Config {
     pub ring_timeout: Duration,
     /// Reverse proxies whose `X-Forwarded-For` names the client (`--trusted-proxy`).
     pub trusted_proxies: crate::client_addr::TrustedProxies,
+    /// IPv6 ranges where each address, not each /64, is one client (`--per-address-ipv6`).
+    pub per_address_ipv6: crate::client_addr::PerAddressIpv6,
     /// Tests only: holds joins of conversations' calls between their checks and the hub.
     pub call_join_pause: Option<Arc<crate::calls::JoinPause>>,
 }
@@ -110,6 +112,7 @@ impl Default for Config {
             calls_per_user: (5, Duration::from_secs(5 * 60)),
             ring_timeout: crate::calls::RING_TIMEOUT,
             trusted_proxies: Default::default(),
+            per_address_ipv6: Default::default(),
             call_join_pause: None,
         }
     }

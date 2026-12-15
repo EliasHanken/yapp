@@ -302,9 +302,8 @@ async fn send_limit_is_per_user_not_per_session(pool: PgPool) {
 
 #[test]
 fn login_limit_keys_never_lock_a_username_globally() {
-    use yapp_server::http::login_limit_keys;
     let ip: std::net::IpAddr = "203.0.113.7".parse().unwrap();
-    let keys = login_limit_keys(ip, "alice");
+    let keys = login_keys(ip, "alice");
     assert_eq!(keys.len(), 2);
     // No key depends on the username alone: an attacker elsewhere cannot lock alice out.
     assert!(keys.iter().all(|k| k.contains("203.0.113.7")), "{keys:?}");
@@ -313,32 +312,45 @@ fn login_limit_keys_never_lock_a_username_globally() {
 
 #[test]
 fn ipv6_limit_keys_cover_the_whole_slash_64() {
-    use yapp_server::http::login_limit_keys;
     let a: std::net::IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
     let b: std::net::IpAddr = "2001:db8:1:2:bbbb:cccc:dddd:eeee".parse().unwrap();
     let other: std::net::IpAddr = "2001:db8:1:3::1".parse().unwrap();
-    assert_eq!(login_limit_keys(a, "alice"), login_limit_keys(b, "alice"));
-    assert_ne!(
-        login_limit_keys(a, "alice"),
-        login_limit_keys(other, "alice")
-    );
+    assert_eq!(login_keys(a, "alice"), login_keys(b, "alice"));
+    assert_ne!(login_keys(a, "alice"), login_keys(other, "alice"));
     // IPv4-mapped IPv6 is the same client as plain IPv4.
     let v4: std::net::IpAddr = "203.0.113.7".parse().unwrap();
     let mapped: std::net::IpAddr = "::ffff:203.0.113.7".parse().unwrap();
-    assert_eq!(
-        login_limit_keys(v4, "alice"),
-        login_limit_keys(mapped, "alice")
-    );
+    assert_eq!(login_keys(v4, "alice"), login_keys(mapped, "alice"));
 }
 
 #[test]
-fn addresses_on_a_private_ipv6_network_are_told_apart() {
-    // A tailnet (fd7a:115c:a1e0::/48) or any other unique-local network hands one
-    // address to each device, all in one /64: grouping by /64 would merge them.
-    use yapp_server::http::login_limit_keys;
+fn private_ipv6_addresses_in_one_slash_64_share_a_limit_by_default() {
+    // On a unique-local network a device may choose its own address (SLAAC), so a /64
+    // is one client unless the operator says otherwise.
     let a: std::net::IpAddr = "fd7a:115c:a1e0::1a01:5208".parse().unwrap();
     let b: std::net::IpAddr = "fd7a:115c:a1e0::2b02:6309".parse().unwrap();
-    assert_ne!(login_limit_keys(a, "alice"), login_limit_keys(b, "alice"));
+    assert_eq!(login_keys(a, "alice"), login_keys(b, "alice"));
+}
+
+#[test]
+fn private_ipv6_addresses_are_told_apart_only_in_a_per_address_range() {
+    use yapp_server::client_addr::{ClientKey, PerAddressIpv6};
+    use yapp_server::http::login_limit_keys;
+    let tailnet = PerAddressIpv6::parse(&["fd7a:115c:a1e0::/48"]).unwrap();
+    let keys = |ip: &str| login_limit_keys(&ClientKey::new(ip.parse().unwrap(), &tailnet), "alice");
+    assert_ne!(
+        keys("fd7a:115c:a1e0::1a01:5208"),
+        keys("fd7a:115c:a1e0::2b02:6309")
+    );
+    // Outside the range, still one /64.
+    assert_eq!(keys("fd00:1:2:3::1"), keys("fd00:1:2:3::2"));
+    assert_eq!(keys("2001:db8:1:2::1"), keys("2001:db8:1:2::2"));
+}
+
+/// Login limit keys with the default settings.
+fn login_keys(ip: std::net::IpAddr, username: &str) -> Vec<String> {
+    use yapp_server::client_addr::{ClientKey, PerAddressIpv6};
+    yapp_server::http::login_limit_keys(&ClientKey::new(ip, &PerAddressIpv6::default()), username)
 }
 
 #[sqlx::test(migrations = "./migrations")]

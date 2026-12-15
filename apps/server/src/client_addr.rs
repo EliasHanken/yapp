@@ -1,10 +1,12 @@
-//! The address a request comes from: the connection's peer, or, when that peer is a
-//! reverse proxy the operator trusts, the client the proxy names in `X-Forwarded-For`.
+//! Who a request comes from, for per-address limits (login, account creation) and the
+//! network a session is remembered by.
 //!
-//! The per-address limits (login, account creation) and the network a session is
-//! remembered by use this address. Behind a proxy on the same machine every connection
-//! comes from the proxy, so without this everyone would share one address.
+//! The address is the connection's peer, or, when that peer is a reverse proxy the
+//! operator trusts, the client the proxy names in `X-Forwarded-For`: behind a proxy on
+//! the same machine every connection comes from the proxy, so without this everyone
+//! would share one address. The address then becomes a [`ClientKey`].
 
+use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 
 use axum::extract::{ConnectInfo, FromRequestParts};
@@ -15,23 +17,24 @@ use ipnet::IpNet;
 use crate::app::AppState;
 use crate::error::AppError;
 
-/// The reverse proxies whose `X-Forwarded-For` the server believes (`--trusted-proxy`).
-/// Empty by default: the header is then never read, whoever sends it.
+/// IP addresses and ranges the operator listed in a setting.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TrustedProxies(Vec<IpNet>);
+pub struct AddressRanges(Vec<IpNet>);
 
-/// A `--trusted-proxy` value that isn't an address or a range, or trusts everyone.
+/// A setting's value that isn't an address or a range, or that covers everything.
 #[derive(Debug, thiserror::Error)]
-pub enum ProxySettingError {
+pub enum RangeSettingError {
     #[error("{0:?} is not an IP address or a range such as 10.0.0.0/8")]
     Invalid(String),
-    #[error("{0:?} would trust every address, so anyone could choose their own")]
+    #[error("{0:?} covers every address, so anyone could choose their own")]
     Everyone(String),
+    #[error("{0:?} is not an IPv6 range")]
+    NotIpv6(String),
 }
 
-impl TrustedProxies {
+impl AddressRanges {
     /// Parse addresses (`127.0.0.1`, `::1`) and ranges (`100.64.0.0/10`).
-    pub fn parse<S: AsRef<str>>(values: &[S]) -> Result<Self, ProxySettingError> {
+    pub fn parse<S: AsRef<str>>(values: &[S]) -> Result<Self, RangeSettingError> {
         values
             .iter()
             .map(|v| {
@@ -41,15 +44,37 @@ impl TrustedProxies {
                     Err(_) => v
                         .parse::<IpAddr>()
                         .map(|ip| IpNet::from(ip.to_canonical()))
-                        .map_err(|_| ProxySettingError::Invalid(v.to_owned()))?,
+                        .map_err(|_| RangeSettingError::Invalid(v.to_owned()))?,
                 };
                 if net.prefix_len() == 0 {
-                    return Err(ProxySettingError::Everyone(v.to_owned()));
+                    return Err(RangeSettingError::Everyone(v.to_owned()));
                 }
                 Ok(net)
             })
             .collect::<Result<_, _>>()
             .map(Self)
+    }
+
+    /// Whether nothing is listed.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether `ip` is in one of the ranges.
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        self.0.iter().any(|net| net.contains(&ip))
+    }
+}
+
+/// The reverse proxies whose `X-Forwarded-For` the server believes (`--trusted-proxy`).
+/// Empty by default: the header is then never read, whoever sends it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrustedProxies(AddressRanges);
+
+impl TrustedProxies {
+    /// Parse addresses (`127.0.0.1`, `::1`) and ranges (`100.64.0.0/10`).
+    pub fn parse<S: AsRef<str>>(values: &[S]) -> Result<Self, RangeSettingError> {
+        AddressRanges::parse(values).map(Self)
     }
 
     /// Whether any proxy is trusted.
@@ -67,7 +92,7 @@ impl TrustedProxies {
     /// the header's contents).
     pub fn client_ip(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
         let peer = peer.to_canonical();
-        if !self.trusts(peer) {
+        if !self.0.contains(peer) {
             return peer;
         }
         match self.forwarded_client(headers) {
@@ -78,10 +103,6 @@ impl TrustedProxies {
                 peer
             }
         }
-    }
-
-    fn trusts(&self, ip: IpAddr) -> bool {
-        self.0.iter().any(|net| net.contains(&ip))
     }
 
     /// The right-most forwarded address that isn't a trusted proxy; if every one is, the
@@ -97,7 +118,7 @@ impl TrustedProxies {
                     .parse::<IpAddr>()
                     .map_err(|_| "not an IP address")?
                     .to_canonical();
-                if !self.trusts(ip) {
+                if !self.0.contains(ip) {
                     return Ok(Some(ip));
                 }
                 farthest = Some(ip);
@@ -109,11 +130,64 @@ impl TrustedProxies {
 
 const X_FORWARDED_FOR: &str = "x-forwarded-for";
 
-/// The resolved client address of a request, for handlers (see the module docs).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClientIp(pub IpAddr);
+/// IPv6 ranges whose network assigns each device its address, so that each address is
+/// its own client rather than its whole /64 (`--per-address-ipv6`), such as a tailnet's
+/// `fd7a:115c:a1e0::/48`. Empty by default. Never list a range where devices choose
+/// their own addresses (SLAAC, privacy addresses): each new address would get fresh
+/// attempts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PerAddressIpv6(AddressRanges);
 
-impl FromRequestParts<AppState> for ClientIp {
+impl PerAddressIpv6 {
+    /// Parse IPv6 ranges (`fd7a:115c:a1e0::/48`); IPv4 is always per address already.
+    pub fn parse<S: AsRef<str>>(values: &[S]) -> Result<Self, RangeSettingError> {
+        let ranges = AddressRanges::parse(values)?;
+        if let Some(v4) = ranges.0.iter().find(|net| matches!(net, IpNet::V4(_))) {
+            return Err(RangeSettingError::NotIpv6(v4.to_string()));
+        }
+        Ok(Self(ranges))
+    }
+
+    /// Whether any range is listed.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// The rate-limit identity of a client, and the network a session is remembered by: an
+/// IPv4 address (IPv4-mapped IPv6 unwrapped), or an IPv6 /64, which one subscriber
+/// typically controls entirely, unless the address is in a [`PerAddressIpv6`] range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientKey(String);
+
+impl ClientKey {
+    /// The key for a client at `ip`.
+    pub fn new(ip: IpAddr, per_address: &PerAddressIpv6) -> Self {
+        let ip = ip.to_canonical();
+        Self(match ip {
+            IpAddr::V4(v4) => v4.to_string(),
+            IpAddr::V6(v6) if per_address.0.contains(ip) => v6.to_string(),
+            IpAddr::V6(v6) => {
+                let s = v6.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        })
+    }
+
+    /// The key as stored with a session.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ClientKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A handler's caller: the peer, or the client behind a trusted proxy, keyed.
+impl FromRequestParts<AppState> for ClientKey {
     type Rejection = AppError;
 
     async fn from_request_parts(
@@ -125,12 +199,9 @@ impl FromRequestParts<AppState> for ClientIp {
             .get::<ConnectInfo<SocketAddr>>()
             .copied()
             .ok_or_else(|| AppError::Internal(anyhow::anyhow!("no peer address")))?;
-        Ok(ClientIp(
-            state
-                .config
-                .trusted_proxies
-                .client_ip(peer.ip(), &parts.headers),
-        ))
+        let config = &state.config;
+        let ip = config.trusted_proxies.client_ip(peer.ip(), &parts.headers);
+        Ok(ClientKey::new(ip, &config.per_address_ipv6))
     }
 }
 
@@ -258,5 +329,17 @@ mod tests {
         assert!(TrustedProxies::parse(&["0.0.0.0/0"]).is_err());
         assert!(TrustedProxies::parse(&["::/0"]).is_err());
         assert!(TrustedProxies::parse::<&str>(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn per_address_ranges_are_ipv6_only() {
+        assert!(
+            !PerAddressIpv6::parse(&["fd7a:115c:a1e0::/48"])
+                .unwrap()
+                .is_empty()
+        );
+        assert!(PerAddressIpv6::parse(&["100.64.0.0/10"]).is_err());
+        assert!(PerAddressIpv6::parse(&["::/0"]).is_err());
+        assert!(PerAddressIpv6::parse(&["fd7a::/200"]).is_err());
     }
 }

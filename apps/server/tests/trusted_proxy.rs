@@ -6,7 +6,7 @@ use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
 use yapp_server::app::Config;
-use yapp_server::client_addr::TrustedProxies;
+use yapp_server::client_addr::{PerAddressIpv6, TrustedProxies};
 
 mod support;
 use support::{Ctx, PW};
@@ -119,4 +119,36 @@ async fn behind_a_trusted_proxy_account_creation_is_limited_per_client(pool: PgP
     assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
     let r = register("100.64.0.2").await.unwrap();
     assert_ne!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// Two devices on a tailnet: one /64, each with an address the tailnet assigned.
+const TAILNET_A: &str = "fd7a:115c:a1e0::1a01:5208";
+const TAILNET_B: &str = "fd7a:115c:a1e0::2b02:6309";
+
+async fn exhaust_login_limit(c: &Ctx, client: &str) {
+    for _ in 0..10 {
+        let r = login_as(c, client, "bad").await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+    let r = login_as(c, client, PW).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn tailnet_ipv6_clients_share_a_limit_by_default(pool: PgPool) {
+    let c = Ctx::with_config(pool, behind_a_proxy(no_backoff())).await;
+    exhaust_login_limit(&c, TAILNET_A).await;
+    let r = login_as(&c, TAILNET_B, PW).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn tailnet_ipv6_clients_are_separate_when_their_range_is_per_address(pool: PgPool) {
+    let config = Config {
+        per_address_ipv6: PerAddressIpv6::parse(&["fd7a:115c:a1e0::/48"]).unwrap(),
+        ..behind_a_proxy(no_backoff())
+    };
+    let c = Ctx::with_config(pool, config).await;
+    exhaust_login_limit(&c, TAILNET_A).await;
+    assert_eq!(login_as(&c, TAILNET_B, PW).await.status(), StatusCode::OK);
 }
