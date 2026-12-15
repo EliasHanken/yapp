@@ -106,4 +106,10 @@ impl Shell {
             self.restored_draft = Some(draft);
         }
     }
+
+    /// `channel`'s draft was sent after you left it: forget the text saved for it, so it
+    /// isn't brought back.
+    pub(crate) fn forget_draft(&mut self, channel: ChannelId) {
+        self.drafts.put(channel, String::new());
+    }
 }

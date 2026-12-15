@@ -18,6 +18,7 @@ mod channel_editor;
 mod composer;
 mod custom_emoji;
 mod details;
+mod draft_gif;
 mod drafts;
 mod edit_gif;
 mod editing;

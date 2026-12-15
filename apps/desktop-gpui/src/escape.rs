@@ -1,6 +1,6 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
 //! press (a panel, a menu, an edit, quick reactions, a pending delete, suggestions, a
-//! reply, a text selection, a highlight). Text boxes see Escape first; the composer and
+//! GIF in the draft, a reply, a text selection, a highlight). Text boxes see Escape first; the composer and
 //! the edit box hand it here, so it works the same from them.
 
 use gpui::{Context, Window};
@@ -17,13 +17,14 @@ pub(crate) enum Layer {
     QuickReactions,
     PendingDelete,
     Suggestions,
+    DraftGif,
     Reply,
     Selection,
     Highlight,
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 10] = [
+    const TOP_FIRST: [Layer; 11] = [
         Layer::Panel,
         Layer::StatusMenu,
         Layer::CallDetails,
@@ -31,6 +32,7 @@ impl Layer {
         Layer::QuickReactions,
         Layer::PendingDelete,
         Layer::Suggestions,
+        Layer::DraftGif,
         Layer::Reply,
         Layer::Selection,
         Layer::Highlight,
@@ -59,6 +61,7 @@ impl Shell {
                 self.shortcode = None;
                 self.mention = None;
             }
+            Layer::DraftGif => self.remove_draft_gif(cx),
             Layer::Reply => {
                 self.cancel_reply(cx);
             }
@@ -85,6 +88,12 @@ mod tests {
             topmost(|l| open.contains(&l)),
             Some(Layer::Suggestions),
             "suggestions above the reply they're typed under"
+        );
+        let open = [Layer::Reply, Layer::DraftGif];
+        assert_eq!(
+            topmost(|l| open.contains(&l)),
+            Some(Layer::DraftGif),
+            "the GIF above the reply it answers with"
         );
         assert_eq!(topmost(|l| l == Layer::Highlight), Some(Layer::Highlight));
     }
