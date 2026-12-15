@@ -43,7 +43,16 @@ same lock, and is not stored while it goes on.
 
 Starting a call rings the conversation's other people, less anyone with a block between
 them and the caller (either way) and anyone already in the room. Only starting rings;
-joining a call that's going on doesn't ring again. A ring stops when you join the call
+joining a call that's going on doesn't ring again. A join is "start or answer", decided
+under the hub's lock: answering a call that ended a moment ago starts a new one (that's
+what pressing the button means). The ring UI should show who is already in the call
+(`voice_in` of the conversation), so an incoming card for a group says who's talking.
+
+In a group, a block only stops ringing: someone you blocked isn't rung by your call and
+doesn't ring you, but can still join a group call you're in, and be heard, just as their
+messages still reach a group you share (M1 slice 9: blocks act on one-to-one
+conversations; groups are moderated by their people leaving). The app may hide or mute
+them locally. A ring stops when you join the call
 (on any device), decline, it times out, the caller leaves the call (even if others stay),
 the call ends, you block the caller or they you, or you lose the conversation.
 
@@ -72,18 +81,22 @@ and a `body` that summarises it in plain words ("Missed call", "Call, 45 s",
   rule; anyone else gets 404). A one-to-one conversation with a block either way can't
   have a call (403, as messages are refused); in a group the blocked are just not rung.
 - Starting calls is limited per user: 5 in 5 minutes (`RateLimitKind::Calls`), counted
-  when a join would start a call. A few retries of someone who doesn't pick up stay
+  only when a join really starts a call (decided under the hub's lock, so two people
+  pressing "call" together spend one start between them). A few retries of someone who doesn't pick up stay
   free; ringing someone over and over is held to one a minute after that. Joining a call
   that's going on isn't limited.
 - Losing the conversation (an access recheck) takes you out of its call, as for voice
   channels, and stops its ring. Blocking someone stops rings between you and ends a call
   in your one-to-one conversation (both are taken out); a one-to-one conversation with a
   block gets no record, as it takes no messages.
-- Blocks are checked before the hub takes a join and again after: a block landing in
-  between (when the blocking side's cleanup ran before the hub had the join) refuses a
-  one-to-one join (403, the seat is given back) and stops any ring it started for someone
-  now blocked. The blocking side commits the block, then looks at the hub; the join
-  updates the hub, then looks at the blocks; so one of the two always sees the other.
+- Blocks are checked before the hub takes a join and again after, and a start's rings
+  are sent only once that second check passes (until then nobody hears of them, nor of
+  their end). A block landing in between (when the blocking side's cleanup ran before
+  the hub had the join) refuses a one-to-one join (403, the seat is given back) and drops
+  rings for anyone now blocked before they sound. The blocking side commits the block,
+  then looks at the hub; the join updates the hub, then looks at the blocks; so one of
+  the two always sees the other. If the blocking side's cleanup fails after the block is
+  saved, a call the two share ends anyway (failing closed).
 - Ring frames carry only the conversation's id, the caller's id and a time; they go only
   to people in the conversation. Passes stay out of logs and `Debug` as before.
 
@@ -102,6 +115,11 @@ and a `body` that summarises it in plain words ("Missed call", "Call, 45 s",
 
 - Clients learn of rings only with `calls.v1`; older ones still see the call as voice
   state and the record as a message.
+- client-core keeps rings through a dropped connection, so a ring doesn't flicker on a
+  reconnect; `call.rings` settles them (rings it lacks end as `unknown`, a different call
+  in the same conversation is announced). A ring can outlive its end while the device is
+  offline, until it reconnects. Declining stops the ring on this device only once the
+  server has it, so all your devices agree.
 - A call in progress is lost on a server restart (as voice seats are), and so is its
   record; nothing half-written is left behind.
 - The caller isn't told who declined; a later slice can add that if the UI wants it.

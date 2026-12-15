@@ -83,9 +83,6 @@ impl Shared {
                 let _ = self.events.send(ClientEvent::VoiceChanged);
             }
             if s != ConnectionState::Online {
-                crate::rings::forget(self);
-            }
-            if s != ConnectionState::Online {
                 for channel in self.typists.forget() {
                     crate::typing::changed(&self.events, channel);
                 }

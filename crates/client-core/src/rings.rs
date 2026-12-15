@@ -1,7 +1,7 @@
 //! Calls ringing you (M2a slice 8, ADR-0013). Someone joining a direct or group
 //! conversation's voice room with no call going on starts its call, which rings everyone
-//! else in it on every device. Held in memory only, like voice: unknown while
-//! disconnected; a reconnect brings the server's list afresh.
+//! else in it on every device. Held in memory only. Kept through a dropped connection,
+//! so a ring doesn't flicker; the list the server sends on reconnecting settles it.
 //!
 //! Answering is joining the call ([`ClientHandle::join_voice`] with the conversation),
 //! which moves you out of any other voice room. Who is in a call is
@@ -46,13 +46,11 @@ impl ClientHandle {
         self.shared.rings.all()
     }
 
-    /// Stop the call in `channel` ringing you, on all your devices. It stops here at
-    /// once; the others hear from the server.
+    /// Stop the call in `channel` ringing you, on all your devices. It stops here once
+    /// the server has it, as on the others; if the server can't be told, it rings on.
     pub async fn decline_call(&self, channel: ChannelId) -> Result<(), ClientError> {
-        if self.shared.rings.remove(channel) {
-            ended(&self.shared, channel, RingEnd::Declined);
-        }
         self.shared.api.decline_call(channel).await?;
+        stopped(&self.shared, channel, RingEnd::Declined);
         Ok(())
     }
 }
@@ -73,7 +71,9 @@ fn ended(sh: &Shared, channel: ChannelId, reason: RingEnd) {
     });
 }
 
-/// The server's list of rings (`call.rings`) replaces ours.
+/// The server's list of rings (`call.rings`, on connecting) replaces ours: rings it
+/// lacks stopped while we were away, and a ring for another call in a conversation is
+/// news.
 pub(crate) fn replace(sh: &Shared, rings: Vec<RingDto>) {
     let (added, gone) = sh.rings.replace(rings.into_iter().map(Into::into));
     for channel in added {
@@ -94,13 +94,6 @@ pub(crate) fn ringing(sh: &Shared, ring: RingDto) {
 pub(crate) fn stopped(sh: &Shared, channel: ChannelId, reason: RingEnd) {
     if sh.rings.remove(channel) {
         ended(sh, channel, reason);
-    }
-}
-
-/// Disconnected: whether anything rings is unknown until the next list.
-pub(crate) fn forget(sh: &Shared) {
-    for channel in sh.rings.clear() {
-        ended(sh, channel, RingEnd::Unknown);
     }
 }
 
@@ -125,15 +118,16 @@ impl Rings {
         self.lock().remove(&channel).is_some()
     }
 
-    /// Returns the channels that started ringing, and those that stopped.
+    /// Returns the channels that started ringing (or ring for another call now), and
+    /// those that stopped.
     fn replace(
         &self,
         rings: impl Iterator<Item = IncomingCall>,
     ) -> (Vec<ChannelId>, Vec<ChannelId>) {
         let new: HashMap<ChannelId, IncomingCall> = rings.map(|r| (r.channel, r)).collect();
         let mut held = self.lock();
-        let added = new.keys().filter(|c| !held.contains_key(c)).copied();
-        let added: Vec<ChannelId> = added.collect();
+        let added = new.iter().filter(|(c, r)| held.get(c) != Some(r));
+        let added: Vec<ChannelId> = added.map(|(c, _)| *c).collect();
         let gone: Vec<ChannelId> = held
             .keys()
             .filter(|c| !new.contains_key(c))
@@ -141,11 +135,6 @@ impl Rings {
             .collect();
         *held = new;
         (added, gone)
-    }
-
-    /// Returns the channels that were ringing.
-    fn clear(&self) -> Vec<ChannelId> {
-        self.lock().drain().map(|(c, _)| c).collect()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ChannelId, IncomingCall>> {
@@ -157,10 +146,11 @@ impl Rings {
 mod tests {
     use super::*;
 
+    /// A ring from one caller, started `secs` in.
     fn ring(channel: ChannelId, secs: i64) -> IncomingCall {
         IncomingCall {
             channel,
-            from: UserId::new(),
+            from: UserId::from_uuid(uuid::Uuid::from_u128(7)),
             since: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(secs),
         }
     }
@@ -178,8 +168,10 @@ mod tests {
         );
         let (added, gone) = rings.replace([ring(b, 1), ring(c, 3)].into_iter());
         assert_eq!((added, gone), (vec![c], vec![a]));
+        // Another call in the same conversation (the last ended, a new one began).
+        let (added, gone) = rings.replace([ring(b, 5), ring(c, 3)].into_iter());
+        assert_eq!((added, gone), (vec![b], vec![]), "news, not a quiet swap");
         assert!(rings.remove(b));
         assert!(!rings.remove(b), "already gone");
-        assert_eq!(rings.clear(), vec![c]);
     }
 }

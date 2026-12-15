@@ -17,7 +17,7 @@ use yapp_protocol::http::{
 use crate::app::AppState;
 use crate::blocks;
 use crate::error::AppError;
-use crate::hub::CallEnded;
+use crate::hub::{CallEnded, JoinRefused};
 use crate::messaging::{MessageRow, select_messages};
 use crate::voice;
 
@@ -69,26 +69,26 @@ pub(crate) async fn join(
     if let Some(pause) = &state.config.call_join_pause {
         pause.hold().await;
     }
-    if !state.hub.call_going(channel) {
-        state.limit(RateLimitKind::Calls, user)?;
-    }
+    // Asked under the hub's lock, only when this join really starts the call.
+    let may_start = || match state.limit(RateLimitKind::Calls, user) {
+        Ok(()) => Ok(()),
+        Err(AppError::RateLimited { retry_after_s }) => Err(JoinRefused::Limited { retry_after_s }),
+        Err(_) => Err(JoinRefused::Limited { retry_after_s: 1 }),
+    };
+    let flags = (req.self_mute, req.self_deaf);
     let (states, rang) = state
         .hub
-        .join_call(
-            user,
-            session,
-            channel,
-            (req.self_mute, req.self_deaf),
-            &ring,
-        )
+        .join_call(user, session, channel, flags, &ring, may_start)
         .map_err(voice::refused)?;
     // A block may have landed since the checks above, with the blocking side's cleanup
-    // ([`blocked`]) running before the hub had this join. Looking again closes that gap.
+    // ([`blocked`]) running before the hub had this join. Looking again closes that gap,
+    // before anyone is rung: a ring from someone just blocked never sounds.
     if let Err(e) = recheck_blocks(state, user, channel, rang.map(|_| ring.as_slice())).await {
         state.hub.leave_voice_in(user, channel);
         return Err(e);
     }
     if let Some(id) = rang {
+        state.hub.announce_rings(channel, id);
         let (hub, wait, shutdown) = (
             state.hub.clone(),
             state.config.ring_timeout,
@@ -168,10 +168,24 @@ pub async fn blocked(state: &AppState, blocker: UserId, blocked: UserId) -> Resu
             }
         }
     }
+    let together = state.hub.voice_channel_of(blocked);
+    let together = together.filter(|ch| state.hub.voice_channel_of(blocker) == Some(*ch));
+    let ended = end_one_to_one(state, [blocked, blocker]).await;
+    if ended.is_err()
+        && let Some(channel) = together
+    {
+        // Failing closed: a call they share may be their one-to-one; it ends anyway.
+        state.hub.leave_voice_in(blocked, channel);
+        state.hub.leave_voice_in(blocker, channel);
+    }
+    ended
+}
+
+/// Take each of `people` out of a call in a one-to-one conversation with a block. Since
+/// the block, any of theirs that [`blocks::blocks_direct`] names is the pair's.
+async fn end_one_to_one(state: &AppState, people: [UserId; 2]) -> Result<(), AppError> {
     let mut conn = state.pool.acquire().await?;
-    for person in [blocked, blocker] {
-        // Since the block, any one-to-one conversation of theirs that blocks_direct
-        // names is theirs, and can't have a call.
+    for person in people {
         if let Some(channel) = state.hub.voice_channel_of(person)
             && blocks::blocks_direct(&mut conn, person, channel).await?
         {

@@ -620,3 +620,68 @@ async fn losing_the_conversation_ends_your_part(pool: PgPool) {
     );
     assert!(hub.rings_of(c.s.carol).is_empty(), "carol isn't rung");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn someone_you_just_blocked_never_rings_you_even_mid_answer(pool: PgPool) {
+    let (config, pause) = pausing();
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let dm = c.conversation(&alice, &[c.s.bob]).await;
+    let (_bob_ws, _) = c.device(&bob).await;
+    let (mut alice_ws, _) = c.device(&alice).await;
+    let starting = paused_join(&c, &alice, dm);
+    pause.reached().await;
+    pause.release();
+    assert_eq!(starting.await.unwrap(), StatusCode::OK);
+
+    // bob answers; while his join is between its checks and the hub, alice blocks him,
+    // which ends her call. His join then finds no call to answer.
+    let answering = paused_join(&c, &bob, dm);
+    pause.reached().await;
+    c.block(&alice, c.s.bob).await;
+    pause.release();
+    assert_eq!(answering.await.unwrap(), StatusCode::FORBIDDEN);
+    let got = next_call_frame(&mut alice_ws, QUIET).await;
+    assert!(got.is_none(), "nothing rings alice from bob: {got:?}");
+    assert!(!c.srv.state().hub.call_going(dm));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn two_starting_at_once_spend_one_call_start(pool: PgPool) {
+    let (mut config, pause) = pausing();
+    config.calls_per_user = (1, Duration::from_secs(60));
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let dm = c.conversation(&alice, &[c.s.bob]).await;
+    let (_alice_ws, _) = c.device(&alice).await;
+    let (_bob_ws, _) = c.device(&bob).await;
+    // Both press "call" together: each finds no call before the hub has either join.
+    let first = paused_join(&c, &alice, dm);
+    pause.reached().await;
+    let second = paused_join(&c, &bob, dm);
+    pause.reached().await;
+    pause.release();
+    pause.release();
+    assert_eq!(first.await.unwrap(), StatusCode::OK);
+    assert_eq!(second.await.unwrap(), StatusCode::OK);
+    c.leave(&alice).await;
+    c.leave(&bob).await;
+    // Only whoever started it spent their one start.
+    let mut started = 0;
+    for token in [&alice, &bob] {
+        let mut again = paused_join(&c, token, dm);
+        // A start refused by the limit never reaches the pause.
+        let status = tokio::select! {
+            () = pause.reached() => {
+                pause.release();
+                again.await.unwrap()
+            }
+            done = &mut again => done.unwrap(),
+        };
+        if status == StatusCode::OK {
+            started += 1;
+            c.leave(token).await;
+        }
+    }
+    assert_eq!(started, 1);
+}

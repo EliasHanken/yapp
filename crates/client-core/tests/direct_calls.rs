@@ -152,3 +152,66 @@ async fn an_unanswered_call_stops_ringing_and_is_recorded_missed(pool: PgPool) {
     assert!(eventually(T, recorded).await);
     assert!(records(&bob, dm)[0].call.unwrap().missed);
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_reconnect_keeps_a_ring_going_without_a_flicker(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&[&alice, &bob]).await;
+    let dm = conversation(&alice, &bob, env.s.bob).await;
+    let mut bob_events = bob.events();
+    alice.join_voice(dm).await.unwrap();
+    assert_eq!(ring_event(&mut bob_events, dm).await, None);
+
+    // The server closes bob's connection (his access changed); he reconnects.
+    let server = env.srv.as_ref().unwrap().state();
+    server.hub.access_changed(&[env.s.bob]);
+    let mut went_offline = false;
+    let back = tokio::time::timeout(T, async {
+        loop {
+            match bob_events.recv().await.unwrap() {
+                ClientEvent::RingChanged { channel_id, ended } if channel_id == dm => {
+                    panic!("the ring flickered: {ended:?}");
+                }
+                ClientEvent::Connection(ConnectionState::Online) if went_offline => break,
+                ClientEvent::Connection(_) => went_offline = true,
+                _ => {}
+            }
+        }
+    });
+    back.await.expect("back online");
+    // The connection's ring list has arrived by now or is about to: give it a moment.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while let Ok(event) = bob_events.try_recv() {
+        assert!(
+            !matches!(event, ClientEvent::RingChanged { .. }),
+            "{event:?}"
+        );
+    }
+    assert_eq!(ringing(&bob), vec![(dm, env.s.alice)], "still ringing");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_decline_the_server_refuses_keeps_ringing(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&[&alice, &bob]).await;
+    let dm = conversation(&alice, &bob, env.s.bob).await;
+    alice.join_voice(dm).await.unwrap();
+    let rung = || async { ringing(&bob).len() == 1 };
+    assert!(eventually(T, rung).await);
+
+    // The server won't take it (bob is no longer in the conversation, unannounced).
+    sqlx::query("DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2")
+        .bind(dm.as_uuid())
+        .bind(env.s.bob.as_uuid())
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    assert!(bob.decline_call(dm).await.is_err());
+    assert_eq!(
+        ringing(&bob),
+        vec![(dm, env.s.alice)],
+        "this device rings on, as the others do"
+    );
+}
