@@ -23,18 +23,6 @@ async fn mentions_of_you_newest_first(pool: PgPool) {
     online(&bob).await;
     let general = env.s.a_general;
     let private = alice.open_direct(&[env.s.bob]).await.unwrap();
-    for (ch, text) in [
-        (general, "hey @bob"),
-        (general, "@bobby isn't you"),
-        (general, "no mention"),
-        (private, "@Bob, look"),
-    ] {
-        alice.send_message(ch, text).await.unwrap();
-    }
-    bob.send_message(general, "talking to myself @bob")
-        .await
-        .unwrap();
-
     let found = || {
         bob.mentions(10)
             .unwrap()
@@ -42,6 +30,18 @@ async fn mentions_of_you_newest_first(pool: PgPool) {
             .map(|m| (m.channel_id, m.message.body))
             .collect::<Vec<_>>()
     };
+    for text in ["hey @bob", "@bobby isn't you", "no mention"] {
+        alice.send_message(general, text).await.unwrap();
+    }
+    // Sending only queues a message, and each channel's queue goes out on its own: wait
+    // until the server has the first mention before sending the next, so "newest"
+    // follows the order they're sent in.
+    assert!(eventually(T, || async { found().len() == 1 }).await);
+    alice.send_message(private, "@Bob, look").await.unwrap();
+    bob.send_message(general, "talking to myself @bob")
+        .await
+        .unwrap();
+
     let want = vec![
         (private, "@Bob, look".to_owned()),
         (general, "hey @bob".to_owned()),
