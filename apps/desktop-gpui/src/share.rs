@@ -45,19 +45,21 @@ pub(crate) fn share_button(
     }
 }
 
-/// The "You're sharing" bar: its line and its button's label.
+/// The "You're sharing" bar: its line and its button's label, if it has one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SharingBar {
     pub line: String,
-    pub stop: &'static str,
+    pub stop: Option<&'static str>,
 }
 
 /// The bar while you share or a share is starting; `title` is what you picked in the
-/// app's own picker (the system's picker doesn't say), `place` the call's name.
+/// app's own picker (the system's picker doesn't say), `place` the call's name, and
+/// `picker_closes` whether the app can close the system's picker (macOS: no).
 pub(crate) fn sharing_bar(
     share: &ScreenShare,
     title: Option<&str>,
     place: &str,
+    picker_closes: bool,
 ) -> Option<SharingBar> {
     // What was picked, as the line names it: a window by its title in quotes, a
     // screen by its name.
@@ -74,6 +76,13 @@ pub(crate) fn sharing_bar(
             };
             (line, "Stop sharing")
         }
+        // A picker the app can't close (macOS's) is cancelled there, not here.
+        ScreenShare::Starting(ShareTarget::SystemPicker) if !picker_closes => {
+            return Some(SharingBar {
+                line: "Choose what to share in the system's picker, or cancel it there".to_owned(),
+                stop: None,
+            });
+        }
         ScreenShare::Starting(ShareTarget::SystemPicker) => (
             "Choose what to share in the system's picker".to_owned(),
             "Cancel",
@@ -87,7 +96,10 @@ pub(crate) fn sharing_bar(
         }
         ScreenShare::Off | ScreenShare::Stopped(_) => return None,
     };
-    Some(SharingBar { line, stop })
+    Some(SharingBar {
+        line,
+        stop: Some(stop),
+    })
 }
 
 /// What to tell you when your share went from `before` to `now`: why it stopped, or why
@@ -231,6 +243,7 @@ impl Shell {
             &self.client.screen_share(),
             self.your_share.title.as_deref(),
             place.as_deref().unwrap_or("your call"),
+            self.client.share_support().picker_closes,
         );
         let row = div()
             .id("sharing-bar")
@@ -257,7 +270,7 @@ impl Shell {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(line),
                 )
-                .child(
+                .children(stop.map(|stop| {
                     div()
                         .id("sharing-stop")
                         .role(Role::Button)
@@ -275,8 +288,8 @@ impl Shell {
                         .focus_visible(|s| s.border_color(c.focus_ring))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| this.stop_share(cx)))
-                        .child(stop),
-                );
+                        .child(stop)
+                }));
             return Some(element.into_any_element());
         }
         let note = self.your_share.note.clone()?;
@@ -350,12 +363,12 @@ mod tests {
 
     #[test]
     fn the_bar_says_what_you_share_and_where() {
-        let bar = |share, title| sharing_bar(&share, title, "lounge");
+        let bar = |share, title| sharing_bar(&share, title, "lounge", true);
         assert_eq!(
             bar(ScreenShare::On(WINDOW), Some("Notes")),
             Some(SharingBar {
                 line: "You're sharing “Notes” in lounge".into(),
-                stop: "Stop sharing",
+                stop: Some("Stop sharing"),
             })
         );
         assert_eq!(
@@ -371,14 +384,33 @@ mod tests {
             bar(ScreenShare::Starting(ShareTarget::SystemPicker), None),
             Some(SharingBar {
                 line: "Choose what to share in the system's picker".into(),
-                stop: "Cancel",
-            })
+                stop: Some("Cancel"),
+            }),
+            "a picker the app can close"
+        );
+        assert_eq!(
+            sharing_bar(
+                &ScreenShare::Starting(ShareTarget::SystemPicker),
+                None,
+                "lounge",
+                false
+            ),
+            Some(SharingBar {
+                line: "Choose what to share in the system's picker, or cancel it there".into(),
+                stop: None,
+            }),
+            "macOS's picker stays until answered: no Cancel here that can't close it"
+        );
+        assert_eq!(
+            sharing_bar(&ScreenShare::Starting(WINDOW), None, "lounge", false).and_then(|b| b.stop),
+            Some("Cancel"),
+            "starting after the pick can always be called off"
         );
         assert_eq!(
             bar(ScreenShare::Starting(WINDOW), Some("Notes")),
             Some(SharingBar {
                 line: "Starting to share “Notes”…".into(),
-                stop: "Cancel",
+                stop: Some("Cancel"),
             })
         );
         assert_eq!(bar(ScreenShare::Off, None), None);
