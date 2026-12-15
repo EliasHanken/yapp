@@ -1,0 +1,125 @@
+﻿**********************
+Windows PowerShell transcript start
+Start time: 20261215153016
+Username: <redacted>\<redacted>
+RunAs User: <redacted>\<redacted>
+Configuration Name: 
+Machine: <redacted> (Microsoft Windows NT 10.0.26300.0)
+Host Application: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\xplat\run.ps1
+Process ID: 8316
+PSVersion: 5.1.26100.10248
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.10248
+BuildVersion: 10.0.26100.10248
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+
+==> prerequisites (Windows, machine win-markus)
+ok      cargo
+ok      Git Bash (C:\Program Files\Git\bin\bash.exe)
+ok      MSVC build tools (C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools)
+ok      docker (Postgres-backed tests will run)
+--- prerequisites: ok
+
+==> libwebrtc (voice; downloaded once, checked against its SHA-256)
+
+--- libwebrtc: ok
+
+==> machine and toolchain
+
+
+
+Caption     : Microsoft Windows 11 Pro
+Version     : 10.0.26300
+BuildNumber : 26300
+
+
+
+
+
+Name          : AMD Ryzen 7 9800X3D 8-Core Processor
+NumberOfCores : 8
+
+
+
+
+
+Name                        : AMD Radeon(TM) Graphics
+CurrentRefreshRate          :
+CurrentHorizontalResolution :
+CurrentVerticalResolution   :
+
+Name                        : NVIDIA GeForce RTX 2080 Ti
+CurrentRefreshRate          : 239
+CurrentHorizontalResolution : 1920
+CurrentVerticalResolution   : 1080
+
+
+
+
+==> cargo test --workspace
+
+
+--- tests: pass
+
+==> release builds
+
+--- build_gpui: pass
+
+==> fixture
+
+--- fixture: ok
+EEC54224117078791E05AC6E7F6D574845F2591FE40FB7931CB451EE7915ADA2
+
+==> sizes
+
+Name            Length
+----            ------
+yapp-gpui.exe 54907392
+
+
+
+==> yapp-bench
+{
+  "os": "Windows",
+  "os_version": "11 (26300)",
+  "cpu": "AMD Ryzen 7 9800X3D 8-Core Processor",
+  "ram_bytes": 33490894848,
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "git_commit": "5901090f70a2feab2e5d61d5a7de483f1f483700",
+  "profile": "release",
+  "display_hz": null
+}
+
+--- bench_gpui_launch: pass
+
+--- bench_gpui_scroll: pass
+
+--- bench_gpui_switch: FAIL
+
+==> summary
+
+{
+    "schema":  1,
+    "machine":  "win-markus",
+    "os":  "Windows",
+    "stamp":  "2026-12-15-153016",
+    "commit":  "5901090f70a2feab2e5d61d5a7de483f1f483700",
+    "steps":  {
+                  "prerequisites":  "ok",
+                  "libwebrtc":  "ok",
+                  "tests":  "pass",
+                  "build_gpui":  "pass",
+                  "fixture":  "ok",
+                  "bench_gpui_launch":  "pass",
+                  "bench_gpui_scroll":  "pass",
+                  "bench_gpui_switch":  "FAIL"
+              }
+}
+**********************
+Windows PowerShell transcript end
+End time: 20261215160613
+**********************

@@ -11,6 +11,7 @@ metric. CI regression thresholds are only set after stable multi-run baselines e
 |---|---|---|---|
 | `mac-m5pro` | Apple M5 Pro, 24 GB | macOS 27.0.1 (26A434) | Primary dev machine |
 | `win-local` | _founder to fill in_ | Windows | Founder-run via `scripts/xplat/` |
+| `win-markus` | AMD Ryzen 7 9800X3D, 32 GB, RTX 2080 Ti | Windows 11 Pro (26300) | Contributor-run via `scripts/xplat/` ([results](raw/win-markus/results.md)) |
 | `linux-local` | _founder to fill in_ | Linux (record distro, X11/Wayland, GPU) | Founder-run via `scripts/xplat/` |
 
 Every results file also records `rustc -Vv`, the git commit, the build profile and the
