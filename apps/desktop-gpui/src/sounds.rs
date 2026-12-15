@@ -114,8 +114,8 @@ pub struct Sounds {
     /// `None` when sounds are off for this run (`YAPP_SOUNDS=off`, a fixture); the
     /// output thread starts with the first sound.
     output: Option<Option<Output>>,
-    /// The last mention that had its sound, so it has only one.
-    sounded_mention: Option<i64>,
+    /// The newest mention of you noted (see [`Sounds::note_mention`]).
+    last_mention: Option<i64>,
 }
 
 impl Sounds {
@@ -124,8 +124,13 @@ impl Sounds {
         Sounds {
             cues: Cues::default(),
             output: audible.then_some(None),
-            sounded_mention: None,
+            last_mention: None,
         }
+    }
+
+    /// Whether this run plays sounds at all.
+    pub fn is_audible(&self) -> bool {
+        self.output.is_some()
     }
 
     /// Whether sounds may play in this run: not when `YAPP_SOUNDS=off`.
@@ -133,19 +138,22 @@ impl Sounds {
         std::env::var("YAPP_SOUNDS").map_or(true, |v| v != "off")
     }
 
-    /// React to the client's state now. Says whether your call just started ringing
-    /// others, so the shell can check back when it would time out.
-    pub fn observe(&mut self, moment: Moment, client: &ClientHandle) -> bool {
-        let was_calling = self.cues.is_calling();
+    /// React to the client's state now.
+    pub fn observe(&mut self, moment: Moment, client: &ClientHandle) {
         let cues = self.cues.observe(moment, Instant::now());
         self.act(cues, client);
-        !was_calling && self.cues.is_calling()
     }
 
-    /// Time has passed (see [`Sounds::observe`]).
+    /// Time has passed: see [`Sounds::next_tick`].
     pub fn tick(&mut self, client: &ClientHandle) {
         let cues = self.cues.tick(Instant::now());
         self.act(cues, client);
+    }
+
+    /// When [`Sounds::tick`] should next run, if ever (a call you started rings back,
+    /// then gives up).
+    pub fn next_tick(&self) -> Option<Instant> {
+        self.cues.next_tick()
     }
 
     /// A message that deserves a sound arrived (see [`cues::message_deserves_sound`]).
@@ -164,9 +172,14 @@ impl Sounds {
         }
     }
 
-    /// Whether the mention with this local id hasn't had a sound yet; it has now.
-    pub fn first_time_for(&mut self, mention: i64) -> bool {
-        self.sounded_mention.replace(mention) != Some(mention)
+    /// Note the newest mention of you (by local id): whether it is one not noted
+    /// before. The shell notes it on leaving the window too, so a mention you already
+    /// saw never sounds later for someone else's message.
+    pub fn note_mention(&mut self, newest: Option<i64>) -> bool {
+        let Some(newest) = newest else {
+            return false;
+        };
+        self.last_mention.replace(newest) != Some(newest)
     }
 
     fn act(&mut self, cues: Vec<Cue>, client: &ClientHandle) {
@@ -215,11 +228,14 @@ mod tests {
     use ring::Ring;
 
     #[test]
-    fn a_mention_gets_its_sound_once() {
+    fn a_mention_is_new_once_and_only_after_the_last_one_seen() {
         let mut sounds = Sounds::new(false);
-        assert!(sounds.first_time_for(7));
-        assert!(!sounds.first_time_for(7));
-        assert!(sounds.first_time_for(8));
+        // Leaving the window notes the newest mention so far: it's not news later.
+        sounds.note_mention(Some(7));
+        assert!(!sounds.note_mention(Some(7)));
+        assert!(sounds.note_mention(Some(8)));
+        assert!(!sounds.note_mention(Some(8)));
+        assert!(!sounds.note_mention(None));
     }
 
     #[test]

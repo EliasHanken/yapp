@@ -263,6 +263,7 @@ impl Shell {
                     crate::motion::refresh(&mut this.motion_checked, cx);
                 } else {
                     this.let_go_of_talk_key();
+                    this.note_mentions_seen();
                 }
                 this.mark_seen_if_watching(cx);
             }),
@@ -363,8 +364,12 @@ impl Shell {
             shell.watch_idle(cx);
         }
         shell.reload_workspaces();
-        // What sounds compare against: opening the app plays nothing.
+        // What sounds compare against: opening the app plays nothing, and mentions
+        // from before it opened aren't news.
         shell.observe_sounds(cx);
+        if !shell.window_active {
+            shell.note_mentions_seen();
+        }
         if let Some((ws, ch)) = shell.initial_channel() {
             shell.ws_ix = ws;
             shell.select_channel(ch, cx);

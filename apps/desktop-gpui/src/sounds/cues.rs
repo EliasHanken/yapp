@@ -50,7 +50,7 @@ pub struct Seat {
 pub const RING_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// After you join, others already there arrive in the same breath: no "someone
-/// joined" for them.
+/// joined" for them, and no ringing back until you have been alone this long.
 const SETTLE: Duration = Duration::from_millis(1500);
 
 /// A burst (five people joining at once) plays one sound.
@@ -63,9 +63,17 @@ pub struct Cues {
     last: Option<Moment>,
     /// When you joined your seat.
     seated_at: Option<Instant>,
-    /// Your call has been ringing others since then.
-    calling_since: Option<Instant>,
+    /// You started a call that nobody has answered yet.
+    calling: Option<Calling>,
     played: HashMap<Sound, Instant>,
+}
+
+/// A call you started, from joining it alone.
+#[derive(Debug, Clone, Copy)]
+struct Calling {
+    since: Instant,
+    /// Ringing back (after [`SETTLE`]).
+    ringing: bool,
 }
 
 impl Cues {
@@ -87,20 +95,36 @@ impl Cues {
         cues
     }
 
-    /// Time passing: a call nobody answered stops ringing after [`RING_TIMEOUT`].
+    /// Time passing: a call you started rings back once you've been alone in it for
+    /// [`SETTLE`], and stops when the server would give up ([`RING_TIMEOUT`]).
     pub fn tick(&mut self, at: Instant) -> Vec<Cue> {
-        match self.calling_since {
-            Some(since) if at.duration_since(since) >= RING_TIMEOUT => {
-                self.calling_since = None;
-                vec![Cue::StopRing(Ring::Outgoing), Cue::Play(Sound::CallEnded)]
-            }
-            _ => Vec::new(),
+        let Some(call) = &mut self.calling else {
+            return Vec::new();
+        };
+        let waited = at.duration_since(call.since);
+        if waited >= RING_TIMEOUT {
+            self.calling = None;
+            return vec![Cue::StopRing(Ring::Outgoing), Cue::Play(Sound::CallEnded)];
         }
+        if !call.ringing && waited >= SETTLE {
+            call.ringing = true;
+            return vec![Cue::Ring(Ring::Outgoing)];
+        }
+        Vec::new()
+    }
+
+    /// When [`Cues::tick`] next has something to do, if ever.
+    pub fn next_tick(&self) -> Option<Instant> {
+        self.calling.map(|call| match call.ringing {
+            false => call.since + SETTLE,
+            true => call.since + RING_TIMEOUT,
+        })
     }
 
     /// Whether your own call is ringing others now.
-    pub fn is_calling(&self) -> bool {
-        self.calling_since.is_some()
+    #[cfg(test)]
+    fn is_calling(&self) -> bool {
+        self.calling.is_some_and(|c| c.ringing)
     }
 
     /// A mention or direct message arrived that deserves a sound (see
@@ -139,30 +163,38 @@ impl Cues {
     /// decline, you leave, or it times out.
     fn calling(&mut self, before: &Moment, now: &Moment, at: Instant, cues: &mut Vec<Cue>) {
         let moved = before.seat.as_ref().map(|s| s.channel) != now.seat.as_ref().map(|s| s.channel);
-        if self.calling_since.is_some() {
+        if let Some(call) = self.calling {
             let over = match &now.seat {
                 None => true,
                 Some(seat) => moved || !seat.others.is_empty() || seat.declined.len() >= seat.rings,
             };
             if over {
-                self.calling_since = None;
-                cues.push(Cue::StopRing(Ring::Outgoing));
+                self.calling = None;
+                if call.ringing {
+                    cues.push(Cue::StopRing(Ring::Outgoing));
+                }
             }
         }
-        // You started a call: you're alone in a conversation's call that wasn't ringing
-        // you (answering one is joining it, and others may show up a moment later).
+        // Maybe you started a call: you're alone in a conversation's call that wasn't
+        // ringing you. Answering one is joining it too, and its ring can stop before
+        // the others in it show up, so the ringing back waits (see `tick`).
         if let (true, Some(seat)) = (moved, &now.seat) {
             let answering = before.ringing.contains(&seat.channel);
             if seat.rings > 0 && seat.others.is_empty() && !answering {
-                self.calling_since = Some(at);
-                cues.push(Cue::Ring(Ring::Outgoing));
+                self.calling = Some(Calling {
+                    since: at,
+                    ringing: false,
+                });
             }
         }
     }
 
     /// Others joining, leaving or declining the call you're in.
     fn people(&mut self, before: &Seat, now: &Seat, at: Instant, cues: &mut Vec<Cue>) {
-        if now.declined.difference(&before.declined).next().is_some() {
+        // Someone declining matters while you're waiting for people, not once the
+        // call is going.
+        let declined = now.declined.difference(&before.declined).next().is_some();
+        if declined && now.others.is_empty() {
             cues.push(Cue::Play(Sound::CallEnded));
         }
         let settling = self
@@ -411,12 +443,35 @@ mod tests {
     #[test]
     fn starting_a_call_rings_back_until_someone_answers() {
         let mut s = Script::new(Moment::default());
-        let cues = s.after(10, call(5, 1, &[]));
-        assert_eq!(cues, vec![Play(Sound::JoinSelf), StartRing(Ring::Outgoing)]);
+        assert_eq!(s.after(10, call(5, 1, &[])), vec![Play(Sound::JoinSelf)]);
+        assert_eq!(s.cues.next_tick(), Some(s.t0 + s.now + SETTLE));
+        assert_eq!(s.tick_after(1000), vec![], "still settling");
+        assert_eq!(s.tick_after(500), vec![StartRing(Ring::Outgoing)]);
         assert!(s.cues.is_calling());
         let cues = s.after(4000, call(5, 1, &[2]));
         assert_eq!(cues, vec![StopRing(Ring::Outgoing), Play(Sound::JoinOther)]);
         assert!(!s.cues.is_calling());
+    }
+
+    #[test]
+    fn joining_a_call_whose_ring_already_ended_doesnt_ring_back_while_the_others_arrive() {
+        // The ring stopped (answered here) before the seat arrived, so this looks like
+        // starting a call until the others show up.
+        let mut s = Script::new(ringing(Moment::default(), 5));
+        assert_eq!(
+            s.after(10, Moment::default()),
+            vec![StopRing(Ring::Incoming)]
+        );
+        assert_eq!(s.after(10, call(5, 3, &[])), vec![Play(Sound::JoinSelf)]);
+        assert_eq!(s.after(200, call(5, 3, &[2, 3])), vec![]);
+        assert_eq!(s.tick_after(2000), vec![], "never rang back");
+        assert_eq!(s.cues.next_tick(), None);
+    }
+
+    #[test]
+    fn someone_declining_a_call_already_going_says_nothing() {
+        let mut s = Script::new(call(5, 3, &[2]));
+        assert_eq!(s.after(10, declined(call(5, 3, &[2]), &[3])), vec![]);
     }
 
     #[test]
@@ -429,6 +484,7 @@ mod tests {
     fn when_everyone_declines_the_ringing_stops_with_the_ended_sound() {
         let mut s = Script::new(Moment::default());
         s.after(10, call(5, 2, &[]));
+        s.tick_after(1500);
         // One of two declining: they're out, the other still rings.
         let cues = s.after(2000, declined(call(5, 2, &[]), &[2]));
         assert_eq!(cues, vec![Play(Sound::CallEnded)]);
@@ -440,7 +496,8 @@ mod tests {
     fn a_call_nobody_answers_stops_ringing_back_when_the_server_gives_up() {
         let mut s = Script::new(Moment::default());
         s.after(10, call(5, 1, &[]));
-        assert_eq!(s.tick_after(29_000), vec![]);
+        assert_eq!(s.tick_after(1_500), vec![StartRing(Ring::Outgoing)]);
+        assert_eq!(s.tick_after(27_500), vec![]);
         let cues = s.tick_after(1_000);
         assert_eq!(cues, vec![StopRing(Ring::Outgoing), Play(Sound::CallEnded)]);
         assert_eq!(s.tick_after(5_000), vec![], "once");
@@ -450,6 +507,7 @@ mod tests {
     fn hanging_up_while_it_rings_stops_the_ringing() {
         let mut s = Script::new(Moment::default());
         s.after(10, call(5, 1, &[]));
+        s.tick_after(1500);
         let cues = s.after(1000, Moment::default());
         assert_eq!(cues, vec![Play(Sound::LeaveSelf), StopRing(Ring::Outgoing)]);
     }

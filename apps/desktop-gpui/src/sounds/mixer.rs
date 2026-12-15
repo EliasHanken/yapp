@@ -68,7 +68,9 @@ impl Mixer {
 
     /// Start `ring`, or start it over if it's already going.
     pub fn ring(&mut self, ring: Ring, pcm: Pcm<'static>, gain: f32) {
-        self.voices.retain(|v| !v.is_ring(ring));
+        // One still fading out finishes its fade: cutting it would click.
+        self.voices
+            .retain(|v| !v.is_ring(ring) || v.fading.is_some());
         let first = ring.nth_loop(0, Duration::ZERO);
         self.voices.push(Voice {
             pcm,
@@ -262,6 +264,21 @@ mod tests {
         let mut single = Mixer::new(wav::RATE);
         single.ring(Ring::Outgoing, constant(10, 1000), 1.0);
         assert_eq!(one, run(&mut single, 1, 1)[0]);
+    }
+
+    #[test]
+    fn a_ring_started_again_while_fading_out_lets_the_fade_finish() {
+        let mut m = Mixer::new(wav::RATE);
+        m.ring(Ring::Incoming, constant(48_000, 16384), 1.0);
+        let before = *run(&mut m, 2000, 1).last().unwrap();
+        m.stop(Ring::Incoming);
+        // Silent, so all that's heard is the old one fading.
+        m.ring(Ring::Incoming, constant(48_000, 16384), 0.0);
+        let after = run(&mut m, 1, 1)[0];
+        assert!(
+            (after - before).abs() < 0.05,
+            "no jump: {before} then {after}"
+        );
     }
 
     #[test]

@@ -11,14 +11,25 @@ impl Shell {
     /// Voice, a call or a ring changed: play what that calls for.
     pub(crate) fn observe_sounds(&mut self, cx: &mut Context<Self>) {
         let moment = self.sound_moment();
-        if self.sounds.observe(moment, &self.client) {
-            // Nothing tells the caller that nobody answered: check when the server
-            // would have given up.
-            self.call_timeout = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(cues::RING_TIMEOUT).await;
-                let _ = this.update(cx, |s, _| s.sounds.tick(&s.client));
-            }));
-        }
+        self.sounds.observe(moment, &self.client);
+        self.schedule_sound_tick(cx);
+    }
+
+    /// Nothing tells the caller when to ring back or that nobody answered: wake up
+    /// when the sounds next have something to do.
+    fn schedule_sound_tick(&mut self, cx: &mut Context<Self>) {
+        let Some(when) = self.sounds.next_tick() else {
+            self.call_timeout = None;
+            return;
+        };
+        let wait = when.saturating_duration_since(std::time::Instant::now());
+        self.call_timeout = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |s, cx| {
+                s.sounds.tick(&s.client);
+                s.schedule_sound_tick(cx);
+            });
+        }));
     }
 
     fn sound_moment(&self) -> Moment {
@@ -50,7 +61,7 @@ impl Shell {
     /// they're for you and you're elsewhere.
     pub(crate) fn message_sound(&mut self, channel: ChannelId, unread_before: u32) {
         let more_unread = self.unread_of(channel) > unread_before;
-        if self.window_active || !more_unread {
+        if !self.sounds.is_audible() || self.window_active || !more_unread {
             return;
         }
         let direct = self.directs.iter().find(|d| d.id == channel);
@@ -74,17 +85,28 @@ impl Shell {
         }
     }
 
-    /// Whether the newest message mentioning you is in `channel`, unread, and hasn't
-    /// had its sound yet.
+    /// Whether the newest message mentioning you is in `channel`, unread, and newer
+    /// than the last one noted (see [`Self::note_mentions_seen`]).
     fn unread_mention_in(&mut self, channel: ChannelId) -> bool {
-        let Ok(newest) = self.client.mentions(1) else {
-            return false;
-        };
-        let Some(mention) = newest.into_iter().next() else {
+        let Some(mention) = self.newest_mention() else {
             return false;
         };
         let read_to = self.client.read_up_to(channel).unwrap_or_default();
         let unread = mention.channel_id == channel && mention.message.seq > Some(read_to);
-        unread && self.sounds.first_time_for(mention.message.local_id)
+        self.sounds.note_mention(Some(mention.message.local_id)) && unread
+    }
+
+    /// Leaving the window: mentions so far were seen (or could have been), so only
+    /// later ones get a sound.
+    pub(crate) fn note_mentions_seen(&mut self) {
+        if !self.sounds.is_audible() {
+            return;
+        }
+        let newest = self.newest_mention().map(|m| m.message.local_id);
+        self.sounds.note_mention(newest);
+    }
+
+    fn newest_mention(&self) -> Option<yapp_client_core::cache::Mention> {
+        self.client.mentions(1).ok()?.into_iter().next()
     }
 }
