@@ -245,7 +245,13 @@ mod tests {
     #[test]
     fn the_header_starts_a_call_only_when_none_is_going() {
         assert!(offers_start(false, false));
-        assert!(!offers_start(false, true), "one is going: the stage has Join");
-        assert!(!offers_start(true, true), "you're in it: the stage has its controls");
+        assert!(
+            !offers_start(false, true),
+            "one is going: the stage has Join"
+        );
+        assert!(
+            !offers_start(true, true),
+            "you're in it: the stage has its controls"
+        );
     }
 }

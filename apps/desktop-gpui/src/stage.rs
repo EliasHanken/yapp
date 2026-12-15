@@ -5,15 +5,13 @@
 //! screen shares go in M2b. The voice bar by your card stays as the small marker for
 //! when you're looking elsewhere.
 
-
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, div, prelude::FluentBuilder as _, px, relative,
+    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    div, px, relative,
 };
 use yapp_domain::ChannelMedium;
-use yapp_protocol::http::UserDto;
-use yapp_protocol::gateway::VoiceStateDto;
+use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::form;
 use crate::icons::{Icon, Tooltip, icon};
@@ -101,7 +99,10 @@ impl Shell {
         let stage = div()
             .id("stage")
             .role(Role::Region)
-            .aria_label(SharedString::from(format!("{place}, {} in it", people.len())))
+            .aria_label(SharedString::from(format!(
+                "{place}, {} in it",
+                people.len()
+            )))
             .flex_none()
             .flex()
             .flex_col()
@@ -308,20 +309,24 @@ impl Shell {
                     true => (Icon::Deafen, "Undeafen"),
                     false => (Icon::Listening, "Deafen"),
                 };
-                row.child(stage_button("stage-mute", mic, mic_label, &t).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        let client = this.client.clone();
-                        let mute = !choice.self_mute;
-                        this.voice_job(async move { client.set_self_mute(mute).await }, cx)
-                    }),
-                ))
-                .child(stage_button("stage-deafen", ears, ears_label, &t).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        let client = this.client.clone();
-                        let deaf = !choice.self_deaf;
-                        this.voice_job(async move { client.set_self_deaf(deaf).await }, cx)
-                    }),
-                ))
+                row.child(
+                    stage_button("stage-mute", mic, mic_label, &t).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let client = this.client.clone();
+                            let mute = !choice.self_mute;
+                            this.voice_job(async move { client.set_self_mute(mute).await }, cx)
+                        },
+                    )),
+                )
+                .child(
+                    stage_button("stage-deafen", ears, ears_label, &t).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let client = this.client.clone();
+                            let deaf = !choice.self_deaf;
+                            this.voice_job(async move { client.set_self_deaf(deaf).await }, cx)
+                        },
+                    )),
+                )
                 .child(
                     stage_button("stage-leave", Icon::LeaveVoice, "Leave", &t)
                         .bg(c.danger)
@@ -353,7 +358,11 @@ mod tests {
 
     #[test]
     fn the_stage_shows_your_call_or_one_you_could_join() {
-        assert_eq!(stage_mode(true, true, true), Some(StageMode::Live), "your call");
+        assert_eq!(
+            stage_mode(true, true, true),
+            Some(StageMode::Live),
+            "your call"
+        );
         assert_eq!(stage_mode(false, true, true), Some(StageMode::Live));
         assert_eq!(
             stage_mode(false, false, true),
@@ -365,7 +374,11 @@ mod tests {
             Some(StageMode::Preview),
             "a voice room is always one you can join"
         );
-        assert_eq!(stage_mode(false, false, false), None, "a quiet conversation");
+        assert_eq!(
+            stage_mode(false, false, false),
+            None,
+            "a quiet conversation"
+        );
     }
 
     #[test]

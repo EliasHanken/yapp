@@ -29,7 +29,13 @@ impl Shell {
         let me = self.client.user();
         let connected = self.connection == ConnectionState::Online;
         let mine = self.client.my_presence();
-        let picture = self.render_avatar(&me, AVATAR, cx);
+        // Your own face lights while you talk, as it does for others in voice.
+        let picture = crate::voice::speaking_ring(
+            self.render_avatar(&me, AVATAR, cx).into_any_element(),
+            AVATAR,
+            self.speaking_level(me.id),
+            &t,
+        );
         let shown = if self.fixture {
             Status::Offline
         } else {
