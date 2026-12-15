@@ -10,7 +10,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::gifs::GifMessage;
-use yapp_domain::{ChannelId, MessageId};
+use yapp_domain::{ChannelId, ClientMessageId, MessageId};
 use yapp_protocol::http::{AttachmentDto, GifDto};
 
 use crate::attachments::fit_within;
@@ -29,9 +29,20 @@ pub struct DraftGif {
     pub gif: GifDto,
     /// None from trending, favorites or recent GIFs.
     pub query: Option<String>,
+    /// The message's key, the same for every try at sending this draft: one whose answer
+    /// was lost isn't posted twice. A new pick is a new message.
+    key: ClientMessageId,
 }
 
 impl DraftGif {
+    pub fn new(gif: GifDto, query: Option<String>) -> Self {
+        DraftGif {
+            gif,
+            query,
+            key: ClientMessageId::new(),
+        }
+    }
+
     /// The message to send: this GIF, with `text` under it and `files`, answering
     /// `reply_to` if given.
     pub fn message(
@@ -41,6 +52,7 @@ impl DraftGif {
         reply_to: Option<MessageId>,
     ) -> GifMessage {
         GifMessage {
+            client_message_id: self.key,
             text: text.to_owned(),
             attachments: files,
             reply_to,
@@ -81,14 +93,16 @@ impl Shell {
         let Some(channel) = self.channel else {
             return;
         };
-        self.draft_gifs.put(channel, DraftGif { gif, query });
+        self.draft_gifs.put(channel, DraftGif::new(gif, query));
         self.composer_error = None;
         cx.notify();
     }
 
-    /// Take the GIF out of the open channel's draft.
+    /// Take the GIF out of the open channel's draft, unless it's being sent (if that
+    /// fails, it's still there to try again).
     pub(crate) fn remove_draft_gif(&mut self, cx: &mut Context<Self>) {
-        if let Some(channel) = self.channel
+        if !self.sending
+            && let Some(channel) = self.channel
             && self.draft_gifs.take(channel).is_some()
         {
             cx.notify();
@@ -166,33 +180,42 @@ mod tests {
             height: 10,
             size: 1,
         };
-        DraftGif {
-            gif: GifDto {
+        DraftGif::new(
+            GifDto {
                 id: id.into(),
                 title: format!("gif {id}"),
                 preview: file.clone(),
                 full: file.clone(),
                 still: file,
             },
-            query: query.map(str::to_owned),
-        }
+            query.map(str::to_owned),
+        )
+    }
+
+    /// The GIF's id, and the search that found it.
+    fn shown(d: Option<&DraftGif>) -> Option<(&str, Option<&str>)> {
+        d.map(|d| (d.gif.id.as_str(), d.query.as_deref()))
     }
 
     #[test]
     fn a_pick_goes_in_the_draft_and_another_replaces_it() {
         let (here, there) = (ChannelId::new(), ChannelId::new());
         let mut gifs = DraftGifs::default();
-        assert_eq!(gifs.get(here), None);
+        assert_eq!(shown(gifs.get(here)), None);
 
         gifs.put(here, draft("wave", None));
-        assert_eq!(gifs.get(here), Some(&draft("wave", None)));
+        assert_eq!(shown(gifs.get(here)), Some(("wave", None)));
         gifs.put(here, draft("party", Some("party")));
         assert_eq!(
-            gifs.get(here),
-            Some(&draft("party", Some("party"))),
+            shown(gifs.get(here)),
+            Some(("party", Some("party"))),
             "one GIF per message"
         );
-        assert_eq!(gifs.get(there), None, "each channel has its own draft");
+        assert_eq!(
+            shown(gifs.get(there)),
+            None,
+            "each channel has its own draft"
+        );
     }
 
     #[test]
@@ -202,10 +225,14 @@ mod tests {
         gifs.put(here, draft("wave", None));
         gifs.put(there, draft("cat", None));
 
-        assert_eq!(gifs.take(here), Some(draft("wave", None)));
-        assert_eq!(gifs.get(here), None);
-        assert_eq!(gifs.take(here), None, "already gone");
-        assert_eq!(gifs.get(there), Some(&draft("cat", None)), "kept elsewhere");
+        assert_eq!(shown(gifs.take(here).as_ref()), Some(("wave", None)));
+        assert_eq!(shown(gifs.get(here)), None);
+        assert!(gifs.take(here).is_none(), "already gone");
+        assert_eq!(
+            shown(gifs.get(there)),
+            Some(("cat", None)),
+            "kept elsewhere"
+        );
     }
 
     #[test]
@@ -225,16 +252,37 @@ mod tests {
             Some(to),
         );
         assert_eq!(
-            sent,
-            GifMessage {
-                gif: draft("party", None).gif,
-                query: Some("party".into()),
-                text: "@bob this, all week".into(),
-                attachments: vec![file],
-                reply_to: Some(to),
-            }
+            (
+                sent.gif,
+                sent.query,
+                sent.text,
+                sent.attachments,
+                sent.reply_to
+            ),
+            (
+                draft("party", None).gif,
+                Some("party".into()),
+                "@bob this, all week".into(),
+                vec![file],
+                Some(to)
+            )
         );
         let alone = draft("wave", None).message("", Vec::new(), None);
-        assert_eq!(alone, GifMessage::new(draft("wave", None).gif, None));
+        assert_eq!(
+            (alone.gif, alone.text, alone.attachments, alone.reply_to),
+            (draft("wave", None).gif, String::new(), Vec::new(), None)
+        );
+    }
+
+    #[test]
+    fn sending_a_draft_again_is_the_same_message_and_a_new_pick_another() {
+        let picked = draft("wave", None);
+        let key = |d: &DraftGif| d.message("hi", Vec::new(), None).client_message_id;
+        assert_eq!(
+            key(&picked),
+            key(&picked),
+            "a retry after a lost answer isn't posted twice"
+        );
+        assert_ne!(key(&picked), key(&draft("wave", None)));
     }
 }

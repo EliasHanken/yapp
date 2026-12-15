@@ -270,6 +270,23 @@ async fn a_gif_needs_a_connection_and_isnt_queued_without_one(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn sending_the_same_gif_message_again_posts_it_once(pool: PgPool) {
+    let env = with_gifs(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let ch = env.s.a_general;
+    let before = alice.open_channel(ch).unwrap().len();
+    // A retry after an answer that never came: the message may already be there.
+    let message = GifMessage {
+        text: "again?".into(),
+        ..GifMessage::new(gif("wave"), None)
+    };
+    alice.send_gif(ch, message.clone()).await.unwrap();
+    alice.send_gif(ch, message).await.unwrap();
+    assert_eq!(alice.open_channel(ch).unwrap().len(), before + 1);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_server_without_gif_search_says_so(pool: PgPool) {
     let env = Env::new(pool).await;
     let alice = env.client("alice").await;

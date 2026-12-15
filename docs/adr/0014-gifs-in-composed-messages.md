@@ -33,7 +33,9 @@ with its provider itself, so a message can't carry files from anywhere else.
   replaces it in the draft.
 - **Not queued.** A message with a GIF needs a connection, as files do: the server looks
   the GIF up when it's sent. Offline, the send fails with an error and the app keeps the
-  draft (GIF, text, files, reply) to send again; nothing waits in the outbox.
+  draft (GIF, text, files, reply) to send again; nothing waits in the outbox. Every try
+  at sending the same draft uses the same `client_message_id`, so a send that reached
+  the server but whose answer was lost isn't posted twice.
 
 ## Alternatives considered
 

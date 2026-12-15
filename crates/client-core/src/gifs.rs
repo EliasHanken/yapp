@@ -33,6 +33,9 @@ const FILE_TIMEOUT: Duration = Duration::from_secs(20);
 /// A message carrying a GIF, and the text and files that go with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GifMessage {
+    /// The message's idempotency key: sending the same `GifMessage` again (a retry after
+    /// an answer that never came) posts it once.
+    pub client_message_id: ClientMessageId,
     pub gif: GifDto,
     /// The search that found it (none from trending), which the provider may want.
     pub query: Option<String>,
@@ -45,9 +48,10 @@ pub struct GifMessage {
 }
 
 impl GifMessage {
-    /// `gif` on its own, found by `query` (none from trending).
+    /// `gif` on its own, found by `query` (none from trending), with a new key.
     pub fn new(gif: GifDto, query: Option<String>) -> Self {
         GifMessage {
+            client_message_id: ClientMessageId::new(),
             gif,
             query,
             text: String::new(),
@@ -66,7 +70,7 @@ impl GifMessage {
             )));
         }
         Ok(PostMessageRequest {
-            client_message_id: ClientMessageId::new(),
+            client_message_id: self.client_message_id,
             body: body.map(MessageBody::into_string).unwrap_or_default(),
             attachment_ids: self.attachments.iter().map(|a| a.id).collect(),
             reply_to: self.reply_to,

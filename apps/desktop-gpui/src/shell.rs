@@ -745,9 +745,13 @@ impl Shell {
             Layer::QuickReactions => self.reacting.is_some(),
             Layer::PendingDelete => self.confirm_delete.is_some(),
             Layer::Suggestions => self.shortcode.is_some() || self.mention.is_some(),
-            Layer::DraftGif => self
-                .channel
-                .is_some_and(|c| self.draft_gifs.get(c).is_some()),
+            // Not while it's being sent: it can't be taken back then.
+            Layer::DraftGif => {
+                !self.sending
+                    && self
+                        .channel
+                        .is_some_and(|c| self.draft_gifs.get(c).is_some())
+            }
             Layer::Reply => self.replying_to.is_some(),
             Layer::Selection => self.text_selection.is_some(),
             Layer::Highlight => self.highlighted.is_some(),
