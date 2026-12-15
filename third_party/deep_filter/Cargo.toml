@@ -1,0 +1,65 @@
+# libDF (DeepFilterNet's Rust library) from upstream main at 7b14b89 (0.5.7-pre, past
+# tag v0.5.6, which pins tract 0.19 and so RUSTSEC-2026-0217), trimmed to what runs a
+# model through tract: see third_party/README.md. The upstream manifest's dataset,
+# training, binary, WASM and C-API features and their dependencies are left out;
+# src/ is as upstream has it.
+[package]
+name = "deep_filter"
+version = "0.5.7-pre"
+authors = ["Hendrik Schröter"]
+edition = "2021"
+description = "Noise supression using deep filtering"
+repository = "https://github.com/Rikorose/DeepFilterNet"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "df"
+path = "src/lib.rs"
+
+[features]
+default = ["tract"]
+transforms = ["dep:thiserror", "dep:ndarray", "dep:rubato"]
+logging = ["dep:log", "dep:crossbeam-channel"]
+tract = [
+  "transforms",
+  "logging",
+  "dep:tract-core",
+  "dep:tract-onnx",
+  "dep:tract-pulse",
+  "dep:tract-hir",
+  "dep:rust-ini",
+  "dep:ndarray",
+  "dep:anyhow",
+  "dep:flate2",
+  "dep:tar",
+]
+
+[dependencies]
+rustfft = "^6.1.0"
+realfft = "^3.1.0"
+itertools = "0.12"
+num-complex = { version = "^0.4" }
+log = { version = "0.4", features = ["std"], optional = true }
+crossbeam-channel = { version = "^0.5", optional = true }
+rubato = { version = "0.14", optional = true }
+thiserror = { version = "1.0", optional = true }
+anyhow = { version = "1.0", optional = true }
+# tract 0.22 uses ndarray 0.16 (upstream: ^0.15, with an older tract).
+ndarray = { version = "^0.16", optional = true }
+rust-ini = { version = "^0.21", optional = true }
+# Upstream asks for ^0.21.4. 0.22.2 fixes RUSTSEC-2026-0217 (as 0.21.16 does, but the
+# 0.21 line pins `half` and `libm` below what this workspace locks).
+tract-core = { version = "^0.22.2", optional = true }
+tract-onnx = { version = "^0.22.2", optional = true }
+tract-pulse = { version = "^0.22.2", optional = true }
+tract-hir = { version = "^0.22.2", optional = true }
+flate2 = { version = "1.0.24", optional = true }
+tar = { version = "0.4.38", optional = true }
+
+# Upstream code as published: its warnings (cfgs of the features left out, deprecations
+# on newer Rust) are not ours to fix.
+[lints.rust]
+unexpected_cfgs = "allow"
+deprecated = "allow"
+mismatched_lifetime_syntaxes = "allow"

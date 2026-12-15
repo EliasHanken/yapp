@@ -77,7 +77,10 @@ pub(crate) fn chosen(sh: &Shared) -> NoiseSuppression {
         Some(Some(choice)) => choice,
         Some(None) => {
             // Written by a newer app: the default until chosen again.
-            tracing::warn!(pref = PREF, "ignoring an unreadable noise suppression choice");
+            tracing::warn!(
+                pref = PREF,
+                "ignoring an unreadable noise suppression choice"
+            );
             NoiseSuppression::default()
         }
         None => NoiseSuppression::default(),

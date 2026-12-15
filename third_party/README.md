@@ -1,9 +1,9 @@
 # third_party
 
-Copies of other people's crates that we build with changes. Each is the crates.io
-release, committed verbatim first, then patched in a separate commit, so
-`git log -p -- third_party/<crate>` shows exactly what we changed. They are outside the
-Cargo workspace (`exclude` in the root `Cargo.toml`): not ours to lint or format.
+Copies of other people's crates that we build with changes. Each section below says
+where a copy comes from and exactly what we changed; changed lines in source files are
+marked `YAPP`. They are outside the Cargo workspace (`exclude` in the root
+`Cargo.toml`): not ours to lint or format.
 
 ## webrtc-sys 0.4.0 and libwebrtc 0.5.0 (LiveKit's Rust SDK)
 
@@ -79,3 +79,33 @@ as one PR. Once a release has it, drop the copies and the `[patch.crates-io]` li
 The C++ is portable (standard library and libwebrtc headers only). Built and tested on
 macOS arm64. Windows and Linux build it the same way (webrtc-sys's own `build.rs`) but
 were not built for this change; CI's Windows and Linux jobs are the first check there.
+
+## deep_filter (libDF, DeepFilterNet's Rust library)
+
+- **Upstream**: [Rikorose/DeepFilterNet](https://github.com/Rikorose/DeepFilterNet),
+  `libDF/` at commit `7b14b895fe7fc42cab72b4a4c1e49c982bd6404b` (main, 2026-11-06;
+  version 0.5.7-pre). MIT OR Apache-2.0, code and model weights alike (its README's
+  "License"); both texts are here.
+- **Used through** `[patch.crates-io]` in the root `Cargo.toml` (`crates/media-livekit`
+  asks for `deep_filter = "=0.5.7-pre"`, which only this copy is), so workspace tools
+  such as `cargo fmt --all` leave it alone. DeepFilterNet3 runs on it in
+  `crates/media-livekit/src/noise/dfn3.rs`; the model is `crates/media-livekit/models/`.
+- **Why a copy**: the crates.io release (0.5.6) pins tract 0.19, which has
+  RUSTSEC-2026-0217 (fixed in tract 0.21.16, 0.22.2 and 0.23.1), and upstream main asks
+  for tract 0.21, whose 0.21.16 and later pin `half` and `libm` older than this
+  workspace locks. tract 0.22 has neither problem and needs one rename.
+- **What we changed**:
+  - `Cargo.toml`: trimmed to the `tract` feature (no dataset, training, binaries, WASM
+    or C API, nor their dependencies); tract `^0.22.2` and ndarray `^0.16` (which tract
+    0.22 uses) instead of `^0.21.4` and `^0.15`; upstream's own warnings allowed.
+  - `src/tract.rs`: three lines, `m.symbol_table.sym("S")` to `m.symbols.sym("S")`
+    (tract renamed the field).
+  - `src/lib.rs`, `src/transforms.rs`, `src/logging.rs`: as upstream has them.
+- **Checked**: DeepFilterNet3 gives the same results as with libDF 0.5.6 and tract 0.19
+  on the test fixture (`crates/media-livekit/src/noise/tests.rs`: 37.1 dB of keyboard
+  removed, SI-SDR 18.0 dB, both builds).
+- **Updating**: copy `libDF/src/{lib,tract,transforms,logging}.rs` and the licences from
+  a newer upstream commit, keep this `Cargo.toml` (compare its dependencies with
+  upstream's), re-apply the `YAPP` lines if still needed, and run
+  `cargo test -p yapp-media-livekit --lib noise`. Drop the copy once a crates.io
+  release builds here without RUSTSEC findings.

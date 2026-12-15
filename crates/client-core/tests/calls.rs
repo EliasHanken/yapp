@@ -1572,9 +1572,7 @@ async fn a_call_report_says_how_it_goes_and_names_no_one(pool: PgPool) {
 
 /// Waits for `event` among `c`'s events.
 async fn told(events: &mut tokio::sync::broadcast::Receiver<ClientEvent>, event: ClientEvent) {
-    let wait = async {
-        while events.recv().await.unwrap() != event {}
-    };
+    let wait = async { while events.recv().await.unwrap() != event {} };
     tokio::time::timeout(T, wait).await.expect("announced");
 }
 
@@ -1595,7 +1593,11 @@ async fn noise_suppression_is_strong_until_changed_kept_on_this_device_and_used_
 
     let mut events = alice.events();
     alice.set_noise_suppression(NoiseSuppression::Standard);
-    assert_eq!(alice.noise_suppression(), NoiseSuppression::Standard, "at once");
+    assert_eq!(
+        alice.noise_suppression(),
+        NoiseSuppression::Standard,
+        "at once"
+    );
     told(&mut events, ClientEvent::NoiseSuppressionChanged).await;
     alice.shutdown().await;
 
@@ -1681,5 +1683,9 @@ async fn changing_noise_suppression_in_a_call_applies_live_and_shows_what_runs(p
 
     alice.leave_voice().await.unwrap();
     assert!(state_becomes(&alice, CallState::Idle).await);
-    assert_eq!(alice.noise_suppression_active(), None, "no call, nothing runs");
+    assert_eq!(
+        alice.noise_suppression_active(),
+        None,
+        "no call, nothing runs"
+    );
 }

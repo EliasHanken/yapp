@@ -6,8 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use livekit::prelude::*;
+use livekit::rtc_engine::lk_runtime::LkRuntime;
 use livekit::webrtc::audio_source::AudioSourceOptions;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
+use livekit::webrtc::native::capture_processing::CapturePostProcessor;
+use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
@@ -19,6 +22,7 @@ use crate::Audio;
 use crate::devices::{self, IfGone, devices_error};
 use crate::headless::{self, Hear, SAMPLE_RATE};
 use crate::meter;
+use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
 use crate::stats::{self, Totals};
 
 /// How much of what is sent the headless source queues, in ms.
@@ -42,6 +46,11 @@ pub(crate) struct LiveKitCall {
     devices: Option<PlatformAudio>,
     /// Devices only: notices microphones and speakers plugged in or out.
     watcher: Option<JoinHandle<()>>,
+    /// Noise suppression ([`crate::noise`]): the preset, carried out, and a watch on it.
+    noise: CallNoise,
+    noise_watch: JoinHandle<()>,
+    /// Devices only: our processor in libwebrtc's capture hook, taken out when dropped.
+    hook: Option<Hook>,
     /// Whether the microphone should send, as last applied. Held while applying, so a
     /// switch finishing late can't undo a mute (see [`Call::use_device`]).
     sending: Arc<Mutex<bool>>,
@@ -68,14 +77,24 @@ impl LiveKitCall {
         selection: DeviceSelection,
         events: CallEvents,
     ) -> Result<(Self, DevicesAtStart), CallError> {
-        let (source, devices, headless) = match audio {
+        let (source, devices, headless, control, hook) = match audio {
             Audio::Devices => {
                 // Opening the devices blocks (and may wait on a permission prompt): not on
                 // an async worker.
                 let devices = tokio::task::spawn_blocking(move || open_devices(&selection))
                     .await
                     .map_err(|e| CallError::Devices(format!("opening them stopped: {e}")))??;
-                (devices.platform.rtc_source(), Some(devices), None)
+                // Our processor goes after echo cancellation in what the device module
+                // captures, with gain control after it (libwebrtc's is before).
+                let (processor, control) = CaptureNoise::new(true);
+                let hook = Hook::install(processor);
+                (
+                    devices.platform.rtc_source(),
+                    Some(devices),
+                    None,
+                    control,
+                    Some(hook),
+                )
             }
             Audio::Headless(headless) => {
                 let source = NativeAudioSource::new(
@@ -84,14 +103,32 @@ impl LiveKitCall {
                     1,
                     SOURCE_QUEUE_MS,
                 );
+                // No audio processing here: what is said goes through our processor
+                // alone, before it is sent.
+                let (processor, control) = CaptureNoise::new(false);
                 (
                     RtcAudioSource::Native(source.clone()),
                     None,
-                    Some((source, headless)),
+                    Some((source, headless, processor)),
+                    control,
+                    None,
                 )
             }
         };
         let track = LocalAudioTrack::create_audio_track("microphone", source);
+        let set_chain: SetChain = if devices.is_some() {
+            let track = track.clone();
+            Box::new(move |chain| set_chain(&track, chain))
+        } else {
+            // Headless: libwebrtc processes nothing; there is nothing to set.
+            Box::new(|_| {})
+        };
+        let noise = CallNoise::new(
+            control,
+            set_chain,
+            controls.noise_suppression,
+            events.clone(),
+        );
         // Muted before it is published, so a muted join never sends a sound.
         if !controls.send {
             track.mute();
@@ -123,11 +160,13 @@ impl LiveKitCall {
         let deafened = Arc::new(AtomicBool::new(controls.deafened));
         let ears = Arc::new(Mutex::new(Vec::new()));
         let (mouth, hear) = match headless {
-            Some((source, headless)) => {
-                (Some(headless::speak(source, headless.say)), headless.hear)
-            }
+            Some((source, headless, processor)) => (
+                Some(headless::speak(source, headless.say, processor)),
+                headless.hear,
+            ),
             None => (None, None),
         };
+        let noise_watch = noise.watch();
         let watcher = devices.as_ref().map(|opened| {
             devices::watch(
                 opened.platform.clone(),
@@ -158,6 +197,9 @@ impl LiveKitCall {
             ears,
             devices: platform,
             watcher,
+            noise,
+            noise_watch,
+            hook,
             sending: Arc::new(Mutex::new(controls.send)),
             totals: Arc::new(Mutex::new(Totals::default())),
         };
@@ -167,6 +209,7 @@ impl LiveKitCall {
     fn stop_tasks(&self) {
         self.follower.abort();
         self.meter.abort();
+        self.noise_watch.abort();
         for task in [&self.mouth, &self.watcher].into_iter().flatten() {
             task.abort();
         }
@@ -192,6 +235,7 @@ impl Call for LiveKitCall {
             }
             *sending = controls.send;
         }
+        self.noise.apply(controls.noise_suppression);
         let was = self.deafened.swap(controls.deafened, Ordering::SeqCst);
         if was != controls.deafened {
             for person in self.room.remote_participants().values() {
@@ -266,6 +310,8 @@ impl Call for LiveKitCall {
             if let Err(e) = self.room.close().await {
                 tracing::debug!(error = %e, "closing the call's room");
             }
+            // Our processor out of the device module's capture (its model's thread stops).
+            drop(self.hook.take());
             // The room is gone; now the device module may close the microphone, which
             // blocks too.
             if let Some(devices) = self.devices.take() {
@@ -365,8 +411,41 @@ fn end_of(reason: DisconnectReason) -> CallEnd {
     }
 }
 
+/// Sets libwebrtc's part of a noise suppression chain on the microphone track: its own
+/// suppressor and gain control, which run in the device module's audio processing.
+/// Echo cancellation stays on.
+fn set_chain(track: &LocalAudioTrack, chain: Chain) {
+    let options = AudioSourceOptions {
+        echo_cancellation: true,
+        noise_suppression: chain.webrtc_noise_suppression,
+        auto_gain_control: chain.webrtc_gain_control,
+    };
+    if let Err(e) = track.rtc_track().set_audio_processing_options(options) {
+        tracing::warn!(error = %e, "setting the microphone's audio processing");
+    }
+}
+
+/// Our processor in the capture hook of the audio processing every device call's
+/// capture goes through, until dropped.
+struct Hook(CapturePostProcessor);
+
+impl Hook {
+    fn install(processor: CaptureNoise) -> Hook {
+        let hook = LkRuntime::instance().pc_factory().capture_post_processor();
+        hook.set(Box::new(processor));
+        Hook(hook)
+    }
+}
+
+impl Drop for Hook {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// The platform's microphone and speakers, with echo cancellation, noise suppression and
-/// automatic gain on, set to `selection` before anything is captured or played.
+/// automatic gain on, set to `selection` before anything is captured or played. Which
+/// noise suppression and gain control run is the call's preset's ([`set_chain`]).
 fn open_devices(selection: &DeviceSelection) -> Result<Opened, CallError> {
     let devices = PlatformAudio::new().map_err(devices_error)?;
     // On by default already; said here because the product depends on it.

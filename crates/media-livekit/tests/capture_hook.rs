@@ -92,7 +92,10 @@ fn a_processor_set_in_the_slot_changes_what_comes_out_until_it_is_cleared() {
     assert!((3_500..=4_100).contains(&halved), "{halved}");
 
     slot.clear();
-    assert!(peak(&run(&mut apm, 6)) > 7_000, "cleared, the audio passes again");
+    assert!(
+        peak(&run(&mut apm, 6)) > 7_000,
+        "cleared, the audio passes again"
+    );
 }
 
 #[test]

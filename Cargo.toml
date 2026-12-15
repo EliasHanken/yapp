@@ -32,11 +32,48 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# Noise suppression's neural networks (crates/media-livekit/src/noise/) run ~50x slower
+# unoptimised: too slow for a call's 10 ms frames, and for the tests that run them.
+[profile.dev.package.tract-core]
+opt-level = 3
+[profile.dev.package.tract-linalg]
+opt-level = 3
+[profile.dev.package.tract-data]
+opt-level = 3
+[profile.dev.package.tract-hir]
+opt-level = 3
+[profile.dev.package.tract-onnx]
+opt-level = 3
+[profile.dev.package.tract-onnx-opl]
+opt-level = 3
+[profile.dev.package.tract-nnef]
+opt-level = 3
+[profile.dev.package.tract-pulse]
+opt-level = 3
+[profile.dev.package.tract-pulse-opl]
+opt-level = 3
+[profile.dev.package.deep_filter]
+opt-level = 3
+[profile.dev.package.ndarray]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3
+[profile.dev.package.realfft]
+opt-level = 3
+[profile.dev.package.nnnoiseless]
+opt-level = 3
+[profile.dev.package.easyfft]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
 # LiveKit's SDK with a capture post-processing hook, for ML noise suppression. See
 # third_party/README.md: what is patched, why, and how to rebase on a LiveKit bump.
 [patch.crates-io]
 webrtc-sys = { path = "third_party/webrtc-sys" }
 libwebrtc = { path = "third_party/libwebrtc" }
+# DeepFilterNet's libDF on a tract without RUSTSEC-2026-0217 (third_party/README.md).
+deep_filter = { path = "third_party/deep_filter" }
 
 [profile.release]
 lto = "thin"

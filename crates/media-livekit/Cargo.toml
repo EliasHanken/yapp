@@ -19,6 +19,16 @@ livekit = { version = "=0.13.0", default-features = false, features = ["native",
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 tracing = "0.1"
+# ML noise suppression (src/noise/, docs/research/noise-suppression.md).
+# DeepFilterNet3 through tract: libDF, vendored, trimmed, on tract 0.22 (third_party/README.md);
+# MIT OR Apache-2.0, like the model weights in models/.
+# The version is our copy's, which [patch.crates-io] in the root Cargo.toml supplies.
+deep_filter = "=0.5.7-pre"
+ndarray = "0.16"
+# RNNoise in Rust (BSD-3-Clause, weights included): the fallback where DFN3 can't run.
+nnnoiseless = { version = "=0.5.2", default-features = false }
+# Wait-free rings between the audio thread and DFN3's own thread.
+rtrb = "0.3"
 
 [dev-dependencies]
 # AGPL server used only to run the end-to-end test; dev-dependencies are not part of
@@ -26,6 +36,8 @@ tracing = "0.1"
 yapp-server = { path = "../../apps/server", features = ["testing"] }
 yapp-domain = { path = "../domain" }
 anyhow = "1"
+hound = "3.5"
+sha2 = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
 tempfile = "3"
 time = "0.3"
