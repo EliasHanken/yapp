@@ -518,12 +518,28 @@ cost_per_frame -- --ignored --nocapture` and the tests named):
 | Keyboard at 5 dB SNR (`src/noise/tests.rs`), noise removed in pauses / SI-SDR | DFN3 37.1 dB / 18.0 dB, RNNoise 27.9 dB / 11.6 dB, input 1.7 dB |
 | Through LiveKit in Docker (`tests/noise_suppression.rs`), the far side hears | alice's pauses at -85 dBFS with Strong, -30 dBFS with Off; her voice at -18 dBFS both ways |
 
+**Measured on Windows** (#85; `win-markus`: AMD Ryzen 7 9800X3D, 8 cores, 32 GB, Windows 11
+Pro 26300, Rust 1.100.0, the same commands, nothing else running):
+
+| | |
+|---|---|
+| `cargo test -p yapp-media-livekit --lib noise` | 33 passed (4 ignored: the hardware checks and the measurement) |
+| Hardware checks (`noise::offload::hardware`, `--ignored --test-threads=1`) | all 3 pass: on time at a frame each 10 ms, on time with every core busy, a burst waited for |
+| DFN3 per 10 ms frame, on its thread | median 0.40 ms, p99 0.69 ms, max 3.32 ms |
+| Strong on the audio thread (hand-over, gain) | median 0.03 ms, p99 0.15 ms, max 0.74 ms |
+| RNNoise per frame | median 0.03 ms, p99 0.04 ms, max 0.18 ms |
+| DFN3 set-up, off the audio path | 225 ms |
+
+Not yet measured there: the same while a game loads the CPU and GPU, when people need
+noise suppression most (#85).
+
 **Not tested**: a real microphone through the hook in the device module's audio
 processing (the hook itself is tested in a standalone module, and a call's switching
 headless); a real Bluetooth headset at 16 or 8 kHz (the resampling path is tested on
 WAVs); the gain after DFN3 on real voices; slower machines, where the fallback
-thresholds are guesses; and real Windows and Linux machines (CI builds and tests the
-patch, tract 0.22 and the model there; on a shared runner, not a real call).
+thresholds are guesses; a real Linux machine, and Windows under load (CI builds and tests
+the patch, tract 0.22 and the model on both, on a shared runner, not a real call; an idle
+Windows PC passes the timing checks, above).
 
 ## Sources
 
