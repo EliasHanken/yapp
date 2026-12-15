@@ -72,6 +72,7 @@ mod unread;
 mod user_card;
 mod views;
 mod voice;
+mod welcome;
 
 use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, size};
 
