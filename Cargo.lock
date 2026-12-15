@@ -9072,6 +9072,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hmac",
  "imagesize 0.14.0",
+ "ipnet",
  "rcgen",
  "reqwest 0.13.5",
  "rustls",
