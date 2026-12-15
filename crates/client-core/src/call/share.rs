@@ -87,6 +87,10 @@ pub struct ShareSupport {
     /// Whether the sound of what is shared can go with it. Not yet on any platform
     /// (M2b decision 4).
     pub system_audio: bool,
+    /// Whether the app can close the system's picker ([`SharePicking::System`]) when a
+    /// share is called off while it is open. macOS's can't be: the person picks or
+    /// cancels there.
+    pub picker_closes: bool,
 }
 
 impl ShareSupport {
@@ -95,6 +99,7 @@ impl ShareSupport {
         ShareSupport {
             picking: SharePicking::Unavailable(why.into()),
             system_audio: false,
+            picker_closes: true,
         }
     }
 }

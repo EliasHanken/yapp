@@ -68,6 +68,7 @@ impl ScreenSource for TestPattern {
         ShareSupport {
             picking: SharePicking::List,
             system_audio: false,
+            picker_closes: true,
         }
     }
 

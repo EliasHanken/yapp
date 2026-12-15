@@ -112,6 +112,7 @@ impl CallEngine for FakeEngine {
         ShareSupport {
             picking: SharePicking::List,
             system_audio: false,
+            picker_closes: true,
         }
     }
 
