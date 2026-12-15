@@ -92,21 +92,33 @@ impl Outbox {
         let Some(call) = inner.calls.by_channel.get_mut(&channel) else {
             return;
         };
-        let stopped: Vec<UserId> = if user == call.caller || !still_on {
-            call.ringing.drain().collect()
-        } else {
-            Vec::new()
-        };
         let reason = if user == call.caller {
             RingEnd::CallerLeft
         } else {
             RingEnd::Ended
         };
+        if !still_on {
+            self.end_call(inner, channel, reason);
+        } else if user == call.caller {
+            let stopped: Vec<UserId> = call.ringing.drain().collect();
+            for rung in stopped {
+                self.ring_ended(inner, rung, channel, reason);
+            }
+        }
+    }
+
+    /// `channel`'s call is over: whomever it still rings stops being rung, for `reason`,
+    /// and it's reported for its record, ending now.
+    fn end_call(&mut self, inner: &mut Inner, channel: ChannelId, reason: RingEnd) {
+        let Some(call) = inner.calls.by_channel.get_mut(&channel) else {
+            return;
+        };
+        let stopped: Vec<UserId> = call.ringing.drain().collect();
         // Told before the call goes, while it still says whether its rings were heard.
         for rung in stopped {
             self.ring_ended(inner, rung, channel, reason);
         }
-        if !still_on && let Some(call) = inner.calls.by_channel.remove(&channel) {
+        if let Some(call) = inner.calls.by_channel.remove(&channel) {
             self.calls_ended.push(CallEnded {
                 channel,
                 caller: call.caller,
@@ -258,6 +270,21 @@ impl Hub {
             .collect();
         rings.sort_by_key(|r| (r.since, r.channel_id));
         rings
+    }
+
+    /// The server is stopping: every call going on ends now, as if everyone had just
+    /// left, and is reported for its record like any other. Seats stay as they are; a
+    /// seat that ends later finds no call, so nothing is recorded twice.
+    pub fn end_all_calls(&self) {
+        let mut out = Outbox::default();
+        {
+            let mut inner = self.write();
+            let going: Vec<ChannelId> = inner.calls.by_channel.keys().copied().collect();
+            for channel in going {
+                out.end_call(&mut inner, channel, RingEnd::Ended);
+            }
+        }
+        self.finish_voice(out);
     }
 
     /// Tell `ended` of every call in a conversation that ends from now on.

@@ -447,13 +447,22 @@ pub struct RunningServer {
     pub addr: SocketAddr,
     state: AppState,
     join: JoinHandle<std::io::Result<()>>,
+    /// Writes call records; on shutdown, those of the calls still going.
+    recorder: JoinHandle<()>,
 }
 
 impl RunningServer {
-    /// Stop accepting, signal open connections, and wait up to 10 s for in-flight work.
+    /// Stop accepting, signal open connections, and wait up to 10 s for in-flight work,
+    /// then up to 5 s more for the records of calls still going ([`crate::calls`]).
     pub async fn shutdown(self) -> anyhow::Result<()> {
         self.state.shutdown.cancel();
-        match tokio::time::timeout(Duration::from_secs(10), self.join).await {
+        let served = tokio::time::timeout(Duration::from_secs(10), self.join).await;
+        match tokio::time::timeout(Duration::from_secs(5), self.recorder).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!(error = %e, "call recorder failed"),
+            Err(_) => tracing::warn!("call records not all written after 5 s"),
+        }
+        match served {
             Ok(joined) => joined
                 .context("server task panicked")?
                 .context("server error"),
@@ -497,7 +506,7 @@ async fn spawn_inner(
     let token = state.shutdown.clone();
     crate::attachments::spawn_sweeper(state.clone());
     crate::media::spawn_revoker(state.clone());
-    crate::calls::spawn_recorder(state.clone());
+    let recorder = crate::calls::spawn_recorder(state.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
         None => tokio::spawn(async move {
@@ -517,7 +526,12 @@ async fn spawn_inner(
         }
     };
     tracing::info!(%addr, tls = tls.is_some(), "listening");
-    Ok(RunningServer { addr, state, join })
+    Ok(RunningServer {
+        addr,
+        state,
+        join,
+        recorder,
+    })
 }
 
 /// Serve until Ctrl-C, then shut down gracefully; over TLS when `tls` is given.

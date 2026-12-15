@@ -16,6 +16,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use support::{Ctx, PW, Ws, error_code};
 use tokio_tungstenite::tungstenite::Message;
+use uuid::Uuid;
 use yapp_domain::{ChannelId, ClientMessageId, UserId};
 use yapp_protocol::gateway::{RingDto, RingEnd, ServerFrame};
 use yapp_protocol::http::{
@@ -684,4 +685,55 @@ async fn two_starting_at_once_spend_one_call_start(pool: PgPool) {
         }
     }
     assert_eq!(started, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_graceful_shutdown_records_the_calls_still_going(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let dave = c.group_of_four().await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let answered = c.conversation(&alice, &[c.s.bob]).await;
+    let missed = c.conversation(&carol, &[dave]).await;
+    // Joining voice takes a connected device.
+    let (_alice_ws, _) = c.device(&alice).await;
+    let (_bob_ws, _) = c.device(&bob).await;
+    let (_carol_ws, _) = c.device(&carol).await;
+    assert_eq!(c.join(&alice, answered).await.status(), StatusCode::OK);
+    assert_eq!(c.join(&bob, answered).await.status(), StatusCode::OK);
+    assert_eq!(c.join(&carol, missed).await.status(), StatusCode::OK);
+    let before = time::OffsetDateTime::now_utc();
+
+    let (alice_id, carol_id) = (c.s.alice, c.s.carol);
+    let Ctx { srv, pool, .. } = c;
+    srv.shutdown().await.unwrap();
+    let after = time::OffsetDateTime::now_utc();
+
+    // Written before shutdown finished, as if everyone had left just then.
+    let records: Vec<(Uuid, Uuid, String, sqlx::types::Json<CallRecordDto>)> = sqlx::query_as(
+        "SELECT channel_id, author_id, body, call FROM messages WHERE call IS NOT NULL",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(records.len(), 2, "one record per call: {records:?}");
+    for (channel, author, body, record) in records {
+        let (channel, author) = (ChannelId::from_uuid(channel), UserId::from_uuid(author));
+        assert!(
+            record.ended_at >= before && record.ended_at <= after,
+            "{record:?}"
+        );
+        if channel == answered {
+            assert_eq!(author, alice_id);
+            assert!(!record.missed, "{record:?}");
+        } else {
+            assert_eq!(channel, missed);
+            assert_eq!(author, carol_id);
+            assert!(record.missed, "{record:?}");
+            assert_eq!(body, "Missed call");
+        }
+    }
 }

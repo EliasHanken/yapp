@@ -120,8 +120,11 @@ and a `body` that summarises it in plain words ("Missed call", "Call, 45 s",
   in the same conversation is announced). A ring can outlive its end while the device is
   offline, until it reconnects. Declining stops the ring on this device only once the
   server has it, so all your devices agree.
-- A call in progress is lost on a server restart (as voice seats are), and so is its
-  record; nothing half-written is left behind.
+- A call in progress doesn't survive a server restart (as voice seats don't). A graceful
+  shutdown ends each call going on and writes its record before the server stops, as if
+  everyone had left then ("Missed call" if nobody answered); it waits up to 5 s for
+  them, so shutdown can't hang on the database. A crash still loses the calls going on
+  and their records; nothing half-written is left behind.
 - The caller isn't told who declined; a later slice can add that if the UI wants it.
 - The ring sound and OS notifications are the app's (later). The 30 s ring timeout and
   the rate limit are `Config` fields (`ring_timeout`, `calls_per_user`).
