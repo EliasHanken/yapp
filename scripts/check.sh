@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Local quality gate: formatting, lints, dependency policy, tests.
 # Postgres-backed tests need `docker compose -f deployment/compose.dev.yaml up -d`.
-# The call engine's LiveKit test runs only with YAPP_TEST_LIVEKIT_URL set (see
-# crates/media-livekit/tests/calls.rs); otherwise it says it was skipped.
+# The call engine's LiveKit tests run only with YAPP_TEST_LIVEKIT_URL set (see
+# crates/media-livekit/tests/calls.rs), and the impaired-network one also needs
+# YAPP_TEST_NETEM_CONTAINER (tests/impaired.rs); otherwise they say they were skipped.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

@@ -329,6 +329,100 @@ person's audio track among `room.remote_participants()`, and applies it to track
 subscribed later as deafen does), and `ClientHandle::set_person_volume(user, gain)`
 stored per device in the preferences beside the device picks.
 
+## 11. Several people, bad networks, mouth-to-ear delay (slice 6)
+
+Issue #14. Tests in `crates/media-livekit/tests/`; every participant is a headless client
+(client-core with our LiveKit engine, a tone in place of a microphone), signed in to our
+server, which mints the passes, as in the two-person test. Measured on the reference Mac
+(Apple M5 Pro, macOS 27.0.1, Rust 1.100.0, debug build), LiveKit 1.14.0 (linux/arm64) in
+Docker Desktop 29.9.3 (Linux kernel 7.0.14-linuxkit) on 127.0.0.1, and, for the first
+two tests, in Linux CI (below). Mouth-to-ear ran on the Mac only. The founder's own
+Windows and Linux runs are #25 and #26 and stay theirs.
+
+**Five people** (`multi_user.rs`, runs in Linux CI): five people with tones 110 Hz apart
+join one voice channel. Checked: all five connect; everyone sees all five in the channel;
+each of the 20 (listener, speaker) pairs hears the speaker's own tone (more than half of
+what is heard is at that pitch, by Goertzel's algorithm in 100 ms blocks:
+`tests/support/tone.rs`); everyone sees every other one speaking; one muting
+goes quiet and stops "speaking" for the four others, who still hear each other; one
+leaving drops out of the channel for everyone, and nobody hears them any more. Two runs:
+all five connected 0.28–0.32 s after the first joined, all 20 pairs heard 0.91–0.92 s
+after joining, the whole test 2.5 s (3.3 s with the server). Breaking the check (each
+listener expecting the next person's pitch) fails all 20 pairs, so the tones are told
+apart.
+
+**Bad networks** (`impaired.rs`, runs in Linux CI). Linux's `tc netem` runs in a helper
+container in LiveKit's network namespace (`alpine:3.22` with `iproute2-tc` 6.15,
+`--cap-add NET_ADMIN`), so it changes only what LiveKit sends (audio, signalling, and
+answers to round-trip checks) to every participant; what they send it, and the machine's
+own network, stay as they were. No sudo needed, the same on Docker Desktop as on CI's
+runner. Each scenario is removed by a guard when it ends, also when the test fails
+(checked: a forced failure left no netem behind). Two people; alice's `CallStats` over
+6 one-second samples after 3 s settling. Four runs (the 300 ms row three):
+
+| netem on LiveKit's side | Loss (mean) | Round trip (median) | Jitter (median) | Worst quality | Bob's tone | Not connected |
+|---|---|---|---|---|---|---|
+| none (loopback) | 0.0% | 0–1 ms | 1 ms | Good | 1.00 | 0 of 6 |
+| `loss 5%` | 3.0–6.7% | 1 ms | 1 ms | Poor (4 of 4) | 1.00 | 0 |
+| `delay 150ms 30ms` | 0.0–0.7% | 141–161 ms | 15–17 ms | Fair (3), Good (1) | 1.00 | 0 |
+| `delay 300ms 30ms` | 0.0–0.3% | 279–320 ms | 14–16 ms | Fair (3 of 3) | 1.00 | 0 |
+| `loss 20%` | 16.2–19.0% | 1 ms | 1 ms | Poor (4 of 4) | 1.00 | 0 |
+
+**Linux CI** (GitHub's `ubuntu-24.04` runner, x86-64, LiveKit 1.14.0 linux/amd64 in
+Docker, `sch_netem` loaded with `modprobe`; two runs, PR #43):
+
+| netem on LiveKit's side | Loss (mean) | Round trip (median) | Jitter (median) | Worst quality | Bob's tone | Not connected |
+|---|---|---|---|---|---|---|
+| none (loopback) | 0.0% | 0 ms | 0 ms | Good | 1.00 | 0 of 6 |
+| `loss 5%` | 3.3–6.3% | 0 ms | 0 ms | Poor (2 of 2) | 1.00 | 0 |
+| `delay 150ms 30ms` | 0.0–0.6% | 154–159 ms | 16–18 ms | Fair (2 of 2) | 1.00 | 0 |
+| `delay 300ms 30ms` | 0.3–0.7% | 302–314 ms | 16 ms | Fair (2 of 2) | 1.00 | 0 |
+| `loss 20%` | 20.3–20.4% | 0 ms | 0 ms | Poor (2 of 2) | 1.00 | 0 |
+
+The five-person test took 5.2 s there, the bad-network one 50–52 s.
+
+The test asserts, per scenario: both still hear each other's tone, the call is
+Connected, loss at least 1% (5%) or 10% (20%), round trip at least 120 ms (150 ms) or
+250 ms (300 ms), jitter at least 5 ms (delays), quality at worst Fair (5%, 300 ms) or Poor
+(20%); and after each, the call is back to Good with both heard. What it showed:
+
+- **The call never dropped**, and a steady tone was always heard whole (share 1.00), even
+  at 20% loss. A pure tone is the easiest thing to conceal; this says nothing about how
+  speech sounds at that loss.
+- **One-way 150 ms lands on the quality line.** Delay on one direction adds once to the
+  round trip, so it reads 141–161 ms against `CallQuality`'s 150 ms line: Good in one run
+  of four. So the test prints its quality instead of checking it, and checks 300 ms for
+  Fair. A path delayed both ways would read about 300 ms.
+- **At a steady 5% loss the dot reads Poor**, not Fair: loss is per second (about 50
+  packets), so single seconds go over 5%. The UI may want to smooth it (slice 5's UI half).
+- **Jitter adds a little "loss"**: ±30 ms reorders packets, and RTP counts a late one as
+  lost until it comes; our per-second loss doesn't take that back (0–0.7% in the delay
+  rows).
+- Loss measured on the Mac is below what netem drops at 20% (16–19%; CI: 20.3–20.4%). Not
+  investigated; LiveKit resending lost packets when asked (NACK) is a possible reason.
+
+**Mouth-to-ear delay, measured once** (`mouth_to_ear.rs`, ignored; run by hand). Bare SDK
+participants with passes from our server code: a talker hands libwebrtc a 10 ms frame
+every 10 ms, straight through (no queue, as a microphone would), with a 100 ms 1 kHz burst
+out of silence every second; the listener notes the first loud frame of each. 20 bursts
+after 3 warm-up ones, one clock:
+
+| Path | Median | Range | Runs |
+|---|---|---|---|
+| loopback | 48, 49, 49 ms | 46–50 ms | 3 |
+| `delay 150ms 30ms` on LiveKit's side (set by hand) | 223 ms | 222–225 ms | 1 |
+
+It **includes** libwebrtc taking the frame, Opus encoding and 20 ms packets, the network
+to LiveKit and back (loopback plus Docker's port forwarding), LiveKit forwarding, the
+listener's jitter buffer and decoding, and playout pulling 10 ms frames. It **leaves
+out** real devices: the microphone and speaker buffers, and echo cancellation and noise
+suppression on the way in, which add tens of milliseconds more (not measured). Readings
+are as fine as a 10 ms frame. With 150 ± 30 ms the delay rose by 175 ms: the 150 ms plus
+about 25 ms more jitter buffer to absorb the ±30 ms.
+
+Not done: impairment on what participants send, ICE over TCP or TURN, a real network,
+more than five people, CPU and bandwidth per person.
+
 ## Recommendation for slice 3 (audio)
 
 1. **Use `PlatformAudio`** for microphone and speakers. Processing, device lists and
