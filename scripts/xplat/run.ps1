@@ -28,16 +28,23 @@ function Have($cmd) { [bool](Get-Command $cmd -ErrorAction SilentlyContinue) }
 # `Native <program> <args>`: runs a native program through the pipeline, because in
 # Windows PowerShell 5.1 the transcript doesn't record one that writes straight to the
 # console. The 2>&1 sits on the program itself: on a script block, 5.1 logs every stderr
-# line twice, with an error record. $LASTEXITCODE is still the program's. No named
-# parameters here or in Run, so arguments like -p pass through untouched. The rest is
-# always an array: a lone argument would be a string, and splatting a string passes it
-# one character at a time. A stderr line arrives as an error record: its text is the
-# TargetObject (an empty line would otherwise print as the exception's type name).
+# line twice, with an error record. No named parameters here or in Run, so arguments
+# like -p pass through untouched; a bare -- doesn't (PowerShell drops it when calling a
+# function), so quote it: '--'. The rest is always an array: a lone argument would be a
+# string, and splatting a string passes it one character at a time.
+# A stderr line arrives as an error record whose TargetObject is the line (printed as is,
+# an empty one shows as the exception's type name). Other error records are PowerShell's
+# own, such as a program that isn't there: they print their message.
+# $LASTEXITCODE is the program's; it starts at -1, so a program that never ran is a FAIL
+# rather than the previous program's code.
 function Native {
     $exe = $args[0]
     $rest = @($args | Select-Object -Skip 1)
+    $global:LASTEXITCODE = -1
     & $exe @rest 2>&1 | ForEach-Object {
-        if ($_ -is [System.Management.Automation.ErrorRecord]) { "$($_.TargetObject)" } else { "$_" }
+        if ($_ -isnot [System.Management.Automation.ErrorRecord]) { "$_" }
+        elseif ($_.Exception -is [System.Management.Automation.RemoteException]) { "$($_.TargetObject)" }
+        else { "$_" }
     } | Out-Host
 }
 function Run { # <key> <program> <args>
@@ -64,12 +71,14 @@ function Finish($code) {
     # as Windows paths do; names only as written, so a host named like the machine id
     # (win-<name>) doesn't blank it.
     $scrub = [ordered]@{}
-    foreach ($pair in @(@((Get-Location).Path, "<repo>"), @($env:USERPROFILE, "<redacted>"))) {
+    foreach ($pair in @(@($PWD.ProviderPath, "<repo>"), @($env:USERPROFILE, "<redacted>"))) {
         $path = $pair[0]
         if (-not $path) { continue }
         $scrub[$path] = $pair[1]
         $scrub[$path.Replace("\", "/")] = $pair[1]
-        $scrub["/" + $path.Substring(0, 1) + $path.Substring(2).Replace("\", "/")] = $pair[1]
+        if ($path -match '^[A-Za-z]:\\') {
+            $scrub["/" + $path.Substring(0, 1) + $path.Substring(2).Replace("\", "/")] = $pair[1]
+        }
         $scrub[$path.Replace("\", "\\")] = $pair[1]
     }
     $text = Get-Content -Raw $Log

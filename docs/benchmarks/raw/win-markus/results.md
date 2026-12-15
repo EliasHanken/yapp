@@ -76,10 +76,15 @@ the before/after procedure from `docs/benchmarks/notes/switch-general.md`
 
 The slow switches were all into `general`, and almost all of their time was the refresh's
 count, as the notes' hypothesis said: 41 ms here against 9.7 ms on the Mac. With the
-index it is 4.8 ms (Mac 1.8 ms), and every switch into `general` fits in one 60 Hz frame.
+index it is 4.8 ms (Mac 1.8 ms). In the before/after run every switch into `general` fit
+in one 60 Hz frame (max 14.1 ms); the full run had one at 17.1 ms.
 It is still about four times the other channels: the count over the index, which the
 notes put at about 2 ms per 100,000 rows on the Mac (here about 5 ms), plus a
 100,000-entry `ListState` (1.4 ms).
+
+The full run's log has one stray `System.Management.Automation.RemoteException` line after
+the switch table: an empty stderr line, printed by the script as it was at `1e7eb69`. The
+next commit fixes that; the log is kept as recorded.
 
 ## Manual checks
 
