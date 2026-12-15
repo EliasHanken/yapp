@@ -855,7 +855,12 @@ impl Shell {
         self.open_modal(ModalKind::ChannelEditor, dialog, sub, window, cx);
     }
 
-    fn open_new_item(&mut self, item: NewItem, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_new_item(
+        &mut self,
+        item: NewItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let dialog = cx.new(|cx| NewItemDialog::new(rt, client, theme, item, window, cx));
         let sub = cx.subscribe_in(
@@ -2328,11 +2333,20 @@ impl Render for Shell {
                             .h_full()
                             .flex()
                             .flex_col()
-                            .child(header)
-                            .children(banner)
-                            .children(stage)
-                            .child(body)
-                            .child(composer),
+                            .map(|d| {
+                                if crate::welcome::welcome_shown(
+                                    self.workspaces.len(),
+                                    self.channel.is_some(),
+                                ) {
+                                    d.child(self.render_welcome(cx))
+                                } else {
+                                    d.child(header)
+                                        .children(banner)
+                                        .children(stage)
+                                        .child(body)
+                                        .child(composer)
+                                }
+                            }),
                     )
                     .when(self.inspector && wide, |d| d.child(self.render_details(cx)))
             }
