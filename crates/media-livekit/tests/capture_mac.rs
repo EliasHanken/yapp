@@ -150,7 +150,7 @@ mod mac {
             // A window has a size for ScreenCaptureKit once it's on screen.
             std::thread::sleep(Duration::from_millis(500));
             let opened = ScreenCaptureKit
-                .open(ShareTarget::Window(window))
+                .open(ShareTarget::Window(window), &|| true)
                 .expect("our own window opens without Screen Recording");
             let size = opened.size();
             eprintln!(

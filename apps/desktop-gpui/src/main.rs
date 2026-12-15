@@ -62,6 +62,9 @@ mod segmented;
 mod selectable_text;
 mod selection;
 mod settings;
+mod share;
+mod share_picker;
+mod share_video;
 mod shell;
 mod sign_in;
 mod sounds;
@@ -80,6 +83,7 @@ mod unread;
 mod user_card;
 mod views;
 mod voice;
+mod watching;
 mod welcome;
 
 use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, size};
