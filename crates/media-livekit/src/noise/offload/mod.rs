@@ -30,32 +30,24 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle, Thread};
-use std::time::Instant;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use super::clock::SharedClock;
 use super::{FRAME, Suppressor};
 
 mod handover;
 
 pub(crate) use handover::Timely;
-use handover::{Clock, Frame, Handover, Worker};
+use handover::{Frame, Handover, Worker};
 
 /// Frames the rings hold each way: room for capture catching up on 80 ms at once.
 const RING_FRAMES: usize = 8;
 
 pub(crate) struct Offloaded {
-    handover: Handover<SystemClock, Rings>,
+    handover: Handover<SharedClock, Rings>,
     worker: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
-}
-
-struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> Instant {
-        Instant::now()
-    }
 }
 
 /// The wait-free rings to the thread and back.
@@ -83,8 +75,9 @@ impl Worker for Rings {
 
 impl Offloaded {
     /// Starts a thread, makes the suppressor there with `make` and returns once it is
-    /// ready (blocks meanwhile: not on the audio thread, nor an async one).
-    pub(crate) fn start<F>(make: F) -> Result<Offloaded, String>
+    /// ready (blocks meanwhile: not on the audio thread, nor an async one). The hand-over
+    /// goes by `clock`: the system's, except in tests.
+    pub(crate) fn start<F>(clock: SharedClock, make: F) -> Result<Offloaded, String>
     where
         F: FnOnce() -> Result<Box<dyn Suppressor>, String> + Send + 'static,
     {
@@ -123,7 +116,7 @@ impl Offloaded {
             worker: worker.thread().clone(),
         };
         Ok(Offloaded {
-            handover: Handover::new(SystemClock, rings, suppressor_delay),
+            handover: Handover::new(clock, rings, suppressor_delay),
             worker: Some(worker),
             stop,
         })
@@ -201,8 +194,9 @@ pub(super) fn raise_priority() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
+    use super::super::clock;
     use super::*;
 
     /// Negates, after computing for as long as it's told, as a model does.
@@ -248,7 +242,8 @@ mod tests {
     #[test]
     fn the_thread_gives_back_each_frame_processed_and_in_order() {
         let cost = Arc::new(Mutex::new(Duration::ZERO));
-        let mut offloaded = Offloaded::start(move || Ok(Box::new(Negate(cost)))).unwrap();
+        let mut offloaded =
+            Offloaded::start(clock::system(), move || Ok(Box::new(Negate(cost)))).unwrap();
         assert_eq!(offloaded.delay(), FRAME, "one frame behind");
         let mut out = vec![0.0; FRAME];
         assert_eq!(offloaded.process(&frame(0), &mut out), Timely::OnTime);
@@ -265,19 +260,21 @@ mod tests {
 
     #[test]
     fn a_suppressor_that_fails_to_load_says_why() {
-        let started = Offloaded::start(|| Err("no model".into()));
+        let started = Offloaded::start(clock::system(), || Err("no model".into()));
         assert_eq!(started.err().as_deref(), Some("no model"));
     }
 }
 
 /// Hardware checks: the real thread against the clock, which a shared CI machine (two to
 /// four cores, other jobs) can't promise. Run by hand on real machines, in release:
-/// `cargo test --release -p yapp-media-livekit --lib noise::offload::hardware -- --ignored --test-threads=1`.
+/// `cargo test --release -p yapp-media-livekit --lib hardware -- --ignored --test-threads=1`
+/// (with the processor's, `noise::tests::hardware`).
 #[cfg(test)]
 mod hardware {
     use std::sync::Mutex;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
+    use super::super::clock;
     use super::tests::{Negate, frame, processed};
     use super::*;
 
@@ -304,7 +301,7 @@ mod hardware {
 
     fn negate(cost: Duration) -> Offloaded {
         let cost = Arc::new(Mutex::new(cost));
-        Offloaded::start(move || Ok(Box::new(Negate(cost)))).unwrap()
+        Offloaded::start(clock::system(), move || Ok(Box::new(Negate(cost)))).unwrap()
     }
 
     fn missed(out: &[(Vec<f32>, Timely)]) -> Vec<(usize, Timely)> {

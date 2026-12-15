@@ -1,26 +1,28 @@
 //! The suppressors and the processor on real audio (tests/fixtures/: speech with a
 //! keyboard under it at 5 dB SNR, with a second of keyboard alone before it), their
 //! fallbacks, and that the audio thread's side never allocates.
+//!
+//! The processor goes by a [`TestClock`] here, never the system's: one that stands still
+//! for what comes out (no frame is ever over budget, and DFN3's results are always
+//! waited for), and one the test moves for the fallbacks and gaps. So nothing here
+//! depends on how fast or how loaded the machine is. Whether a real machine keeps up at
+//! real time is a hardware check ([`hardware`], ignored: run by hand).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use livekit::webrtc::native::apm::AudioProcessingModule;
 use livekit::webrtc::native::capture_processing::CaptureProcessor;
 
+use super::clock::{self, SharedClock, TestClock};
 use super::dfn3::Dfn3;
 use super::offload::Offloaded;
 use super::rnnoise::Rnnoise;
-use super::{CaptureNoise, FRAME, Running, Suppressor};
-
-/// Held by the tests that run models or keep time, so they don't slow each other down
-/// into a fallback.
-fn heavy() -> std::sync::MutexGuard<'static, ()> {
-    static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    HEAVY.lock().unwrap_or_else(|p| p.into_inner())
-}
+use super::{CaptureNoise, FRAME, NoiseControl, Running, Suppressor};
 
 fn fixture(name: &str) -> Vec<f32> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -124,17 +126,24 @@ fn run(suppressor: &mut dyn Suppressor, input: &[f32]) -> Vec<f32> {
     out
 }
 
-#[test]
-fn dfn3_takes_the_keyboard_out_of_the_pauses_and_keeps_the_speech() {
-    let _heavy = heavy();
-    let mut dfn3 = Dfn3::load().unwrap();
-    let s = score(&run(&mut dfn3, &fixture("keyboard-noisy.wav")));
+fn assert_dfn3_cleans_the_fixture(what: &str, output: &[f32]) {
+    let s = score(output);
     eprintln!(
-        "DFN3: {:.1} dB of noise removed, SI-SDR {:.1} dB (input {:.1} dB)",
+        "{what}: {:.1} dB of noise removed, SI-SDR {:.1} dB (input {:.1} dB)",
         s.noise_removed, s.si_sdr, s.si_sdr_before
     );
-    assert!(s.noise_removed >= 30.0, "{:.1} dB", s.noise_removed);
-    assert!(s.si_sdr >= s.si_sdr_before + 12.0, "{:.1} dB", s.si_sdr);
+    assert!(s.noise_removed >= 30.0, "{what}: {:.1} dB", s.noise_removed);
+    assert!(
+        s.si_sdr >= s.si_sdr_before + 12.0,
+        "{what}: {:.1} dB",
+        s.si_sdr
+    );
+}
+
+#[test]
+fn dfn3_takes_the_keyboard_out_of_the_pauses_and_keeps_the_speech() {
+    let mut dfn3 = Dfn3::load().unwrap();
+    assert_dfn3_cleans_the_fixture("DFN3", &run(&mut dfn3, &fixture("keyboard-noisy.wav")));
 }
 
 #[test]
@@ -148,74 +157,118 @@ fn rnnoise_takes_some_of_it_out_and_keeps_the_speech() {
     assert!(s.si_sdr >= s.si_sdr_before + 6.0, "{:.1} dB", s.si_sdr);
 }
 
-/// Feeds `audio` to `processor` in 10 ms frames at `rate`, at real time, in place.
-/// Allocates nothing itself.
-fn paced(processor: &mut CaptureNoise, audio: &mut [f32], rate: usize) {
-    let frame = rate / 100;
+/// A processor and its control, on a clock that stands still ([`TestClock::still`]):
+/// it never falls back for being slow, and what comes out is the same on any machine.
+fn processor(gain: bool) -> (CaptureNoise, NoiseControl, Arc<TestClock>) {
+    let clock = TestClock::still();
+    let (processor, control) = CaptureNoise::with_clock(gain, clock.clone());
+    (processor, control, clock)
+}
+
+/// DFN3 on its thread, its hand-over going by `clock`.
+fn offloaded_dfn3(clock: SharedClock) -> Offloaded {
+    Offloaded::start(clock, || Ok(Box::new(Dfn3::load()?))).unwrap()
+}
+
+/// Sleeps until frame `k` of a call that started at `start` is due: a frame each 10 ms.
+fn wait_for_frame(start: Instant, k: usize) {
+    let due = start + Duration::from_millis(10 * k as u64);
+    thread::sleep(due.saturating_duration_since(Instant::now()));
+}
+
+/// Feeds `audio` to `processor` in 10 ms frames at `rate`, in place, at real time if
+/// `paced`. Allocates nothing itself.
+fn frames(processor: &mut CaptureNoise, audio: &mut [f32], rate: usize, paced: bool) {
     let start = Instant::now();
-    for (k, chunk) in audio.chunks_mut(frame).enumerate() {
-        let due = start + Duration::from_millis(10 * k as u64);
-        thread::sleep(due.saturating_duration_since(Instant::now()));
+    for (k, chunk) in audio.chunks_mut(rate / 100).enumerate() {
+        if paced {
+            wait_for_frame(start, k);
+        }
         processor.process_frame(chunk);
     }
 }
 
-fn offloaded_dfn3() -> Offloaded {
-    Offloaded::start(|| Ok(Box::new(Dfn3::load()?))).unwrap()
-}
-
-#[test]
-fn strong_runs_dfn3_in_libwebrtcs_capture_hook_at_real_time() {
-    let _heavy = heavy();
-    let (processor, control) = CaptureNoise::new(false);
-    control.offer_dfn3(Ok(offloaded_dfn3()));
-    control.want(true);
+/// The fixture through libwebrtc's capture hook, with `processor` in it; at real time if
+/// `paced`.
+fn through_the_hook(processor: CaptureNoise, paced: bool) -> Vec<f32> {
     let mut apm = AudioProcessingModule::new(false, false, false, false);
     apm.capture_post_processor().set(Box::new(processor));
-
     let noisy = fixture("keyboard-noisy.wav");
     let mut out: Vec<f32> = Vec::with_capacity(noisy.len());
     let start = Instant::now();
     for (k, chunk) in noisy.chunks(FRAME).enumerate() {
-        let due = start + Duration::from_millis(10 * k as u64);
-        thread::sleep(due.saturating_duration_since(Instant::now()));
+        if paced {
+            wait_for_frame(start, k);
+        }
         let mut pcm: Vec<i16> = chunk.iter().map(|s| *s as i16).collect();
         apm.process_stream(&mut pcm, 48_000, 1).unwrap();
         out.extend(pcm.iter().map(|s| f32::from(*s)));
     }
-    assert_eq!(
-        control.running(),
-        Running::Dfn3,
-        "no fallback on this machine"
-    );
-    let s = score(&out);
-    eprintln!(
-        "DFN3 in the hook, at real time: {:.1} dB of noise removed, SI-SDR {:.1} dB",
-        s.noise_removed, s.si_sdr
-    );
-    assert!(s.noise_removed >= 30.0, "{:.1} dB", s.noise_removed);
-    assert!(s.si_sdr >= s.si_sdr_before + 12.0, "{:.1} dB", s.si_sdr);
+    out
+}
+
+#[test]
+fn strong_runs_dfn3_in_libwebrtcs_capture_hook() {
+    let (processor, control, clock) = processor(false);
+    control.offer_dfn3(Ok(offloaded_dfn3(clock)));
+    control.want(true);
+    let out = through_the_hook(processor, false);
+    assert_eq!(control.running(), Running::Dfn3);
+    assert_dfn3_cleans_the_fixture("DFN3 in the hook", &out);
 }
 
 #[test]
 fn off_and_standard_leave_the_audio_as_it_is() {
-    let (mut processor, control) = CaptureNoise::new(false);
-    control.offer_dfn3(Ok(offloaded_dfn3()));
+    let (mut processor, control, clock) = processor(false);
+    control.offer_dfn3(Ok(offloaded_dfn3(clock)));
     let noisy = fixture("keyboard-noisy.wav");
     let mut out = noisy[..FRAME * 20].to_vec();
-    for chunk in out.chunks_mut(FRAME) {
-        processor.process_frame(chunk);
-    }
+    frames(&mut processor, &mut out, 48_000, false);
     assert_eq!(out, &noisy[..FRAME * 20]);
     assert_eq!(control.running(), Running::Bypass);
 }
 
-/// Takes `wait` per frame, as a machine too slow for it would.
-struct Slow(Duration);
+/// Never gives a result back until its [`Release`] is dropped: a model far too slow for
+/// the machine. It waits by sleeping, not on a channel: that would park its thread, and
+/// could take the wake-up meant to stop it.
+struct Stuck(Arc<AtomicBool>);
+
+/// Lets its [`Stuck`] go, when dropped.
+struct Release(Arc<AtomicBool>);
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+fn stuck() -> (Stuck, Release) {
+    let released = Arc::new(AtomicBool::new(false));
+    (Stuck(released.clone()), Release(released))
+}
+
+impl Suppressor for Stuck {
+    fn process(&mut self, input: &[f32], output: &mut [f32]) {
+        while !self.0.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        output.copy_from_slice(input);
+    }
+
+    fn delay(&self) -> usize {
+        0
+    }
+}
+
+/// Takes `took` of `clock`'s time a frame: a light suppressor too slow for the machine.
+struct Slow {
+    clock: Arc<TestClock>,
+    took: Duration,
+}
 
 impl Suppressor for Slow {
     fn process(&mut self, input: &[f32], output: &mut [f32]) {
-        thread::sleep(self.0);
+        self.clock.advance(self.took);
         output.copy_from_slice(input);
     }
 
@@ -226,72 +279,89 @@ impl Suppressor for Slow {
 
 #[test]
 fn dfn3_too_slow_for_the_machine_falls_back_to_rnnoise_then_to_standard() {
-    let _heavy = heavy();
-    let (processor, control) = CaptureNoise::new(false);
-    let mut processor = processor.with_light(Box::new(Slow(Duration::from_millis(5))));
-    control.offer_dfn3(Offloaded::start(|| {
-        Ok(Box::new(Slow(Duration::from_millis(25))))
+    // A frame each 10 ms of the test's time; each look at it moves it on a little, so
+    // waiting for a result in a burst ends.
+    let clock = TestClock::stepping(Duration::from_micros(50));
+    let (processor, control) = CaptureNoise::with_clock(false, clock.clone());
+    let mut processor = processor.with_light(Box::new(Slow {
+        clock: clock.clone(),
+        took: Duration::from_millis(5),
     }));
+    // Dropped before the processor, also if an assertion fails: DFN3's thread stops.
+    let (stuck, release) = stuck();
+    control.offer_dfn3(Offloaded::start(clock.clone(), move || Ok(Box::new(stuck))));
     control.want(true);
     let noisy = fixture("keyboard-noisy.wav");
 
-    // What runs, frame by frame, until it changes no more.
+    // What runs from which frame on.
     let mut seen = vec![];
-    let start = Instant::now();
-    for (k, chunk) in noisy[..FRAME * 40].to_vec().chunks_mut(FRAME).enumerate() {
-        let due = start + Duration::from_millis(10 * k as u64);
-        thread::sleep(due.saturating_duration_since(Instant::now()));
+    for (n, chunk) in noisy[..FRAME * 40].to_vec().chunks_mut(FRAME).enumerate() {
+        clock.advance(Duration::from_millis(10));
         processor.process_frame(chunk);
-        if seen.last() != Some(&control.running()) {
-            seen.push(control.running());
+        if seen.last().map(|(_, running)| running) != Some(&control.running()) {
+            seen.push((n, control.running()));
         }
     }
+    // DFN3: frames 1 to 3 are its start, whose results may come late; 4 to 7 are late,
+    // and the fourth in a second is one too many. Then RNNoise is over its 3 ms each
+    // frame: four times, and it gives up.
     assert_eq!(
         seen,
-        [Running::Dfn3, Running::Rnnoise, Running::GaveUp],
+        [
+            (0, Running::Dfn3),
+            (8, Running::Rnnoise),
+            (12, Running::GaveUp)
+        ],
         "DFN3 came back late too often; then the light one ran over its budget too"
     );
     let mut out = noisy[..FRAME].to_vec();
     processor.process_frame(&mut out);
     assert_eq!(out, &noisy[..FRAME], "given up, the audio passes");
 
-    // Asked for again (Strong chosen anew): another chance.
+    // Asked for again (Strong chosen anew): another chance, DFN3 first.
     control.want(false);
     control.want(true);
     assert_eq!(control.running(), Running::Starting);
-    let mut out = noisy[..FRAME].to_vec();
+    clock.advance(Duration::from_millis(10));
     processor.process_frame(&mut out);
-    assert_ne!(control.running(), Running::GaveUp);
+    assert_eq!(control.running(), Running::Dfn3);
+    drop(release);
 }
 
-#[test]
-fn a_16_khz_headset_gets_rnnoise_through_resampling() {
-    let _heavy = heavy();
-    let (mut processor, control) = CaptureNoise::new(false);
-    control.offer_dfn3(Ok(offloaded_dfn3()));
+/// The fixture at 16 kHz (every third sample: it has little above 8 kHz), through
+/// `processor` set for Strong with DFN3 offered; at real time if `paced`. Returns the
+/// noise taken out of its first second, after 300 ms: the keyboard alone.
+fn through_a_16_khz_headset(
+    processor: &mut CaptureNoise,
+    control: &NoiseControl,
+    dfn3: Offloaded,
+    paced: bool,
+) -> f64 {
+    control.offer_dfn3(Ok(dfn3));
     control.want(true);
     processor.initialize(16_000, 1);
-    // The fixture at 16 kHz (every third sample: it has little above 8 kHz).
     let noisy: Vec<f32> = fixture("keyboard-noisy.wav")
         .into_iter()
         .step_by(3)
         .collect();
     let mut out = noisy.clone();
-    for chunk in out.chunks_mut(160) {
-        processor.process_frame(chunk);
-    }
-    assert_eq!(control.running(), Running::Rnnoise, "DFN3 is 48 kHz only");
-    // Its first second, after 300 ms: the keyboard alone.
+    frames(processor, &mut out, 16_000, paced);
     let quiet = 4_800..16_000;
-    let removed =
-        db(power(&noisy, std::slice::from_ref(&quiet)) / power(&out, std::slice::from_ref(&quiet)));
+    db(power(&noisy, std::slice::from_ref(&quiet)) / power(&out, std::slice::from_ref(&quiet)))
+}
+
+#[test]
+fn a_16_khz_headset_gets_rnnoise_through_resampling() {
+    let (mut processor, control, clock) = processor(false);
+    let removed = through_a_16_khz_headset(&mut processor, &control, offloaded_dfn3(clock), false);
+    assert_eq!(control.running(), Running::Rnnoise, "DFN3 is 48 kHz only");
     eprintln!("RNNoise at 16 kHz: {removed:.1} dB of noise removed");
     assert!(removed >= 15.0, "{removed:.1} dB");
 }
 
 #[test]
 fn a_capture_rate_it_cant_resample_gives_up_and_passes_the_audio() {
-    let (mut processor, control) = CaptureNoise::new(false);
+    let (mut processor, control, _clock) = processor(false);
     control.want(true);
     processor.initialize(44_100, 1);
     let mut frame = vec![100.0; 441];
@@ -302,7 +372,7 @@ fn a_capture_rate_it_cant_resample_gives_up_and_passes_the_audio() {
 
 #[test]
 fn other_channels_get_the_first_ones_result() {
-    let (mut processor, control) = CaptureNoise::new(false);
+    let (mut processor, control, _clock) = processor(false);
     control.want(true);
     let noisy = fixture("keyboard-noisy.wav");
     let (mut left, mut right) = (noisy[..FRAME].to_vec(), noisy[FRAME..2 * FRAME].to_vec());
@@ -328,7 +398,7 @@ impl Suppressor for PanicsAt {
 
 #[test]
 fn a_panic_in_the_processor_gives_up_so_libwebrtcs_suppressor_takes_over() {
-    let (processor, control) = CaptureNoise::new(true);
+    let (processor, control, _clock) = processor(true);
     let mut processor = processor.with_light(Box::new(PanicsAt(3)));
     control.want(true);
     let noisy = fixture("keyboard-noisy.wav");
@@ -348,14 +418,11 @@ fn a_panic_in_the_processor_gives_up_so_libwebrtcs_suppressor_takes_over() {
     assert_eq!(control.running(), Running::GaveUp);
 }
 
-/// Feeds `frames` frames of `audio` (silence if `None`) at real time; returns the
-/// loudest sample that came out.
+/// Feeds `frames` frames of `audio` (silence if `None`); returns the loudest sample that
+/// came out.
 fn loudest_out(processor: &mut CaptureNoise, audio: Option<&[f32]>, frames: usize) -> f32 {
     let mut loudest = 0.0f32;
-    let start = Instant::now();
     for k in 0..frames {
-        let due = start + Duration::from_millis(10 * k as u64);
-        thread::sleep(due.saturating_duration_since(Instant::now()));
         let mut frame = match audio {
             Some(a) => a[(k * FRAME) % (a.len() - FRAME)..][..FRAME].to_vec(),
             None => vec![0.0; FRAME],
@@ -371,13 +438,13 @@ const NOTHING: f32 = 4.0;
 
 #[test]
 fn resuming_strong_sends_nothing_from_before_the_pause() {
-    let _heavy = heavy();
     // Talking, which every suppressor lets through.
     let noisy = fixture("keyboard-noisy.wav")[60_000..].to_vec();
     for dfn3 in [true, false] {
-        let (mut processor, control) = CaptureNoise::new(false);
+        // The clock moves only for the gap below.
+        let (mut processor, control, clock) = processor(false);
         if dfn3 {
-            control.offer_dfn3(Ok(offloaded_dfn3()));
+            control.offer_dfn3(Ok(offloaded_dfn3(clock.clone())));
         }
         control.want(true);
         let ran = if dfn3 {
@@ -401,7 +468,7 @@ fn resuming_strong_sends_nothing_from_before_the_pause() {
 
         // A gap in capture (muted: libwebrtc stops capturing), then silence.
         assert!(loudest_out(&mut processor, Some(&noisy), 80) > 1_000.0);
-        thread::sleep(Duration::from_millis(300));
+        clock.advance(Duration::from_millis(300));
         let after_gap = loudest_out(&mut processor, None, 10);
         assert_eq!(control.running(), ran);
         assert!(after_gap < NOTHING, "{ran:?} after a gap: {after_gap}");
@@ -471,10 +538,9 @@ mod counting {
 
 #[test]
 fn the_audio_threads_side_never_allocates() {
-    let _heavy = heavy();
-    for rate in [48_000usize, 16_000] {
-        let (mut processor, control) = CaptureNoise::new(true);
-        control.offer_dfn3(Ok(offloaded_dfn3()));
+    for (rate, ran) in [(48_000usize, Running::Dfn3), (16_000, Running::Rnnoise)] {
+        let (mut processor, control, clock) = processor(true);
+        control.offer_dfn3(Ok(offloaded_dfn3(clock)));
         control.want(true);
         processor.initialize(rate as i32, 1);
         let noisy: Vec<f32> = fixture("keyboard-noisy.wav")
@@ -482,18 +548,20 @@ fn the_audio_threads_side_never_allocates() {
             .step_by(48_000 / rate)
             .collect();
         // Warm up: the gain's module sets itself up on its first frame.
-        paced(&mut processor, &mut noisy[..rate / 100 * 30].to_vec(), rate);
-        let mut rest = noisy[rate / 100 * 30..rate / 100 * 130].to_vec();
-        let (allocations, first) = counting::during(|| paced(&mut processor, &mut rest, rate));
-        let running = control.running();
-        assert!(
-            matches!(running, Running::Dfn3 | Running::Rnnoise),
-            "{rate}: {running:?}"
+        frames(
+            &mut processor,
+            &mut noisy[..rate / 100 * 30].to_vec(),
+            rate,
+            false,
         );
+        let mut rest = noisy[rate / 100 * 30..rate / 100 * 130].to_vec();
+        let (allocations, first) =
+            counting::during(|| frames(&mut processor, &mut rest, rate, false));
+        assert_eq!(control.running(), ran, "{rate} Hz");
         assert_eq!(
             allocations,
             0,
-            "{rate} Hz ({running:?}); the first:\n{}",
+            "{rate} Hz ({ran:?}); the first:\n{}",
             first.unwrap_or_default()
         );
     }
@@ -501,22 +569,26 @@ fn the_audio_threads_side_never_allocates() {
 
 #[test]
 fn a_model_handed_over_mid_call_is_picked_up_at_the_next_frame() {
-    let (mut processor, control) = CaptureNoise::new(false);
+    let (mut processor, control, clock) = processor(false);
     control.want(true);
     let mut frame = vec![0.0; FRAME];
     processor.process_frame(&mut frame);
     assert_eq!(control.running(), Running::Rnnoise, "no model yet");
-    control.offer_dfn3(Ok(offloaded_dfn3()));
+    control.offer_dfn3(Ok(offloaded_dfn3(clock)));
     processor.process_frame(&mut frame);
     assert_eq!(control.running(), Running::Dfn3);
 }
 
 #[test]
 fn while_dfn3_loads_rnnoise_stands_in_as_strong_and_then_dfn3_takes_over() {
-    let _heavy = heavy();
-    let (mut processor, control) = CaptureNoise::new(false);
+    let (mut processor, control, _clock) = processor(false);
     control.want(true);
-    control.load_dfn3();
+    // DFN3 loads once the test says so.
+    let (go, wait) = mpsc::channel::<()>();
+    control.load(move || {
+        let _ = wait.recv();
+        Ok(Box::new(Dfn3::load()?))
+    });
     let mut frame = vec![0.0; FRAME];
     processor.process_frame(&mut frame);
     assert_eq!(
@@ -524,10 +596,12 @@ fn while_dfn3_loads_rnnoise_stands_in_as_strong_and_then_dfn3_takes_over() {
         Running::Starting,
         "not a fallback: it's coming"
     );
+    drop(go);
+    // Only so a bug can't hang the test: loading takes well under a second.
     let start = Instant::now();
     while control.running() != Running::Dfn3 {
         assert!(
-            start.elapsed() < Duration::from_secs(10),
+            start.elapsed() < Duration::from_secs(120),
             "{:?}",
             control.running()
         );
@@ -542,7 +616,6 @@ fn while_dfn3_loads_rnnoise_stands_in_as_strong_and_then_dfn3_takes_over() {
 #[test]
 #[ignore = "a measurement; run by hand in release"]
 fn cost_per_frame() {
-    let _heavy = heavy();
     let noisy = fixture("keyboard-noisy.wav");
     // `paced`: a frame every 10 ms, as in a call, rather than back to back.
     let report = |name: &str, delay: usize, paced: bool, f: &mut dyn FnMut(&[f32], &mut [f32])| {
@@ -582,7 +655,7 @@ fn cost_per_frame() {
     // The audio thread's side of Strong, as it runs in a call: DFN3 handed over, and
     // gain control.
     let (mut processor, control) = CaptureNoise::new(true);
-    control.offer_dfn3(Ok(offloaded_dfn3()));
+    control.offer_dfn3(Ok(offloaded_dfn3(clock::system())));
     control.want(true);
     report("Strong, the audio thread's side", 0, true, &mut |i, o| {
         o.copy_from_slice(i);
@@ -597,4 +670,41 @@ fn cost_per_frame() {
         "DFN3 set-up: {:.0} ms",
         started.elapsed().as_secs_f64() * 1e3
     );
+}
+
+/// Hardware checks: the processor at real time on the system's clock, which a shared CI
+/// machine (two to four cores, other jobs) can't promise. Run by hand on real machines,
+/// in release, with the hand-over's (`noise::offload::hardware`):
+/// `cargo test --release -p yapp-media-livekit --lib hardware -- --ignored --test-threads=1`.
+mod hardware {
+    use super::*;
+
+    #[test]
+    #[ignore = "a hardware check; run by hand"]
+    fn strong_keeps_dfn3_in_libwebrtcs_capture_hook_at_real_time() {
+        let (processor, control) = CaptureNoise::new(false);
+        control.offer_dfn3(Ok(offloaded_dfn3(clock::system())));
+        control.want(true);
+        let out = through_the_hook(processor, true);
+        assert_eq!(
+            control.running(),
+            Running::Dfn3,
+            "no fallback on this machine"
+        );
+        assert_dfn3_cleans_the_fixture("DFN3 in the hook, at real time", &out);
+    }
+
+    #[test]
+    #[ignore = "a hardware check; run by hand"]
+    fn a_16_khz_headset_keeps_rnnoise_at_real_time() {
+        let (mut processor, control) = CaptureNoise::new(false);
+        let dfn3 = offloaded_dfn3(clock::system());
+        let removed = through_a_16_khz_headset(&mut processor, &control, dfn3, true);
+        assert_eq!(
+            control.running(),
+            Running::Rnnoise,
+            "RNNoise and its resampling within budget on this machine"
+        );
+        assert!(removed >= 15.0, "{removed:.1} dB");
+    }
 }
