@@ -87,12 +87,12 @@ every 3 s at a quieter level throughout: the caller is looking at the app alread
 | Moment | Sound |
 |---|---|
 | A call starts ringing you (any number of calls: one ring) | `ring_incoming`, looping; stops at once on answer, decline, or the call ending |
-| You start a call in a conversation, alone in it | `ring_outgoing`, looping until someone joins, everyone declines, you leave, or 30 s pass |
+| You start a call in a conversation, alone in it | `ring_outgoing` once you've been alone for 1.5 s (a ring you answered can stop before the others show up), looping until someone joins, everyone declines, you leave, or 30 s from joining |
 | You join voice or a call (or move rooms) | `join_self` |
 | You leave | `leave_self` |
 | Someone joins or leaves your call | `join_other` / `leave_other`, one per burst (1.2 s), never in the 1.5 s after your own join (those people were already there) |
 | You mute, unmute, deafen, undeafen | `mute` / `unmute` / `deafen` / `undeafen` (deafen wins when both change) |
-| Someone declines your call; nobody answered in 30 s | `call_ended` |
+| Someone declines while you're still alone in your call; nobody answered in 30 s | `call_ended` |
 | A direct message (in a conversation you haven't muted) or a mention, while YAPP isn't the focused window | `message`, one per burst |
 
 - Opening the app plays nothing: the first state it sees is the baseline.
