@@ -49,6 +49,7 @@ cargo build --release -p yapp-gpui ${GPUI_FEATURES[@]+"${GPUI_FEATURES[@]}"}
 
 mkdir -p "$OUT"
 ENV="$OUT/$DATE-environment.txt"
+[ "$SPEC" = v1 ] || ENV="$OUT/$DATE-$SPEC-environment.txt"
 {
   echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "commit: $(git rev-parse HEAD)$(git diff --quiet || echo ' (dirty)')"
