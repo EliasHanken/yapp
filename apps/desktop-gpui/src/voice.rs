@@ -290,6 +290,15 @@ impl Shell {
             .map(|s| s.level)
     }
 
+    /// How loud `user` is speaking in your call now, if they are.
+    pub(crate) fn speaking_level(&self, user: yapp_domain::UserId) -> Option<f32> {
+        self.client
+            .speakers()
+            .into_iter()
+            .find(|s| s.user == user)
+            .map(|s| s.level)
+    }
+
     /// Above your card while you're in voice: where, and mute, deafen and leave.
     /// How the connection is, once there are numbers: only for a call up on this device.
     /// The voice bar's connection bars, and the call details over them, show only then.
