@@ -39,4 +39,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+# Sign the whole bundle (ad hoc: no certificate, nothing leaves the machine). The
+# linker signs only the binary, under its own name, and macOS ties notification
+# permission to a signed bundle: without this, it refuses notifications without asking.
+codesign --force --sign - "$app" >/dev/null 2>&1 || echo "warning: could not sign $app" >&2
 echo "$app"

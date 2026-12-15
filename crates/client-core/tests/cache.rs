@@ -400,6 +400,34 @@ async fn search_finds_cjk_and_emoji_substrings() {
 }
 
 #[tokio::test]
+async fn others_messages_after_a_seq_come_newest_first_without_yours_or_deleted_ones() {
+    let f = fixture().await;
+    let a = user("a");
+    let mut gone = msg(f.x, 5, &a, "");
+    gone.deleted = true;
+    let batch = vec![
+        msg(f.x, 1, &a, "old"),
+        msg(f.x, 2, &f.me, "mine"),
+        msg(f.x, 3, &a, "new"),
+        msg(f.x, 4, &a, "newer"),
+        gone,
+        msg(f.y, 6, &a, "elsewhere"),
+    ];
+    f.cache.apply_messages(batch).await.unwrap();
+    let bodies = |after, limit| -> Vec<String> {
+        (f.cache
+            .others_messages_after(f.x, f.me.id, seq(after), limit))
+        .unwrap()
+        .into_iter()
+        .map(|m| m.body)
+        .collect()
+    };
+    assert_eq!(bodies(1, 10), ["newer", "new"]);
+    assert_eq!(bodies(1, 1), ["newer"]);
+    assert_eq!(bodies(4, 10), Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn upsert_removing_channel_purges_its_messages() {
     let f = fixture().await;
     let a = user("a");
