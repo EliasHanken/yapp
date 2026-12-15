@@ -129,7 +129,16 @@ impl Shell {
     }
 
     /// Start receiving `user`'s share: its video plays in its tile.
+    /// Start receiving `user`'s share. It opens on its tile, showing nothing old: what
+    /// was left of an earlier share of theirs goes (client-core may not have said yet
+    /// that it ended).
     fn open_share(&mut self, user: UserId, cx: &mut Context<Self>) {
+        if self.enlarged_share == Some(user) {
+            self.enlarged_share = None;
+        }
+        if let Some(old) = self.share_videos.forget(user) {
+            cx.drop_image(old, None);
+        }
         self.client.watch_share(user);
         cx.notify();
     }
@@ -172,7 +181,10 @@ impl Shell {
 
     /// Take the pictures that waited while their shares were out of view, now that they
     /// may be in it again (a still screen may send no new one for a long time).
+    /// Also lets go of shares no longer watched: client-core stops watching an ended
+    /// share on its own, without an event of its own.
     pub(crate) fn catch_up_share_videos(&mut self, cx: &mut Context<Self>) {
+        self.forget_unwatched_videos(cx);
         for user in self.client.watched_shares() {
             self.take_share_frame(user, cx);
         }

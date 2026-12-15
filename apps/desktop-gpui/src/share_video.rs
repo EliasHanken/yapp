@@ -74,6 +74,13 @@ impl ShareVideos {
         self.shown.get(&user)
     }
 
+    /// Forget the picture of `user`'s share, so a share opened again starts afresh
+    /// instead of showing the last one's. Returns its image, for the caller to give back
+    /// to GPUI.
+    pub(crate) fn forget(&mut self, user: UserId) -> Option<Arc<RenderImage>> {
+        self.shown.remove(&user).and_then(image_of)
+    }
+
     /// Forget the pictures of shares no longer watched. Returns their images, for the
     /// caller to give back to GPUI.
     pub(crate) fn keep_only(&mut self, watched: &HashSet<UserId>) -> Vec<Arc<RenderImage>> {
@@ -167,6 +174,12 @@ mod tests {
         assert_eq!(gone.iter().map(|i| i.id).collect::<Vec<_>>(), [bobs.id]);
         assert!(videos.get(bob).is_none());
         assert!(videos.get(ada).is_some());
+
+        let adas = image(videos.get(ada));
+        let forgotten = videos.forget(ada).expect("ada's back");
+        assert_eq!(forgotten.id, adas.id);
+        assert!(videos.get(ada).is_none());
+        assert!(videos.forget(ada).is_none(), "nothing left");
     }
 
     #[test]

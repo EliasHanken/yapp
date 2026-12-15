@@ -67,12 +67,17 @@ impl Sharer {
             self.events.clone(),
             self.shares.clone(),
         );
+        // Numbered now, not once the lock is had: a stop (or another share) asked for
+        // after this one, while it still waits behind an earlier one, calls it off.
+        let share = shares.fetch_add(1, Ordering::SeqCst) + 1;
         let starting = tokio::spawn(async move {
             let mut now = now.lock().await;
             if let Some(old) = now.take() {
                 unpublish(&room, old).await;
             }
-            let share = shares.fetch_add(1, Ordering::SeqCst) + 1;
+            if shares.load(Ordering::SeqCst) != share {
+                return Err(CallError::ShareCancelled);
+            }
             let ended_by = shares.clone();
             let ended = move |why| {
                 // Only for the share still up: a stopped one's capture may say so late.
