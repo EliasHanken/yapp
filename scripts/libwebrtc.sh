@@ -76,7 +76,7 @@ elif [[ -n "${SYSTEMROOT:-}" ]] && command -v cygpath >/dev/null &&
     # bsdtar, which reads zips; Git Bash's `tar` is GNU tar, which doesn't.
     "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$zip" -C "$tmp"
 else
-    echo "libwebrtc.sh: can't unpack $zip: install unzip or 7z" >&2
+    echo "libwebrtc.sh: can't unpack $zip: install unzip or 7z (on Windows, System32\\tar.exe also works)" >&2
     exit 1
 fi
 mv "$tmp/$triple" "$dest"

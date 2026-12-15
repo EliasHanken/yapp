@@ -3,8 +3,9 @@
 #   $env:MACHINE = "win-local"; powershell -ExecutionPolicy Bypass -File scripts\xplat\run.ps1
 #   $env:SKIP_BENCH = "1"   # build and test only
 #
-# Steps: prerequisites -> libwebrtc (scripts/libwebrtc.sh, in Git Bash) -> cargo test -> release builds of both desktop apps -> fixture ->
-# yapp-bench (launch, scroll, switch) for both apps. Everything lands in
+# Steps: prerequisites -> libwebrtc (scripts/libwebrtc.sh, in Git Bash) -> cargo test ->
+# release builds of both desktop apps -> fixture -> yapp-bench (launch, scroll, switch)
+# for both apps. Everything lands in
 # docs\benchmarks\raw\<machine>\ plus a zipped log. Nothing is uploaded anywhere.
 # Windows has no reliable cache drop, so only warm launches are reported (README).
 $ErrorActionPreference = "Continue"
@@ -28,6 +29,31 @@ function Run($key, [scriptblock]$block) {
     & $block
     if ($LASTEXITCODE -eq 0) { Record $key "pass" } else { Record $key "FAIL" }
 }
+# Every exit goes through here, so even a run that stops early leaves a summary and a
+# scrubbed log in the folder that gets committed or sent.
+function Finish($code) {
+    Step "summary"
+    $commit = (git rev-parse HEAD) 2>$null
+    git diff --quiet 2>$null
+    if ($LASTEXITCODE -ne 0) { $commit = "$commit (dirty)" }
+    [ordered]@{ schema = 1; machine = $Machine; os = "Windows"; stamp = $Stamp; commit = $commit; steps = $Steps } |
+        ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 $Summary
+    Get-Content $Summary
+    Stop-Transcript | Out-Null
+    # The log is meant to be committed: drop the user name, profile path and machine name
+    # (the transcript header records them).
+    $text = Get-Content -Raw $Log
+    foreach ($secret in @($env:USERPROFILE, $env:COMPUTERNAME, $env:USERNAME)) {
+        if ($secret) { $text = $text.Replace($secret, "<redacted>") }
+    }
+    Set-Content -Encoding utf8 -NoNewline -Path $Log -Value $text
+    Compress-Archive -Force -Path $Log -DestinationPath "$Log.zip"
+    Write-Host "log: $Log.zip"
+    if ($code -eq 0) {
+        Write-Host "Done. Commit or send back the folder $Out, then fill in docs\benchmarks\platform-results-template.md."
+    }
+    exit $code
+}
 
 Step "prerequisites (Windows, machine $Machine)"
 $missing = $false
@@ -36,13 +62,13 @@ function Need($cmd, $hint) {
 }
 Need "cargo" "install rustup from https://rustup.rs (choose the MSVC toolchain)"
 # Git Bash runs scripts/libwebrtc.sh. Not `bash` from PATH: that can be WSL's, which
-# would fetch the Linux build. Git for Windows keeps it in <install>\bin\bash.exe, a
-# folder or two above git.exe (cmd\git.exe, or mingw64\bin\git.exe and the like).
+# would fetch the Linux build. Git for Windows keeps it in <install>\bin\bash.exe, and
+# `git --exec-path` names <install>\mingw64\libexec\git-core (or ucrt64\...), even when
+# the git on PATH is a shim (scoop, chocolatey).
 $GitBash = $null
-$git = Get-Command git -ErrorAction SilentlyContinue
-if ($git) {
-    $dir = Split-Path -Parent $git.Source
-    while ($dir -and -not $GitBash) {
+if (Have "git") {
+    $dir = (git --exec-path) -replace "/", "\"
+    for ($up = 0; $dir -and -not $GitBash -and $up -lt 4; $up++) {
         $candidate = Join-Path $dir "bin\bash.exe"
         if (Test-Path $candidate) { $GitBash = $candidate }
         $dir = Split-Path -Parent $dir
@@ -65,21 +91,29 @@ if (Have "docker") {
 }
 if ($docker) { Write-Host "ok      docker (Postgres-backed tests will run)" }
 else { Write-Host "absent  docker - optional; Postgres-backed server tests will be SKIPPED" }
+# libwebrtc's deepest file is 178 characters below its folder, so in a deep checkout its
+# paths pass Windows' 260-character limit, which only long paths lift. Not fatal: this
+# hasn't been tried with long paths off.
+$longPaths = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name LongPathsEnabled -ErrorAction SilentlyContinue).LongPathsEnabled -eq 1
+$deepest = (Get-Location).Path.Length + "\.libwebrtc\.unpacking\win-x64-release\".Length + 178
+if ($longPaths) { Write-Host "ok      long paths" }
+elseif ($deepest -ge 260) {
+    Write-Host "warning long paths are off, and libwebrtc's deepest path here is $deepest characters (limit 260): unpacking or building may fail. Clone to a shorter folder (such as C:\dev\yapp), or turn long paths on (as administrator: Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem LongPathsEnabled 1)"
+}
 if ($missing) {
     Record "prerequisites" "missing"
     Write-Host "Install the missing prerequisites above and re-run."
-    Stop-Transcript | Out-Null
-    exit 1
+    Finish 1
 }
 Record "prerequisites" "ok"
 
 Step "libwebrtc (voice; downloaded once, checked against its SHA-256)"
-& $GitBash scripts/libwebrtc.sh
+# Through the pipeline, so the transcript records what it prints, errors included.
+& $GitBash scripts/libwebrtc.sh 2>&1 | ForEach-Object { "$_" } | Out-Host
 if ($LASTEXITCODE -ne 0) {
     Record "libwebrtc" "FAIL"
     Write-Host "The tests and builds need libwebrtc. Fix the error above, or run scripts/libwebrtc.sh in Git Bash, and re-run."
-    Stop-Transcript | Out-Null
-    exit 1
+    Finish 1
 }
 Record "libwebrtc" "ok"
 
@@ -124,21 +158,4 @@ if ($env:SKIP_BENCH -eq "1") {
     }
 }
 
-Step "summary"
-$commit = (git rev-parse HEAD) 2>$null
-git diff --quiet 2>$null
-if ($LASTEXITCODE -ne 0) { $commit = "$commit (dirty)" }
-[ordered]@{ schema = 1; machine = $Machine; os = "Windows"; stamp = $Stamp; commit = $commit; steps = $Steps } |
-    ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 $Summary
-Get-Content $Summary
-Stop-Transcript | Out-Null
-# The log is meant to be committed: drop the user name, profile path and machine name
-# (the transcript header records them).
-$text = Get-Content -Raw $Log
-foreach ($secret in @($env:USERPROFILE, $env:COMPUTERNAME, $env:USERNAME)) {
-    if ($secret) { $text = $text.Replace($secret, "<redacted>") }
-}
-Set-Content -Encoding utf8 -NoNewline -Path $Log -Value $text
-Compress-Archive -Force -Path $Log -DestinationPath "$Log.zip"
-Write-Host "log: $Log.zip"
-Write-Host "Done. Commit or send back the folder $Out, then fill in docs\benchmarks\platform-results-template.md."
+Finish 0

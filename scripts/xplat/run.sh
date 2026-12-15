@@ -30,6 +30,28 @@ trap 'rm -f "$STEPS"' EXIT
 step() { printf '\n==> %s\n' "$*"; }
 record() { printf '%s\t%s\n' "$1" "$2" >>"$STEPS"; printf -- '--- %s: %s\n' "$1" "$2"; }
 have() { command -v "$1" >/dev/null 2>&1; }
+# Every exit goes through here, so even a run that stops early leaves a summary and a
+# scrubbed log in the folder that gets committed or sent.
+finish() { # exit code
+  step "summary"
+  {
+    echo "{"
+    echo "  \"schema\": 1, \"machine\": \"$MACHINE\", \"os\": \"$OS\", \"stamp\": \"$STAMP\","
+    echo "  \"commit\": \"$(git rev-parse HEAD 2>/dev/null)$(git diff --quiet 2>/dev/null || echo ' (dirty)')\","
+    echo "  \"steps\": {"
+    awk -F'\t' '{ printf "%s    \"%s\": \"%s\"", (NR > 1 ? ",\n" : ""), $1, $2 } END { print "" }' "$STEPS"
+    echo "  }"; echo "}"
+  } > "$SUMMARY"
+  cat "$SUMMARY"
+  # The log is meant to be committed: drop the home path and host name first.
+  USER_NAME="$(id -un 2>/dev/null || echo __nouser__)"
+  HOST_NAME="$(hostname -s 2>/dev/null || echo __nohost__)"
+  scrub() { sed -e "s|$HOME|~|g" -e "s|$HOST_NAME|<host>|g" -e "s|$USER_NAME|<user>|g"; }
+  scrub <"$LOG" >"$LOG.tmp" && mv "$LOG.tmp" "$LOG"
+  zip -jq "$LOG.zip" "$LOG" && echo "log: $LOG.zip"
+  [ "$1" = 0 ] && echo "Done. Commit or send back the folder $OUT, then fill in docs/benchmarks/platform-results-template.md."
+  exit "$1"
+}
 
 step "prerequisites ($OS, machine $MACHINE)"
 missing=0
@@ -65,7 +87,7 @@ fi
 if [ "$missing" = 1 ]; then
   record prerequisites missing
   echo "Install the missing prerequisites above and re-run."
-  exit 1
+  finish 1
 fi
 record prerequisites ok
 
@@ -75,7 +97,7 @@ if scripts/libwebrtc.sh; then
 else
   record libwebrtc FAIL
   echo "The tests and builds need libwebrtc. Fix the error above and re-run."
-  exit 1
+  finish 1
 fi
 
 step "machine and toolchain"
@@ -130,20 +152,4 @@ if [ "$bench_ok" = 1 ]; then
   done
 fi
 
-step "summary"
-{
-  echo "{"
-  echo "  \"schema\": 1, \"machine\": \"$MACHINE\", \"os\": \"$OS\", \"stamp\": \"$STAMP\","
-  echo "  \"commit\": \"$(git rev-parse HEAD 2>/dev/null)$(git diff --quiet 2>/dev/null || echo ' (dirty)')\","
-  echo "  \"steps\": {"
-  awk -F'\t' '{ printf "%s    \"%s\": \"%s\"", (NR > 1 ? ",\n" : ""), $1, $2 } END { print "" }' "$STEPS"
-  echo "  }"; echo "}"
-} > "$SUMMARY"
-cat "$SUMMARY"
-# The log is meant to be committed: drop the home path and host name first.
-USER_NAME="$(id -un 2>/dev/null || echo __nouser__)"
-HOST_NAME="$(hostname -s 2>/dev/null || echo __nohost__)"
-scrub() { sed -e "s|$HOME|~|g" -e "s|$HOST_NAME|<host>|g" -e "s|$USER_NAME|<user>|g"; }
-scrub <"$LOG" >"$LOG.tmp" && mv "$LOG.tmp" "$LOG"
-zip -jq "$LOG.zip" "$LOG" && echo "log: $LOG.zip"
-echo "Done. Commit or send back the folder $OUT, then fill in docs/benchmarks/platform-results-template.md."
+finish 0
