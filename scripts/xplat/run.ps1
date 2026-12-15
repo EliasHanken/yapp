@@ -31,11 +31,14 @@ function Have($cmd) { [bool](Get-Command $cmd -ErrorAction SilentlyContinue) }
 # line twice, with an error record. $LASTEXITCODE is still the program's. No named
 # parameters here or in Run, so arguments like -p pass through untouched. The rest is
 # always an array: a lone argument would be a string, and splatting a string passes it
-# one character at a time.
+# one character at a time. A stderr line arrives as an error record: its text is the
+# TargetObject (an empty line would otherwise print as the exception's type name).
 function Native {
     $exe = $args[0]
     $rest = @($args | Select-Object -Skip 1)
-    & $exe @rest 2>&1 | ForEach-Object { "$_" } | Out-Host
+    & $exe @rest 2>&1 | ForEach-Object {
+        if ($_ -is [System.Management.Automation.ErrorRecord]) { "$($_.TargetObject)" } else { "$_" }
+    } | Out-Host
 }
 function Run { # <key> <program> <args>
     $key = $args[0]
