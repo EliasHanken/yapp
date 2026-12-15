@@ -40,6 +40,11 @@ same lock, and is not stored while it goes on.
   joined from this device), `answered_elsewhere` (another of yours), `declined`,
   `timed_out` (30 s), `caller_left`, `ended` (the call ended otherwise, or you can no longer
   be in it), and unknown values read as `unknown`.
+- `call.declined { channel_id, user_id }`: someone the call rang declined it. Sent to the
+  people in the call (every `calls.v1` connection of theirs), not to the one who
+  declined, nor to others still rung. Added to `calls.v1` after it shipped, as
+  `voice.seat` was to `voice.v1`: apps ignore frame types they don't know (ADR-0007), so
+  older ones simply don't show it; no new capability is needed.
 
 Starting a call rings the conversation's other people, less anyone with a block between
 them and the caller (either way) and anyone already in the room. Only starting rings;
@@ -56,9 +61,10 @@ them locally. A ring stops when you join the call
 (on any device), decline, it times out, the caller leaves the call (even if others stay),
 the call ends, you block the caller or they you, or you lose the conversation.
 
-`POST /v1/channels/{id}/call/decline` stops the ring on all your devices; declining a call
-that doesn't ring you is a no-op (204); a conversation you aren't in is 404, like any
-channel you can't read.
+`POST /v1/channels/{id}/call/decline` stops the ring on all your devices and tells the
+people in the call (`call.declined`); declining a call that doesn't ring you is a no-op
+(204) and tells nobody; a conversation you aren't in is 404, like any channel you can't
+read.
 
 **The record.** When the last seat in a conversation's room ends, the server appends one
 message to the conversation: authored by whoever started the call, with a new `call`
@@ -97,7 +103,13 @@ and a `body` that summarises it in plain words ("Missed call", "Call, 45 s",
   then looks at the hub; the join updates the hub, then looks at the blocks; so one of
   the two always sees the other. If the blocking side's cleanup fails after the block is
   saved, a call the two share ends anyway (failing closed).
-- Ring frames carry only the conversation's id, the caller's id and a time; they go only
+- A decline is told only when it stopped a ring. Someone with a block between them and
+  the caller was never rung, so their decline tells nobody, and a ring stopped by a
+  block ends as `ended`, never as a decline: either way it looks like not answering, and
+  the caller can't tell a block from silence. In a group, everyone in the call hears a
+  decline, someone the decliner blocked included, as group messages reach them.
+- Ring frames carry only the conversation's id, the caller's id and a time, and
+  `call.declined` only the conversation's and the decliner's ids; they go only
   to people in the conversation. Passes stay out of logs and `Debug` as before.
 
 ## Alternatives considered
@@ -128,6 +140,9 @@ and a `body` that summarises it in plain words ("Missed call", "Call, 45 s",
   reconnecting. It waits up to 5 s for the records, so shutdown can't hang on the
   database. A crash still loses the calls going on
   and their records; nothing half-written is left behind.
-- The caller isn't told who declined; a later slice can add that if the UI wants it.
+- Those in a call learn who declined as it happens; it isn't repeated on reconnecting,
+  nor to someone who joins later. client-core keeps it per call (`declined_in`,
+  `ClientEvent::DeclinesChanged`) until the call ends (nobody is in it) or the
+  connection drops; the stage says "Bob declined", "Bob and Carol declined".
 - The ring sound and OS notifications are the app's (later). The 30 s ring timeout and
   the rate limit are `Config` fields (`ring_timeout`, `calls_per_user`).

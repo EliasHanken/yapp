@@ -152,6 +152,11 @@ pub enum ClientEvent {
         channel_id: ChannelId,
         ended: Option<yapp_protocol::gateway::RingEnd>,
     },
+    /// Who declined the call in a conversation you're in changed: someone declined, or
+    /// the call ended (see [`ClientHandle::declined_in`]).
+    DeclinesChanged {
+        channel_id: ChannelId,
+    },
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
@@ -400,6 +405,7 @@ impl ClientHandle {
             blocks: Default::default(),
             voice: Default::default(),
             rings: Default::default(),
+            declines: Default::default(),
             calls: Default::default(),
             custom_emoji: Default::default(),
             upload_limit: Default::default(),

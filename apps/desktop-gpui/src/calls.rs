@@ -68,13 +68,29 @@ pub(crate) fn accept_label(channel: ChannelId, mine: Option<ChannelId>) -> &'sta
 /// Who's already in a group's call, under its ring; `None` while only the caller is
 /// (the ring names them).
 pub(crate) fn in_call_line(names: &[String]) -> Option<String> {
-    let who = match names {
-        [] | [_] => return None,
+    match names {
+        [] | [_] => None,
+        _ => Some(format!("{} are in the call", name_list(names))),
+    }
+}
+
+/// Who declined the call you're in, quietly on its stage; `None` while nobody has.
+pub(crate) fn declined_line(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        _ => Some(format!("{} declined", name_list(names))),
+    }
+}
+
+/// People in a line: "Bob", "Bob and Dan", "Bob, Dan and Eve", "Bob, Dan and 3 others".
+fn name_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [a] => a.clone(),
         [a, b] => format!("{a} and {b}"),
         [a, b, c] => format!("{a}, {b} and {c}"),
         [a, b, rest @ ..] => format!("{a}, {b} and {} others", rest.len()),
-    };
-    Some(format!("{who} are in the call"))
+    }
 }
 
 /// Whether a conversation's header offers to start a call: only when none is going and
@@ -317,6 +333,28 @@ mod tests {
         assert_eq!(
             in_call_line(&names(&["Bob", "Dan", "Eve", "Fay", "Gus"])).as_deref(),
             Some("Bob, Dan and 3 others are in the call")
+        );
+    }
+
+    #[test]
+    fn the_call_says_who_declined() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(declined_line(&[]), None, "nobody declined");
+        assert_eq!(
+            declined_line(&names(&["Bob"])).as_deref(),
+            Some("Bob declined")
+        );
+        assert_eq!(
+            declined_line(&names(&["Bob", "Carol"])).as_deref(),
+            Some("Bob and Carol declined")
+        );
+        assert_eq!(
+            declined_line(&names(&["Bob", "Carol", "Dan"])).as_deref(),
+            Some("Bob, Carol and Dan declined")
+        );
+        assert_eq!(
+            declined_line(&names(&["Bob", "Carol", "Dan", "Eve"])).as_deref(),
+            Some("Bob, Carol and 2 others declined")
         );
     }
 

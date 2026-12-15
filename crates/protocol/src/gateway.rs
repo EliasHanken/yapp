@@ -158,6 +158,14 @@ pub enum ServerFrame {
         channel_id: ChannelId,
         reason: RingEnd,
     },
+    /// Someone the call in a conversation rang declined it (`calls.v1`). Sent to the
+    /// people in that call, on every device of theirs, as it happens; not repeated on
+    /// reconnecting.
+    #[serde(rename = "call.declined")]
+    CallDeclined {
+        channel_id: ChannelId,
+        user_id: UserId,
+    },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -260,6 +268,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "call.rings",
     "call.ringing",
     "call.ring_ended",
+    "call.declined",
     "channel.reset",
     "channel.unavailable",
     "resync_required",

@@ -59,6 +59,8 @@ pub(crate) struct Shared {
     pub(crate) voice: crate::voice::Voices,
     /// The calls ringing you.
     pub(crate) rings: crate::rings::Rings,
+    /// Who declined the calls you're in.
+    pub(crate) declines: crate::declines::Declines,
     /// The audio call for the seat this device holds, and who is speaking in it.
     pub(crate) calls: crate::call::Calls,
     /// Workspaces' custom emoji, as fetched.
@@ -81,6 +83,9 @@ impl Shared {
             }
             if s != ConnectionState::Online && self.voice.forget() {
                 let _ = self.events.send(ClientEvent::VoiceChanged);
+            }
+            if s != ConnectionState::Online {
+                crate::declines::forget(self);
             }
             if s != ConnectionState::Online {
                 for channel in self.typists.forget() {
@@ -462,6 +467,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::voice::learn_unknown(sh, states.iter().map(|s| s.user_id));
             sh.voice.replace(sh.user.id, states);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
+            crate::declines::calls_ended(sh);
         }
         ServerFrame::VoiceJoined(seat) => {
             crate::voice::learn_unknown(sh, [seat.user_id]);
@@ -474,6 +480,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         } => {
             sh.voice.left_channel(user_id, channel_id);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
+            crate::declines::calls_ended(sh);
         }
         ServerFrame::VoiceSeat { channel_id } => {
             sh.voice.set_here(channel_id);
@@ -489,6 +496,13 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         }
         ServerFrame::CallRingEnded { channel_id, reason } => {
             crate::rings::stopped(sh, channel_id, reason);
+        }
+        ServerFrame::CallDeclined {
+            channel_id,
+            user_id,
+        } => {
+            crate::voice::learn_unknown(sh, [user_id]);
+            crate::declines::declined(sh, channel_id, user_id);
         }
     }
     None

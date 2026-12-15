@@ -69,6 +69,12 @@ impl Seats {
         self.by_user.get(&user).map(|s| s.channel)
     }
 
+    /// Who is in `channel`.
+    pub(super) fn users_in(&self, channel: ChannelId) -> Vec<UserId> {
+        let seated = self.by_user.iter().filter(|(_, s)| s.channel == channel);
+        seated.map(|(u, _)| *u).collect()
+    }
+
     fn states_in(&self, channel: ChannelId) -> Vec<VoiceStateDto> {
         let mut states: Vec<_> = self
             .by_user

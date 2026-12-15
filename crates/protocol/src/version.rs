@@ -17,7 +17,8 @@ pub const TYPING: &str = "typing.v1";
 pub const DIRECTORY: &str = "directory.v1";
 
 /// Ringing for calls in conversations (M2a slice 8, ADR-0013): `call.rings`,
-/// `call.ringing`, `call.ring_ended`.
+/// `call.ringing`, `call.ring_ended`, `call.declined` (added later; apps that don't know
+/// it ignore it, as any unknown frame).
 pub const CALLS: &str = "calls.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.

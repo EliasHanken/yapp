@@ -1107,6 +1107,13 @@ fn call_types() {
             reason: RingEnd::AnsweredElsewhere,
         },
     );
+    check(
+        "frame_call_declined",
+        &ServerFrame::CallDeclined {
+            channel_id: dm,
+            user_id: UserId::from_uuid(uid(2)),
+        },
+    );
     let record = CallRecordDto {
         started_at: datetime!(2026-12-15 09:00:00 UTC),
         ended_at: datetime!(2026-12-15 09:12:30 UTC),

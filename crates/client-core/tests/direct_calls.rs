@@ -215,3 +215,45 @@ async fn a_decline_the_server_refuses_keeps_ringing(pool: PgPool) {
         "this device rings on, as the others do"
     );
 }
+
+/// Waits for the next `DeclinesChanged` for `channel`, skipping other events.
+async fn declines_event(
+    events: &mut tokio::sync::broadcast::Receiver<ClientEvent>,
+    channel: ChannelId,
+) {
+    let wait = async {
+        loop {
+            if let ClientEvent::DeclinesChanged { channel_id } = events.recv().await.unwrap()
+                && channel_id == channel
+            {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(T, wait)
+        .await
+        .expect("a declines event");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_caller_learns_who_declined_until_the_call_ends(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&[&alice, &bob]).await;
+    let dm = conversation(&alice, &bob, env.s.bob).await;
+    let mut alice_events = alice.events();
+    alice.join_voice(dm).await.unwrap();
+    let rung = || async { ringing(&bob).len() == 1 };
+    assert!(eventually(T, rung).await);
+    assert!(alice.declined_in(dm).is_empty());
+
+    bob.decline_call(dm).await.unwrap();
+    declines_event(&mut alice_events, dm).await;
+    assert_eq!(alice.declined_in(dm), vec![env.s.bob]);
+    assert!(bob.declined_in(dm).is_empty(), "told to those in the call");
+
+    // The call ends: who declined it goes with it.
+    alice.leave_voice().await.unwrap();
+    declines_event(&mut alice_events, dm).await;
+    assert!(alice.declined_in(dm).is_empty());
+}
