@@ -54,7 +54,7 @@ pub enum Problem {
     TooLong { max: usize },
     #[error("at most {max} entries")]
     TooMany { max: usize },
-    #[error("must be one line without control or text-direction characters")]
+    #[error("must be one line without invisible, control or text-direction characters")]
     ControlCharacters,
     #[error("must be from {min} to {max}")]
     OutOfRange { min: i64, max: i64 },

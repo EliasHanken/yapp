@@ -202,7 +202,8 @@ pub enum DisplayNameError {
     Control,
 }
 
-/// The name people see next to messages: trimmed, 1 to 64 characters, single line.
+/// The name people see next to messages: trimmed, 1 to 64 characters, single line, with
+/// no hidden characters ([`is_hidden_char`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct DisplayName(String);
@@ -271,14 +272,30 @@ enum LineError {
     TooLong,
 }
 
-/// `input` trimmed, if it is non-empty, has no control characters (so no line breaks)
-/// and is at most `max` characters long.
+/// Is `c` invisible or a line break, so that text holding it can pass for other text?
+/// Every character in the Unicode general categories Cc (controls), Cf (formats: zero-width
+/// characters, text-direction marks, the byte order mark, the soft hyphen, tags), Zl and
+/// Zp (line and paragraph separators). Names people see must not contain any.
+/// (This refuses zero-width joiners, so emoji built from several with them can't be used.)
+pub fn is_hidden_char(c: char) -> bool {
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+    matches!(
+        c.general_category(),
+        GeneralCategory::Control
+            | GeneralCategory::Format
+            | GeneralCategory::LineSeparator
+            | GeneralCategory::ParagraphSeparator
+    )
+}
+
+/// `input` trimmed, if it is non-empty, has no hidden characters ([`is_hidden_char`], so
+/// no line breaks) and is at most `max` characters long.
 fn single_line(input: &str, max: usize) -> Result<String, LineError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(LineError::Empty);
     }
-    if trimmed.chars().any(char::is_control) {
+    if trimmed.chars().any(is_hidden_char) {
         return Err(LineError::Control);
     }
     if trimmed.chars().count() > max {

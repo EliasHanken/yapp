@@ -18,7 +18,7 @@ mod read;
 mod scope;
 
 pub use error::{FieldError, ManifestErrors, Problem};
-pub use names::AppId;
+pub use names::ManifestId;
 pub use scope::{EventType, Scope};
 
 /// The manifest format this crate reads (the `manifest` field).
@@ -66,7 +66,7 @@ pub mod bounds {
 /// A validated app manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
-    id: AppId,
+    id: ManifestId,
     name: String,
     version: Version,
     description: Option<String>,
@@ -190,7 +190,7 @@ impl Manifest {
     }
 
     /// Its stable id.
-    pub fn id(&self) -> &AppId {
+    pub fn id(&self) -> &ManifestId {
         &self.id
     }
     /// What people see it called; its bots take this display name.

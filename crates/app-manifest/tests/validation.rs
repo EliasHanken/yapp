@@ -444,3 +444,80 @@ host_api = "^1"
     assert!(text.starts_with("id: "), "{text}");
     assert!(text.contains("\nname: can't be empty"), "{text}");
 }
+
+/// The errors for a manifest whose name has `c` in its middle.
+fn name_with(c: char) -> Vec<FieldError> {
+    errors(&MINIMAL.replace("\"Hello\"", &format!("\"He{c}llo\"")))
+}
+
+#[test]
+fn names_refuse_line_and_paragraph_separators() {
+    for c in ['\u{2028}', '\u{2029}'] {
+        assert_eq!(
+            name_with(c),
+            [FieldError::new("name", Problem::ControlCharacters)]
+        );
+    }
+}
+
+#[test]
+fn names_refuse_zero_width_characters() {
+    for c in ['\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}'] {
+        assert_eq!(
+            name_with(c),
+            [FieldError::new("name", Problem::ControlCharacters)]
+        );
+    }
+}
+
+#[test]
+fn names_refuse_the_byte_order_mark_and_soft_hyphen() {
+    for c in ['\u{FEFF}', '\u{00AD}'] {
+        assert_eq!(
+            name_with(c),
+            [FieldError::new("name", Problem::ControlCharacters)]
+        );
+    }
+}
+
+#[test]
+fn names_refuse_tag_characters() {
+    for c in ['\u{E0001}', '\u{E0041}', '\u{E007F}'] {
+        assert_eq!(
+            name_with(c),
+            [FieldError::new("name", Problem::ControlCharacters)]
+        );
+    }
+}
+
+#[test]
+fn names_with_accents_and_emoji_still_pass() {
+    let toml = MINIMAL.replace("\"Hello\"", "\"Zoë's Poll 🎉\"");
+    assert_eq!(
+        Manifest::from_toml(&toml).expect("valid").name(),
+        "Zoë's Poll 🎉"
+    );
+}
+
+#[test]
+fn a_host_range_that_grows_when_written_out_is_refused() {
+    // 63 characters as written, about 126 once semver writes each `1` as `^1, `: it
+    // would be accepted here and then refused when its canonical JSON is read back.
+    let range = vec!["1"; 32].join(",");
+    assert_eq!(range.len(), 63);
+    let toml = MINIMAL.replace("\"^1\"", &format!("\"{range}\""));
+    assert_eq!(fields(&toml), ["host_api"]);
+}
+
+#[test]
+fn a_long_unknown_key_is_named_but_cut_short() {
+    let key = "k".repeat(500);
+    let errs = errors(&minimal_with(&format!("{key} = 1\n")));
+    assert_eq!(errs.len(), 1);
+    assert_eq!(errs[0].problem, Problem::UnknownField);
+    assert!(
+        errs[0].field.chars().count() <= 41,
+        "{}",
+        errs[0].field.len()
+    );
+}

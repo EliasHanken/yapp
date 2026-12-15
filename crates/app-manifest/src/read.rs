@@ -7,8 +7,8 @@ use toml::{Table, Value};
 
 use crate::names::{check_key, check_name, one_line};
 use crate::{
-    AppId, Command, ConfigField, ConfigType, EventType, FORMAT, FieldError, HOST_API, Limits,
-    Manifest, ManifestErrors, Problem, Scope, Version, VersionReq, Widget, WidgetSlot, bounds,
+    Command, ConfigField, ConfigType, EventType, FORMAT, FieldError, HOST_API, Limits, Manifest,
+    ManifestErrors, ManifestId, Problem, Scope, Version, VersionReq, Widget, WidgetSlot, bounds,
 };
 
 const TOP: [&str; 12] = [
@@ -35,7 +35,7 @@ pub(crate) fn manifest(table: &Table) -> Result<Manifest, ManifestErrors> {
     {
         r.fail("manifest", Problem::UnsupportedFormat(format));
     }
-    let id = r.parsed(table, "", "id", bounds::ID_CHARS, AppId::parse);
+    let id = r.parsed(table, "", "id", bounds::ID_CHARS, ManifestId::parse);
     let name = r.text(table, "", "name", bounds::NAME_CHARS, true);
     let version = r.parsed(table, "", "version", bounds::VERSION_CHARS, parse_version);
     let description = r.text(table, "", "description", bounds::DESCRIPTION_CHARS, false);
@@ -104,6 +104,13 @@ fn parse_version(text: &str) -> Result<Version, Problem> {
 
 fn parse_host_api(text: &str) -> Result<VersionReq, Problem> {
     let range = VersionReq::parse(text).map_err(|e| Problem::BadVersion(e.to_string()))?;
+    // semver writes a range out longer than it may be written (`1,1` becomes `^1, ^1`):
+    // bound the written-out form, the one canonical JSON holds, so it reads back.
+    if range.to_string().chars().count() > bounds::VERSION_CHARS {
+        return Err(Problem::TooLong {
+            max: bounds::VERSION_CHARS,
+        });
+    }
     if range.matches(&HOST_API) {
         Ok(range)
     } else {
@@ -122,9 +129,13 @@ fn at(prefix: &str, key: &str) -> String {
     }
 }
 
-/// What an unknown name looked like, cut short so a huge one doesn't fill the error.
+/// What an unknown name or key looked like, cut short so a huge one doesn't fill the
+/// error, and without hidden characters.
 fn shown(text: &str) -> String {
-    text.chars().take(40).collect()
+    text.chars()
+        .filter(|c| !yapp_domain::is_hidden_char(*c))
+        .take(40)
+        .collect()
 }
 
 /// Reads fields, collecting errors instead of stopping at the first.
@@ -142,7 +153,7 @@ impl Reader {
     fn known(&mut self, table: &Table, prefix: &str, keys: &[&str]) {
         for key in table.keys() {
             if !keys.contains(&key.as_str()) {
-                self.fail(&at(prefix, key), Problem::UnknownField);
+                self.fail(&at(prefix, &shown(key)), Problem::UnknownField);
             }
         }
     }

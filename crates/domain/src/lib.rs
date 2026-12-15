@@ -34,5 +34,5 @@ pub use text::{
     MAX_BIO_CHARS, MAX_BIO_LINES, MAX_BODY_BYTES, MAX_BODY_CHARS, MAX_CHANNEL_NAME_CHARS,
     MAX_DISPLAY_NAME_CHARS, MAX_FILE_NAME_BYTES, MAX_PASSWORD_CHARS, MAX_WORKSPACE_NAME_CHARS,
     MIN_PASSWORD_CHARS, MessageBody, NewPassword, PasswordError, Username, UsernameError,
-    WorkspaceName, WorkspaceNameError, clean_file_name,
+    WorkspaceName, WorkspaceNameError, clean_file_name, is_hidden_char,
 };

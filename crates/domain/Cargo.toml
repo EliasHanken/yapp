@@ -12,6 +12,8 @@ license = "Apache-2.0 OR MIT"
 emojis = "0.9"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+# General categories for `is_hidden_char`; already in the tree (through sqlx's stringprep).
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
 uuid = { version = "1", features = ["v7", "serde"] }
 

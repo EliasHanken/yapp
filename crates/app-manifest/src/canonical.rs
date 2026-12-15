@@ -4,13 +4,13 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 
-use crate::{AppId, Command, ConfigField, EventType, FORMAT, Limits, Manifest, Scope, Widget};
+use crate::{Command, ConfigField, EventType, FORMAT, Limits, Manifest, ManifestId, Scope, Widget};
 
 /// The manifest's fields in their canonical order. Sets serialize sorted.
 #[derive(Serialize)]
 struct Canonical<'a> {
     manifest: i64,
-    id: &'a AppId,
+    id: &'a ManifestId,
     name: &'a str,
     version: String,
     #[serde(skip_serializing_if = "Option::is_none")]

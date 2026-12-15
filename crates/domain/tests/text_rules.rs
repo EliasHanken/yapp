@@ -216,3 +216,67 @@ fn bios_are_short_trimmed_and_may_be_empty() {
         "bidi override"
     );
 }
+
+/// Characters that are invisible or break a line: each lets one name look like another.
+fn display_name_refused(c: char) -> bool {
+    use yapp_domain::{DisplayName, DisplayNameError};
+    DisplayName::parse(&format!("Da{c}na")) == Err(DisplayNameError::Control)
+}
+
+#[test]
+fn display_names_refuse_line_and_paragraph_separators() {
+    assert!(display_name_refused('\u{2028}'));
+    assert!(display_name_refused('\u{2029}'));
+}
+
+#[test]
+fn display_names_refuse_zero_width_characters() {
+    for c in ['\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}'] {
+        assert!(display_name_refused(c), "{:04X}", c as u32);
+    }
+}
+
+#[test]
+fn display_names_refuse_the_byte_order_mark_and_soft_hyphen() {
+    assert!(display_name_refused('\u{FEFF}'));
+    assert!(display_name_refused('\u{00AD}'));
+}
+
+#[test]
+fn display_names_refuse_tag_characters() {
+    for c in ['\u{E0001}', '\u{E0041}', '\u{E007F}'] {
+        assert!(display_name_refused(c), "{:04X}", c as u32);
+    }
+}
+
+#[test]
+fn display_names_refuse_text_direction_marks() {
+    assert!(display_name_refused('\u{202E}'));
+    assert!(display_name_refused('\u{200F}'));
+}
+
+#[test]
+fn display_names_with_accents_and_emoji_still_pass() {
+    use yapp_domain::DisplayName;
+    for name in [
+        "Zoë Ångström 🎉",
+        "Nguyễn Văn An",
+        "Łukasz 👍🏽",
+        "日本語の名前",
+        "Ünïcödé ❤️",
+    ] {
+        assert_eq!(
+            DisplayName::parse(name).map(|n| n.as_str().to_owned()),
+            Ok(name.to_owned())
+        );
+    }
+}
+
+#[test]
+fn workspace_names_refuse_invisible_characters_too() {
+    use yapp_domain::{WorkspaceName, WorkspaceNameError};
+    assert_eq!(
+        WorkspaceName::parse("Team\u{200B}"),
+        Err(WorkspaceNameError::Control)
+    );
+}
