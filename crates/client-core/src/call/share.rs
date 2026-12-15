@@ -108,6 +108,9 @@ pub enum ShareError {
 pub enum ShareEnd {
     /// The window closed, or the screen went away.
     SourceClosed,
+    /// The person stopped it outside the app (macOS's own sharing control in the menu
+    /// bar).
+    Stopped,
     /// Capture failed and stopped.
     Failed(String),
 }
@@ -116,6 +119,7 @@ impl From<ShareEnd> for ShareStop {
     fn from(end: ShareEnd) -> Self {
         match end {
             ShareEnd::SourceClosed => ShareStop::SourceClosed,
+            ShareEnd::Stopped => ShareStop::You,
             ShareEnd::Failed(why) => ShareStop::Failed(why),
         }
     }

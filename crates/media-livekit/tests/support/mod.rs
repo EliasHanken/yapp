@@ -18,6 +18,7 @@ use url::Url;
 use yapp_client_core::call::{CallState, NoiseSuppression};
 use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelKind, ChannelMedium, UserId};
+use yapp_media_livekit::capture::ScreenSource;
 use yapp_media_livekit::{Headless, LiveKitEngine, SAMPLE_RATE, Say};
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::auth::hash_password;
@@ -296,12 +297,39 @@ impl Stack {
         say: Say,
         noise: NoiseSuppression,
     ) -> Person {
+        self.sign_in_device(name, hz, say, noise, None).await
+    }
+
+    /// Signs `name` in on a device of their own that says a tone at `hz` and shares
+    /// from `screens`.
+    pub async fn sign_in_sharing(
+        &self,
+        name: &'static str,
+        hz: f64,
+        screens: Arc<dyn ScreenSource>,
+    ) -> Person {
+        let say = Headless::tone(hz);
+        self.sign_in_device(name, hz, say, NoiseSuppression::Off, Some(screens))
+            .await
+    }
+
+    async fn sign_in_device(
+        &self,
+        name: &'static str,
+        hz: f64,
+        say: Say,
+        noise: NoiseSuppression,
+        screens: Option<Arc<dyn ScreenSource>>,
+    ) -> Person {
         let id = self.member(name).await;
         let ear = Ear::new();
-        let engine = LiveKitEngine::headless(Headless {
+        let mut engine = LiveKitEngine::headless(Headless {
             say,
             hear: Some(ear.hear()),
         });
+        if let Some(screens) = screens {
+            engine = engine.with_screens(screens);
+        }
         let config = ClientConfig {
             call_engine: Some(Arc::new(engine)),
             ..ClientConfig::new(self.origin.clone(), self.device(name))
