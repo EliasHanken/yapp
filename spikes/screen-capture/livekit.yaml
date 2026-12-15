@@ -1,0 +1,10 @@
+# LiveKit for this spike only: dev mode (devkey/secret), on 127.0.0.1. Signalling on 7880
+# in the container, published as 127.0.0.1:37890; media over one UDP and one TCP port,
+# published under the same numbers because the server tells clients node_ip:port.
+port: 7880
+rtc:
+  tcp_port: 37891
+  udp_port: 37892
+  use_external_ip: false
+logging:
+  level: info

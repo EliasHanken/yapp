@@ -1,0 +1,99 @@
+{
+  "scenario": {
+    "name": "sck-vp8-60",
+    "fps": 60,
+    "codec": "vp8",
+    "capture": "sck",
+    "content": "layers",
+    "seconds": 40,
+    "display": "2",
+    "watch_window": false,
+    "watch_display": "3",
+    "draw": "surface",
+    "warmup": 6,
+    "metal_check": false
+  },
+  "steady_seconds": 28.3,
+  "cpu_percent_of_one_core": {
+    "share": 111.3,
+    "watch": 5.8,
+    "WindowServer": 45.5,
+    "replayd": 2.3
+  },
+  "rss_mb_max": {
+    "share": 155.6,
+    "watch": 70.1
+  },
+  "footprint_mb_end": {
+    "share": 102.0,
+    "watch": 37.0
+  },
+  "livekit_container_cpu_percent_samples": [
+    2.07
+  ],
+  "load_average_1min": [
+    27.4,
+    24.4
+  ],
+  "gpu_device_utilization_pct_system": {
+    "mean": 16.0,
+    "max": 17
+  },
+  "share": {
+    "capture": "sck",
+    "codec": "vp8",
+    "fps_target": 60,
+    "captured_frames": 1981,
+    "captured_fps": 49.29177509367984,
+    "encoder": "libvpx",
+    "power_efficient_encoder": false,
+    "frames_encoded": 1259,
+    "frames_sent": 1259,
+    "key_frames": 2,
+    "encode_ms_per_frame": 8.629864972200158,
+    "sent_resolution": "1920x1080",
+    "sent_fps_now": 12.0,
+    "bitrate_kbps_avg": 1804.2770312907444,
+    "quality_limitation": "Cpu",
+    "quality_limitation_durations": {
+      "other": 0.0,
+      "bandwidth": 0.0,
+      "cpu": 14.877,
+      "none": 25.307
+    }
+  },
+  "watch": {
+    "fps_target": 60,
+    "draw": "headless",
+    "frames_received": 1252,
+    "received_fps": 31.338625079823995,
+    "unique_frames": 1252,
+    "unreadable_frames": 0,
+    "expected_frames_at_target": 2395,
+    "missing_vs_target": 1143,
+    "stalls_over_2_intervals": 193,
+    "max_gap_ms": 734.5637499999999,
+    "buffer": "I420",
+    "pixel_format": "",
+    "resolution": "1920x1080",
+    "arrive_delay_ms": {
+      "n": 1252,
+      "mean": 36.361022364217256,
+      "p50": 26.0,
+      "p95": 34.0,
+      "p99": 473.0,
+      "max": 1225.0
+    },
+    "decoder": "libvpx",
+    "power_efficient_decoder": false,
+    "frames_decoded": 1253,
+    "frames_dropped": 0,
+    "decode_ms_per_frame": 1.3383072625698322,
+    "freeze_count": 7,
+    "total_freeze_s": 0.0,
+    "jitter_buffer_ms_avg": 13.306339185953712,
+    "nack": 0,
+    "pli": 0,
+    "packets_lost": 0
+  }
+}
