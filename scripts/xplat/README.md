@@ -25,7 +25,9 @@ Each run:
 6. runs `yapp-bench` on the desktop app: launch ×11, scroll ×5, switch ×5;
 7. writes `docs/benchmarks/raw/<machine>/xplat-<stamp>.json` (step results), the
    per-mode reports, the full log and a zip of the log. The log is scrubbed of your home
-   path, user name and host name so the folder can be committed.
+   path, user name and host name so the folder can be committed; on Windows also of the
+   checkout's path (shown as `<repo>`), in any case and as `C:\x`, `C:/x`, `/c/x` or
+   `C:\\x`.
 
 Then fill in [`docs/benchmarks/platform-results-template.md`](../../docs/benchmarks/platform-results-template.md)
 for the manual checks the scripts cannot do (IME, screen reader, scaling, X11 vs Wayland),
