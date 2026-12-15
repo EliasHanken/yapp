@@ -6,9 +6,10 @@
 //! when you're looking elsewhere.
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    div, prelude::FluentBuilder as _, px, relative,
+    AnyElement, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    relative,
 };
 use yapp_domain::{ChannelId, ChannelMedium};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
@@ -51,6 +52,27 @@ pub(crate) fn join_label(
         (Some(_), _) => "Switch to this call",
         (None, true) => "Join voice",
         (None, false) => "Join call",
+    }
+}
+
+/// The shortest the stage gets: a row of tiles and its controls.
+pub(crate) const STAGE_MIN: f32 = 180.0;
+
+/// The stage's height when dragged to `wanted` in a window `window` tall: at least
+/// [`STAGE_MIN`], and leaving the messages at least a third of the window.
+pub(crate) fn stage_height(wanted: f32, window: f32) -> f32 {
+    wanted.min(window * 0.65).max(STAGE_MIN)
+}
+
+/// What's being dragged while the stage's bottom edge is: nothing to carry.
+struct StageDrag;
+
+/// The (invisible) thing under the pointer while dragging the stage's edge.
+struct NoPreview;
+
+impl Render for NoPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
     }
 }
 
@@ -101,7 +123,11 @@ fn stage_button(
 
 impl Shell {
     /// The open conversation's stage, if it has one (see [`stage_mode`]).
-    pub(crate) fn render_stage(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_stage(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if self.fixture {
             return None;
         }
@@ -146,25 +172,45 @@ impl Shell {
                 .child(self.render_stage_strip(&people, cx))
                 .child(div().flex_1())
                 .child(self.render_stage_actions(mode, channel, voice_room, people.is_empty(), cx)),
-            false => stage
-                // A share of the window, so short windows keep room for the messages.
-                .h(relative(0.38))
-                .min_h(px(180.0))
+            false => {
+                match self.stage_height {
+                    // Kept within bounds as the window changes size, not only while
+                    // dragging.
+                    Some(h) => stage.h(px(stage_height(
+                        h,
+                        f32::from(window.viewport_size().height),
+                    ))),
+                    // A share of the window, so short windows keep room for the messages.
+                    None => stage.h(relative(0.38)).min_h(px(STAGE_MIN)),
+                }
+                .relative()
+                // Drag its bottom edge to resize it; the height is kept for the next call.
+                .on_drag_move(
+                    cx.listener(|this, e: &DragMoveEvent<StageDrag>, window, cx| {
+                        let wanted = f32::from(e.event.position.y - e.bounds.top());
+                        let tall = f32::from(window.viewport_size().height);
+                        this.stage_height = Some(stage_height(wanted, tall));
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .id("stage-edge")
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(px(-3.0))
+                        .h(px(6.0))
+                        .cursor(CursorStyle::ResizeUpDown)
+                        .on_drag(StageDrag, |_, _, _, cx| cx.new(|_| NoPreview)),
+                )
                 .p(Theme::space(4))
                 .gap(Theme::space(3))
                 .child(self.render_stage_tiles(&people, cx))
-                .child(
-                    div()
-                        .flex()
-                        .justify_center()
-                        .child(self.render_stage_actions(
-                            mode,
-                            channel,
-                            voice_room,
-                            people.is_empty(),
-                            cx,
-                        )),
-                ),
+                .child(div().flex().justify_center().child(
+                    self.render_stage_actions(mode, channel, voice_room, people.is_empty(), cx),
+                ))
+            }
         };
         Some(element.into_any_element())
     }
@@ -434,6 +480,26 @@ mod tests {
         );
         assert_eq!(join_label(this, other, true), "Switch to this call");
         assert_eq!(join_label(this, other, false), "Switch to this call");
+    }
+
+    #[test]
+    fn the_stage_resizes_within_bounds() {
+        assert_eq!(stage_height(300.0, 1000.0), 300.0);
+        assert_eq!(
+            stage_height(40.0, 1000.0),
+            STAGE_MIN,
+            "never shorter than a row of tiles"
+        );
+        assert_eq!(
+            stage_height(900.0, 1000.0),
+            650.0,
+            "the messages keep a third of the window"
+        );
+        assert_eq!(
+            stage_height(500.0, 200.0),
+            STAGE_MIN,
+            "a tiny window: the minimum wins"
+        );
     }
 
     #[test]

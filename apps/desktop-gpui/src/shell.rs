@@ -141,6 +141,9 @@ pub struct Shell {
     /// The conversation whose call stage you folded down to a strip of faces: only that
     /// one, so another call (or this one, once you've moved on) starts unfolded.
     pub(crate) stage_folded: Option<ChannelId>,
+    /// The call stage's height once you've dragged its edge (`None`: a share of the
+    /// window).
+    pub(crate) stage_height: Option<f32>,
     pub(crate) ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
@@ -303,6 +306,7 @@ impl Shell {
             workspaces: Vec::new(),
             directs: Vec::new(),
             stage_folded: None,
+            stage_height: None,
             ws_ix: 0,
             channel: None,
             list: None,
@@ -2251,7 +2255,7 @@ impl Render for Shell {
                 let wide = window.viewport_size().width >= px(INSPECTOR_MIN_WINDOW);
                 let banner = self.render_banner();
                 let header = self.render_header(cx);
-                let stage = self.render_stage(cx);
+                let stage = self.render_stage(window, cx);
                 let body = self.render_body(cx);
                 let composer = match self.render_blocked_note() {
                     Some(note) => note,
