@@ -161,10 +161,6 @@ pub struct Shell {
     pub(crate) thread: Option<crate::thread_panel::ThreadPanel>,
     /// The composer focused last, which Escape and the emoji button act on.
     pub(crate) writing_in: crate::composer::ComposeTarget,
-    /// A draft just put in the composer, so its change isn't taken for typing.
-    pub(crate) restored_draft: Option<String>,
-    /// Saves the draft after a pause in typing.
-    pub(crate) _draft_save: Option<Task<()>>,
     pub(crate) drafts: crate::drafts::DraftStore,
     pub(crate) composer_error: Option<String>,
     /// Redraws while someone in the open channel is typing, so they drop off in time.
@@ -331,8 +327,6 @@ impl Shell {
             composer: crate::composer::ComposerState::new(composer),
             writing_in: ComposeTarget::Channel,
             thread: None,
-            restored_draft: None,
-            _draft_save: None,
             drafts,
             composer_error: None,
             typing_ticker: None,
@@ -612,7 +606,6 @@ impl Shell {
         }
         self.ensure_stickers_for(channel, cx);
         self.load_channel_people(channel, cx);
-        let client = &self.client;
         if let Some(ws) = self
             .workspaces
             .iter()
@@ -624,11 +617,12 @@ impl Shell {
         if self.channel != Some(channel) {
             // A reply answers a message in its own channel, and a thread is under one.
             self.composer.replying_to = None;
-            self.thread = None;
+            self.leave_thread(cx);
             self.writing_in = ComposeTarget::Channel;
             self.hovered_row = None;
             self.over_toolbar = None;
         }
+        let client = &self.client;
         // Keep the view being left, so a revisit refreshes instead of rebuilding.
         if let (Some(prev), Some(list)) = (self.channel, self.list.take()) {
             self.views.insert(prev, list.view);

@@ -1,6 +1,8 @@
 //! The open thread, on the right in place of the details panel (ADR-0015): the message
-//! it's under, its replies (drawn like the channel's rows), and its own composer. Text
-//! sent there is queued like any message, so it goes out offline too.
+//! it's under, its replies (drawn like the channel's rows), and its own composer. It
+//! shows what the cache holds at once and catches up behind it; client-core keeps it
+//! caught up while it's open. Text sent there is queued like any message, so it goes
+//! out offline too, and what's typed and not sent is kept as the thread's draft.
 
 use std::time::Duration;
 
@@ -47,8 +49,8 @@ impl ThreadPanel {
 }
 
 impl Shell {
-    /// Open the thread under `root` (a message in the open channel), fetch its newest
-    /// replies, and put the caret in its composer.
+    /// Open the thread under `root` (a message in the open channel) with the replies
+    /// held here and its draft, catch it up, and put the caret in its composer.
     pub(crate) fn open_thread(
         &mut self,
         root: &MessageView,
@@ -66,6 +68,7 @@ impl Shell {
             self.focus_composer_of(ComposeTarget::Thread, window, cx);
             return;
         }
+        self.leave_thread(cx);
         let view = match self.client.open_thread(channel, root_id) {
             Ok(view) => view,
             Err(e) => {
@@ -107,6 +110,8 @@ impl Shell {
             error: None,
             _subs: subs,
         });
+        self.restore_thread_draft(cx);
+        self.client.show_thread(Some((channel, root_id)));
         self.fetch_thread(channel, root_id, cx);
         self.focus_composer_of(ComposeTarget::Thread, window, cx);
         cx.notify();
@@ -114,13 +119,24 @@ impl Shell {
 
     /// Close the thread; the caret goes back to the channel's composer.
     pub(crate) fn close_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.thread = None;
+        self.leave_thread(cx);
         self.writing_in = ComposeTarget::Channel;
         self.focus_composer(window, cx);
         cx.notify();
     }
 
-    /// Fetch the newest replies: those sent while this device was away aren't pushed.
+    /// Close the thread, if one is open: keep what's typed in it, and stop keeping it
+    /// caught up.
+    pub(crate) fn leave_thread(&mut self, cx: &mut Context<Self>) {
+        if self.thread.is_none() {
+            return;
+        }
+        self.keep_thread_draft(cx);
+        self.thread = None;
+        self.client.show_thread(None);
+    }
+
+    /// Catch the replies up: those sent while this device was away aren't pushed.
     fn fetch_thread(&mut self, channel: ChannelId, root: MessageId, cx: &mut Context<Self>) {
         if self.fixture {
             return;
