@@ -124,8 +124,9 @@ writes_per_minute = 20              # also reads_per_minute, writes_per_day
 - **id**: 3 to 64 characters, lowercase letters, digits, `-` and `.`; at least two
   dot-separated segments, each starting with a letter and not ending with `-`.
 - **name** 1–32 characters, **description** up to 200, **usage** and command
-  **description** up to 100, **title** and **label** up to 32: trimmed, one line, no
-  control characters.
+  **description** up to 100, **title** and **label** up to 32: trimmed, one line, and
+  nothing invisible: no character in the Unicode categories Cc, Cf, Zl or Zp (the same
+  rule as people's display names), so one app's name can't pass for another's.
 - **version**: semver 2.0 (no build metadata). **host_api**: a semver range that must
   include the host API version, `1.0.0` in M3.
 - **scopes** and **events**: known names only (sections 3 and 4), no duplicates; an event
