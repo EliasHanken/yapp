@@ -132,10 +132,7 @@ pub struct SettingsPanel {
     /// Outcome of the last password change: a confirmation or an error.
     password_result: Option<Result<String, String>>,
     changing: bool,
-    /// Waiting for the push-to-talk key to be pressed.
-    capturing_talk_key: bool,
-    /// Why the last voice setting didn't save.
-    voice_result: Option<String>,
+    voice: voice::VoicePage,
     tab: SettingsTab,
     profile: Entity<ProfileEditor>,
     focus: FocusHandle,
@@ -171,6 +168,7 @@ impl SettingsPanel {
                 cx.emit(SettingsEvent::Dismiss)
             }));
         }
+        let voice = voice::VoicePage::new(&client, theme, cx);
         let mut panel = SettingsPanel {
             theme,
             rt,
@@ -187,8 +185,7 @@ impl SettingsPanel {
             confirm,
             password_result: None,
             changing: false,
-            capturing_talk_key: false,
-            voice_result: None,
+            voice,
             tab: SettingsTab::Profile,
             profile,
             focus: cx.focus_handle(),
@@ -286,6 +283,17 @@ impl SettingsPanel {
                 cx.notify();
             });
         }));
+    }
+
+    /// Tab and Shift+Tab: between the password fields on Account, and through all the
+    /// controls on other pages (they have no text fields).
+    fn step_focus(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        match (self.tab, by > 0) {
+            (SettingsTab::Account, _) => form::step_focus(&self.fields(), by, window, cx),
+            (_, true) => window.focus_next(cx),
+            (_, false) => window.focus_prev(cx),
+        }
+        cx.notify();
     }
 
     fn fields(&self) -> [Entity<TextInput>; 3] {
@@ -594,6 +602,20 @@ impl SettingsPanel {
             )
     }
 
+    fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        if tab == self.tab {
+            return;
+        }
+        if self.tab == SettingsTab::Voice {
+            self.voice.closed();
+        }
+        self.tab = tab;
+        if tab == SettingsTab::Voice {
+            self.voice_page_opened(cx);
+        }
+        cx.notify();
+    }
+
     /// One entry of the menu.
     fn render_tab(&self, tab: SettingsTab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
@@ -618,13 +640,7 @@ impl SettingsPanel {
             })
             .hover(|s| s.bg(c.surface_hover))
             .focus_visible(|s| s.bg(c.surface_hover))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.tab = tab;
-                if tab == SettingsTab::Voice {
-                    this.refresh_devices(cx);
-                }
-                cx.notify();
-            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
             .flex()
             .items_center()
             .gap(Theme::space(2))
@@ -729,12 +745,10 @@ impl Render for SettingsPanel {
             .role(Role::Dialog)
             .aria_label("Settings")
             .on_action(cx.listener(|this, _: &FocusNextField, window, cx| {
-                form::step_focus(&this.fields(), 1, window, cx);
-                cx.notify();
+                this.step_focus(1, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusPrevField, window, cx| {
-                form::step_focus(&this.fields(), -1, window, cx);
-                cx.notify();
+                this.step_focus(-1, window, cx);
             }))
             .w(px(720.0))
             .h(px(560.0))

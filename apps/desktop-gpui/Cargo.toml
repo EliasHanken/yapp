@@ -22,6 +22,9 @@ yapp-domain = { path = "../../crates/domain" }
 yapp-marks = { path = "../../crates/marks" }
 yapp-media-livekit = { path = "../../crates/media-livekit" }
 yapp-protocol = { path = "../../crates/protocol" }
+# The microphone test on the Voice settings page (src/mic_test/): the thinnest
+# cross-platform capture and playback there is (CoreAudio, WASAPI, ALSA).
+cpal = "0.18"
 dirs = "7"
 jiff = "0.2"
 log = "0.4"
