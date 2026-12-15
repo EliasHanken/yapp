@@ -16,8 +16,14 @@ pub(super) const LATE_AFTER: Duration = Duration::from_micros(7_500);
 /// Frames after a (re)start whose results may come late without counting: the
 /// suppressor's reset comes first (DFN3's takes about 3 ms).
 pub(super) const STARTING_FRAMES: u64 = 3;
-/// How long the audio thread waits for a result in a burst, at most.
-pub(super) const BURST_WAIT: Duration = Duration::from_millis(2);
+/// How long the audio thread waits for a result in a burst, at most. On macOS every
+/// other frame is one: libwebrtc's capture there takes 20 ms from the device at a time
+/// and hands it over as two frames back to back, so the second waits for the first's
+/// result, a whole DFN3 frame. Paced like that, DFN3 took a median 0.8 to 1.4 ms a
+/// frame on the reference Mac, p99 up to 2.8 ms (docs/research/noise-suppression.md,
+/// "Late frames"; 2 ms missed up to a third of the pairs): this is room for nearly all
+/// of them, and well within the 20 ms the capture thread has for the pair.
+pub(super) const BURST_WAIT: Duration = Duration::from_millis(4);
 
 /// A numbered frame, going to the worker or coming back.
 pub(super) struct Frame {
@@ -454,6 +460,22 @@ mod tests {
     }
 
     #[test]
+    fn frames_in_pairs_are_waited_for_as_long_as_a_slow_model_frame() {
+        // libwebrtc's capture on macOS hands frames over in pairs each 20 ms. Paced
+        // like that, DFN3 took up to about 3 ms a frame on the reference Mac (docs/
+        // research/noise-suppression.md, "Late frames"): the second of a pair waits.
+        let (clock, mut handover) = handover(|_| 3 * MS);
+        for pair in 0..10u64 {
+            for n in [2 * pair, 2 * pair + 1] {
+                let (out, timely) = at(&clock, &mut handover, 20 * MS * pair as u32, n);
+                if n > 0 {
+                    assert!(result_of(&out, n - 1), "frame {n} ({timely:?})");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_burst_result_not_back_within_the_wait_is_stood_in_for_but_not_late() {
         let (clock, mut handover) = handover(|n| if n == 4 { 5 * MS } else { MS / 2 });
         let _ = paced(&clock, &mut handover, 0..5);
@@ -504,8 +526,8 @@ mod tests {
 
     #[test]
     fn a_slow_start_after_a_restart_isnt_late() {
-        // The reset makes the first frames after a start slower.
-        let (clock, mut handover) = handover(|n| if n == 5 { 13 * MS } else { MS / 2 });
+        // The reset makes the first frames after a start slower: past the wait.
+        let (clock, mut handover) = handover(|n| if n == 5 { 15 * MS } else { MS / 2 });
         let _ = paced(&clock, &mut handover, 0..5);
         handover.restart();
         let out = paced(&clock, &mut handover, 5..10);
