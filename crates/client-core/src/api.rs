@@ -11,9 +11,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
-    CustomEmojiName, InviteId, MessageId, ProfileImageId, ReactionEmoji, Role, Seq, SessionId,
-    StickerId, StickerName, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ChannelMedium, CustomEmojiId, CustomEmojiName, InviteId,
+    MessageId, ProfileImageId, ReactionEmoji, Role, Seq, SessionId, StickerId, StickerName, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanDto, BanRequest, ChangePasswordRequest,
@@ -26,7 +26,7 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MemberDto,
     MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto,
     RateLimitHitDto, RateLimitHitsResponse, ReactionsResponse, RegisterRequest, SearchResponse,
-    SendGifRequest, SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
+    SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
     StickerListResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto, WorkspaceDto,
 };
 
@@ -336,28 +336,11 @@ impl Api {
     pub(crate) async fn post_message(
         &self,
         channel: ChannelId,
-        client_message_id: ClientMessageId,
-        body: &str,
-        attachment_ids: Vec<AttachmentId>,
-        reply_to: Option<MessageId>,
+        req: &PostMessageRequest,
     ) -> Result<MessageDto, ApiError> {
-        let resp = self
-            .http
-            .post(join(
-                &self.base,
-                &format!("/v1/channels/{channel}/messages"),
-            ))
-            .bearer_auth(self.token.expose())
-            .json(&PostMessageRequest {
-                client_message_id,
-                body: body.to_owned(),
-                attachment_ids,
-                reply_to,
-            })
-            .send()
-            .await
-            .map_err(transport)?;
-        check(resp).await?.json().await.map_err(transport)
+        let path = format!("/v1/channels/{channel}/messages");
+        let resp = self.send_json(reqwest::Method::POST, &path, req).await?;
+        resp.json().await.map_err(transport)
     }
 
     pub(crate) async fn account(&self) -> Result<AccountDto, ApiError> {
@@ -565,16 +548,6 @@ impl Api {
             return Ok(None);
         }
         check(resp).await?.json().await.map(Some).map_err(transport)
-    }
-
-    pub(crate) async fn send_gif(
-        &self,
-        channel: ChannelId,
-        req: &SendGifRequest,
-    ) -> Result<MessageDto, ApiError> {
-        let path = format!("/v1/channels/{channel}/gifs");
-        let resp = self.send_json(reqwest::Method::POST, &path, req).await?;
-        resp.json().await.map_err(transport)
     }
 
     pub(crate) async fn voice_media_token(&self) -> Result<MediaGrantDto, ApiError> {

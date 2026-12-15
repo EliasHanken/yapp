@@ -175,8 +175,10 @@ pub struct Shell {
     pub(crate) window_active: bool,
     /// Files picked or dropped to go with the next message.
     pub(crate) pending_files: Vec<PendingFile>,
-    /// Those files are uploading (sending is blocked meanwhile).
-    pub(crate) uploading: bool,
+    /// GIFs picked to go with the next message, one per channel.
+    pub(crate) draft_gifs: crate::draft_gif::DraftGifs,
+    /// A draft with files or a GIF is being sent (another send waits for it).
+    pub(crate) sending: bool,
     /// Local copies of messages' files, as fetched.
     pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
     /// Local copies of profile pictures and banners, as fetched.
@@ -337,7 +339,8 @@ impl Shell {
             window_active: window.is_window_active(),
             motion_checked: None,
             pending_files: Vec::new(),
-            uploading: false,
+            draft_gifs: Default::default(),
+            sending: false,
             local_files: HashMap::new(),
             profile_images: ProfileImages::default(),
             channel_members: Default::default(),
@@ -588,7 +591,7 @@ impl Shell {
         self.highlighted = None;
         self.loading_older = false;
         self.confirm_delete = None;
-        if !self.uploading {
+        if !self.sending {
             self.pending_files.clear();
         }
         // An edit belongs to the channel being left.
@@ -742,6 +745,13 @@ impl Shell {
             Layer::QuickReactions => self.reacting.is_some(),
             Layer::PendingDelete => self.confirm_delete.is_some(),
             Layer::Suggestions => self.shortcode.is_some() || self.mention.is_some(),
+            // Not while it's being sent: it can't be taken back then.
+            Layer::DraftGif => {
+                !self.sending
+                    && self
+                        .channel
+                        .is_some_and(|c| self.draft_gifs.get(c).is_some())
+            }
             Layer::Reply => self.replying_to.is_some(),
             Layer::Selection => self.text_selection.is_some(),
             Layer::Highlight => self.highlighted.is_some(),

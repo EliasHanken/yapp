@@ -130,6 +130,7 @@ fn golden_messages() {
             body: "hello 👋".into(),
             attachment_ids: Vec::new(),
             reply_to: None,
+            gif: None,
         },
     );
     check("message", &message());
@@ -140,6 +141,7 @@ fn golden_messages() {
             body: "yes".into(),
             attachment_ids: Vec::new(),
             reply_to: Some(MessageId::from_uuid(uid(4))),
+            gif: None,
         },
     );
     let mut reply = message();
@@ -742,6 +744,7 @@ fn attachment_types() {
             body: String::new(),
             attachment_ids: vec![photo.id],
             reply_to: None,
+            gif: None,
         },
     );
 }
@@ -1074,6 +1077,19 @@ fn gif_types() {
             gif_id: "happy-cat-AbC123".into(),
             query: Some("happy cat".into()),
             reply_to: None,
+        },
+    );
+    check(
+        "post_message_request_with_gif",
+        &PostMessageRequest {
+            client_message_id: ClientMessageId::from_uuid(uid(5)),
+            body: "look @bob".into(),
+            attachment_ids: Vec::new(),
+            reply_to: Some(MessageId::from_uuid(uid(4))),
+            gif: Some(GifChoice {
+                gif_id: "happy-cat-AbC123".into(),
+                query: Some("happy cat".into()),
+            }),
         },
     );
     check(

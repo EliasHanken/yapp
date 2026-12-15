@@ -831,6 +831,7 @@ async fn post(
         body: format!("load n={nonce} t={}", now_ns()),
         attachment_ids: Vec::new(),
         reply_to: None,
+        gif: None,
     };
     let url = format!("{}/v1/channels/{}/messages", shared.base, channel.as_uuid());
     let started = Instant::now();

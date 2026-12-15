@@ -1,0 +1,9 @@
+{
+  "body": "look @bob",
+  "client_message_id": "01900000-0000-7000-8000-000000000005",
+  "gif": {
+    "gif_id": "happy-cat-AbC123",
+    "query": "happy cat"
+  },
+  "reply_to": "01900000-0000-7000-8000-000000000004"
+}
