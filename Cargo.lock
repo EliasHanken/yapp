@@ -9792,6 +9792,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
 
 [[package]]
+name = "yapp-app-manifest"
+version = "0.0.1"
+dependencies = [
+ "proptest",
+ "semver",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
 name = "yapp-bench"
 version = "0.0.1"
 dependencies = [
