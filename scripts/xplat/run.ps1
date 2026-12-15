@@ -25,8 +25,15 @@ Start-Transcript -Path $Log | Out-Null
 function Step($name) { Write-Host ""; Write-Host "==> $name" }
 function Record($key, $value) { $Steps[$key] = $value; Write-Host "--- ${key}: $value" }
 function Have($cmd) { [bool](Get-Command $cmd -ErrorAction SilentlyContinue) }
-function Run($key, [scriptblock]$block) {
-    & $block
+# `Native <program> <args>`: runs a native program through the pipeline, because in
+# Windows PowerShell 5.1 the transcript doesn't record one that writes straight to the
+# console. The 2>&1 sits on the program itself: on a script block, 5.1 logs every stderr
+# line twice, with an error record. $LASTEXITCODE is still the program's. No named
+# parameters here or in Run, so arguments like -p pass through untouched.
+function Native { $exe, $rest = $args; & $exe @rest 2>&1 | ForEach-Object { "$_" } | Out-Host }
+function Run { # <key> <program> <args>
+    $key, $rest = $args
+    Native @rest
     if ($LASTEXITCODE -eq 0) { Record $key "pass" } else { Record $key "FAIL" }
 }
 # Every exit goes through here, so even a run that stops early leaves a summary and a
@@ -40,11 +47,24 @@ function Finish($code) {
         ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 $Summary
     Get-Content $Summary
     Stop-Transcript | Out-Null
-    # The log is meant to be committed: drop the user name, profile path and machine name
-    # (the transcript header records them).
+    # The log is meant to be committed: drop the checkout's path, the profile path, the
+    # user name and the machine name (the transcript header records the last three; cargo
+    # prints the first two). Paths come as C:\x, C:/x, /c/x (Git Bash) and C:\\x (Rust's
+    # {:?}); the checkout first, as it may sit under the profile. Case-insensitive, as
+    # Windows paths are.
+    $scrub = [ordered]@{}
+    foreach ($pair in @(@((Get-Location).Path, "<repo>"), @($env:USERPROFILE, "<redacted>"))) {
+        $path = $pair[0]
+        if (-not $path) { continue }
+        $scrub[$path] = $pair[1]
+        $scrub[$path.Replace("\", "/")] = $pair[1]
+        $scrub["/" + $path.Substring(0, 1) + $path.Substring(2).Replace("\", "/")] = $pair[1]
+        $scrub[$path.Replace("\", "\\")] = $pair[1]
+    }
+    foreach ($name in @($env:COMPUTERNAME, $env:USERNAME)) { if ($name) { $scrub[$name] = "<redacted>" } }
     $text = Get-Content -Raw $Log
-    foreach ($secret in @($env:USERPROFILE, $env:COMPUTERNAME, $env:USERNAME)) {
-        if ($secret) { $text = $text.Replace($secret, "<redacted>") }
+    foreach ($secret in $scrub.Keys) {
+        $text = [regex]::Replace($text, [regex]::Escape($secret), $scrub[$secret], "IgnoreCase")
     }
     Set-Content -Encoding utf8 -NoNewline -Path $Log -Value $text
     Compress-Archive -Force -Path $Log -DestinationPath "$Log.zip"
@@ -108,8 +128,7 @@ if ($missing) {
 Record "prerequisites" "ok"
 
 Step "libwebrtc (voice; downloaded once, checked against its SHA-256)"
-# Through the pipeline, so the transcript records what it prints, errors included.
-& $GitBash scripts/libwebrtc.sh 2>&1 | ForEach-Object { "$_" } | Out-Host
+Native $GitBash scripts/libwebrtc.sh
 if ($LASTEXITCODE -ne 0) {
     Record "libwebrtc" "FAIL"
     Write-Host "The tests and builds need libwebrtc. Fix the error above, or run scripts/libwebrtc.sh in Git Bash, and re-run."
@@ -118,27 +137,27 @@ if ($LASTEXITCODE -ne 0) {
 Record "libwebrtc" "ok"
 
 Step "machine and toolchain"
-rustc -Vv
+Native rustc -Vv
 Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List
 Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores | Format-List
 Get-CimInstance Win32_VideoController | Select-Object Name, CurrentRefreshRate, CurrentHorizontalResolution, CurrentVerticalResolution | Format-List
 
 Step "cargo test --workspace"
 if ($docker) {
-    docker compose -f deployment/compose.dev.yaml up -d --wait
+    Native docker compose -f deployment/compose.dev.yaml up -d --wait
     $env:DATABASE_URL = "postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp"
-    Run "tests" { cargo test --workspace }
+    Run "tests" cargo test --workspace
 } else {
     Write-Host "NOTICE: Docker absent - excluding yapp-server and its Postgres-backed tests."
-    cargo test --workspace --exclude yapp-server
+    Native cargo test --workspace --exclude yapp-server
     if ($LASTEXITCODE -eq 0) { Record "tests" "pass (server tests skipped: no docker)" } else { Record "tests" "FAIL" }
 }
 
 Step "release builds"
-Run "build_gpui" { cargo build --release -p yapp-gpui -p yapp-bench -p yapp-cli }
+Run "build_gpui" cargo build --release -p yapp-gpui -p yapp-bench -p yapp-cli
 
 Step "fixture"
-if (-not (Test-Path $Fixture)) { .\target\release\yapp-cli.exe fixture build --out $Fixture }
+if (-not (Test-Path $Fixture)) { Native .\target\release\yapp-cli.exe fixture build --out $Fixture }
 if (Test-Path $Fixture) { Record "fixture" "ok"; (Get-FileHash -Algorithm SHA256 $Fixture).Hash } else { Record "fixture" "FAIL" }
 
 $Gpui = Join-Path (Get-Location) "target\release\yapp-gpui.exe"
@@ -157,7 +176,7 @@ if ($env:SKIP_BENCH -eq "1") {
     foreach ($mode in @("launch", "scroll", "switch")) {
         $runs = if ($mode -eq "launch") { 11 } else { 5 }
         $dest = Join-Path $Out "xplat-$Stamp-gpui-$mode.json"
-        Run "bench_gpui_$mode" { .\target\release\yapp-bench.exe desktop --app $Gpui --fixture $Fixture --machine $Machine --runs $runs --mode $mode --out $dest }
+        Run "bench_gpui_$mode" .\target\release\yapp-bench.exe desktop --app $Gpui --fixture $Fixture --machine $Machine --runs $runs --mode $mode --out $dest
     }
 }
 
