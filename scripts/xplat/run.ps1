@@ -150,7 +150,10 @@ Step "yapp-bench"
 if ($env:SKIP_BENCH -eq "1") {
     Record "bench" "skipped (SKIP_BENCH=1)"
 } else {
-    .\target\release\yapp-bench.exe machine | Tee-Object -FilePath (Join-Path $Out "xplat-$Stamp-machine.json")
+    # Not Tee-Object: in PowerShell 5.1 it writes UTF-16, which git stores as binary.
+    $machineJson = .\target\release\yapp-bench.exe machine
+    $machineJson
+    [IO.File]::WriteAllLines((Join-Path (Get-Location) (Join-Path $Out "xplat-$Stamp-machine.json")), [string[]]$machineJson)
     foreach ($mode in @("launch", "scroll", "switch")) {
         $runs = if ($mode -eq "launch") { 11 } else { 5 }
         $dest = Join-Path $Out "xplat-$Stamp-gpui-$mode.json"
