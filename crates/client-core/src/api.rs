@@ -11,9 +11,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ChannelMedium, CustomEmojiId,
-    CustomEmojiName, InviteId, MessageId, ProfileImageId, ReactionEmoji, Role, Seq, SessionId,
-    StickerId, StickerName, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ChannelMedium, CustomEmojiId, CustomEmojiName, InviteId,
+    MessageId, ProfileImageId, ReactionEmoji, Role, Seq, SessionId, StickerId, StickerName, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanDto, BanRequest, ChangePasswordRequest,
