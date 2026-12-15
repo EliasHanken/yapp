@@ -61,13 +61,17 @@ message text in notifications, calls. All on by default.
 
 - **macOS:** UNUserNotificationCenter, which only works from an app bundle
   (`scripts/dev-app.sh` makes `YAPP Dev.app`); run bare, the app shows none. Permission
-  is asked when the first notification is posted, never at launch. Banners show even
+  is asked when the first notification is posted, never at launch (GPUI 0.3 has no call
+  to ask earlier, such as when you turn notifications on, and the notification that
+  prompts may not show while the question is open). Banners show even
   while YAPP is in front (the rules decide, not the system). Silent: YAPP plays its own
   sounds.
 - **Windows:** toast notifications under the AppUserModelID `YAPP.Desktop`, which the app
   registers for its unpackaged exe (`HKCU\Software\Classes\AppUserModelId`). Silent.
-- **Linux:** the freedesktop notification service over D-Bus. Message text is escaped,
-  so a message can't use the service's markup (links, remote images).
+- **Linux:** the freedesktop notification service over D-Bus. Names and message text
+  are escaped (`& < > " '`) in the summary and the body, so nobody can use the service's
+  markup (links, remote images). Windows needs no escaping: GPUI builds the toast's XML
+  node by node (`SetInnerText`); macOS takes plain strings.
 
 No new crates: GPUI 0.3 already carries all three (`objc2-user-notifications`, the
 `windows` crate's toasts, `notify-rust`), so the app grew only by its own code.

@@ -83,12 +83,9 @@ pub fn ring(caller: &str, group: Option<&str>) -> (String, String) {
     (format!("{caller} is calling you"), body)
 }
 
-/// The body as sent to a freedesktop notification server, which may read `<b>`, `<a>`
-/// and `<img>` in it: message text must stay text.
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "freebsd", test)),
-    allow(dead_code)
-)]
+/// Text as sent to a freedesktop notification server, which may read `<b>`, `<a>` and
+/// `<img>` in it (in the body, and with some servers the summary): names and message
+/// text must stay text.
 pub fn escape_markup(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -96,6 +93,8 @@ pub fn escape_markup(text: &str) -> String {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
             c => out.push(c),
         }
     }
@@ -208,11 +207,15 @@ mod tests {
     }
 
     #[test]
-    fn markup_in_a_message_stays_text_for_freedesktop_servers() {
+    fn markup_in_names_and_messages_stays_text_for_freedesktop_servers() {
         assert_eq!(
-            escape_markup(r#"<img src="http://x/y.png"> & <b>hi</b>"#),
-            "&lt;img src=\"http://x/y.png\"&gt; &amp; &lt;b&gt;hi&lt;/b&gt;"
+            escape_markup(r#"<image src="x"/>Bob & co"#),
+            "&lt;image src=&quot;x&quot;/&gt;Bob &amp; co"
         );
-        assert_eq!(escape_markup("plain"), "plain");
+        assert_eq!(
+            escape_markup("</text><action content='x'/>"),
+            "&lt;/text&gt;&lt;action content=&apos;x&apos;/&gt;"
+        );
+        assert_eq!(escape_markup("plain words, 100%"), "plain words, 100%");
     }
 }

@@ -18,6 +18,11 @@ use rules::{ANSWER, DECLINE, Post, Tag};
 pub const APP_ID: &str = "YAPP.Desktop";
 pub const APP_NAME: &str = "YAPP";
 
+/// Whether the system's notification server reads markup in what it shows: the
+/// freedesktop ones may, in the body and (some) in the summary. Windows gets text nodes
+/// (GPUI builds the toast's XML with `SetInnerText`) and macOS plain strings.
+const READS_MARKUP: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
+
 /// Where notifications go: the system, or a fake in tests.
 pub trait Notifier {
     fn show(&mut self, notification: SystemNotification);
@@ -39,14 +44,14 @@ impl Notifier for App {
 pub fn deliver(posts: Vec<Post>, out: &mut impl Notifier) {
     for post in posts {
         match post {
-            Post::Show(notice) => out.show(system_notification(notice)),
+            Post::Show(notice) => out.show(system_notification(notice, READS_MARKUP)),
             Post::Dismiss(tag) => out.dismiss(&tag.encode()),
         }
     }
 }
 
 /// The notice as GPUI posts it: a call gets its buttons.
-fn system_notification(notice: rules::Notice) -> SystemNotification {
+fn system_notification(notice: rules::Notice, reads_markup: bool) -> SystemNotification {
     let actions = match notice.tag {
         Tag::Call(_) => [(ANSWER, "Answer"), (DECLINE, "Decline")]
             .into_iter()
@@ -57,14 +62,17 @@ fn system_notification(notice: rules::Notice) -> SystemNotification {
             .collect(),
         Tag::Message(_) => Vec::new(),
     };
-    // A freedesktop server may read markup in the body; message text must stay text.
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    let body = text::escape_markup(&notice.body);
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    let body = notice.body;
+    // Names and message text are other people's: they must stay text.
+    let (title, body) = match reads_markup {
+        true => (
+            text::escape_markup(&notice.title),
+            text::escape_markup(&notice.body),
+        ),
+        false => (notice.title, notice.body),
+    };
     SystemNotification {
         tag: notice.tag.encode().into(),
-        title: notice.title.into(),
+        title: title.into(),
         body: body.into(),
         actions,
     }
@@ -141,15 +149,41 @@ mod tests {
         assert!(out.shown.is_empty());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn crafted() -> Notice {
+        Notice {
+            tag: Tag::Message(ChannelId::new()),
+            title: r#"<image src="x"/>Bob & co"#.into(),
+            body: "</text><action content='x'/>".into(),
+        }
+    }
+
     #[test]
-    fn on_linux_the_body_goes_out_as_text_not_markup() {
-        let mut out = Fake::default();
-        let ch = ChannelId::new();
-        deliver(
-            vec![Post::Show(notice(Tag::Message(ch), "<b>x</b>"))],
-            &mut out,
+    fn for_a_server_that_reads_markup_names_and_text_stay_text() {
+        let n = system_notification(crafted(), true);
+        assert_eq!(
+            n.title.as_ref(),
+            "&lt;image src=&quot;x&quot;/&gt;Bob &amp; co"
         );
-        assert_eq!(out.shown[0].body.as_ref(), "&lt;b&gt;x&lt;/b&gt;");
+        assert_eq!(
+            n.body.as_ref(),
+            "&lt;/text&gt;&lt;action content=&apos;x&apos;/&gt;"
+        );
+    }
+
+    #[test]
+    fn elsewhere_text_goes_out_as_is() {
+        // macOS takes plain strings, and GPUI builds Windows' toast XML node by node
+        // (`SetInnerText`), so escaping there would show `&amp;` on screen.
+        let n = system_notification(crafted(), false);
+        assert_eq!(n.title.as_ref(), r#"<image src="x"/>Bob & co"#);
+        assert_eq!(n.body.as_ref(), "</text><action content='x'/>");
+    }
+
+    #[test]
+    fn only_freedesktop_servers_get_escaped_text() {
+        assert_eq!(
+            READS_MARKUP,
+            cfg!(any(target_os = "linux", target_os = "freebsd"))
+        );
     }
 }
