@@ -119,3 +119,70 @@ pub fn scrub(text: &str, id: &Identity) -> String {
     }
     out
 }
+
+/// Read `reader` to the end and pass each line to `emit`, [`scrub`]bed. A line longer
+/// than `max_line` bytes keeps only its start, marked `[truncated]`, and the rest of it is
+/// discarded unread by anyone: so a stream without newlines can't grow the buffer, and a
+/// secret cut at the limit is never emitted in two halves that each escape the scrubber.
+pub fn scrubbed_lines(
+    mut reader: impl std::io::BufRead,
+    max_line: u64,
+    id: &Identity,
+    mut emit: impl FnMut(&str),
+) {
+    use std::io::{BufRead as _, Read as _};
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = (&mut reader).take(max_line).read_until(b'\n', &mut line);
+        if line.is_empty() {
+            break; // the end, or an error with nothing read
+        }
+        let whole = line.ends_with(b"\n") || matches!(read, Ok(n) if (n as u64) < max_line);
+        if whole {
+            emit(&scrub(&String::from_utf8_lossy(&line), id));
+        } else {
+            emit(&format!("{} [truncated]\n", scrub_cut(&line, id)));
+            // Drop the rest of the line.
+            loop {
+                let mut rest = Vec::new();
+                match (&mut reader).take(max_line).read_until(b'\n', &mut rest) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) if rest.ends_with(b"\n") => break,
+                    Ok(_) => {}
+                }
+            }
+        }
+        if !matches!(read, Ok(n) if n > 0) {
+            break;
+        }
+    }
+}
+
+/// [`scrub`] for text cut off at an arbitrary byte: also drops a trailing part that could
+/// be the start of a secret (and a character split by the cut), since the scrubber can't
+/// recognise half a secret.
+fn scrub_cut(bytes: &[u8], id: &Identity) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = scrub(text.trim_end_matches('\u{FFFD}'), id);
+    let secrets: Vec<&str> = id
+        .homes
+        .iter()
+        .chain(&id.hosts)
+        .chain(&id.user)
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+        .collect();
+    loop {
+        let partial = secrets
+            .iter()
+            .flat_map(|s| s.char_indices().skip(1).map(|(k, _)| &s[..k]))
+            .filter(|prefix| out.ends_with(prefix))
+            .map(str::len)
+            .max();
+        match partial {
+            Some(n) => out.truncate(out.len() - n),
+            None => return out,
+        }
+    }
+}

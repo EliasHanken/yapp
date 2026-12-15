@@ -134,7 +134,7 @@ struct Running {
     marks: mpsc::Receiver<(String, u64)>,
 }
 
-/// The longest piece of a stderr line read at once.
+/// A longer stderr line keeps only its start, marked `[truncated]`.
 const MAX_LINE: u64 = 64 * 1024;
 
 /// The tail of one run's stderr, filled by a reader thread line by line, each line
@@ -159,22 +159,11 @@ impl StderrCapture {
         self.done.store(false, Ordering::SeqCst);
         let this = Arc::clone(self);
         std::thread::spawn(move || {
-            let mut reader = BufReader::new(stream);
-            let mut line = Vec::new();
-            loop {
-                // A line longer than this is kept in pieces rather than buffered whole.
-                let read = (&mut reader).take(MAX_LINE).read_until(b'\n', &mut line);
-                if !line.is_empty() {
-                    let text = redact::scrub(&String::from_utf8_lossy(&line), &this.identity);
-                    if let Ok(mut tail) = this.tail.lock() {
-                        tail.push(text.as_bytes());
-                    }
-                    line.clear();
+            redact::scrubbed_lines(BufReader::new(stream), MAX_LINE, &this.identity, |text| {
+                if let Ok(mut tail) = this.tail.lock() {
+                    tail.push(text.as_bytes());
                 }
-                if !matches!(read, Ok(n) if n > 0) {
-                    break;
-                }
-            }
+            });
             this.done.store(true, Ordering::SeqCst);
         });
     }

@@ -129,6 +129,7 @@ The report:
 - The app's stderr is kept in `<out>.stderr.log` (e.g. `…-gpui-switch.stderr.log`): the
   last 32 KiB of each run (`--stderr-kib`), under a header with the run's outcome. It is
   scrubbed of the home path, user name and host name, as the `scripts/xplat` logs are.
+  A line over 64 KiB keeps only its start, marked `[truncated]`.
   A failed or stalled run also prints its last 20 lines with the error.
   `--bench-switch` logs each switch it starts, so a stall shows where it stopped.
 - A run whose RSS still reads as 0 after one second of retries omits `memory_rss_mb`

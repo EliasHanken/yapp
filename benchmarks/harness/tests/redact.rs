@@ -83,3 +83,26 @@ fn scrub_ignores_unknown_or_empty_parts() {
     assert!(!me.homes.is_empty());
     assert!(me.user.as_deref().is_some_and(|u| !u.is_empty()));
 }
+
+fn lines_of(input: &str, max_line: u64, id: &Identity) -> String {
+    let mut out = String::new();
+    yapp_bench::redact::scrubbed_lines(input.as_bytes(), max_line, id, |l| out.push_str(l));
+    out
+}
+
+#[test]
+fn an_over_long_line_never_leaks_a_secret_cut_at_the_limit() {
+    let id = Identity::with_homes(&["/home/abc-def"], None, Vec::new());
+    // The 20-byte limit falls inside the home path: "0123456789012/home/a" | "bc-def/x".
+    let out = lines_of("0123456789012/home/abc-def/x\nok /home/abc-def\n", 20, &id);
+    assert!(!out.contains("bc-def"), "{out}");
+    assert!(!out.contains("/home"), "{out}");
+    // The rest of the long line is dropped; the next line is whole and scrubbed.
+    assert_eq!(out, "0123456789012 [truncated]\nok ~\n");
+    // The limit can fall inside a multibyte character of a secret, too.
+    let id = Identity::with_homes(&["/home/zoë"], None, Vec::new());
+    let out = lines_of("012345678/home/zoë\n", 18, &id);
+    assert!(!out.contains("/home/zo"), "{out}");
+    // Short lines are whole and scrubbed as usual.
+    assert_eq!(lines_of("at /home/zoë\n", 64, &id), "at ~\n");
+}
