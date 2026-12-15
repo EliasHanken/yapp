@@ -1,6 +1,6 @@
 //! WebSocket gateway (ADR-0004, ADR-0007): hello → auth → ready → resume → live pump.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -249,6 +249,9 @@ async fn resume(
     readable: &HashMap<ChannelId, Seq>,
     wants_threads: bool,
 ) -> Result<(), u16> {
+    // Channels sent `channel.reset`: their newest page brings the summaries in it, and
+    // the rest come when their thread is opened, so none are replayed one by one.
+    let mut reset = HashSet::new();
     for (channel, cursor) in &hello.resume {
         let Some(latest) = readable.get(channel).copied() else {
             send_frame(
@@ -266,7 +269,13 @@ async fn resume(
         // A client with nothing cached (cursor 0) only needs the newest page; replaying a
         // long history frame by frame would cost far more than one HTTP page.
         let fresh_and_long = cursor.get() == 0 && behind > i64::from(MAX_PAGE);
-        if behind < 0 || behind > state.config.replay_reset_threshold || fresh_and_long {
+        let threshold = state.config.replay_reset_threshold;
+        if behind < 0
+            || behind > threshold
+            || fresh_and_long
+            || (wants_threads && summaries_behind(state, *channel, hello).await? > threshold)
+        {
+            reset.insert(*channel);
             send_frame(
                 socket,
                 &ServerFrame::ChannelReset {
@@ -318,7 +327,10 @@ async fn resume(
                 *channel,
                 cursor.get() == 0,
                 since,
-                wants_threads,
+                Threads {
+                    replies: wants_threads,
+                    summaries: wants_threads && !reset.contains(channel),
+                },
             )
             .await?;
         }
@@ -326,12 +338,31 @@ async fn resume(
     Ok(())
 }
 
+/// How many of `channel`'s thread summaries changed since the client's revision cursor
+/// (counted up to just past the replay threshold).
+async fn summaries_behind(state: &AppState, channel: ChannelId, hello: &Hello) -> Result<i64, u16> {
+    let since = hello.revisions.get(&channel).copied().unwrap_or(0);
+    let cap = state.config.replay_reset_threshold.saturating_add(1);
+    crate::threads::changed_count(&state.pool, channel, since, cap)
+        .await
+        .map_err(|_| close::SERVER_RESTART)
+}
+
+/// What of threads a resumed connection is sent (ADR-0015).
+#[derive(Clone, Copy)]
+struct Threads {
+    /// Changes to replies only in a thread, as `thread.reply_updated`.
+    replies: bool,
+    /// The summaries that changed, as `thread.updated`.
+    summaries: bool,
+}
+
 /// Send the edits and deletes a client missed in `channel`, then `channel.revised`
 /// (ADR-0004 amendment). A client with nothing cached (`fresh`) fetches current state
 /// anyway, so it only gets the marker. Changes to thread-only replies go only to a
-/// client that speaks threads (`threads`), as `thread.reply_updated`, and so do the
-/// thread summaries that changed, as `thread.updated`, after them: a summary says how
-/// far its thread goes, so the client knows which replies it lacks (ADR-0015).
+/// client that speaks threads, as `thread.reply_updated`, and so do the thread summaries
+/// that changed, as `thread.updated`, after them: a summary says how far its thread
+/// goes, so the client knows which replies it lacks (ADR-0015).
 async fn send_revisions(
     socket: &mut WebSocket,
     state: &AppState,
@@ -339,7 +370,7 @@ async fn send_revisions(
     channel: ChannelId,
     fresh: bool,
     since: Option<u64>,
-    threads: bool,
+    threads: Threads,
 ) -> Result<(), u16> {
     let up_to = messaging::last_rev(&state.pool, channel)
         .await
@@ -358,7 +389,7 @@ async fn send_revisions(
             for message in page {
                 after = message.rev;
                 let (frame, audience) = crate::threads::updated(message);
-                if audience == Audience::Threads && !threads {
+                if audience == Audience::Threads && !threads.replies {
                     continue;
                 }
                 send_frame(socket, &frame, state.config.send_timeout)
@@ -369,7 +400,7 @@ async fn send_revisions(
                 break;
             }
         }
-        if threads {
+        if threads.summaries {
             send_thread_changes(socket, state, channel, since, up_to).await?;
         }
     }

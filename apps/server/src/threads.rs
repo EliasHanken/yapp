@@ -177,6 +177,26 @@ pub async fn changed(
     Ok((threads, more))
 }
 
+/// How many of `channel`'s summaries changed after revision `after`, counting no
+/// further than `cap` (resume replays them only up to a limit).
+pub async fn changed_count(
+    pool: &PgPool,
+    channel: ChannelId,
+    after: u64,
+    cap: i64,
+) -> Result<i64, AppError> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (SELECT 1 FROM threads \
+         WHERE channel_id = $1 AND rev > $2 LIMIT $3) changed",
+    )
+    .bind(channel.as_uuid())
+    .bind(after as i64)
+    .bind(cap)
+    .fetch_one(pool)
+    .await?;
+    Ok(n)
+}
+
 /// A reply in the thread under `root` was deleted, at channel revision `rev`: one reply
 /// fewer. `last_seq` stays, as the thread's cursor.
 pub(crate) async fn reply_deleted(

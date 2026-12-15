@@ -16,6 +16,7 @@ use yapp_protocol::http::{
     HistoryResponse, MessageDto, PinsResponse, SavedResponse, SearchResponse, ThreadPageResponse,
 };
 use yapp_protocol::version::{FEATURES_HEADER, THREADS};
+use yapp_server::app::Config;
 
 impl Ctx {
     async fn say(&self, token: &str, ch: ChannelId, text: &str) -> MessageDto {
@@ -540,6 +541,7 @@ async fn replayed(ws: &mut Ws) -> Vec<String> {
             | ServerFrame::ThreadReply { .. }
             | ServerFrame::ThreadReplyUpdated { .. }
             | ServerFrame::ThreadUpdated { .. }
+            | ServerFrame::ChannelReset { .. }
             | ServerFrame::ChannelRevised { .. } => Some(f),
             _ => None,
         })
@@ -548,6 +550,7 @@ async fn replayed(ws: &mut Ws) -> Vec<String> {
             ServerFrame::ThreadUpdated { thread } => {
                 format!("summary {} {}", thread.reply_count, thread.last_seq.get())
             }
+            ServerFrame::ChannelReset { latest_seq, .. } => format!("reset {}", latest_seq.get()),
             ServerFrame::ChannelRevised { rev, .. } => {
                 seen.push(format!("revised {rev}"));
                 return seen;
@@ -625,5 +628,71 @@ async fn thread_history_after_seq_backfills_in_order(pool: PgPool) {
     assert_eq!(
         next.root.thread.unwrap().last_seq,
         Seq::try_from(5).unwrap()
+    );
+}
+
+/// A server that replays at most two changes per channel on resume.
+async fn replaying_two(pool: PgPool) -> Ctx {
+    let config = Config {
+        replay_reset_threshold: 2,
+        ..Config::default()
+    };
+    Ctx::with_config(pool, config).await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn many_changed_summaries_reset_the_channel_instead_of_replaying(pool: PgPool) {
+    let c = replaying_two(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let mut roots = Vec::new();
+    for n in 0..3 {
+        roots.push(c.say(&alice, ch, &format!("root {n}")).await);
+    }
+    let latest = roots[2].seq.unwrap();
+    let resume = BTreeMap::from([(ch, latest)]);
+    let revisions = BTreeMap::from([(ch, last_rev(&c, ch).await)]);
+    // Three threads change while Bob is away: more than the server replays one by one.
+    for root in &roots {
+        c.replied(&alice, ch, root.id, "while away").await;
+    }
+    let now = last_rev(&c, ch).await;
+
+    let mut ws = c
+        .gateway_resuming(&bob, &["resume.v1", THREADS], resume, revisions)
+        .await;
+    assert_eq!(
+        replayed(&mut ws).await,
+        [format!("reset {}", latest.get()), format!("revised {now}")],
+        "the newest page brings the summaries; older ones come when their thread opens"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_reset_channel_gets_no_summary_replay(pool: PgPool) {
+    let c = replaying_two(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let root = c.say(&alice, ch, "root").await;
+    let resume = BTreeMap::from([(ch, root.seq.unwrap())]);
+    let revisions = BTreeMap::from([(ch, last_rev(&c, ch).await)]);
+    c.replied(&alice, ch, root.id, "while away").await;
+    // Too many messages to replay: the channel is reset, and its newest page has the
+    // summary.
+    let mut last = root;
+    for n in 0..3 {
+        last = c.say(&alice, ch, &format!("later {n}")).await;
+    }
+    let now = last_rev(&c, ch).await;
+
+    let mut ws = c
+        .gateway_resuming(&bob, &["resume.v1", THREADS], resume, revisions)
+        .await;
+    assert_eq!(
+        replayed(&mut ws).await,
+        [
+            format!("reset {}", last.seq.unwrap().get()),
+            format!("revised {now}")
+        ]
     );
 }
