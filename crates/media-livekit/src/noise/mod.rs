@@ -54,6 +54,7 @@ mod call;
 mod click_tests;
 mod clock;
 pub(crate) mod dfn3;
+mod frames;
 mod gain;
 mod offload;
 mod processor;

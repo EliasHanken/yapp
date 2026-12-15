@@ -266,13 +266,16 @@ mod tests {
         }
     }
 
+    /// What a [`TestWorker`] does to frame `n`.
+    type Suppress = Box<dyn Fn(u64, &mut [f32; FRAME])>;
+
     /// A worker that negates each frame (or does what the test says to it), one at a
     /// time and in order, taking as long as the test says frame by frame; results are
     /// back once the clock has passed that.
     struct TestWorker {
         clock: TestClock,
         cost: Box<dyn Fn(u64) -> Duration>,
-        suppress: Box<dyn Fn(u64, &mut [f32; FRAME])>,
+        suppress: Suppress,
         capacity: usize,
         /// Handed over and not yet done, with when each will be.
         queued: VecDeque<(Duration, Frame)>,

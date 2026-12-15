@@ -49,6 +49,24 @@ pub struct Reception {
     pub bitrate: Option<u32>,
 }
 
+/// What became of the frames your microphone sent through a neural network noise
+/// suppressor ([`super::NoiseSuppression::Strong`]), which runs beside the audio and
+/// can be late with a frame. A late frame goes out filled in from what the microphone
+/// captured, turned down to the suppressor's level: heard as a short blur in speech at
+/// worst, but many in a row mean the machine can't keep up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NoiseFrames {
+    /// Handed to the model, in 10 ms frames.
+    pub frames: u64,
+    /// Not back after the model had a frame's time.
+    pub late: u64,
+    /// That came right behind the one before (the system catching up), so the engine
+    /// waited a moment for the model.
+    pub bursts: u64,
+    /// That went out filled in: late, or in a burst whose wait ran out.
+    pub stood_in: u64,
+}
+
 /// A call's numbers as an engine measures them, with people by the media server's name.
 /// What it can't measure (yet: the first sample has nothing to compare with) is `None`,
 /// never zero.
@@ -62,6 +80,8 @@ pub struct MeasuredStats {
     pub received: Reception,
     /// The audio codec sent with, as its media type names it, such as "opus".
     pub codec: Option<String>,
+    /// Your microphone's frames through the noise suppression model, if it ran.
+    pub noise_frames: Option<NoiseFrames>,
     /// What you hear, from each person.
     pub people: Vec<MeasuredPerson>,
 }
@@ -86,6 +106,8 @@ pub struct CallStats {
     pub received: Reception,
     /// The audio codec sent with, such as "opus".
     pub codec: Option<String>,
+    /// Your microphone's frames through the noise suppression model, if it ran.
+    pub noise_frames: Option<NoiseFrames>,
     /// What you hear from each person, by user id order.
     pub people: Vec<PersonStats>,
 }
@@ -140,6 +162,7 @@ impl CallStats {
             sent_bitrate: measured.sent_bitrate,
             received: measured.received,
             codec: measured.codec,
+            noise_frames: measured.noise_frames,
             people,
         }
     }
