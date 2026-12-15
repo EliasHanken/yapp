@@ -69,6 +69,8 @@ mod text_input;
 mod text_layout;
 mod text_model;
 mod theme;
+mod thread_panel;
+mod thread_summary;
 mod typing;
 mod unread;
 mod user_card;

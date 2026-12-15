@@ -334,7 +334,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::DeclinesChanged { .. }
                         | ClientEvent::CustomEmojiChanged { .. }
                         | ClientEvent::StickersChanged(_)
-                        | ClientEvent::TypingChanged { .. },
+                        | ClientEvent::TypingChanged { .. }
+                        // The channel's own messages only: replies in threads aren't tailed.
+                        | ClientEvent::ThreadChanged { .. },
                     ) => false,
                     Err(RecvError::Lagged(_)) => true,
                     Err(RecvError::Closed) => break,
@@ -545,6 +547,9 @@ mod tests {
             reactions: Vec::new(),
             gif: None,
             call: None,
+            thread_root: None,
+            thread_seq: None,
+            thread: None,
         }
     }
 

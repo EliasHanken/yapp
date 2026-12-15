@@ -14,7 +14,7 @@ the next frame:
 1. It keeps the view of the channel being left in `views`, and takes the target's kept
    view out of it (`views.rs`). A first visit opens the view instead: it reads every live
    `seq` of the channel, about 5 ms for 100k rows.
-2. It refreshes the kept view (`ChannelView::refresh`, `crates/client-core/src/cache/view.rs`).
+2. It refreshes the kept view (`TimelineView::refresh`, `crates/client-core/src/cache/view.rs`).
    This reads the new rows after the newest `seq` it holds, the local rows, and a
    `count(*)` of the channel's live rows, which detects backfill and deletions.
 3. It builds a new `MessageList`, with a new GPUI `ListState` that has one entry per row,

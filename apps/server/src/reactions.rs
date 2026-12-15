@@ -21,6 +21,9 @@ pub struct Changed {
     pub rev: Option<u64>,
     /// The message's revision afterwards, changed or not.
     pub message_rev: u64,
+    /// Who may hear of it: a reaction on a thread-only reply only reaches apps that
+    /// speak threads (ADR-0015).
+    pub audience: crate::hub::Audience,
 }
 
 impl Changed {
@@ -100,6 +103,11 @@ pub async fn set(
         mine,
         rev,
         message_rev: message_rev.max(0) as u64,
+        audience: if found.thread_only {
+            crate::hub::Audience::Threads
+        } else {
+            crate::hub::Audience::Everyone
+        },
     })
 }
 

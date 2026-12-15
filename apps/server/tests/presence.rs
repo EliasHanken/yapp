@@ -208,6 +208,7 @@ fn an_older_status_never_replaces_a_newer_one() {
             wants_typing: false,
             wants_directory: false,
             wants_calls: false,
+            wants_threads: false,
         });
         rx
     };

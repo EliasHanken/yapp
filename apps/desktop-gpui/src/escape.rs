@@ -19,12 +19,13 @@ pub(crate) enum Layer {
     Suggestions,
     DraftGif,
     Reply,
+    Thread,
     Selection,
     Highlight,
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 11] = [
+    const TOP_FIRST: [Layer; 12] = [
         Layer::Panel,
         Layer::StatusMenu,
         Layer::CallDetails,
@@ -34,6 +35,7 @@ impl Layer {
         Layer::Suggestions,
         Layer::DraftGif,
         Layer::Reply,
+        Layer::Thread,
         Layer::Selection,
         Layer::Highlight,
     ];
@@ -58,13 +60,16 @@ impl Shell {
             Layer::QuickReactions => self.reacting = None,
             Layer::PendingDelete => self.confirm_delete = None,
             Layer::Suggestions => {
-                self.shortcode = None;
-                self.mention = None;
+                let writing_in = self.writing_in();
+                if let Some(composer) = self.composer_mut(writing_in) {
+                    composer.stop_suggesting();
+                }
             }
             Layer::DraftGif => self.remove_draft_gif(cx),
             Layer::Reply => {
-                self.cancel_reply(cx);
+                self.cancel_reply(self.writing_in(), cx);
             }
+            Layer::Thread => self.close_thread(window, cx),
             Layer::Selection => self.clear_text_selection(),
             Layer::Highlight => self.clear_highlight(),
         }

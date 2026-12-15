@@ -19,6 +19,7 @@ use yapp_client_core::emoji::{self, Emoji, Group, SkinTone, TONES};
 use yapp_domain::{ChannelId, MessageId, ReactionEmoji};
 use yapp_protocol::http::{GifDto, StickerDto};
 
+use crate::composer::ComposeTarget;
 use crate::gif_shelf::{GifEvent, GifShelf};
 use crate::shell::{ModalKind, Shell};
 use crate::sticker_shelves::{StickerEvent, StickerShelves};
@@ -571,7 +572,7 @@ impl Render for EmojiPicker {
 /// Where a picked emoji goes.
 #[derive(Clone, Copy)]
 pub(crate) enum EmojiTarget {
-    Composer,
+    Composer(ComposeTarget),
     /// The message being edited: an emoji goes into its text, a GIF replaces its GIF.
     Edit,
     Reaction {
@@ -606,7 +607,7 @@ impl Shell {
     pub(crate) fn writing_target(&self) -> EmojiTarget {
         match &self.editing {
             Some(e) if e.typing_here => EmojiTarget::Edit,
-            _ => EmojiTarget::Composer,
+            _ => EmojiTarget::Composer(ComposeTarget::Channel),
         }
     }
 
@@ -621,12 +622,17 @@ impl Shell {
 
     /// The picker on its Stickers tab, from the composer's sticker button.
     pub(crate) fn open_sticker_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_picker(EmojiTarget::Composer, Kind::Stickers, window, cx);
+        self.open_picker(
+            EmojiTarget::Composer(ComposeTarget::Channel),
+            Kind::Stickers,
+            window,
+            cx,
+        );
     }
 
     /// The picker on its GIFs tab, from the composer's GIF button.
     pub(crate) fn open_gif_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_gif_picker_for(EmojiTarget::Composer, window, cx);
+        self.open_gif_picker_for(EmojiTarget::Composer(ComposeTarget::Channel), window, cx);
     }
 
     /// The picker on its GIFs tab, for `target`.
@@ -651,7 +657,11 @@ impl Shell {
         }
         // Stickers and GIFs are sent, so only from the composer (a reaction is an emoji).
         let (stickers, gifs) = match target {
-            EmojiTarget::Composer => (self.sticker_shelves(cx), self.gif_shelf(cx)),
+            EmojiTarget::Composer(ComposeTarget::Channel) => {
+                (self.sticker_shelves(cx), self.gif_shelf(cx))
+            }
+            // A thread's composer sends text only, for now (ADR-0015).
+            EmojiTarget::Composer(ComposeTarget::Thread) => (None, None),
             // An edit can't turn a message into a sticker.
             EmojiTarget::Edit => (None, self.gif_shelf(cx)),
             EmojiTarget::Reaction { .. } => (None, None),
@@ -699,8 +709,10 @@ impl Shell {
 
     fn emoji_picked(&mut self, target: EmojiTarget, picked: &str, cx: &mut Context<Self>) {
         match target {
-            EmojiTarget::Composer => {
-                self.composer.update(cx, |c, cx| c.insert(picked, cx));
+            EmojiTarget::Composer(target) => {
+                if let Some(composer) = self.composer(target) {
+                    composer.input.update(cx, |c, cx| c.insert(picked, cx));
+                }
             }
             EmojiTarget::Edit => {
                 if let Some(e) = &self.editing {
@@ -717,36 +729,51 @@ impl Shell {
 
     /// After each change in the composer: a just-closed `:shortcode:` becomes its emoji,
     /// and the name or shortcode being typed shows its matches.
-    pub(crate) fn composer_typed(&mut self, cx: &mut Context<Self>) {
-        let (text, cursor) = self.composer_text(cx);
+    pub(crate) fn composer_typed(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+        let Some((text, cursor)) = self.composer_text(target, cx) else {
+            return;
+        };
         if let Some((range, found)) = emoji::closed_shortcode_at(&text, cursor) {
             let typed = emoji::in_tone(found, self.client.skin_tone()).as_str();
-            self.shortcode = None;
-            self.composer
-                .update(cx, |c, cx| c.replace(range, typed, cx));
+            if let Some(composer) = self.composer_mut(target) {
+                composer.shortcode = None;
+                composer
+                    .input
+                    .update(cx, |c, cx| c.replace(range, typed, cx));
+            }
             return;
         }
-        if !self.keep_draft(&text, cx) {
-            return;
+        // The channel's draft is kept, and others told you're typing there.
+        if target == ComposeTarget::Channel {
+            if !self.keep_draft(&text, cx) {
+                return;
+            }
+            self.tell_typing(&text);
         }
-        self.tell_typing(&text);
-        self.suggest(&text, cursor, cx);
+        self.suggest(target, &text, cursor, cx);
     }
 
     /// The caret moved: show matches for the name or shortcode it is now in, if any.
-    pub(crate) fn refresh_suggestions(&mut self, cx: &mut Context<Self>) {
-        let (text, cursor) = self.composer_text(cx);
-        self.suggest(&text, cursor, cx);
+    pub(crate) fn refresh_suggestions(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+        if let Some((text, cursor)) = self.composer_text(target, cx) {
+            self.suggest(target, &text, cursor, cx);
+        }
     }
 
-    fn composer_text(&self, cx: &Context<Self>) -> (String, usize) {
-        let input = self.composer.read(cx);
-        (input.text().to_owned(), input.cursor())
+    fn composer_text(&self, target: ComposeTarget, cx: &Context<Self>) -> Option<(String, usize)> {
+        let input = self.composer(target)?.input.read(cx);
+        Some((input.text().to_owned(), input.cursor()))
     }
 
     /// Matches for the `@name` or `:shortcode` around `cursor`.
-    fn suggest(&mut self, text: &str, cursor: usize, cx: &mut Context<Self>) {
-        self.update_mention(text, cursor, cx);
+    fn suggest(
+        &mut self,
+        target: ComposeTarget,
+        text: &str,
+        cursor: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_mention(target, text, cursor, cx);
         let shortcode = emoji::shortcode_at(text, cursor).and_then(|(range, code)| {
             let custom: Vec<Cell> = self
                 .emoji_here()
@@ -767,23 +794,31 @@ impl Shell {
                 .collect();
             (!found.is_empty()).then_some(ShortcodeMatches { range, found })
         });
-        if shortcode.is_some() || self.shortcode.is_some() {
-            self.shortcode = shortcode;
+        let Some(composer) = self.composer_mut(target) else {
+            return;
+        };
+        if shortcode.is_some() || composer.shortcode.is_some() {
+            composer.shortcode = shortcode;
             cx.notify();
         }
     }
 
-    /// Tab in the composer: use the first match for the `:shortcode` being typed.
-    pub(crate) fn accept_first_match(&mut self, cx: &mut Context<Self>) {
-        if self.accept_first_mention(cx) {
+    /// Tab in a composer: use the first match for the `@name` or `:shortcode` being typed.
+    pub(crate) fn accept_first_match(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+        if self.accept_first_mention(target, cx) {
             return;
         }
-        let Some(matches) = self.shortcode.take() else {
+        let tone = self.client.skin_tone();
+        let Some(composer) = self.composer_mut(target) else {
+            return;
+        };
+        let Some(matches) = composer.shortcode.take() else {
             return;
         };
         if let Some(first) = matches.found.first() {
-            let typed = first.typed(self.client.skin_tone());
-            self.composer
+            let typed = first.typed(tone);
+            composer
+                .input
                 .update(cx, |c, cx| c.replace(matches.range, &typed, cx));
         }
         cx.notify();
@@ -791,8 +826,12 @@ impl Shell {
 
     /// The matches for the `:shortcode` being typed, above the composer; click one (or
     /// press Tab for the first) to use it.
-    pub(crate) fn render_shortcode_matches(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let matches = self.shortcode.as_ref()?;
+    pub(crate) fn render_shortcode_matches(
+        &self,
+        target: ComposeTarget,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let matches = self.composer(target)?.shortcode.as_ref()?;
         let t = self.theme;
         let c = t.colors;
         let tone = self.client.skin_tone();
@@ -838,10 +877,13 @@ impl Shell {
                         .child(format!(":{code}:")),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.shortcode = None;
-                    this.composer
-                        .update(cx, |c, cx| c.replace(range.clone(), &typed, cx));
-                    this.focus_composer(window, cx);
+                    if let Some(composer) = this.composer_mut(target) {
+                        composer.shortcode = None;
+                        composer
+                            .input
+                            .update(cx, |c, cx| c.replace(range.clone(), &typed, cx));
+                    }
+                    this.focus_composer_of(target, window, cx);
                 }))
         });
         Some(

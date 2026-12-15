@@ -25,6 +25,11 @@ pub const CALLS: &str = "calls.v1";
 /// `PUT`/`DELETE /v1/voice/share` (see [`crate::share`]). Older apps ignore the fields.
 pub const SHARE: &str = "share.v1";
 
+/// Threads (ADR-0015): `thread.reply`, `thread.reply_updated` and `thread.updated`. A
+/// reply in a thread only (no channel seq) reaches only connections, and HTTP requests,
+/// that ask for this; older apps never see one.
+pub const THREADS: &str = "threads.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -34,7 +39,18 @@ pub const FEATURES: &[&str] = &[
     DIRECTORY,
     CALLS,
     SHARE,
+    THREADS,
 ];
+
+/// The HTTP request header naming the features a client supports, comma-separated (HTTP
+/// has no `hello`): `Yapp-Features: threads.v1`. A request without it gets what an app
+/// from before the features gets.
+pub const FEATURES_HEADER: &str = "yapp-features";
+
+/// Whether a `Yapp-Features` header value names `feature`.
+pub fn header_names(value: &str, feature: &str) -> bool {
+    value.split(',').any(|f| f.trim() == feature)
+}
 
 /// The version to speak with a peer requesting `client`, if supported.
 pub fn negotiate(client: u32) -> Option<u32> {
