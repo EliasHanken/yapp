@@ -39,23 +39,10 @@ pub(crate) fn ring_line(from: &str, group: bool) -> String {
     }
 }
 
-/// What a conversation's header offers for its call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CallAction {
-    /// No call going: start one (it rings the others).
-    Start,
-    /// A call is going without you: join it.
-    Join,
-}
-
-/// The header's call action, from whether you're in the conversation's call (`here`) and
-/// whether one is going (`going`). In it, the voice bar has the controls instead.
-pub(crate) fn call_action(here: bool, going: bool) -> Option<CallAction> {
-    match (here, going) {
-        (true, _) => None,
-        (false, true) => Some(CallAction::Join),
-        (false, false) => Some(CallAction::Start),
-    }
+/// Whether a conversation's header offers to start a call: only when none is going and
+/// you aren't in one there. Otherwise the stage has Join, or the call's controls.
+pub(crate) fn offers_start(here: bool, going: bool) -> bool {
+    !here && !going
 }
 
 impl Shell {
@@ -70,7 +57,7 @@ impl Shell {
         (self.directs.iter().find(|d| d.id == channel)).map(|d| conversation_name(&d.others))
     }
 
-    /// In a conversation's header: start a call, or join the one going.
+    /// In a conversation's header with no call going: start one (it rings the others).
     pub(crate) fn render_call_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.fixture {
             return None;
@@ -79,16 +66,14 @@ impl Shell {
         let here = self.client.voice_here() == Some(channel);
         let going = !self.client.voice_in(channel).is_empty();
         let t = self.theme;
-        let element = match call_action(here, going)? {
-            CallAction::Start => icon_button("call-start", Icon::Call, "Start a call", &t)
+        if !offers_start(here, going) {
+            return None;
+        }
+        Some(
+            icon_button("call-start", Icon::Call, "Start a call", &t)
                 .on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)))
                 .into_any_element(),
-            CallAction::Join => form::primary_button("call-join", "Join call", true, &t)
-                .py(px(4.0))
-                .on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)))
-                .into_any_element(),
-        };
-        Some(element)
+        )
     }
 
     /// Calls ringing you, one card each, over the top right of the window: who's calling,
@@ -258,13 +243,9 @@ mod tests {
     }
 
     #[test]
-    fn the_header_offers_to_start_a_call_or_join_one_going() {
-        assert_eq!(call_action(false, false), Some(CallAction::Start));
-        assert_eq!(call_action(false, true), Some(CallAction::Join));
-        assert_eq!(
-            call_action(true, true),
-            None,
-            "you're in it: the voice bar has it"
-        );
+    fn the_header_starts_a_call_only_when_none_is_going() {
+        assert!(offers_start(false, false));
+        assert!(!offers_start(false, true), "one is going: the stage has Join");
+        assert!(!offers_start(true, true), "you're in it: the stage has its controls");
     }
 }

@@ -134,6 +134,8 @@ pub struct Shell {
     pub(crate) workspaces: Vec<WorkspaceView>,
     /// Direct-message conversations, newest first; shown with every workspace.
     pub(crate) directs: Vec<DirectView>,
+    /// The call stage folded down to a strip of faces.
+    pub(crate) stage_folded: bool,
     pub(crate) ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
@@ -293,6 +295,7 @@ impl Shell {
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
             directs: Vec::new(),
+            stage_folded: false,
             ws_ix: 0,
             channel: None,
             list: None,
@@ -2035,7 +2038,6 @@ impl Shell {
                     .child(title),
             )
             .child(self.render_topic(cx))
-            .children(self.render_voice_join(cx))
             .children(self.render_call_button(cx))
             .children(self.render_block_toggle(cx))
             .when_some(self.channel.filter(|_| !self.fixture), |d, channel| {
@@ -2220,6 +2222,7 @@ impl Render for Shell {
                 let wide = window.viewport_size().width >= px(INSPECTOR_MIN_WINDOW);
                 let banner = self.render_banner();
                 let header = self.render_header(cx);
+                let stage = self.render_stage(cx);
                 let body = self.render_body(cx);
                 let composer = match self.render_blocked_note() {
                     Some(note) => note,
@@ -2241,6 +2244,7 @@ impl Render for Shell {
                             .flex_col()
                             .child(header)
                             .children(banner)
+                            .children(stage)
                             .child(body)
                             .child(composer),
                     )

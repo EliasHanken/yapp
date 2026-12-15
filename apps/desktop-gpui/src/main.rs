@@ -60,6 +60,7 @@ mod settings;
 mod shell;
 mod sign_in;
 mod status;
+mod stage;
 mod sticker_shelves;
 mod sticker_suggestions;
 mod text_input;

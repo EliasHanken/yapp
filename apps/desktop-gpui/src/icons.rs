@@ -60,6 +60,8 @@ icons! {
     Unpin => "pin-off",
     Channel => "hash",
     Check => "check",
+    Fold => "chevron-up",
+    Unfold => "chevron-down",
     Close => "x",
     Deafen => "headphone-off",
     Delete => "trash-2",

@@ -193,30 +193,6 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Join, for an open voice channel you aren't in on this device.
-    pub(crate) fn render_voice_join(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.fixture {
-            return None;
-        }
-        let ch = self.current_channel()?;
-        if ch.medium != ChannelMedium::Voice || self.client.voice_here() == Some(ch.id) {
-            return None;
-        }
-        let channel = ch.id;
-        let t = self.theme;
-        // In this room on another of your devices: joining moves the seat here.
-        let label = match self.client.my_voice_channel() == Some(channel) {
-            true => "Join here",
-            false => "Join voice",
-        };
-        Some(
-            form::primary_button("join-voice", label, true, &t)
-                .py(px(4.0))
-                .on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)))
-                .into_any_element(),
-        )
-    }
-
     /// Above your card while you're in voice: where, and mute, deafen and leave.
     pub(crate) fn render_voice_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let channel = self.client.my_voice_channel()?;
