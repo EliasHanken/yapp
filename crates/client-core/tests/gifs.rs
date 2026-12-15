@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually, server_config};
+use yapp_client_core::gifs::GifMessage;
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
 use yapp_protocol::http::{GifDto, GifFileDto};
 use yapp_server::gifs::{GifPage, GifProvider, Viewer};
@@ -121,7 +122,7 @@ async fn a_sent_gif_shows_in_the_channel_here_and_for_others(pool: PgPool) {
     let ch = env.s.a_general;
 
     alice
-        .send_gif(ch, &gif("wave"), Some("hello"), None)
+        .send_gif(ch, GifMessage::new(gif("wave"), Some("hello".into())))
         .await
         .unwrap();
     let shows = |who: &ClientHandle| {
@@ -153,9 +154,11 @@ async fn a_gif_can_answer_a_message(pool: PgPool) {
     assert!(eventually(T, || async { id().is_some() }).await);
     let original = id().unwrap();
 
-    bob.send_gif(ch, &gif("wave"), Some("great"), Some(original))
-        .await
-        .unwrap();
+    let answer = GifMessage {
+        reply_to: Some(original),
+        ..GifMessage::new(gif("wave"), Some("great".into()))
+    };
+    bob.send_gif(ch, answer).await.unwrap();
     let answers = |who: &ClientHandle| {
         let who = who.clone();
         async move {
@@ -172,6 +175,97 @@ async fn a_gif_can_answer_a_message(pool: PgPool) {
     assert!(
         eventually(T, || answers(&alice)).await,
         "for the one answered"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_gif_goes_with_text_files_and_a_reply_in_one_message(pool: PgPool) {
+    let env = with_gifs(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let ch = env.s.a_general;
+    let key = bob.send_message(ch, "what's the plan?").await.unwrap();
+    let id = || bob.sent_message(key).unwrap().and_then(|m| m.id);
+    assert!(eventually(T, || async { id().is_some() }).await);
+    let question = id().unwrap();
+    let path = env.dir.path().join("plan.txt");
+    std::fs::write(&path, b"step one").unwrap();
+    let file = alice.upload_attachment(ch, &path).await.unwrap();
+
+    let message = GifMessage {
+        text: "@bob this, all week".into(),
+        attachments: vec![file.clone()],
+        reply_to: Some(question),
+        ..GifMessage::new(gif("party"), Some("party".into()))
+    };
+    alice.send_gif(ch, message).await.unwrap();
+
+    let arrived = |who: &ClientHandle| {
+        let who = who.clone();
+        let file = file.id;
+        async move {
+            let Ok(view) = who.open_channel(ch) else {
+                return false;
+            };
+            let rows = view.rows(0..view.len()).unwrap();
+            rows.last().is_some_and(|r| {
+                r.body == "@bob this, all week"
+                    && r.gif == Some(gif("party"))
+                    && r.attachments.iter().map(|a| a.id).collect::<Vec<_>>() == [file]
+                    && r.reply_to.as_ref().map(|q| q.id) == Some(question)
+            })
+        }
+    };
+    assert!(eventually(T, || arrived(&alice)).await, "one message, here");
+    assert!(eventually(T, || arrived(&bob)).await, "and for others");
+    assert!(
+        eventually(T, || async {
+            bob.mentions(10)
+                .unwrap()
+                .iter()
+                .any(|m| m.message.gif == Some(gif("party")))
+        })
+        .await,
+        "the text's mention reaches bob"
+    );
+    assert_eq!(alice.recent_gifs(), vec![gif("party")]);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_text_with_a_gif_is_checked_before_it_goes(pool: PgPool) {
+    let env = with_gifs(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let message = GifMessage {
+        text: "a".repeat(yapp_domain::MAX_BODY_CHARS + 1),
+        ..GifMessage::new(gif("wave"), None)
+    };
+    assert!(matches!(
+        alice.send_gif(env.s.a_general, message).await,
+        Err(ClientError::InvalidMessage(_))
+    ));
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_gif_needs_a_connection_and_isnt_queued_without_one(pool: PgPool) {
+    let mut env = with_gifs(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let ch = env.s.a_general;
+    let before = alice.open_channel(ch).unwrap().len();
+    env.stop_server().await;
+
+    let message = GifMessage {
+        text: "on my way".into(),
+        ..GifMessage::new(gif("wave"), None)
+    };
+    let sent = alice.send_gif(ch, message).await;
+    assert!(sent.is_err(), "says so, so the app keeps the draft");
+    assert_eq!(
+        alice.open_channel(ch).unwrap().len(),
+        before,
+        "nothing waits in the outbox to go later"
     );
 }
 
@@ -231,11 +325,9 @@ async fn gifs_sent_become_recent_newest_first(pool: PgPool) {
     let ch = env.s.a_general;
     assert!(alice.recent_gifs().is_empty());
 
-    alice.send_gif(ch, &gif("wave"), None, None).await.unwrap();
-    alice
-        .send_gif(ch, &gif("cat"), Some("cat"), None)
-        .await
-        .unwrap();
-    alice.send_gif(ch, &gif("wave"), None, None).await.unwrap();
+    for (id, query) in [("wave", None), ("cat", Some("cat")), ("wave", None)] {
+        let sent = GifMessage::new(gif(id), query.map(str::to_owned));
+        alice.send_gif(ch, sent).await.unwrap();
+    }
     assert_eq!(alice.recent_gifs(), vec![gif("wave"), gif("cat")]);
 }
