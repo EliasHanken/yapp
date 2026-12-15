@@ -30,7 +30,8 @@ use yapp_client_core::call::{
     PersonStats, Reception, Speaker,
 };
 use yapp_client_core::{
-    ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, VoiceInput,
+    ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseSuppression,
+    VoiceInput,
 };
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium};
 use yapp_protocol::http::MediaEngine;
@@ -382,10 +383,12 @@ async fn uses(engine: &FakeEngine, i: usize, want: Ids) -> bool {
 const OPEN: CallControls = CallControls {
     send: true,
     deafened: false,
+    noise_suppression: NoiseSuppression::Strong,
 };
 const MUTED: CallControls = CallControls {
     send: false,
     deafened: false,
+    noise_suppression: NoiseSuppression::Strong,
 };
 
 async fn env_with_media(pool: PgPool) -> (Env, Arc<FakeMediaServer>) {
@@ -490,8 +493,8 @@ async fn mute_deafen_and_push_to_talk_act_on_the_call_without_reconnecting(pool:
     assert!(eventually(T, now(MUTED)).await, "muted: not sending");
     alice.set_self_deaf(true).await.unwrap();
     let deaf = CallControls {
-        send: false,
         deafened: true,
+        ..MUTED
     };
     assert!(
         eventually(T, now(deaf)).await,
@@ -894,8 +897,8 @@ async fn muting_acts_before_the_server_answers_and_unmuting_waits_for_it(pool: P
         async move { alice.set_self_deaf(true).await }
     });
     let deaf = CallControls {
-        send: false,
         deafened: true,
+        ..MUTED
     };
     assert!(eventually(T, now(deaf)).await, "deafened at once");
     deafening.abort();
@@ -1565,4 +1568,124 @@ async fn a_call_report_says_how_it_goes_and_names_no_one(pool: PgPool) {
             "never {never:?}:\n{report}"
         );
     }
+}
+
+/// Waits for `event` among `c`'s events.
+async fn told(events: &mut tokio::sync::broadcast::Receiver<ClientEvent>, event: ClientEvent) {
+    let wait = async { while events.recv().await.unwrap() != event {} };
+    tokio::time::timeout(T, wait).await.expect("announced");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn noise_suppression_is_strong_until_changed_kept_on_this_device_and_used_from_the_start(
+    pool: PgPool,
+) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let alice = device(&env, "alice", "alice", &engine).await;
+    assert_eq!(alice.noise_suppression(), NoiseSuppression::Strong);
+    assert_eq!(NoiseSuppression::default(), NoiseSuppression::Strong);
+    assert_eq!(alice.noise_suppression_active(), None, "no call");
+
+    let mut events = alice.events();
+    alice.set_noise_suppression(NoiseSuppression::Standard);
+    assert_eq!(
+        alice.noise_suppression(),
+        NoiseSuppression::Standard,
+        "at once"
+    );
+    told(&mut events, ClientEvent::NoiseSuppressionChanged).await;
+    alice.shutdown().await;
+
+    // Another run of the app on this device.
+    let alice = ClientHandle::restore(config).await.unwrap().unwrap();
+    assert_eq!(
+        alice.noise_suppression(),
+        NoiseSuppression::Standard,
+        "remembered"
+    );
+    assert!(
+        eventually(T, || async {
+            alice.connection() == ConnectionState::Online
+        })
+        .await
+    );
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(
+        engine.calls.lock().unwrap()[0].controls,
+        vec![CallControls {
+            noise_suppression: NoiseSuppression::Standard,
+            ..OPEN
+        }],
+        "the call starts with it"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn changing_noise_suppression_in_a_call_applies_live_and_shows_what_runs(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    let mut events = alice.events();
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(engine.call(0).unwrap().1, OPEN, "strong from the start");
+    assert_eq!(
+        alice.noise_suppression_active(),
+        None,
+        "until the engine says"
+    );
+
+    engine.report(0, CallEvent::NoiseSuppression(NoiseSuppression::Strong));
+    told(&mut events, ClientEvent::NoiseSuppressionChanged).await;
+    assert_eq!(
+        alice.noise_suppression_active(),
+        Some(NoiseSuppression::Strong)
+    );
+
+    alice.set_noise_suppression(NoiseSuppression::Off);
+    let off = CallControls {
+        noise_suppression: NoiseSuppression::Off,
+        ..OPEN
+    };
+    assert!(
+        eventually(T, || async { engine.call(0).unwrap().1 == off }).await,
+        "applied to the call"
+    );
+    engine.report(0, CallEvent::NoiseSuppression(NoiseSuppression::Off));
+    assert!(
+        eventually(T, || async {
+            alice.noise_suppression_active() == Some(NoiseSuppression::Off)
+        })
+        .await
+    );
+
+    // Strong again, but this headset captures at 16 kHz: the engine falls back.
+    alice.set_noise_suppression(NoiseSuppression::Strong);
+    assert!(eventually(T, || async { engine.call(0).unwrap().1 == OPEN }).await);
+    engine.report(0, CallEvent::NoiseSuppression(NoiseSuppression::Standard));
+    assert!(
+        eventually(T, || async {
+            alice.noise_suppression_active() == Some(NoiseSuppression::Standard)
+        })
+        .await,
+        "what runs, not what was asked for"
+    );
+    assert_eq!(alice.noise_suppression(), NoiseSuppression::Strong);
+    assert_eq!(engine.placed(), 1, "all on the same call");
+
+    alice.leave_voice().await.unwrap();
+    assert!(state_becomes(&alice, CallState::Idle).await);
+    assert_eq!(
+        alice.noise_suppression_active(),
+        None,
+        "no call, nothing runs"
+    );
 }

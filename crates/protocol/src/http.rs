@@ -872,6 +872,9 @@ pub enum RateLimitKind {
     Gifs,
     /// Starting calls in conversations (M2a slice 8); joining one going on is free.
     Calls,
+    /// Showing yourself louder in voice (M2b): unmuting, undeafening, starting or
+    /// switching a share.
+    Voice,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,
@@ -906,6 +909,9 @@ pub struct VoiceStateDto {
     pub self_mute: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub self_deaf: bool,
+    /// What they're sharing (M2b, `share.v1`); left out when nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<crate::share::ShareDto>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -948,6 +954,10 @@ pub struct MediaGrantDto {
     /// Connecting with it fails after this.
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: OffsetDateTime,
+    /// What it lets you send (`share.v1`); the media server refuses the rest. Passes
+    /// from older servers don't say, and are the microphone's.
+    #[serde(default = "crate::share::sources_before_sharing")]
+    pub sources: Vec<crate::share::MediaSource>,
 }
 
 impl std::fmt::Debug for MediaGrantDto {
@@ -958,6 +968,7 @@ impl std::fmt::Debug for MediaGrantDto {
             .field("room", &self.room)
             .field("token", &Redacted)
             .field("expires_at", &self.expires_at)
+            .field("sources", &self.sources)
             .finish()
     }
 }
