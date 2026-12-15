@@ -428,10 +428,23 @@ async fn local_reads_leave_thread_replies_out() {
     assert!(f.cache.search("zebra", 10).unwrap().is_empty());
 }
 
+/// Whether the cache at `path` indexes thread seqs only for replies: a channel message
+/// (nearly every row) has none to index.
+fn thread_index_is_partial(path: &std::path::Path) -> bool {
+    let c = rusqlite::Connection::open(path).unwrap();
+    c.query_row(
+        "SELECT partial FROM pragma_index_list('messages') WHERE name = 'messages_thread'",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
 #[tokio::test]
 async fn migration_17_to_18_keeps_unsent_messages() {
     let f = fixture().await;
     let path = f.dir.path().join("c.sqlite3");
+    assert!(thread_index_is_partial(&path), "a new cache");
     f.cache
         .enqueue_send(f.x, ClientMessageId::new(), body("unsent"), f.me.clone(), 1)
         .await
@@ -461,6 +474,7 @@ async fn migration_17_to_18_keeps_unsent_messages() {
         .unwrap();
     }
     let cache = Cache::open(&path).unwrap();
+    assert!(thread_index_is_partial(&path), "a migrated cache");
     assert_eq!(
         cache.next_outbox(i64::MAX).unwrap().len(),
         1,

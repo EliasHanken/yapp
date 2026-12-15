@@ -20,9 +20,9 @@ async fn post_assigns_seq_and_is_idempotent(pool: PgPool) {
     let b = post_message(&pool, s.alice, s.a_general, k, body("hi again"))
         .await
         .unwrap();
-    assert!(matches!(a, PostOutcome::Created(ref m) if m.seq.map(|s| s.get()) == Some(1)));
+    assert!(matches!(a, PostOutcome::Created(ref p) if p.message.seq.map(|s| s.get()) == Some(1)));
     assert!(
-        matches!(b, PostOutcome::Replayed(ref m) if m.seq.map(|s| s.get()) == Some(1) && m.body.as_str() == "hi")
+        matches!(b, PostOutcome::Replayed(ref p) if p.message.seq.map(|s| s.get()) == Some(1) && p.message.body.as_str() == "hi")
     );
     let c = post_message(
         &pool,
@@ -33,7 +33,7 @@ async fn post_assigns_seq_and_is_idempotent(pool: PgPool) {
     )
     .await
     .unwrap();
-    assert!(matches!(c, PostOutcome::Created(ref m) if m.seq.map(|s| s.get()) == Some(2)));
+    assert!(matches!(c, PostOutcome::Created(ref p) if p.message.seq.map(|s| s.get()) == Some(2)));
 }
 
 #[sqlx::test(migrations = "./migrations")]

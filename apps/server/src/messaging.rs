@@ -9,7 +9,7 @@ use yapp_domain::{
     MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
-    AttachmentDto, AuditAction, CallRecordDto, ChannelDto, GifDto, MessageDto, ReplyRef,
+    AttachmentDto, AuditAction, CallRecordDto, ChannelDto, GifDto, MessageDto, ReplyRef, ThreadDto,
     WorkspaceDto,
 };
 
@@ -26,14 +26,23 @@ use crate::workspaces;
 /// Result of a post: a new message, or the original one for a repeated idempotency key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PostOutcome {
-    Created(MessageDto),
-    Replayed(MessageDto),
+    Created(Posted),
+    Replayed(Posted),
+}
+
+/// A message as posted, with what else changed with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Posted {
+    pub message: MessageDto,
+    /// For a reply in a thread: the thread's summary, read in the same transaction, so a
+    /// post that committed never fails for want of it (ADR-0015).
+    pub thread: Option<ThreadDto>,
 }
 
 impl PostOutcome {
     pub fn message(&self) -> &MessageDto {
         match self {
-            PostOutcome::Created(m) | PostOutcome::Replayed(m) => m,
+            PostOutcome::Created(p) | PostOutcome::Replayed(p) => &p.message,
         }
     }
 }
@@ -287,10 +296,10 @@ async fn try_post(
                 "client_message_id reused".to_owned(),
             )));
         }
+        let message = row.into_dto().map_err(PostError::App)?;
+        let thread = thread_of(&mut tx, &message).await.map_err(PostError::App)?;
         tx.rollback().await?;
-        return Ok(PostOutcome::Replayed(
-            row.into_dto().map_err(PostError::App)?,
-        ));
+        return Ok(PostOutcome::Replayed(Posted { message, thread }));
     }
     if blocks::blocks_direct(&mut tx, author, channel)
         .await
@@ -373,10 +382,21 @@ async fn try_post(
         .bind(id.as_uuid())
         .fetch_one(&mut *tx)
         .await?;
+    let message = row.into_dto().map_err(PostError::App)?;
+    let thread = thread_of(&mut tx, &message).await.map_err(PostError::App)?;
     tx.commit().await?;
-    Ok(PostOutcome::Created(
-        row.into_dto().map_err(PostError::App)?,
-    ))
+    Ok(PostOutcome::Created(Posted { message, thread }))
+}
+
+/// The summary of the thread `message` is a reply in, if it is one.
+async fn thread_of(
+    conn: &mut PgConnection,
+    message: &MessageDto,
+) -> Result<Option<ThreadDto>, AppError> {
+    match message.thread_root {
+        Some(root) => threads::summary(conn, root).await,
+        None => Ok(None),
+    }
 }
 
 /// Give `files` to `message`, in order. Each must be `author`'s unsent upload to
@@ -483,6 +503,8 @@ pub(crate) struct Changing {
     /// A reply only in a thread (no channel seq): news of it goes only to apps that
     /// speak threads (ADR-0015).
     pub(crate) thread_only: bool,
+    /// The thread it's a reply in, if it is one.
+    pub(crate) thread_root: Option<MessageId>,
     pub(crate) workspace: Option<WorkspaceId>,
     /// The revision the change takes.
     pub(crate) rev: i64,
@@ -504,20 +526,22 @@ pub(crate) async fn lock_for_change(
             .bind(channel.as_uuid())
             .fetch_one(&mut *tx)
             .await?;
-    let found: Option<(Uuid, bool, bool, bool)> = sqlx::query_as(
-        "SELECT author_id, deleted_at IS NOT NULL, call IS NOT NULL, seq IS NULL FROM messages \
-         WHERE id = $1 AND channel_id = $2",
+    let found: Option<(Uuid, bool, bool, bool, Option<Uuid>)> = sqlx::query_as(
+        "SELECT author_id, deleted_at IS NOT NULL, call IS NOT NULL, seq IS NULL, thread_root \
+         FROM messages WHERE id = $1 AND channel_id = $2",
     )
     .bind(message.as_uuid())
     .bind(channel.as_uuid())
     .fetch_optional(&mut *tx)
     .await?;
-    let (author, deleted, call_record, thread_only) = found.ok_or(AppError::NotFound)?;
+    let (author, deleted, call_record, thread_only, thread_root) =
+        found.ok_or(AppError::NotFound)?;
     Ok(Changing {
         author: UserId::from_uuid(author),
         deleted,
         call_record,
         thread_only,
+        thread_root: thread_root.map(MessageId::from_uuid),
         workspace: workspace.map(WorkspaceId::from_uuid),
         rev: last_rev + 1,
     })
@@ -712,6 +736,7 @@ pub async fn delete_message(
             tombstone: row.into_dto()?,
             changed: false,
             files: Vec::new(),
+            thread: None,
         });
     }
     sqlx::query(
@@ -726,11 +751,20 @@ pub async fn delete_message(
             .bind(message.as_uuid())
             .fetch_all(&mut *tx)
             .await?;
+    // One reply fewer in its thread; `last_seq` stays, as the thread's cursor.
+    let thread = match found.thread_root {
+        Some(root) => {
+            threads::reply_deleted(&mut tx, root, found.rev).await?;
+            threads::summary(&mut tx, root).await?
+        }
+        None => None,
+    };
     let tombstone = finish_change(tx, channel, message, found.rev).await?;
     Ok(Deleted {
         tombstone,
         changed: true,
         files: files.into_iter().map(AttachmentId::from_uuid).collect(),
+        thread,
     })
 }
 
@@ -741,6 +775,8 @@ pub struct Deleted {
     pub changed: bool,
     /// Its files, whose rows are gone: delete their stored bytes.
     pub files: Vec<AttachmentId>,
+    /// For a reply in a thread: the thread's summary afterwards.
+    pub thread: Option<ThreadDto>,
 }
 
 /// The channel's latest revision: every edit and delete up to it is committed.

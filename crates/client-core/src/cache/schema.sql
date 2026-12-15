@@ -89,7 +89,9 @@ CREATE TABLE messages (
     UNIQUE (author_id, client_message_id)
 );
 CREATE INDEX messages_local ON messages (channel_id, local_id) WHERE state <> 'sent';
-CREATE UNIQUE INDEX messages_thread ON messages (thread_root, thread_seq);
+-- A thread's replies in order. Partial: channel messages, nearly every row, have none.
+CREATE UNIQUE INDEX messages_thread ON messages (thread_root, thread_seq)
+    WHERE thread_root IS NOT NULL;
 -- The rows a channel view lists. Counting and listing them reads only this index, not
 -- the messages: a long channel's rows outgrow SQLite's page cache, and re-reading them
 -- on every switch into it cost ~9 ms for 100k messages (docs/benchmarks/notes/switch-general.md).

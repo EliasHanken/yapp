@@ -914,6 +914,10 @@ pub async fn delete_message(
         let (frame, audience) = crate::threads::updated(deleted.tombstone.clone());
         state.hub.publish_to(channel, &frame, audience);
     }
+    if let Some(thread) = deleted.thread.clone() {
+        let summary = ServerFrame::ThreadUpdated { thread };
+        state.hub.publish_to(channel, &summary, Audience::Threads);
+    }
     Ok(Json(deleted.tombstone))
 }
 
@@ -1437,8 +1441,8 @@ async fn post(
         content,
     )
     .await?;
-    let (status, message) = match outcome {
-        PostOutcome::Created(m) => {
+    let (status, posted) = match outcome {
+        PostOutcome::Created(posted) => {
             if let Some((gifs, choice)) = chosen {
                 gifs.report_sent(
                     state.pool.clone(),
@@ -1447,23 +1451,24 @@ async fn post(
                     choice.query,
                 );
             }
-            (StatusCode::CREATED, m)
+            (StatusCode::CREATED, posted)
         }
         // Published again: the first attempt may have committed and then been cancelled
         // (timeout, client disconnect) before it published. Clients drop duplicates by
         // message id, so a second delivery is harmless; a missing one is not.
-        PostOutcome::Replayed(m) => (StatusCode::OK, m),
+        PostOutcome::Replayed(posted) => (StatusCode::OK, posted),
     };
+    let messaging::Posted { message, thread } = posted;
     // Post-commit only: the transaction is already durable.
     match message.thread_root {
         // A reply only in a thread: never as `message.created`, and only to apps that
         // speak threads, with the thread's new summary (ADR-0015).
-        Some(root) if message.seq.is_none() => {
+        Some(_) if message.seq.is_none() => {
             let reply = ServerFrame::ThreadReply {
                 message: message.clone(),
             };
             state.hub.publish_to(channel, &reply, Audience::Threads);
-            if let Some(thread) = crate::threads::summary(&state.pool, root).await? {
+            if let Some(thread) = thread {
                 let summary = ServerFrame::ThreadUpdated { thread };
                 state.hub.publish_to(channel, &summary, Audience::Threads);
             }

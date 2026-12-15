@@ -1,14 +1,22 @@
 -- Threads (ADR-0015). A thread reply is a row in `messages` under its root, with its own
 -- gap-free `thread_seq`. A reply only in the thread has no channel seq, so the channel's
 -- seqs stay gap-free and every `seq > $n` filter skips it.
-ALTER TABLE messages ALTER COLUMN seq DROP NOT NULL;
-ALTER TABLE messages ADD COLUMN thread_root uuid REFERENCES messages (id) ON DELETE CASCADE;
-ALTER TABLE messages ADD COLUMN thread_seq bigint CHECK (thread_seq > 0);
-ALTER TABLE messages ADD CONSTRAINT messages_seq_or_thread
-    CHECK (seq IS NOT NULL OR thread_root IS NOT NULL);
-ALTER TABLE messages ADD CONSTRAINT messages_thread_seq_with_root
-    CHECK ((thread_root IS NULL) = (thread_seq IS NULL));
-ALTER TABLE messages ADD CONSTRAINT messages_thread_seq_unique UNIQUE (thread_root, thread_seq);
+--
+-- One ALTER TABLE, so `messages` is locked (ACCESS EXCLUSIVE) once and scanned once for
+-- the new checks. The columns are nullable with no default, so adding them rewrites
+-- nothing.
+ALTER TABLE messages
+    ALTER COLUMN seq DROP NOT NULL,
+    ADD COLUMN thread_root uuid REFERENCES messages (id) ON DELETE CASCADE,
+    ADD COLUMN thread_seq bigint CHECK (thread_seq > 0),
+    ADD CONSTRAINT messages_seq_or_thread CHECK (seq IS NOT NULL OR thread_root IS NOT NULL),
+    ADD CONSTRAINT messages_thread_seq_with_root
+        CHECK ((thread_root IS NULL) = (thread_seq IS NULL));
+-- A thread's seqs are unique. Partial: channel messages (nearly every row) aren't in it.
+-- It also serves the thread page (`thread_root = $1 ORDER BY thread_seq`) and the
+-- lookup behind `ON DELETE CASCADE` when a root goes.
+CREATE UNIQUE INDEX messages_thread_seq_unique ON messages (thread_root, thread_seq)
+    WHERE thread_root IS NOT NULL;
 
 -- Each thread's summary, apart from its root's row: a reply then doesn't rewrite the
 -- root (and every index on `messages`, the search one included). `reply_count` counts

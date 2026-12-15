@@ -130,16 +130,37 @@ impl SummaryRow {
 }
 
 /// `root`'s thread summary, if it has one.
-pub async fn summary(pool: &PgPool, root: MessageId) -> Result<Option<ThreadDto>, AppError> {
+pub async fn summary(
+    conn: &mut PgConnection,
+    root: MessageId,
+) -> Result<Option<ThreadDto>, AppError> {
     let row: Option<SummaryRow> = sqlx::query_as(concat!(
         "SELECT ",
         summary_columns!(),
         "FROM threads t WHERE t.root_id = $1"
     ))
     .bind(root.as_uuid())
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?;
     row.map(SummaryRow::into_dto).transpose()
+}
+
+/// A reply in the thread under `root` was deleted, at channel revision `rev`: one reply
+/// fewer. `last_seq` stays, as the thread's cursor.
+pub(crate) async fn reply_deleted(
+    tx: &mut PgConnection,
+    root: MessageId,
+    rev: i64,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "UPDATE threads SET reply_count = reply_count - 1, rev = $2 \
+         WHERE root_id = $1 AND reply_count > 0",
+    )
+    .bind(root.as_uuid())
+    .bind(rev)
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
 }
 
 /// The summaries of those of `messages` that have a thread, put on them.

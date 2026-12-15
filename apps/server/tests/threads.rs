@@ -431,8 +431,45 @@ async fn a_connection_without_threads_v1_gets_no_thread_frames(pool: PgPool) {
             "summary 1",
             "updated \"edited\"",
             "reaction",
-            "updated \"\""
+            "updated \"\"",
+            "summary 0"
         ]
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_a_reply_lowers_the_count_not_last_seq(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let mut ws = c.gateway_with(&bob, &["resume.v1", THREADS]).await;
+    let root = c.say(&alice, ch, "root").await;
+    let first = c.replied(&alice, ch, root.id, "one").await;
+    c.replied(&bob, ch, root.id, "two").await;
+    let delete = |id: MessageId| {
+        c.http
+            .delete(c.url(&format!("/v1/channels/{ch}/messages/{id}")))
+            .bearer_auth(&alice)
+            .send()
+    };
+    assert_eq!(delete(first.id).await.unwrap().status(), StatusCode::OK);
+    // Deleting it again changes nothing.
+    assert_eq!(delete(first.id).await.unwrap().status(), StatusCode::OK);
+
+    let page: ThreadPageResponse = c.thread_page(&bob, ch, root.id).await.json().await.unwrap();
+    let thread = page.root.thread.expect("a summary");
+    assert_eq!((thread.reply_count, thread.last_seq.get()), (1, 2));
+    // Apps that speak threads hear of it, newer than the reply's summary.
+    let mut summaries = Vec::new();
+    while summaries.len() < 3 {
+        if let ServerFrame::ThreadUpdated { thread } = next_message_frame(&mut ws).await {
+            summaries.push((thread.reply_count, thread.rev));
+        }
+    }
+    assert_eq!(summaries.iter().map(|s| s.0).collect::<Vec<_>>(), [1, 2, 1]);
+    assert!(
+        summaries[2].1 > summaries[1].1,
+        "a newer revision: {summaries:?}"
     );
 }
 

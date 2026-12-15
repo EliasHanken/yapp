@@ -31,10 +31,16 @@ feature negotiation.
    `CHECK (seq IS NOT NULL OR thread_root IS NOT NULL)` and `thread_seq` present exactly
    when `thread_root` is. The channel's seqs stay gap-free, hole detection is unchanged,
    and every `seq > $n` filter skips thread replies. Queries that order by `seq` without
-   such a filter must say `seq IS NOT NULL` (Postgres puts NULLs first in `DESC`).
+   such a filter must say `seq IS NOT NULL` (Postgres puts NULLs first in `DESC`). The
+   unique index on `(thread_root, thread_seq)` is partial (`WHERE thread_root IS NOT
+   NULL`), on the server and in the cache: channel messages, nearly every row, stay out of
+   it, and it still serves thread pages and the cascade when a root goes.
 3. **A `threads` table holds each root's summary** (`last_seq`, `reply_count` of replies
    not deleted, `last_reply_at`, the last three distinct repliers newest first, `rev`), so
-   a reply doesn't rewrite its root's row and every index on `messages`.
+   a reply doesn't rewrite its root's row and every index on `messages`. Deleting a reply
+   lowers `reply_count` in the same transaction and keeps `last_seq`, the thread's cursor;
+   `repliers` stays as it was. A post reads the new summary inside its transaction, so a
+   reply that committed is never reported as failed.
 4. **Writes keep ADR-0004's lock.** A reply locks the channel row as every post does, takes
    its thread's `last_seq + 1`, and its summary takes the channel's next `last_rev`.
    Idempotency stays `(author, client_message_id)`; a key replayed into another channel,

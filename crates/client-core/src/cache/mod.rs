@@ -294,7 +294,8 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
                  DROP INDEX messages_local;
                  CREATE INDEX messages_local ON messages (channel_id, local_id)
                      WHERE state <> 'sent';
-                 CREATE UNIQUE INDEX messages_thread ON messages (thread_root, thread_seq);
+                 CREATE UNIQUE INDEX messages_thread ON messages (thread_root, thread_seq)
+                     WHERE thread_root IS NOT NULL;
                  ALTER TABLE outbox ADD COLUMN thread_root BLOB;
                  CREATE TABLE threads (
                      root_id          BLOB PRIMARY KEY,
