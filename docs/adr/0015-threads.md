@@ -122,8 +122,13 @@ feature negotiation.
   the server load tool if busy threads show up.
 - On resume the server replays the summaries changed since the channel's revision cursor,
   after the message changes and before `channel.revised`, to `threads.v1` connections
-  only (slice 3). A summary counting more replies than the cache holds is a hole at the
-  thread's end (`threads.contiguous_seq`, cache v19): it is filled when the thread is
-  opened, and at once for the thread shown and the threads you're in (you wrote the root
-  or a reply; following comes with slice 6). Others stay behind until opened.
+  only (slice 3). More than `replay_reset_threshold` of them reset the channel instead,
+  as a long message gap does, and a reset channel gets none: its newest page carries the
+  summaries in it, and older roots get theirs when their thread is opened.
+- A summary counting more replies than the cache holds is a hole at the thread's end
+  (`threads.contiguous_seq`, cache v19). It is filled when the thread is opened, and soon
+  after for the thread shown and the threads you're in (you wrote the root or a reply;
+  following comes with slice 6). Those are queued when their summary arrives and when a
+  connection starts, not scanned for; the hole filler takes a few per tick, the shown
+  one first, and backs off from failures. Others stay behind until opened.
 - Following, per-thread unread and mentions come in slice 6.

@@ -125,6 +125,12 @@ CREATE TABLE threads (
     contiguous_seq   INTEGER NOT NULL DEFAULT 0
 );
 
+-- Threads with a hole, the one active last first: those you're in are caught up at once.
+CREATE INDEX threads_behind ON threads (last_reply_at_ms) WHERE contiguous_seq < last_seq;
+-- Who replied in each thread: whether you're in one, without reading its replies.
+CREATE INDEX messages_thread_author ON messages (thread_root, author_id)
+    WHERE thread_root IS NOT NULL;
+
 -- What you typed in a thread's composer and haven't sent (this device only), as
 -- channels.draft is for a channel's.
 CREATE TABLE thread_drafts (

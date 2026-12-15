@@ -11,7 +11,7 @@ use tokio::sync::{Notify, broadcast, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_util::sync::CancellationToken;
-use yapp_domain::{ChannelId, MessageId, Seq};
+use yapp_domain::{ChannelId, Seq};
 use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, close};
 use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
@@ -71,8 +71,8 @@ pub(crate) struct Shared {
     pub(crate) upload_limit: std::sync::atomic::AtomicU64,
     /// The server has threads (`threads.v1` in `ready`); false until known.
     pub(crate) server_threads: std::sync::atomic::AtomicBool,
-    /// The thread the app shows, kept caught up (`ClientHandle::show_thread`).
-    pub(crate) shown_thread: std::sync::Mutex<Option<(ChannelId, MessageId)>>,
+    /// Threads to catch up unopened: the one shown and those you're in.
+    pub(crate) thread_catch_up: std::sync::Mutex<crate::threads::CatchUp>,
     /// Who is typing where, and when you last said you were.
     pub(crate) typists: crate::typing::Typists,
     /// Keeps an older workspace list from replacing a newer one.
@@ -80,6 +80,12 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    pub(crate) fn lock_catch_up(&self) -> std::sync::MutexGuard<'_, crate::threads::CatchUp> {
+        self.thread_catch_up
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
     fn set_state(&self, s: ConnectionState) {
         let old = self.state.send_replace(s.clone());
         if old != s {
@@ -396,9 +402,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
         }
         ServerFrame::ThreadUpdated { thread } => {
-            let channel = thread.channel_id;
+            let (channel, root) = (thread.channel_id, thread.root_id);
             match sh.cache.apply_thread(thread).await {
-                Ok(true) => sh.messages_changed(channel),
+                Ok(true) => {
+                    sh.messages_changed(channel);
+                    crate::threads::summary_arrived(sh, channel, root);
+                }
                 Ok(false) => {}
                 Err(e) => {
                     tracing::warn!(error = %e, "storing a thread summary failed");
@@ -696,8 +705,9 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
 // ---- hole filler ----------------------------------------------------------------------
 
 pub(crate) async fn hole_filler(sh: Arc<Shared>) {
-    // When each hole (by timeline and first missing seq) was first seen.
-    let mut first_seen: HashMap<(Timeline, i64), Instant> = HashMap::new();
+    let mut first_seen: HashMap<(ChannelId, i64), Instant> = HashMap::new();
+    // Threads are queued for catching up when a connection starts.
+    let mut was_online = false;
     let mut tick = tokio::time::interval(HOLE_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -706,7 +716,12 @@ pub(crate) async fn hole_filler(sh: Arc<Shared>) {
             () = sh.cancel.cancelled() => return,
         }
         if *sh.state.borrow() != ConnectionState::Online {
+            was_online = false;
             continue;
+        }
+        if !was_online {
+            was_online = true;
+            crate::threads::on_connect(&sh);
         }
         let Ok(channels) = sh.cache.resume_map() else {
             continue;
@@ -717,7 +732,7 @@ pub(crate) async fn hole_filler(sh: Arc<Shared>) {
                 continue;
             };
             for hole in holes {
-                let key = (Timeline::Channel(channel), hole.start().get());
+                let key = (channel, hole.start().get());
                 present.insert(key);
                 // A hole younger than HOLE_MIN_AGE is usually a frame still in flight.
                 let since = *first_seen.entry(key).or_insert_with(Instant::now);
@@ -726,37 +741,10 @@ pub(crate) async fn hole_filler(sh: Arc<Shared>) {
                 }
             }
         }
-        // Threads (ADR-0015): the one shown and those you're in; others wait to be opened.
-        for (channel, root) in threads_to_catch_up(&sh) {
-            let Ok(Some(hole)) = sh.cache.thread_hole(root) else {
-                continue;
-            };
-            let key = (Timeline::Thread { channel, root }, hole.start().get());
-            present.insert(key);
-            let since = *first_seen.entry(key).or_insert_with(Instant::now);
-            if since.elapsed() >= HOLE_MIN_AGE
-                && let Err(e) = crate::threads::catch_up(&sh, channel, root).await
-            {
-                tracing::debug!(error = %e, "catching a thread up failed");
-            }
-        }
         first_seen.retain(|k, _| present.contains(k));
+        // Threads (ADR-0015): the one shown and those you're in; others wait to be opened.
+        crate::threads::catch_up_due(&sh).await;
     }
-}
-
-/// The threads the hole filler keeps caught up: those you're in, and the one shown.
-fn threads_to_catch_up(sh: &Shared) -> Vec<(ChannelId, MessageId)> {
-    let mut threads = sh.cache.threads_behind(sh.user.id).unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "reading threads behind failed");
-        Vec::new()
-    });
-    let shown = *sh.shown_thread.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(shown) = shown
-        && !threads.contains(&shown)
-    {
-        threads.push(shown);
-    }
-    threads
 }
 
 async fn fill_hole(sh: &Arc<Shared>, channel: ChannelId, hole: RangeInclusive<Seq>) {

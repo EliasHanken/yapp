@@ -421,7 +421,7 @@ impl ClientHandle {
             custom_emoji: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),
-            shown_thread: Default::default(),
+            thread_catch_up: Default::default(),
             typists: Default::default(),
             directory_order: Default::default(),
         })
@@ -537,11 +537,7 @@ impl ClientHandle {
     /// The thread the app shows (`None` once closed): while connected, it is kept caught
     /// up, as threads you're in are, also after a reconnect.
     pub fn show_thread(&self, thread: Option<(ChannelId, MessageId)>) {
-        *self
-            .shared
-            .shown_thread
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = thread;
+        self.shared.lock_catch_up().show(thread);
     }
 
     /// Queue a message. Returns once it is durably in the outbox (shown as pending),

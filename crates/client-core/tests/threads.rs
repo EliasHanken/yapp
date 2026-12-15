@@ -465,6 +465,7 @@ async fn migration_17_to_18_keeps_unsent_messages() {
         c.execute_batch(
             "DROP TABLE thread_drafts;
              DROP TABLE threads;
+             DROP INDEX messages_thread_author;
              DROP INDEX messages_thread;
              DROP INDEX messages_local;
              CREATE INDEX messages_local ON messages (channel_id, local_id) WHERE seq IS NULL;
@@ -500,6 +501,35 @@ fn with_summary(root: &MessageDto, count: u32, rev: u64) -> MessageDto {
         thread: Some(summary(root, count, &[], rev)),
         ..root.clone()
     }
+}
+
+#[tokio::test]
+async fn threads_behind_are_those_you_are_in_most_recently_active_first() {
+    let f = fixture().await;
+    let mine = msg(f.x, 1, &f.me, "mine");
+    let replied = msg(f.y, 1, &f.bob, "replied to");
+    let others = msg(f.x, 2, &f.bob, "others'");
+    let current = msg(f.x, 3, &f.me, "current");
+    f.cache
+        .apply_messages(vec![
+            // Your root, two replies behind: the earlier activity, the older revision.
+            with_summary(&mine, 2, 1),
+            // Your reply is held; four more aren't.
+            with_summary(&replied, 5, 9),
+            reply(&replied, 1, &f.me, "me too"),
+            // Nobody asked for this one: it waits to be opened.
+            with_summary(&others, 9, 1),
+            // Caught up.
+            with_summary(&current, 1, 1),
+            reply(&current, 1, &f.bob, "done"),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        f.cache.threads_behind(f.me.id).unwrap(),
+        [(f.y, replied.id), (f.x, mine.id)],
+        "across channels, the thread active last first"
+    );
 }
 
 #[tokio::test]
@@ -711,6 +741,8 @@ async fn migration_18_to_19_keeps_queued_replies_and_summaries() {
         let c = rusqlite::Connection::open(&path).unwrap();
         c.execute_batch(
             "DROP TABLE thread_drafts;
+             DROP INDEX threads_behind;
+             DROP INDEX messages_thread_author;
              ALTER TABLE threads DROP COLUMN contiguous_seq;
              PRAGMA user_version = 18;",
         )

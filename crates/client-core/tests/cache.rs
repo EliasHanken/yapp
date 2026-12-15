@@ -557,6 +557,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
             "DROP INDEX messages_live;
              DROP TABLE thread_drafts;
              DROP TABLE threads;
+             DROP INDEX messages_thread_author;
              DROP INDEX messages_thread;
              ALTER TABLE messages DROP COLUMN thread_root;
              ALTER TABLE messages DROP COLUMN thread_seq;
@@ -788,6 +789,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              DROP INDEX messages_live;
              DROP TABLE thread_drafts;
              DROP TABLE threads;
+             DROP INDEX messages_thread_author;
              DROP INDEX messages_thread;
              ALTER TABLE messages DROP COLUMN thread_root;
              ALTER TABLE messages DROP COLUMN thread_seq;

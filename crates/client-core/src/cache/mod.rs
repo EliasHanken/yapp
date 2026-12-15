@@ -8,6 +8,7 @@ mod drafts;
 mod prefs;
 mod read;
 mod read_state;
+mod threads;
 mod view;
 mod writer;
 
@@ -278,6 +279,10 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             let tx = conn.unchecked_transaction()?;
             tx.execute_batch(
                 "ALTER TABLE threads ADD COLUMN contiguous_seq INTEGER NOT NULL DEFAULT 0;
+                 CREATE INDEX threads_behind ON threads (last_reply_at_ms)
+                     WHERE contiguous_seq < last_seq;
+                 CREATE INDEX messages_thread_author ON messages (thread_root, author_id)
+                     WHERE thread_root IS NOT NULL;
                  CREATE TABLE thread_drafts (
                      root_id    BLOB PRIMARY KEY,
                      channel_id BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
@@ -1254,77 +1259,6 @@ impl Cache {
                     }
                 }
             }
-        })
-    }
-
-    /// How far the thread under `root` is held without gaps, and how far its summary
-    /// says it goes; `None` if no summary is held.
-    pub(crate) fn thread_cursor(&self, root: MessageId) -> Result<Option<(Seq, Seq)>> {
-        self.inner.reads.with(|conn| {
-            let cursor: Option<(i64, i64)> = conn
-                .query_row(
-                    "SELECT contiguous_seq, last_seq FROM threads WHERE root_id = ?1",
-                    [blob(root.as_uuid())],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            cursor
-                .map(|(held, last)| Ok((seq(held)?, seq(last)?)))
-                .transpose()
-        })
-    }
-
-    /// The replies missing at the end of the thread under `root`: after those held
-    /// without gaps, up to the last its summary counts (ADR-0015). `None` when caught
-    /// up, or when no summary is held to say.
-    pub fn thread_hole(&self, root: MessageId) -> Result<Option<RangeInclusive<Seq>>> {
-        Ok(match self.thread_cursor(root)? {
-            Some((held, last)) if held < last => Some(seq(held.get() + 1)?..=last),
-            _ => None,
-        })
-    }
-
-    /// The `before_seq` to fetch older replies of the thread under `root` from: the
-    /// start of the newest run of replies held, or `None` once the thread's start is
-    /// held (or none of it is: catching up fetches the newest page first).
-    pub fn thread_older_cursor(&self, root: MessageId) -> Result<Option<Seq>> {
-        self.inner.reads.with(|conn| {
-            let start: Option<i64> = conn.query_row(
-                "SELECT MAX(m.thread_seq) FROM messages m
-                 WHERE m.thread_root = ?1 AND m.thread_seq IS NOT NULL
-                 AND NOT EXISTS (SELECT 1 FROM messages p
-                     WHERE p.thread_root = m.thread_root AND p.thread_seq = m.thread_seq - 1)",
-                [blob(root.as_uuid())],
-                |r| r.get(0),
-            )?;
-            match start {
-                None | Some(1) => Ok(None),
-                Some(s) => Ok(Some(seq(s)?)),
-            }
-        })
-    }
-
-    /// Threads with a hole that you're in: you wrote the message they're under, or a
-    /// reply in them. They are caught up at once, so they're right without opening
-    /// them; others wait to be opened. (Following by hand and by mention comes with the
-    /// server's follow state, threads plan slice 6.)
-    pub fn threads_behind(&self, me: UserId) -> Result<Vec<(ChannelId, MessageId)>> {
-        self.inner.reads.with(|conn| {
-            let mut stmt = conn.prepare_cached(
-                "SELECT t.channel_id, t.root_id FROM threads t
-                 WHERE t.contiguous_seq < t.last_seq
-                 AND (EXISTS (SELECT 1 FROM messages r WHERE r.id = t.root_id AND r.author_id = ?1)
-                   OR EXISTS (SELECT 1 FROM messages m
-                       WHERE m.thread_root = t.root_id AND m.author_id = ?1))
-                 ORDER BY t.rev",
-            )?;
-            let rows = stmt.query_map([blob(me.as_uuid())], |r| {
-                Ok((
-                    ChannelId::from_uuid(uuid_at(r, 0)?),
-                    MessageId::from_uuid(uuid_at(r, 1)?),
-                ))
-            })?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 
