@@ -356,9 +356,14 @@ impl Shell {
                 .line_height(px(MESSAGE_ROW))
                 .child(rich.unwrap_or_else(|| row.body.clone().into_any_element()))
         });
-        let files = (!row.attachments.is_empty())
-            .then(|| self.render_attachments(&row.attachments, cx).into_any_element());
-        let gif = row.gif.as_ref().map(|g| self.render_gif(g, row.local_id, cx));
+        let files = (!row.attachments.is_empty()).then(|| {
+            self.render_attachments(&row.attachments, cx)
+                .into_any_element()
+        });
+        let gif = row
+            .gif
+            .as_ref()
+            .map(|g| self.render_gif(g, row.local_id, cx));
         div()
             .id("thread-root")
             .role(Role::Article)
