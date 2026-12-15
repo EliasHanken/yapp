@@ -42,6 +42,18 @@ pub(crate) fn ring_line(from: &str, group: bool) -> String {
     }
 }
 
+/// Who's already in a group's call, under its ring; `None` while only the caller is
+/// (the ring names them).
+pub(crate) fn in_call_line(names: &[String]) -> Option<String> {
+    let who = match names {
+        [] | [_] => return None,
+        [a, b] => format!("{a} and {b}"),
+        [a, b, c] => format!("{a}, {b} and {c}"),
+        [a, b, rest @ ..] => format!("{a}, {b} and {} others", rest.len()),
+    };
+    Some(format!("{who} are in the call"))
+}
+
 /// Whether a conversation's header offers to start a call: only when none is going and
 /// you aren't in one there. Otherwise the stage has Join, or the call's controls.
 pub(crate) fn offers_start(here: bool, going: bool) -> bool {
@@ -99,9 +111,17 @@ impl Shell {
             let direct = self.directs.iter().find(|d| d.id == channel);
             let group = direct.is_some_and(|d| d.others.len() > 1);
             let line = ring_line(&from, group);
+            // In a group: who's already in the call, else whose group it is.
+            let in_call: Vec<String> = self
+                .client
+                .voice_in(channel)
+                .iter()
+                .filter_map(|v| self.client.known_user(v.user_id))
+                .map(|u| u.display_name)
+                .collect();
             let place = direct
                 .filter(|_| group)
-                .map(|d| conversation_name(&d.others));
+                .map(|d| in_call_line(&in_call).unwrap_or_else(|| conversation_name(&d.others)));
             div()
                 .id(SharedString::from(format!("ring-{channel}")))
                 .role(Role::Dialog)
@@ -253,6 +273,28 @@ mod tests {
     fn a_ring_names_who_is_calling_and_whether_it_is_a_group() {
         assert_eq!(ring_line("Bob", false), "Bob is calling");
         assert_eq!(ring_line("Bob", true), "Bob is calling the group");
+    }
+
+    #[test]
+    fn a_group_ring_says_who_is_already_in_the_call() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            in_call_line(&names(&["Bob"])),
+            None,
+            "the ring already names them"
+        );
+        assert_eq!(
+            in_call_line(&names(&["Bob", "Dan"])).as_deref(),
+            Some("Bob and Dan are in the call")
+        );
+        assert_eq!(
+            in_call_line(&names(&["Bob", "Dan", "Eve"])).as_deref(),
+            Some("Bob, Dan and Eve are in the call")
+        );
+        assert_eq!(
+            in_call_line(&names(&["Bob", "Dan", "Eve", "Fay", "Gus"])).as_deref(),
+            Some("Bob, Dan and 3 others are in the call")
+        );
     }
 
     #[test]
