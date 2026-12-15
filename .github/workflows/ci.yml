@@ -8,14 +8,19 @@
 # counts as passing), and a newer push to the same branch cancels the running one.
 name: ci
 
+# CI minutes cost money (founder, 2026-12-15: a $25 monthly limit), so:
+# - Pull requests run Linux once they're out of draft. The pull request is what's tested,
+#   so main isn't built again after each merge.
+# - Windows (about twice the price per minute) runs nightly on main if it changed, and
+#   by hand (`gh workflow run ci.yml --ref <branch>`) for a pull request whose code
+#   touches the platform: audio, files and paths, the keychain.
 on:
-  push:
-    branches: [main]
-    paths-ignore: ["docs/**", "**/*.md"]
   # No paths filter here: required checks must report on every pull request, so the
-  # `changes` job decides instead. `ready_for_review` runs Windows when a draft is done.
+  # `changes` job decides instead.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: "0 3 * * *"
   workflow_dispatch:
 
 permissions:
@@ -54,8 +59,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          # Pushes are filtered by `paths-ignore` above; a pull request builds unless it
-          # only touches docs.
+          # The nightly run builds only if main changed in the last day; by hand, always.
+          # A pull request builds unless it only touches docs.
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            since=$(date -u -d '25 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+            n=$(gh api "repos/$GH_REPO/commits?sha=main&since=$since" --jq length)
+            if [ "$n" -gt 0 ]; then code=true; else code=false; fi
+            echo "code=$code" >> "$GITHUB_OUTPUT"; exit 0
+          fi
           if [ -z "$PR" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           files=$(gh api "repos/$GH_REPO/pulls/$PR/files" --paginate --jq '.[].filename')
           if printf '%s\n' "$files" | grep -qvE '^docs/|\.md$'; then code=true; else code=false; fi
@@ -64,7 +75,8 @@ jobs:
   linux:
     name: Linux (fmt, clippy, deny, test)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    # Drafts are checked locally (`scripts/check.sh`); marking one ready runs this.
+    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
@@ -185,9 +197,11 @@ jobs:
   windows:
     name: Windows (clippy, test)
     needs: changes
-    # A draft's Windows job is skipped; GitHub won't merge a draft, and marking it ready
-    # runs this.
-    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
+    # Nightly or by hand. On a pull request it's skipped, which counts as passed for
+    # the required check.
+    if: >-
+      needs.changes.outputs.code == 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
