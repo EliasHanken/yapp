@@ -1126,8 +1126,12 @@ impl Shell {
 
     /// Scroll to the cached message `local_id` and highlight it.
     pub(crate) fn reveal_row(&mut self, local_id: i64) {
-        if let Some(list) = &self.list
-            && let Ok(Some(ix)) = list.view.position_of(local_id)
+        // In the open thread if it's a reply there, else in the channel.
+        let lists = [self.thread.as_ref().map(|t| &t.list), self.list.as_ref()];
+        if let Some((list, ix)) = lists
+            .into_iter()
+            .flatten()
+            .find_map(|l| Some((l, l.view.position_of(local_id).ok()??)))
         {
             crate::list_scroll::reveal(&list.state, ix);
             self.highlighted = Some(local_id);
