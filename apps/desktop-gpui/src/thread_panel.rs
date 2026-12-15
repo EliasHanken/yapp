@@ -324,8 +324,8 @@ impl Shell {
         )
     }
 
-    /// The message the thread is under, at its top: who, when and what, without actions
-    /// (they're on its row in the channel).
+    /// The message the thread is under, at its top: who, when and everything it holds,
+    /// without actions (they're on its row in the channel).
     fn render_thread_root(&mut self, row: &MessageView, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
@@ -347,6 +347,18 @@ impl Shell {
             row.author.display_name,
             body.chars().take(280).collect::<String>()
         ));
+        // What the message holds, as in the channel: its text (custom emoji as images),
+        // then its files and GIF.
+        let text = (!row.body.trim().is_empty()).then(|| {
+            let rich = self.render_body_with_emoji(&row.body, c.ink);
+            div()
+                .text_size(px(t.size.body))
+                .line_height(px(MESSAGE_ROW))
+                .child(rich.unwrap_or_else(|| row.body.clone().into_any_element()))
+        });
+        let files = (!row.attachments.is_empty())
+            .then(|| self.render_attachments(&row.attachments, cx).into_any_element());
+        let gif = row.gif.as_ref().map(|g| self.render_gif(g, row.local_id, cx));
         div()
             .id("thread-root")
             .role(Role::Article)
@@ -382,12 +394,9 @@ impl Shell {
                                     .child(time),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_size(px(t.size.body))
-                            .line_height(px(MESSAGE_ROW))
-                            .child(body),
-                    ),
+                    .children(text)
+                    .children(files)
+                    .children(gif),
             )
             .into_any_element()
     }
