@@ -549,8 +549,17 @@ async fn a_v16_cache_gains_the_live_rows_index() {
     drop(cache);
     {
         let c = rusqlite::Connection::open(&path).unwrap();
-        c.execute_batch("DROP INDEX messages_live; PRAGMA user_version = 16;")
-            .unwrap();
+        // Back to the v16 shape: no live-rows index, and no threads (v18).
+        c.execute_batch(
+            "DROP INDEX messages_live;
+             DROP TABLE threads;
+             DROP INDEX messages_thread;
+             ALTER TABLE messages DROP COLUMN thread_root;
+             ALTER TABLE messages DROP COLUMN thread_seq;
+             ALTER TABLE outbox DROP COLUMN thread_root;
+             PRAGMA user_version = 16;",
+        )
+        .unwrap();
     }
     let cache = Cache::open(&path).unwrap();
     drop(cache);
