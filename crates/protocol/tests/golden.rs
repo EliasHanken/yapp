@@ -863,6 +863,7 @@ fn voice_types() {
         channel_id: lounge,
         self_mute: true,
         self_deaf: false,
+        sharing: None,
     };
     check(
         "join_voice_response",
@@ -881,6 +882,7 @@ fn voice_types() {
                 room: "01900000-0000-7000-8000-000000000003".into(),
                 token: "header.claims.signature".into(),
                 expires_at: time::macros::datetime!(2026-12-14 12:10 UTC),
+                sources: vec![yapp_protocol::share::MediaSource::Microphone],
             }),
         },
     );
@@ -939,6 +941,102 @@ fn voice_types() {
     check(
         "frame_voice_seat_elsewhere",
         &ServerFrame::VoiceSeat { channel_id: None },
+    );
+}
+
+// Screen sharing (M2b, `share.v1`).
+
+#[test]
+fn share_types() {
+    use yapp_protocol::share::{MediaSource, ShareDto, ShareKind, StartShareRequest};
+    check(
+        "start_share_request",
+        &StartShareRequest {
+            kind: Some(ShareKind::Window),
+        },
+    );
+    check(
+        "start_share_request_without_kind",
+        &StartShareRequest::default(),
+    );
+    check(
+        "frame_voice_joined_sharing",
+        &ServerFrame::VoiceJoined(VoiceStateDto {
+            user_id: UserId::from_uuid(uid(1)),
+            channel_id: ChannelId::from_uuid(uid(3)),
+            self_mute: false,
+            self_deaf: false,
+            sharing: Some(ShareDto {
+                kind: Some(ShareKind::Screen),
+                since: datetime!(2026-12-15 18:30 UTC),
+            }),
+        }),
+    );
+    check(
+        "media_grant_with_sharing",
+        &MediaGrantDto {
+            engine: MediaEngine::LiveKit,
+            url: "wss://media.example.org".into(),
+            room: "01900000-0000-7000-8000-000000000003".into(),
+            token: "header.claims.signature".into(),
+            expires_at: datetime!(2026-12-15 18:31 UTC),
+            sources: vec![
+                MediaSource::Microphone,
+                MediaSource::ScreenShare,
+                MediaSource::ScreenShareAudio,
+            ],
+        },
+    );
+}
+
+#[test]
+fn voice_rate_limit() {
+    check("rate_limit_voice", &RateLimitKind::Voice);
+}
+
+#[test]
+fn what_older_servers_send_reads_as_no_sharing() {
+    use yapp_protocol::share::MediaSource;
+    // As M2a's servers send it.
+    let joined: JoinVoiceResponse = serde_json::from_str(
+        r#"{
+            "media": {
+                "engine": "livekit",
+                "expires_at": "2026-12-14T12:10:00Z",
+                "room": "01900000-0000-7000-8000-000000000003",
+                "token": "header.claims.signature",
+                "url": "wss://media.example.org"
+            },
+            "states": [{
+                "channel_id": "01900000-0000-7000-8000-000000000003",
+                "self_mute": true,
+                "user_id": "01900000-0000-7000-8000-000000000001"
+            }]
+        }"#,
+    )
+    .unwrap();
+    let pass = joined.media.unwrap();
+    assert_eq!(
+        pass.sources,
+        vec![MediaSource::Microphone],
+        "a pass that doesn't list its sources is the microphone's"
+    );
+    assert_eq!(joined.states[0].sharing, None);
+}
+
+#[test]
+fn sources_and_kinds_this_app_does_not_know_still_read() {
+    use yapp_protocol::share::{MediaSource, ShareDto, ShareKind, StartShareRequest};
+    let sources: Vec<MediaSource> = serde_json::from_str(r#"["microphone","hologram"]"#).unwrap();
+    assert_eq!(sources, vec![MediaSource::Microphone, MediaSource::Unknown]);
+    let share: ShareDto =
+        serde_json::from_str(r#"{"kind":"application","since":"2026-12-15T18:30:00Z"}"#).unwrap();
+    assert_eq!(share.kind, Some(ShareKind::Other));
+    let start: StartShareRequest = serde_json::from_str(r#"{"kind":"application"}"#).unwrap();
+    assert_eq!(
+        start.kind,
+        Some(ShareKind::Other),
+        "a kind from a newer app reads as other"
     );
 }
 

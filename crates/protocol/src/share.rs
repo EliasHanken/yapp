@@ -1,0 +1,64 @@
+//! Screen sharing (M2b, feature `share.v1`): what a media pass lets you send into a
+//! call's room, and who in a call is sharing. Sharing shows in each person's voice
+//! state ([`crate::http::VoiceStateDto::sharing`]) the way muting does; the app that
+//! shares says when it starts and stops (`PUT` and `DELETE /v1/voice/share`), and the
+//! media server only carries a share the pass allows.
+//!
+//! The app says it rather than the server watching the media server's track events: the
+//! server takes no events from the media server, only the app knows whether it shares a
+//! window or a screen, and people in the call see the share's track itself.
+
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+/// Something a media pass lets you send into a call's room
+/// ([`crate::http::MediaGrantDto::sources`]). The media server refuses the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaSource {
+    Microphone,
+    /// A window or a whole screen, as video.
+    ScreenShare,
+    /// The sound of what is shared.
+    ScreenShareAudio,
+    Camera,
+    /// A source a newer server allows that this build doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What someone shares, when their app knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareKind {
+    /// One window.
+    Window,
+    /// A whole display.
+    Screen,
+    /// A kind this build doesn't know.
+    #[serde(other)]
+    Other,
+}
+
+/// Someone in a call is sharing: what, if known, and since when.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ShareKind>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub since: OffsetDateTime,
+}
+
+/// `PUT /v1/voice/share`: you started sharing from the device that holds your seat (or
+/// switched to another window or screen: `since` stays). Forbidden where you may not
+/// share; not found without a seat on this device. `DELETE /v1/voice/share` stops it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StartShareRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ShareKind>,
+}
+
+/// What a pass from a server older than `share.v1` allows, which doesn't say.
+pub fn sources_before_sharing() -> Vec<MediaSource> {
+    vec![MediaSource::Microphone]
+}

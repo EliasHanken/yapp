@@ -19,6 +19,7 @@ use tokio_tungstenite::tungstenite::Message;
 use yapp_domain::{ChannelId, WorkspaceId};
 use yapp_protocol::gateway::{ClientFrame, Hello};
 use yapp_protocol::http::{CreateChannelResponse, JoinVoiceResponse, MediaEngine, MediaGrantDto};
+use yapp_protocol::share::MediaSource;
 use yapp_server::app::Config;
 use yapp_server::media::{BoxFuture, Credential, MediaBackend, Occupant, Pass};
 
@@ -159,6 +160,19 @@ async fn a_seat_comes_with_a_pass_into_that_room_only(pool: PgPool) {
     );
     let pass = backend.passes.lock().unwrap()[0].clone();
     assert_eq!((pass.user, pass.channel), (c.s.alice, room));
+    let speak_and_share = vec![
+        MediaSource::Microphone,
+        MediaSource::ScreenShare,
+        MediaSource::ScreenShareAudio,
+    ];
+    assert_eq!(
+        pass.sources, speak_and_share,
+        "anyone who may join may speak and share, for now (M2b decision 3)"
+    );
+    assert_eq!(
+        grant.sources, pass.sources,
+        "the app is told what it may send"
+    );
     let lasts = pass.expires_at - pass.not_before;
     assert!(
         lasts > time::Duration::ZERO && lasts <= time::Duration::seconds(60),
@@ -176,6 +190,7 @@ async fn a_seat_comes_with_a_pass_into_that_room_only(pool: PgPool) {
     assert_eq!(r.status(), StatusCode::OK);
     let fresh: MediaGrantDto = r.json().await.unwrap();
     assert_eq!(fresh.room, room.to_string(), "for the room you're in");
+    assert_eq!(fresh.sources, speak_and_share);
 }
 
 #[sqlx::test(migrations = "./migrations")]
