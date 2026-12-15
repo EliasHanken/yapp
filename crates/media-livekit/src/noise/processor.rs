@@ -335,10 +335,10 @@ impl CaptureNoise {
                     dfn3.restart();
                     self.used = Used::Dfn3;
                 }
-                let timely = dfn3.process(samples, &mut self.processed);
+                let handed = dfn3.process(samples, &mut self.processed);
                 samples.copy_from_slice(&self.processed);
                 // A missed frame in a burst isn't the model's fault: it had no time.
-                if self.dfn3_budget.record(timely == Timely::Late) {
+                if self.dfn3_budget.record(handed.timely == Timely::Late) {
                     self.dfn3_too_slow = true;
                 }
                 Running::Dfn3

@@ -37,9 +37,10 @@ use super::clock::SharedClock;
 use super::{FRAME, Suppressor};
 
 mod handover;
+mod stand_in;
 
-pub(crate) use handover::Timely;
 use handover::{Frame, Handover, Worker};
+pub(crate) use handover::{Handed, Timely};
 
 /// Frames the rings hold each way: room for capture catching up on 80 ms at once.
 const RING_FRAMES: usize = 8;
@@ -129,9 +130,10 @@ impl Offloaded {
     }
 
     /// Hands `input` ([`FRAME`] samples) over and puts the result for the frame before
-    /// into `output`. For the audio thread: doesn't allocate or lock; waits (spinning)
-    /// at most [`handover::BURST_WAIT`], and only in a burst.
-    pub(crate) fn process(&mut self, input: &[f32], output: &mut [f32]) -> Timely {
+    /// into `output`, or a stand-in if it isn't back. For the audio thread: doesn't
+    /// allocate or lock; waits (spinning) at most [`handover::BURST_WAIT`], and only in a
+    /// burst.
+    pub(crate) fn process(&mut self, input: &[f32], output: &mut [f32]) -> Handed {
         self.handover.process(input, output)
     }
 
@@ -246,10 +248,13 @@ mod tests {
             Offloaded::start(clock::system(), move || Ok(Box::new(Negate(cost)))).unwrap();
         assert_eq!(offloaded.delay(), FRAME, "one frame behind");
         let mut out = vec![0.0; FRAME];
-        assert_eq!(offloaded.process(&frame(0), &mut out), Timely::OnTime);
+        assert_eq!(
+            offloaded.process(&frame(0), &mut out).timely,
+            Timely::OnTime
+        );
         for n in 1..50 {
             result_back(&offloaded);
-            let timely = offloaded.process(&frame(n), &mut out);
+            let timely = offloaded.process(&frame(n), &mut out).timely;
             assert_eq!(
                 (&out, timely),
                 (&processed(n - 1), Timely::OnTime),
@@ -293,7 +298,7 @@ mod hardware {
                     thread::sleep(wait);
                 }
                 let mut out = vec![0.0; FRAME];
-                let timely = offloaded.process(&frame(n), &mut out);
+                let timely = offloaded.process(&frame(n), &mut out).timely;
                 (out, timely)
             })
             .collect()
@@ -378,7 +383,7 @@ mod hardware {
             let _ = paced(&mut offloaded, first..first + 5);
             for n in first + 5..first + 8 {
                 let mut out = vec![0.0; FRAME];
-                let timely = offloaded.process(&frame(n), &mut out);
+                let timely = offloaded.process(&frame(n), &mut out).timely;
                 if out != processed(n - 1) {
                     failed.push((n, timely));
                 }
