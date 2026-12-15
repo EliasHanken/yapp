@@ -15,12 +15,15 @@ Set `SKIP_BENCH=1` to build and test only.
 Each run:
 
 1. checks prerequisites and prints the missing ones with install hints;
-2. runs `cargo test --workspace` (with Postgres in Docker when Docker is available;
+2. fetches LiveKit's prebuilt libwebrtc (voice) with `scripts/libwebrtc.sh`, checked
+   against its pinned SHA-256; once, about 1 GB unpacked in `.libwebrtc/`. On Windows
+   it runs in Git Bash;
+3. runs `cargo test --workspace` (with Postgres in Docker when Docker is available;
    otherwise `yapp-server` is excluded and the summary says so);
-3. builds `yapp-gpui`, `yapp-bench` and `yapp-cli` in release;
-4. builds the frozen benchmark fixture (`yapp-cli fixture build`) and prints its SHA-256;
-5. runs `yapp-bench` on the desktop app: launch ×11, scroll ×5, switch ×5;
-6. writes `docs/benchmarks/raw/<machine>/xplat-<stamp>.json` (step results), the
+4. builds `yapp-gpui`, `yapp-bench` and `yapp-cli` in release;
+5. builds the frozen benchmark fixture (`yapp-cli fixture build`) and prints its SHA-256;
+6. runs `yapp-bench` on the desktop app: launch ×11, scroll ×5, switch ×5;
+7. writes `docs/benchmarks/raw/<machine>/xplat-<stamp>.json` (step results), the
    per-mode reports, the full log and a zip of the log. The log is scrubbed of your home
    path, user name and host name so the folder can be committed.
 
@@ -41,6 +44,7 @@ and commit the folder or send it back.
 |---|---|---|---|
 | Rust | rustup (stable) | rustup (stable) | rustup, MSVC toolchain |
 | Native | Xcode command line tools | `build-essential pkg-config libssl-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers libasound2-dev` | Visual Studio Build Tools ("Desktop development with C++") |
+| Shell | (built in) | (built in) | Git for Windows (Git Bash runs `scripts/libwebrtc.sh`) |
 | Optional | Docker | Docker | Docker Desktop |
 
 The GPUI package list is taken from Zed's own Linux setup script and has not yet been

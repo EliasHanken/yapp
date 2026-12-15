@@ -3,7 +3,7 @@
 #   $env:MACHINE = "win-local"; powershell -ExecutionPolicy Bypass -File scripts\xplat\run.ps1
 #   $env:SKIP_BENCH = "1"   # build and test only
 #
-# Steps: prerequisites -> cargo test -> release builds of both desktop apps -> fixture ->
+# Steps: prerequisites -> libwebrtc (scripts/libwebrtc.sh, in Git Bash) -> cargo test -> release builds of both desktop apps -> fixture ->
 # yapp-bench (launch, scroll, switch) for both apps. Everything lands in
 # docs\benchmarks\raw\<machine>\ plus a zipped log. Nothing is uploaded anywhere.
 # Windows has no reliable cache drop, so only warm launches are reported (README).
@@ -35,6 +35,21 @@ function Need($cmd, $hint) {
     if (Have $cmd) { Write-Host "ok      $cmd" } else { Write-Host "MISSING $cmd - $hint"; $script:missing = $true }
 }
 Need "cargo" "install rustup from https://rustup.rs (choose the MSVC toolchain)"
+# Git Bash runs scripts/libwebrtc.sh. Not `bash` from PATH: that can be WSL's, which
+# would fetch the Linux build. Git for Windows keeps it in <install>\bin\bash.exe, a
+# folder or two above git.exe (cmd\git.exe, or mingw64\bin\git.exe and the like).
+$GitBash = $null
+$git = Get-Command git -ErrorAction SilentlyContinue
+if ($git) {
+    $dir = Split-Path -Parent $git.Source
+    while ($dir -and -not $GitBash) {
+        $candidate = Join-Path $dir "bin\bash.exe"
+        if (Test-Path $candidate) { $GitBash = $candidate }
+        $dir = Split-Path -Parent $dir
+    }
+}
+if ($GitBash) { Write-Host "ok      Git Bash ($GitBash)" }
+else { Write-Host "MISSING Git Bash - install Git for Windows: winget install Git.Git"; $missing = $true }
 # MSVC build tools: link.exe is found through vswhere, not PATH.
 $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
 $msvc = $null
@@ -57,6 +72,16 @@ if ($missing) {
     exit 1
 }
 Record "prerequisites" "ok"
+
+Step "libwebrtc (voice; downloaded once, checked against its SHA-256)"
+& $GitBash scripts/libwebrtc.sh
+if ($LASTEXITCODE -ne 0) {
+    Record "libwebrtc" "FAIL"
+    Write-Host "The tests and builds need libwebrtc. Fix the error above, or run scripts/libwebrtc.sh in Git Bash, and re-run."
+    Stop-Transcript | Out-Null
+    exit 1
+}
+Record "libwebrtc" "ok"
 
 Step "machine and toolchain"
 rustc -Vv

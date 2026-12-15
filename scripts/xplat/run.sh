@@ -4,7 +4,7 @@
 #   MACHINE=linux-local scripts/xplat/run.sh
 #   SKIP_BENCH=1 scripts/xplat/run.sh       # build and test only
 #
-# Steps: prerequisites → cargo test → release builds of both desktop apps → fixture →
+# Steps: prerequisites → libwebrtc (scripts/libwebrtc.sh) → cargo test → release builds of both desktop apps → fixture →
 # yapp-bench (launch, scroll, switch) for both apps. Everything lands in
 # docs/benchmarks/raw/<machine>/ plus a zipped log. Nothing is uploaded anywhere.
 set -uo pipefail
@@ -68,6 +68,15 @@ if [ "$missing" = 1 ]; then
   exit 1
 fi
 record prerequisites ok
+
+step "libwebrtc (voice; downloaded once, checked against its SHA-256)"
+if scripts/libwebrtc.sh; then
+  record libwebrtc ok
+else
+  record libwebrtc FAIL
+  echo "The tests and builds need libwebrtc. Fix the error above and re-run."
+  exit 1
+fi
 
 step "machine and toolchain"
 rustc -Vv
