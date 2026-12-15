@@ -7,19 +7,21 @@ use std::collections::HashMap;
 use std::future::Future;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    Anchor, AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement as _,
+    IntoElement as _, MouseDownEvent, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, anchored, deferred, div, point,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::ChannelSummary;
-use yapp_client_core::call::CallState;
+use yapp_client_core::call::{CallQuality, CallState};
 use yapp_client_core::{ClientError, VoiceInput};
 use yapp_domain::{ChannelId, ChannelMedium};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::errors;
 use crate::form;
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, Tooltip, icon, icon_button};
+use crate::popover;
 use crate::shell::Shell;
 use crate::theme::Theme;
 
@@ -93,6 +95,32 @@ pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
         (true, _) => format!("{name}, deafened"),
         (false, true) => format!("{name}, muted"),
         (false, false) => name.to_owned(),
+    }
+}
+
+/// The connection as the voice bar shows it: bars out of three, and in words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Signal {
+    pub bars: u8,
+    pub label: &'static str,
+    pub tone: Tone,
+}
+
+pub(crate) fn signal(quality: CallQuality) -> Signal {
+    let (bars, label, tone) = match quality {
+        CallQuality::Good => (3, "Connection good", Tone::Good),
+        CallQuality::Fair => (2, "Connection fair", Tone::Warn),
+        CallQuality::Poor => (1, "Connection poor", Tone::Bad),
+    };
+    Signal { bars, label, tone }
+}
+
+fn tone_color(tone: Tone, c: &crate::theme::ThemeColors) -> gpui::Hsla {
+    match tone {
+        Tone::Good => c.accent,
+        Tone::Quiet => c.ink_muted,
+        Tone::Warn => c.warning,
+        Tone::Bad => c.danger,
     }
 }
 
@@ -263,6 +291,17 @@ impl Shell {
     }
 
     /// Above your card while you're in voice: where, and mute, deafen and leave.
+    /// How the connection is, once there are numbers: only for a call up on this device.
+    /// The voice bar's connection bars, and the call details over them, show only then.
+    pub(crate) fn connection_quality(&self) -> Option<CallQuality> {
+        let channel = self.client.my_voice_channel()?;
+        let up = self.client.voice_here() == Some(channel)
+            && self.client.call_state() == CallState::Connected;
+        up.then(|| self.client.call_stats())
+            .flatten()
+            .and_then(|s| s.quality())
+    }
+
     pub(crate) fn render_voice_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let channel = self.client.my_voice_channel()?;
         let t = self.theme;
@@ -292,12 +331,8 @@ impl Shell {
                 None => "Set a push-to-talk key in Settings".to_owned(),
             };
         }
-        let heading_color = match tone {
-            Tone::Good => c.accent,
-            Tone::Quiet => c.ink_muted,
-            Tone::Warn => c.warning,
-            Tone::Bad => c.danger,
-        };
+        let heading_color = tone_color(tone, &c);
+        let quality = self.connection_quality();
         let no_devices = here && call == CallState::NoDevices;
         // A call that isn't going well says why in full: its lines wrap instead of being
         // cut short in the narrow sidebar.
@@ -346,6 +381,7 @@ impl Shell {
                         )
                         .when(no_devices, |d| d.child(self.render_no_devices_actions(cx))),
                 )
+                .children(quality.map(|q| self.render_signal(signal(q), cx)))
                 .child(
                     icon_button("voice-mute", mic, mic_label, &t).on_click(cx.listener(
                         move |this, _, _, cx| {
@@ -374,6 +410,118 @@ impl Shell {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// Bars for the connection; pressing them shows the call's details above the bar.
+    fn render_signal(&self, s: Signal, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let on = tone_color(s.tone, &c);
+        let bars = (1..=3u8).map(move |n| {
+            div()
+                .w(px(3.0))
+                .h(px(4.0 + 3.0 * f32::from(n)))
+                .rounded(px(1.0))
+                .bg(if n <= s.bars { on } else { c.line })
+        });
+        let open = self.call_details.is_open();
+        div()
+            .relative()
+            .child(
+                div()
+                    .id("voice-signal")
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("{}, call details", s.label)))
+                    .aria_expanded(open)
+                    .tab_stop(true)
+                    .tooltip(Tooltip::builder(s.label, t))
+                    .flex()
+                    .items_end()
+                    .gap(px(2.0))
+                    .h(px(28.0))
+                    .px(Theme::space(1))
+                    .pb(px(8.0))
+                    .rounded(px(t.radius.sm))
+                    .cursor_pointer()
+                    .when(open, |d| d.bg(c.surface_hover))
+                    .hover(|st| st.bg(c.surface_hover))
+                    .focus_visible(|st| st.bg(c.surface_hover))
+                    .on_click(cx.listener(|this, click, _, cx| {
+                        this.call_details.clicked(popover::pressed_at(click));
+                        this.call_report_copied = false;
+                        cx.notify();
+                    }))
+                    .children(bars),
+            )
+            .when(open, |d| {
+                d.child(
+                    div().absolute().top_0().right_0().child(
+                        deferred(
+                            anchored()
+                                .anchor(Anchor::BottomRight)
+                                .offset(point(px(0.0), px(-6.0)))
+                                .snap_to_window_with_margin(px(8.0))
+                                .child(self.render_call_details(cx)),
+                        )
+                        .with_priority(1),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The call's report, shown as it would be copied, and a way to copy it.
+    fn render_call_details(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let report = self.client.call_report();
+        let copy_label = if self.call_report_copied {
+            "Copied"
+        } else {
+            "Copy report"
+        };
+        div()
+            .id("call-details")
+            .role(Role::Dialog)
+            .aria_label("Call details")
+            .w(px(300.0))
+            .p(Theme::space(3))
+            .flex()
+            .flex_col()
+            .gap(Theme::space(2))
+            .bg(c.surface_base)
+            .border_1()
+            .border_color(c.line)
+            .rounded(px(t.radius.md))
+            .shadow_md()
+            .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, _, cx| {
+                this.call_details.pressed_outside(press.position);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .text_size(px(t.size.small))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Call details"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .text_size(px(t.size.caption))
+                    .text_color(c.ink_muted)
+                    .children(report.lines().map(|l| div().child(l.to_owned()))),
+            )
+            .child(
+                form::link("call-report-copy", copy_label, c.accent, &t).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(report.clone()));
+                        this.call_report_copied = true;
+                        cx.notify();
+                    },
+                )),
+            )
+            .into_any_element()
     }
 
     /// Under "Microphone unavailable": try again, and on macOS, where to allow it.
@@ -485,6 +633,18 @@ mod tests {
             "a level that isn't a number glows least"
         );
         assert_eq!(glow(-1.0), GLOW_MIN);
+    }
+
+    #[test]
+    fn the_connection_shows_as_bars_and_says_how_it_is() {
+        use yapp_client_core::call::CallQuality;
+        let read = |q| {
+            let s = signal(q);
+            (s.bars, s.label, s.tone)
+        };
+        assert_eq!(read(CallQuality::Good), (3, "Connection good", Tone::Good));
+        assert_eq!(read(CallQuality::Fair), (2, "Connection fair", Tone::Warn));
+        assert_eq!(read(CallQuality::Poor), (1, "Connection poor", Tone::Bad));
     }
 
     #[test]
