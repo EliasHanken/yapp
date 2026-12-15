@@ -17,10 +17,13 @@ use crate::people::conversation_name;
 use crate::shell::Shell;
 use crate::theme::Theme;
 
-/// What a call record says in the conversation.
-pub(crate) fn record_line(call: &CallRecordDto) -> String {
-    if call.missed {
-        return "Missed call".to_owned();
+/// What a call record says in the conversation; `mine` when you started the call (a
+/// call nobody answered wasn't missed by its caller).
+pub(crate) fn record_line(call: &CallRecordDto, mine: bool) -> String {
+    match (call.missed, mine) {
+        (true, true) => return "No answer".to_owned(),
+        (true, false) => return "Missed call".to_owned(),
+        (false, _) => {}
     }
     let minutes = (call.ended_at - call.started_at).whole_minutes().max(0);
     match (minutes / 60, minutes % 60) {
@@ -185,11 +188,13 @@ impl Shell {
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let (glyph, tint) = match call.missed {
-            true => (Icon::LeaveVoice, c.danger),
-            false => (Icon::Call, c.ink_muted),
+        let mine = row.author.id == self.client.user_id();
+        let (glyph, tint) = match (call.missed, mine) {
+            (true, false) => (Icon::LeaveVoice, c.danger),
+            (true, true) => (Icon::LeaveVoice, c.ink_muted),
+            (false, _) => (Icon::Call, c.ink_muted),
         };
-        let line = record_line(call);
+        let line = record_line(call, mine);
         div()
             .id(SharedString::from(format!("call-record-{}", row.local_id)))
             .aria_label(SharedString::from(format!("{line}, {time}")))
@@ -229,11 +234,19 @@ mod tests {
 
     #[test]
     fn a_call_record_says_how_long_or_that_it_was_missed() {
-        assert_eq!(record_line(&record(0, false)), "Call, under a minute");
-        assert_eq!(record_line(&record(12, false)), "Call, 12 min");
-        assert_eq!(record_line(&record(60, false)), "Call, 1 h");
-        assert_eq!(record_line(&record(75, false)), "Call, 1 h 15 min");
-        assert_eq!(record_line(&record(3, true)), "Missed call");
+        assert_eq!(
+            record_line(&record(0, false), false),
+            "Call, under a minute"
+        );
+        assert_eq!(record_line(&record(12, false), false), "Call, 12 min");
+        assert_eq!(record_line(&record(60, false), true), "Call, 1 h");
+        assert_eq!(record_line(&record(75, false), false), "Call, 1 h 15 min");
+        assert_eq!(record_line(&record(3, true), false), "Missed call");
+        assert_eq!(
+            record_line(&record(3, true), true),
+            "No answer",
+            "the caller didn't miss it"
+        );
     }
 
     #[test]

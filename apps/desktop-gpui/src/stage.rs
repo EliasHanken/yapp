@@ -8,7 +8,7 @@
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    div, px, relative,
+    div, prelude::FluentBuilder as _, px, relative,
 };
 use yapp_domain::ChannelMedium;
 use yapp_protocol::http::{UserDto, VoiceStateDto};
@@ -50,9 +50,19 @@ pub(crate) fn tile_face(count: usize) -> f32 {
     }
 }
 
-/// A round control under the stage: mute, deafen, leave, fold.
-fn stage_button(id: &'static str, glyph: Icon, label: &'static str, t: &Theme) -> Stateful<Div> {
+/// A round control under the stage: mute, deafen, leave (`danger`), fold.
+fn stage_button(
+    id: &'static str,
+    glyph: Icon,
+    label: &'static str,
+    danger: bool,
+    t: &Theme,
+) -> Stateful<Div> {
     let c = t.colors;
+    let (fill, ink) = match danger {
+        true => (c.danger, gpui::white()),
+        false => (c.surface_hover, c.ink),
+    };
     div()
         .id(id)
         .role(Role::Button)
@@ -64,14 +74,14 @@ fn stage_button(id: &'static str, glyph: Icon, label: &'static str, t: &Theme) -
         .items_center()
         .justify_center()
         .rounded_full()
-        .bg(c.surface_hover)
+        .bg(fill)
         .border_1()
         .border_color(gpui::transparent_black())
         .hover(|s| s.border_color(c.line))
         .focus_visible(|s| s.border_color(c.focus_ring))
         .cursor_pointer()
         .tooltip(Tooltip::builder(label, *t))
-        .child(icon(glyph, 18.0, c.ink))
+        .child(icon(glyph, 18.0, ink))
 }
 
 impl Shell {
@@ -109,7 +119,9 @@ impl Shell {
             .bg(c.surface_side)
             .border_b_1()
             .border_color(c.line);
-        let element = match self.stage_folded {
+        // An empty room has nothing to show large: it's a strip with Join.
+        let folded = self.stage_folded || people.is_empty();
+        let element = match folded {
             true => stage
                 .px(Theme::space(4))
                 .py(Theme::space(2))
@@ -118,7 +130,7 @@ impl Shell {
                 .gap(Theme::space(3))
                 .child(self.render_stage_strip(&people, cx))
                 .child(div().flex_1())
-                .child(self.render_stage_actions(mode, channel, voice_room, cx)),
+                .child(self.render_stage_actions(mode, channel, voice_room, people.is_empty(), cx)),
             false => stage
                 .h(relative(0.42))
                 .min_h(px(220.0))
@@ -129,7 +141,13 @@ impl Shell {
                     div()
                         .flex()
                         .justify_center()
-                        .child(self.render_stage_actions(mode, channel, voice_room, cx)),
+                        .child(self.render_stage_actions(
+                            mode,
+                            channel,
+                            voice_room,
+                            people.is_empty(),
+                            cx,
+                        )),
                 ),
         };
         Some(element.into_any_element())
@@ -277,21 +295,21 @@ impl Shell {
     }
 
     /// In the call: mute, deafen, leave. Not in it: Join (or Join here, when you're in it
-    /// on another device). Either way, fold or unfold.
+    /// on another device). Either way, fold or unfold, unless nobody's there.
     fn render_stage_actions(
         &self,
         mode: StageMode,
         channel: yapp_domain::ChannelId,
         voice_room: bool,
+        empty: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
-        let c = t.colors;
         let (fold, fold_label) = match self.stage_folded {
             true => (Icon::Unfold, "Show the call"),
             false => (Icon::Fold, "Fold the call away"),
         };
-        let fold = stage_button("stage-fold", fold, fold_label, &t).on_click(cx.listener(
+        let fold = stage_button("stage-fold", fold, fold_label, false, &t).on_click(cx.listener(
             |this, _, _, cx| {
                 this.stage_folded = !this.stage_folded;
                 cx.notify();
@@ -310,7 +328,7 @@ impl Shell {
                     false => (Icon::Listening, "Deafen"),
                 };
                 row.child(
-                    stage_button("stage-mute", mic, mic_label, &t).on_click(cx.listener(
+                    stage_button("stage-mute", mic, mic_label, false, &t).on_click(cx.listener(
                         move |this, _, _, cx| {
                             let client = this.client.clone();
                             let mute = !choice.self_mute;
@@ -319,21 +337,21 @@ impl Shell {
                     )),
                 )
                 .child(
-                    stage_button("stage-deafen", ears, ears_label, &t).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    stage_button("stage-deafen", ears, ears_label, false, &t).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             let client = this.client.clone();
                             let deaf = !choice.self_deaf;
                             this.voice_job(async move { client.set_self_deaf(deaf).await }, cx)
-                        },
-                    )),
+                        }),
+                    ),
                 )
                 .child(
-                    stage_button("stage-leave", Icon::LeaveVoice, "Leave", &t)
-                        .bg(c.danger)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    stage_button("stage-leave", Icon::LeaveVoice, "Leave", true, &t).on_click(
+                        cx.listener(|this, _, _, cx| {
                             let client = this.client.clone();
                             this.voice_job(async move { client.leave_voice().await }, cx)
-                        })),
+                        }),
+                    ),
                 )
             }
             StageMode::Preview => {
@@ -348,7 +366,8 @@ impl Shell {
                 )
             }
         };
-        row.child(fold).into_any_element()
+        // An empty room is always a strip: nothing to unfold.
+        row.when(!empty, |row| row.child(fold)).into_any_element()
     }
 }
 
