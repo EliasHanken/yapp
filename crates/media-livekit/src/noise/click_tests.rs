@@ -209,8 +209,11 @@ pub(super) fn speech_unchanged(out: &[f32], before: &[f32], clean: &[f32]) -> f6
     db(sum(before) / sum(&diff).max(1e-3))
 }
 
+/// Makes a fresh suppressor each time it is called.
+type Make = Box<dyn FnMut() -> Box<dyn Suppressor>>;
+
 /// DFN3 as Strong runs it, or with its post-filter at `beta` instead.
-fn dfn3(beta: Option<f32>) -> Box<dyn FnMut() -> Box<dyn Suppressor>> {
+fn dfn3(beta: Option<f32>) -> Make {
     Box::new(move || {
         let model = match beta {
             None => Dfn3::load(),
@@ -257,7 +260,7 @@ fn what_takes_key_clicks_out() {
     let (clean, input) = speech_over_a_noise_floor();
     let clicks = keyboard(clean.len(), 16_000.0, 7);
     let noisy = fixture("keyboard-noisy.wav");
-    let mut rows: Vec<(String, Box<dyn FnMut() -> Box<dyn Suppressor>>)> = vec![
+    let mut rows: Vec<(String, Make)> = vec![
         ("DFN3, no post-filter".into(), dfn3(Some(0.0))),
         ("Strong".into(), dfn3(None)),
         (

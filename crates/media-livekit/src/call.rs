@@ -588,8 +588,9 @@ mod tests {
         assert_eq!(options.source, TrackSource::Microphone);
         let ceiling = options.audio_encoding.map(|e| e.max_bitrate);
         assert_eq!(ceiling, Some(VOICE_BITRATE));
+        let default = livekit::options::audio::MUSIC.encoding.max_bitrate;
         assert!(
-            VOICE_BITRATE > livekit::options::audio::MUSIC.encoding.max_bitrate,
+            ceiling.is_some_and(|c| c > default),
             "more than the SDK's default"
         );
         assert!(options.dtx, "pauses still cost next to nothing");
