@@ -16,10 +16,10 @@ use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, c
 use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
-use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION};
+use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION, THREADS};
 
 use crate::api::{Api, ApiError, Page, code_name};
-use crate::cache::{Cache, OutboxItem};
+use crate::cache::{AppliedDelta, Cache, OutboxItem};
 use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
 use crate::error::ClientError;
@@ -69,6 +69,8 @@ pub(crate) struct Shared {
     pub(crate) custom_emoji: crate::custom_emoji::CustomEmojis,
     /// The server's largest upload in bytes, from `ready`; 0 until known.
     pub(crate) upload_limit: std::sync::atomic::AtomicU64,
+    /// The server has threads (`threads.v1` in `ready`); false until known.
+    pub(crate) server_threads: std::sync::atomic::AtomicBool,
     /// Who is typing where, and when you last said you were.
     pub(crate) typists: crate::typing::Typists,
     /// Keeps an older workspace list from replacing a newer one.
@@ -118,6 +120,19 @@ impl Shared {
         let _ = self
             .events
             .send(ClientEvent::MessagesChanged { channel_id });
+    }
+
+    /// Say which channels and threads an apply changed.
+    pub(crate) fn applied(&self, delta: &AppliedDelta) {
+        for channel in &delta.channels {
+            self.messages_changed(*channel);
+        }
+        for (channel_id, root) in &delta.threads {
+            let _ = self.events.send(ClientEvent::ThreadChanged {
+                channel_id: *channel_id,
+                root: *root,
+            });
+        }
     }
 
     /// Send a read mark to the server soon (batched).
@@ -307,6 +322,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             *attempt = 0;
             // First, so that a join begun from now on knows which seat snapshot is older.
             sh.voice.connected();
+            sh.server_threads.store(
+                ready.features.iter().any(|f| f == THREADS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             if let Some(limit) = ready.max_attachment_bytes {
                 sh.upload_limit
                     .store(limit, std::sync::atomic::Ordering::Relaxed);
@@ -361,13 +380,26 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         }
         // A new message, or a message's state after an edit or delete: the cache keeps
         // whichever is newer.
-        ServerFrame::MessageCreated { message } | ServerFrame::MessageUpdated { message } => {
-            let channel = message.channel_id;
+        // So are replies in threads, and their changes (ADR-0015).
+        ServerFrame::MessageCreated { message }
+        | ServerFrame::MessageUpdated { message }
+        | ServerFrame::ThreadReply { message }
+        | ServerFrame::ThreadReplyUpdated { message } => {
             match sh.cache.apply_messages(vec![message]).await {
-                Ok(d) if !d.channels.is_empty() => sh.messages_changed(channel),
-                Ok(_) => {}
+                Ok(d) => sh.applied(&d),
                 Err(e) => {
                     tracing::warn!(error = %e, "storing message failed");
+                    return Some(Outcome::Retry);
+                }
+            }
+        }
+        ServerFrame::ThreadUpdated { thread } => {
+            let channel = thread.channel_id;
+            match sh.cache.apply_thread(thread).await {
+                Ok(true) => sh.messages_changed(channel),
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "storing a thread summary failed");
                     return Some(Outcome::Retry);
                 }
             }
@@ -593,11 +625,18 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
                 reply_to: it.reply_to,
                 // GIFs aren't queued: they're sent at once (see `gifs.rs`).
                 gif: None,
+                thread_root: it.thread_root,
             },
         )
         .await;
     let stored = match result {
-        Ok(message) => sh.cache.apply_messages(vec![message]).await.map(|_| ()),
+        Ok(message) => match sh.cache.apply_messages(vec![message]).await {
+            Ok(delta) => {
+                sh.applied(&delta);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        },
         Err(ApiError::Status {
             status: 400 | 404 | 413,
             code,
@@ -636,7 +675,16 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
         }
     };
     match stored {
-        Ok(()) => sh.messages_changed(it.channel_id),
+        Ok(()) => match it.thread_root {
+            // Its row's delivery state changed (sent rows were announced above).
+            Some(root) => {
+                let _ = sh.events.send(ClientEvent::ThreadChanged {
+                    channel_id: it.channel_id,
+                    root,
+                });
+            }
+            None => sh.messages_changed(it.channel_id),
+        },
         Err(e) => tracing::warn!(error = %e, "updating outbox failed"),
     }
 }
@@ -690,7 +738,14 @@ async fn fill_hole(sh: &Arc<Shared>, channel: ChannelId, hole: RangeInclusive<Se
                 return;
             }
         };
-        let Some(last) = page.messages.last().map(|m| m.seq.get()) else {
+        // History pages are of channel messages, which all have a seq.
+        let Some(last) = page
+            .messages
+            .iter()
+            .filter_map(|m| m.seq)
+            .map(Seq::get)
+            .max()
+        else {
             return;
         };
         let has_more = page.has_more;

@@ -15,7 +15,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
 use yapp_client_core::cache::{
-    ChannelSummary, ChannelView, DeliveryState, DirectView, MessageView, WorkspaceView,
+    ChannelSummary, DeliveryState, DirectView, MessageView, TimelineView, WorkspaceView,
 };
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed};
 use yapp_domain::{AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId};
@@ -220,7 +220,7 @@ pub struct Shell {
     loading_older: bool,
     history_complete: HashSet<ChannelId>,
     /// Views of channels visited before, kept across switches (see `views.rs`).
-    views: HashMap<ChannelId, ChannelView>,
+    views: HashMap<ChannelId, TimelineView>,
     pub(crate) probe: Rc<Cell<Option<Instant>>>,
     /// Rings, joins, mute and messages (see `sounds.rs`).
     pub(crate) sounds: crate::sounds::Sounds,
@@ -462,6 +462,8 @@ impl Shell {
                 }
             }
             Some(ClientEvent::ReadChanged { channel_id }) => self.refresh_unread(channel_id),
+            // No thread is shown yet.
+            Some(ClientEvent::ThreadChanged { .. }) => {}
             // Names and pictures on messages come from the cache: re-read what's shown.
             Some(ClientEvent::UserChanged { .. }) => {
                 self.channel_members.forget();
@@ -625,7 +627,7 @@ impl Shell {
             &mut self.views,
             channel,
             || client.open_channel(channel),
-            ChannelView::refresh,
+            TimelineView::refresh,
         ) {
             Ok(view) => {
                 let list = MessageList::new(view);

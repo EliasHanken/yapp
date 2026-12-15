@@ -46,7 +46,7 @@ async fn an_old_message_is_found_and_brought_into_view(pool: PgPool) {
     let hit = &page.messages[0];
     assert_eq!(hit.body, "the treasure map is under the stairs");
 
-    let Revealed::Here(local) = bob.reveal(ch, hit.id, hit.seq).await.unwrap() else {
+    let Revealed::Here(local) = bob.reveal(ch, hit.id, hit.seq.unwrap()).await.unwrap() else {
         panic!("loaded back to it");
     };
     let view = bob.open_channel(ch).unwrap();

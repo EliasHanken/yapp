@@ -17,7 +17,7 @@ fn main() {
         };
         println!(
             "seq {:>6} {} {:<8} [{:>4} chars] {:?}{more}",
-            m.seq.get(),
+            m.seq.map_or(0, |s| s.get()),
             m.created_at.date(),
             m.author.username,
             m.body.chars().count(),

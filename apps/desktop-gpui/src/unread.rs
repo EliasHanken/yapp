@@ -223,6 +223,9 @@ mod tests {
             reactions: Vec::new(),
             gif: None,
             call: None,
+            thread_root: None,
+            thread_seq: None,
+            thread: None,
         }
     }
 

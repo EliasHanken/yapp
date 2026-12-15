@@ -1,4 +1,4 @@
-//! Virtualized message list over a `ChannelView`: rows are fetched in chunks on demand
+//! Virtualized message list over a `TimelineView`: rows are fetched in chunks on demand
 //! and measured lazily by GPUI's `ListState`, so a 100k-row channel costs the visible
 //! rows, not all of them.
 
@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use gpui::{FollowMode, ListAlignment, ListState, px};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use yapp_client_core::cache::{ChannelView, MessageView};
+use yapp_client_core::cache::{MessageView, TimelineView};
 
 /// Consecutive messages by one author less than this far apart share a header.
 pub const GROUP_GAP_MS: i64 = 5 * 60 * 1000;
@@ -83,13 +83,13 @@ pub fn time_label(ms: i64, tz: &TimeZone) -> String {
 }
 
 pub struct MessageList {
-    pub view: ChannelView,
+    pub view: TimelineView,
     pub state: ListState,
     chunks: HashMap<usize, Vec<MessageView>>,
 }
 
 impl MessageList {
-    pub fn new(view: ChannelView) -> MessageList {
+    pub fn new(view: TimelineView) -> MessageList {
         let state = ListState::new(view.len(), ListAlignment::Bottom, px(800.0));
         state.set_follow_mode(FollowMode::Tail);
         MessageList {
@@ -212,6 +212,9 @@ mod tests {
             reactions: Vec::new(),
             gif: None,
             call: None,
+            thread_root: None,
+            thread_seq: None,
+            thread: None,
         }
     }
 

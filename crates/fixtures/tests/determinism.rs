@@ -70,7 +70,7 @@ fn spec_counts_match() {
             .messages
             .iter()
             .filter(|m| m.channel_id == ch.id)
-            .map(|m| m.seq.get())
+            .filter_map(|m| m.seq.map(|s| s.get()))
             .collect();
         assert_eq!(seqs, (1..=seqs.len() as i64).collect::<Vec<_>>());
         assert_eq!(ch.latest_seq.get(), seqs.len() as i64);
@@ -124,8 +124,7 @@ fn spec_counts_match() {
 #[test]
 fn all_bodies_valid() {
     for m in &v1().messages {
-        let parsed =
-            MessageBody::parse(&m.body).unwrap_or_else(|e| panic!("seq {}: {e}", m.seq.get()));
+        let parsed = MessageBody::parse(&m.body).unwrap_or_else(|e| panic!("seq {:?}: {e}", m.seq));
         assert_eq!(parsed.as_str(), m.body, "bodies are already normalized");
     }
 }

@@ -401,7 +401,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                 messages.push(MessageDto {
                     id: MessageId::from_uuid(g.uuid_v7(ms)),
                     channel_id: ch_id,
-                    seq: Seq::try_from(seq).unwrap_or(Seq::ZERO),
+                    seq: Some(Seq::try_from(seq).unwrap_or(Seq::ZERO)),
                     author: users[author].clone(),
                     client_message_id: ClientMessageId::from_uuid(g.uuid_v7(ms)),
                     body: body(&mut g),
@@ -414,6 +414,9 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                     reactions: None,
                     gif: None,
                     call: None,
+                    thread_root: None,
+                    thread_seq: None,
+                    thread: None,
                 });
             }
             channels.push(ChannelDto {

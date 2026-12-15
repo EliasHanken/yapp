@@ -39,7 +39,7 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
     MessageDto {
         id: MessageId::new(),
         channel_id: ch,
-        seq: seq(n),
+        seq: Some(seq(n)),
         author: author.clone(),
         client_message_id: ClientMessageId::new(),
         body: body.into(),
@@ -52,6 +52,9 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
         reactions: None,
         gif: None,
         call: None,
+        thread_root: None,
+        thread_seq: None,
+        thread: None,
     }
 }
 
@@ -651,7 +654,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 17);
+    assert_eq!(version, 18);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -770,6 +773,11 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              DROP TABLE direct_members;
              DROP INDEX messages_author;
              DROP INDEX messages_live;
+             DROP TABLE threads;
+             DROP INDEX messages_thread;
+             ALTER TABLE messages DROP COLUMN thread_root;
+             ALTER TABLE messages DROP COLUMN thread_seq;
+             ALTER TABLE outbox DROP COLUMN thread_root;
              ALTER TABLE messages DROP COLUMN attachments;
              ALTER TABLE messages DROP COLUMN reactions;
              ALTER TABLE messages DROP COLUMN reactions_rev;

@@ -78,6 +78,8 @@ impl GifMessage {
                 gif_id: self.gif.id.clone(),
                 query: self.query.clone(),
             }),
+            // GIFs in threads come with the thread composer's files (a later slice).
+            thread_root: None,
         })
     }
 }
