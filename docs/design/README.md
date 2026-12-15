@@ -55,3 +55,8 @@ as text.
 - No constant idle animation. Render on demand.
 - Every view has empty, loading, error, offline and permission-denied states. No
   misleading disabled controls in demos.
+
+## Sound
+
+[`sounds.md`](sounds.md): the principles, the set and its loudness targets. Listen in
+[`sounds-preview.html`](sounds-preview.html); rebuild with `tools/sounds/generate.py`.
