@@ -460,8 +460,9 @@ impl Shell {
             Some(ClientEvent::RingChanged { .. }) => {}
             // Who declined your call (the stage) is read while rendering.
             Some(ClientEvent::DeclinesChanged { .. }) => {}
-            // Settings' Voice page reads the devices while rendering: redraw it if open.
-            Some(ClientEvent::AudioDevicesChanged) => {
+            // Settings' Voice page reads the devices and noise suppression while
+            // rendering: redraw it if open.
+            Some(ClientEvent::AudioDevicesChanged | ClientEvent::NoiseSuppressionChanged) => {
                 if let Some(modal) = &self.modal {
                     let page = modal.view.entity_id();
                     let app: &mut gpui::App = cx;

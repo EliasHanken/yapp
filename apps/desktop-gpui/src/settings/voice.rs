@@ -1,13 +1,13 @@
 //! Voice settings for this device: open mic or push-to-talk and its key (M2a slice 4),
-//! and which microphone and speakers calls use (slice 3b).
+//! which microphone and speakers calls use (slice 3b), and noise suppression (slice 10).
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::VoiceInput;
 use yapp_client_core::call::{AudioDevice, AudioDeviceId, DeviceChoice, DeviceKind};
+use yapp_client_core::{NoiseSuppression, VoiceInput};
 
 use super::SettingsPanel;
 use crate::errors;
@@ -60,6 +60,66 @@ fn device_rows(present: &[AudioDevice], choice: &DeviceChoice) -> Vec<DeviceRow>
         });
     }
     rows
+}
+
+/// One noise suppression choice: what it is, whether it's yours, and, when it's yours
+/// but can't run, what runs instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NoiseRow {
+    choice: NoiseSuppression,
+    label: &'static str,
+    description: &'static str,
+    selected: bool,
+    standing_in: Option<String>,
+}
+
+/// Off, Standard and Strong, `chosen` checked. `active` is what the call runs (`None`
+/// outside a call): Standard when Strong falls back, which Strong's row says.
+fn noise_rows(chosen: NoiseSuppression, active: Option<NoiseSuppression>) -> Vec<NoiseRow> {
+    [
+        (
+            NoiseSuppression::Off,
+            "Off",
+            "Others hear everything your microphone picks up.",
+        ),
+        (
+            NoiseSuppression::Standard,
+            "Standard",
+            "Takes out steady noise, such as fans and hum.",
+        ),
+        (
+            NoiseSuppression::Strong,
+            "Strong",
+            "Also takes out typing, clicks and other sudden noise. Uses more processing.",
+        ),
+    ]
+    .into_iter()
+    .map(|(choice, label, description)| {
+        let selected = choice == chosen;
+        let standing_in = match active {
+            Some(running) if selected && running != chosen => Some(format!(
+                "Using {}: this microphone or computer can't run {label} right now",
+                noise_label(running)
+            )),
+            _ => None,
+        };
+        NoiseRow {
+            choice,
+            label,
+            description,
+            selected,
+            standing_in,
+        }
+    })
+    .collect()
+}
+
+fn noise_label(n: NoiseSuppression) -> &'static str {
+    match n {
+        NoiseSuppression::Off => "Off",
+        NoiseSuppression::Standard => "Standard",
+        NoiseSuppression::Strong => "Strong",
+    }
 }
 
 /// Why picking a device didn't work: one that went away between listing and the click
@@ -201,6 +261,92 @@ impl SettingsPanel {
             .into_any_element()
     }
 
+    /// "Noise suppression": Off, Standard and Strong, applied at once (also in a call),
+    /// and what runs if your choice can't.
+    fn render_noise(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let rows = noise_rows(
+            self.client.noise_suppression(),
+            self.client.noise_suppression_active(),
+        )
+        .into_iter()
+        .map(|row| {
+            let choice = row.choice;
+            div()
+                .id(SharedString::from(format!("noise-{}", row.label)))
+                .role(Role::RadioButton)
+                .aria_label(SharedString::from(format!(
+                    "{}, {}",
+                    row.label, row.description
+                )))
+                .aria_selected(row.selected)
+                .tab_stop(true)
+                .flex()
+                .items_center()
+                .gap(Theme::space(2))
+                .px(Theme::space(2))
+                .py(px(5.0))
+                .rounded(px(t.radius.sm))
+                .text_size(px(t.size.small))
+                .cursor_pointer()
+                .hover(|s| s.bg(c.surface_hover))
+                .focus_visible(|s| s.bg(c.surface_hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.client.set_noise_suppression(choice);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .size(px(14.0))
+                        .flex_none()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if row.selected { c.accent } else { c.ink_muted })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(row.selected, |d| {
+                            d.child(div().size(px(6.0)).rounded_full().bg(c.accent))
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().child(row.label))
+                        .child(
+                            div()
+                                .text_size(px(t.size.caption))
+                                .text_color(c.ink_muted)
+                                .child(row.description),
+                        )
+                        .children(row.standing_in.map(|why| {
+                            div()
+                                .text_size(px(t.size.caption))
+                                .text_color(c.warning)
+                                .child(why)
+                        })),
+                )
+        });
+        div()
+            .id("noise-suppression")
+            .role(Role::RadioGroup)
+            .aria_label("Noise suppression")
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .pb(px(2.0))
+                    .child(form::section_heading("Noise suppression", &t)),
+            )
+            .children(rows)
+            .into_any_element()
+    }
+
     fn set_voice_input(&mut self, input: VoiceInput, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = self
@@ -315,6 +461,7 @@ impl SettingsPanel {
                         cx,
                     ))
             })
+            .child(self.render_noise(cx))
             .child(form::section_heading("Voice on this device", &t))
             .child(modes)
             .children((input == VoiceInput::PushToTalk).then_some(key_row))
@@ -339,6 +486,7 @@ impl SettingsPanel {
 
 #[cfg(test)]
 mod tests {
+    use yapp_client_core::NoiseSuppression;
     use yapp_client_core::call::{AudioDevice, AudioDeviceId, ChosenDevice, DeviceChoice};
 
     use super::*;
@@ -356,6 +504,28 @@ mod tests {
             id: AudioDeviceId::new(id),
             name: name.into(),
         })
+    }
+
+    #[test]
+    fn noise_suppression_checks_your_choice_and_says_when_strong_stands_down() {
+        use NoiseSuppression::*;
+        let rows = noise_rows(Strong, Some(Strong));
+        let picked: Vec<_> = rows.iter().map(|r| (r.label, r.selected)).collect();
+        assert_eq!(
+            picked,
+            [("Off", false), ("Standard", false), ("Strong", true)]
+        );
+        assert!(rows.iter().all(|r| r.standing_in.is_none()));
+
+        let rows = noise_rows(Strong, Some(Standard));
+        assert_eq!(
+            rows[2].standing_in.as_deref(),
+            Some("Using Standard: this microphone or computer can't run Strong right now")
+        );
+        assert!(rows[2].selected, "still your choice");
+
+        let rows = noise_rows(Standard, None);
+        assert!(rows[1].selected && rows.iter().all(|r| r.standing_in.is_none()));
     }
 
     #[test]
