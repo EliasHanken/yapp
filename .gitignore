@@ -16,3 +16,5 @@ docs/benchmarks/raw/**/*.log.zip
 /.claude/worktrees/
 # libwebrtc, unpacked by scripts/libwebrtc.sh (about 1 GB)
 /.libwebrtc/
+# Python bytecode (tools/)
+__pycache__/
