@@ -268,7 +268,7 @@ impl ClientHandle {
     pub async fn register(config: ClientConfig, account: NewAccount<'_>) -> Result<ClientHandle> {
         check_origin(&config.server_origin)?;
         let invite =
-            yapp_protocol::invite::parse(account.invite).ok_or(ClientError::InvalidInvite)?;
+            yapp_protocol::invite::parse(account.invite).ok_or(ClientError::NotAnInvite)?;
         let invalid = |e: &dyn std::fmt::Display| ClientError::InvalidAccount(e.to_string());
         let username = Username::parse(account.username).map_err(|e| invalid(&e))?;
         let display_name = DisplayName::parse(account.display_name).map_err(|e| invalid(&e))?;
@@ -1131,7 +1131,7 @@ impl ClientHandle {
     /// Join a workspace with a pasted invite link (or bare code) for this server; it is in
     /// [`workspaces`](Self::workspaces) when this returns.
     pub async fn join_workspace(&self, invite: &str) -> Result<WorkspaceId> {
-        let parsed = yapp_protocol::invite::parse(invite).ok_or(ClientError::InvalidInvite)?;
+        let parsed = yapp_protocol::invite::parse(invite).ok_or(ClientError::NotAnInvite)?;
         if let Some(server) = parsed.server
             && server.trim_end_matches('/') != self.origin()
         {

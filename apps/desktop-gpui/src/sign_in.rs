@@ -202,9 +202,9 @@ impl SignIn {
             Mode::Register => {
                 let invite = self.text(&self.invite, cx);
                 let display_name = self.text(&self.display_name, cx);
-                if let Err(problem) =
+                if let Err(problem) = form::check_invite(&invite).and_then(|()| {
                     form::check_new_password(&password, &self.text(&self.confirm, cx))
-                {
+                }) {
                     return self.fail(problem, cx);
                 }
                 self.rt.spawn(async move {

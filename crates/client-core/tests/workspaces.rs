@@ -191,7 +191,11 @@ async fn an_invite_link_joins_an_existing_account_to_a_workspace(pool: PgPool) {
 
     assert!(matches!(
         bob.join_workspace("not a link").await,
-        Err(ClientError::InvalidInvite)
+        Err(ClientError::NotAnInvite)
+    ));
+    assert!(matches!(
+        bob.join_workspace("").await,
+        Err(ClientError::NotAnInvite)
     ));
     let code = invite.link.rsplit_once("/i/").unwrap().1;
     let elsewhere = format!("https://elsewhere.example/i/{code}");

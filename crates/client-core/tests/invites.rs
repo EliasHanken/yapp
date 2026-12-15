@@ -103,9 +103,11 @@ async fn registration_problems_come_back_as_specific_errors(pool: PgPool) {
     assert!(matches!(e, ClientError::InvalidInvite), "{e:?}");
     let e = refused(config(), dana("hello")).await;
     assert!(
-        matches!(e, ClientError::InvalidInvite),
+        matches!(e, ClientError::NotAnInvite),
         "not a link or code: {e:?}"
     );
+    let e = refused(config(), dana("  ")).await;
+    assert!(matches!(e, ClientError::NotAnInvite), "empty: {e:?}");
 
     // None of that used up the invite.
     ClientHandle::register(config(), dana(&created.link))
