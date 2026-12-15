@@ -84,6 +84,10 @@ CREATE TABLE messages (
     UNIQUE (author_id, client_message_id)
 );
 CREATE INDEX messages_local ON messages (channel_id, local_id) WHERE seq IS NULL;
+-- The rows a channel view lists. Counting and listing them reads only this index, not
+-- the messages: a long channel's rows outgrow SQLite's page cache, and re-reading them
+-- on every switch into it cost ~9 ms for 100k messages (docs/benchmarks/notes/switch-general.md).
+CREATE INDEX messages_live ON messages (channel_id, seq) WHERE seq IS NOT NULL AND NOT deleted;
 -- Your own newest message per channel (read position).
 CREATE INDEX messages_author ON messages (channel_id, author_id, seq);
 
