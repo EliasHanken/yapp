@@ -127,8 +127,8 @@ pub enum ClientEvent {
     PresenceChanged,
     /// You blocked or unblocked someone (here, or on another device since connecting).
     BlocksChanged,
-    /// Someone joined or left a voice channel you can see, or changed their mute or
-    /// deafen; or you did; or we lost track (offline).
+    /// Someone joined or left a voice channel you can see, changed their mute or
+    /// deafen, or started or stopped sharing; or you did; or we lost track (offline).
     VoiceChanged,
     /// Who else is typing in a channel changed (see [`ClientHandle::typing_in`]).
     TypingChanged {

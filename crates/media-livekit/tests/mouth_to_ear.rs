@@ -69,6 +69,7 @@ async fn mouth_to_ear_delay_through_livekit_on_loopback() {
             channel: room,
             not_before: now - time::Duration::seconds(5),
             expires_at: now + time::Duration::minutes(5),
+            sources: vec![yapp_protocol::share::MediaSource::Microphone],
         })
     };
 

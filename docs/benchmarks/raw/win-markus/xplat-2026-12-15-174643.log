@@ -1,0 +1,1684 @@
+﻿**********************
+Windows PowerShell transcript start
+Start time: 20261215174643
+Username: <redacted>\<redacted>
+RunAs User: <redacted>\<redacted>
+Configuration Name: 
+Machine: <redacted> (Microsoft Windows NT 10.0.26300.0)
+Host Application: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\xplat\run.ps1
+Process ID: 35700
+PSVersion: 5.1.26100.10248
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.10248
+BuildVersion: 10.0.26100.10248
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+
+==> prerequisites (Windows, machine win-markus)
+ok      cargo
+ok      Git Bash (C:\Program Files\Git\bin\bash.exe)
+ok      MSVC build tools (C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools)
+ok      docker (Postgres-backed tests will run)
+ok      long paths
+--- prerequisites: ok
+
+==> libwebrtc (voice; downloaded once, checked against its SHA-256)
+<repo>/.libwebrtc/webrtc-a6e4448
+--- libwebrtc: ok
+
+==> machine and toolchain
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: x86_64-pc-windows-msvc
+release: 1.100.0
+LLVM version: 23.1.5
+
+
+Caption     : Microsoft Windows 11 Pro
+Version     : 10.0.26300
+BuildNumber : 26300
+
+
+
+
+
+Name          : AMD Ryzen 7 9800X3D 8-Core Processor
+NumberOfCores : 8
+
+
+
+
+
+Name                        : AMD Radeon(TM) Graphics
+CurrentRefreshRate          :
+CurrentHorizontalResolution :
+CurrentVerticalResolution   :
+
+Name                        : NVIDIA GeForce RTX 2080 Ti
+CurrentRefreshRate          : 239
+CurrentHorizontalResolution : 1920
+CurrentVerticalResolution   : 1080
+
+
+
+
+==> cargo test --workspace
+ Container yapp-dev-postgres-1 Running
+ Container yapp-dev-postgres-1 Waiting
+ Container yapp-dev-postgres-1 Healthy
+    Updating crates.io index
+ Downloading crates ...
+  Downloaded dasp_sample v0.11.0
+  Downloaded cpal v0.18.2
+   Compiling yapp-protocol v0.0.1 (<repo>\crates\protocol)
+   Compiling windows v0.62.2
+   Compiling cpal v0.18.2
+   Compiling dasp_sample v0.11.0
+   Compiling yapp-server v0.0.1 (<repo>\apps\server)
+   Compiling yapp-client-core v0.0.1 (<repo>\crates\client-core)
+   Compiling yapp-fixtures v0.0.1 (<repo>\crates\fixtures)
+   Compiling yapp-media-livekit v0.0.1 (<repo>\crates\media-livekit)
+   Compiling yapp-cli v0.0.1 (<repo>\apps\cli)
+   Compiling sysinfo v0.40.5
+   Compiling gpui v0.3.0
+   Compiling accesskit_windows v0.34.0
+   Compiling yapp-bench v0.0.1 (<repo>\benchmarks\harness)
+   Compiling yapp-load v0.0.1 (<repo>\benchmarks\load)
+   Compiling gpui_renderer_d3d11 v0.3.0
+   Compiling gpui_platform_windows v0.3.0
+   Compiling gpui_platform v0.3.0
+   Compiling yapp-gpui v0.0.1 (<repo>\apps\desktop-gpui)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 06s
+     Running unittests src\lib.rs (target\debug\build\yapp-bench/3b2dece06f62b5fb\out\yapp_bench-3b2dece06f62b5fb.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\build\yapp-bench/308656051e178acc\out\yapp_bench-308656051e178acc.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\proc_tree.rs (target\debug\build\yapp-bench/bc154eb8be102f4b\out\proc_tree-bc154eb8be102f4b.exe)
+
+running 2 tests
+test mark_parser ... ok
+test summary_stats ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\redact.rs (target\debug\build\yapp-bench/5acacd50ef8795dd\out\redact-5acacd50ef8795dd.exe)
+
+running 4 tests
+test report_paths_never_carry_the_home_directory ... ok
+test scrub_drops_home_user_and_host_like_the_xplat_logs ... ok
+test an_over_long_line_never_leaks_a_secret_cut_at_the_limit ... ok
+test scrub_ignores_unknown_or_empty_parts ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\summary.rs (target\debug\build\yapp-bench/aba324f340213865\out\summary-aba324f340213865.exe)
+
+running 1 test
+test warm_summary_excludes_the_warmup_runs ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\switch_mode.rs (target\debug\build\yapp-bench/e2ae43e1e47b2464\out\switch_mode-e2ae43e1e47b2464.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\switches.rs (target\debug\build\yapp-bench/ab96fe77c59ce6ea\out\switches-ab96fe77c59ce6ea.exe)
+
+running 4 tests
+test nearest_rank_percentiles ... ok
+test per_channel_stats_group_by_target_and_count_sources ... ok
+test the_table_puts_the_slowest_target_first ... ok
+test switches_are_read_from_the_apps_output ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\tail.rs (target\debug\build\yapp-bench/0e99e8cc1277e8a9\out\tail-0e99e8cc1277e8a9.exe)
+
+running 4 tests
+test keeps_everything_under_the_cap ... ok
+test a_single_long_line_is_kept_as_its_tail ... ok
+test split_utf8_at_the_cut_does_not_panic ... ok
+test keeps_only_the_last_bytes_from_a_line_start ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\build\yapp-cli/1d7b0d3da1e4f8ed\out\yapp_cli-1d7b0d3da1e4f8ed.exe)
+
+running 6 tests
+test netsim::tests::prompt_commands_change_the_conditions ... ok
+test tests::tail_prints_out_of_order_and_backfilled_messages_exactly_once ... ok
+test tests::terminal_safe_neutralises_controls_and_forged_rows ... ok
+test netsim::tests::going_offline_cuts_open_connections_and_refuses_new_ones ... ok
+test netsim::tests::lost_replies_never_arrive_but_the_connection_stays_open ... ok
+test netsim::tests::round_trips_take_the_added_rtt ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.76s
+
+     Running unittests src\lib.rs (target\debug\build\yapp-client-core/e4cdf6ccb4158ec4\out\yapp_client_core-e4cdf6ccb4158ec4.exe)
+
+running 55 tests
+test call::devices::tests::a_nameless_pick_is_found_by_its_id_alone ... ok
+test call::devices::tests::a_pick_is_found_by_its_id_and_name_then_by_its_name ... ok
+test call::devices::tests::a_pick_thats_gone_leaves_the_default_and_says_so ... ok
+test call::devices::tests::an_id_reused_by_another_device_isnt_taken_for_the_pick ... ok
+test call::devices::tests::no_pick_follows_the_default_and_an_unlisted_pick_is_trusted ... ok
+test call::driver::tests::retries_wait_longer_each_time_up_to_a_cap ... ok
+test call::report::tests::devices_are_named_as_used ... ok
+test call::report::tests::small_and_odd_values_read_plainly ... ok
+test call::report::tests::without_a_call_there_are_no_numbers ... ok
+test call::report::tests::what_isnt_measured_says_so_and_isnt_zero ... ok
+test call::speaking::tests::loudest_first_and_a_held_speaker_keeps_their_last_level ... ok
+test call::speaking::tests::silence_goes_dark_at_once ... ok
+test call::speaking::tests::someone_lights_at_once_and_stays_lit_for_the_hold_after_stopping ... ok
+test call::speaking::tests::speaking_again_within_the_hold_stays_lit_throughout ... ok
+test call::speaking::tests::you_and_the_others_are_reported_apart ... ok
+test call::stats::tests::jitter_up_to_30_ms_is_good_and_past_60_poor ... ok
+test call::stats::tests::loss_up_to_one_percent_is_good_and_past_five_poor ... ok
+test call::stats::tests::nothing_measured_says_nothing ... ok
+test call::stats::tests::people_are_ours_only_in_user_order ... ok
+test call::stats::tests::round_trip_follows_g114 ... ok
+test call::stats::tests::the_worst_one_decides ... ok
+test custom_emoji::tests::a_list_fetched_before_a_change_is_not_kept ... ok
+test emoji::tests::a_closed_known_shortcode_becomes_its_emoji ... ok
+test declines::tests::declines_are_kept_in_order_once_each_per_call ... ok
+test emoji::tests::a_tone_applies_where_the_emoji_has_tones ... ok
+test directory::tests::an_older_fetch_is_not_stored_over_a_newer_one ... ok
+test emoji::tests::matching_ignores_case_and_finds_name_words ... ok
+test emoji::tests::the_shortcode_being_typed_is_found_before_the_cursor ... ok
+test emoji::tests::using_an_emoji_moves_it_to_the_front_and_the_list_is_capped ... ok
+test gifs::tests::a_file_stops_at_the_limit ... ok
+test gifs::tests::remembering_puts_a_gif_first_once_within_the_limit ... ok
+test presence::tests::disconnecting_forgets_others_but_keeps_your_choice ... ok
+test presence::tests::statuses_follow_the_snapshot_then_updates ... ok
+test rings::tests::a_fresh_list_says_what_started_and_what_stopped ... ok
+test search::tests::filters_come_out_and_the_words_stay ... ok
+test sound_prefs::tests::every_sound_plays_until_you_say_otherwise ... ok
+test sound_prefs::tests::sounds_off_silences_every_group_and_a_group_off_only_that_one ... ok
+test sound_prefs::tests::stored_settings_fill_gaps_with_defaults_and_survive_garbage ... ok
+test sound_prefs::tests::the_volume_curve_is_squared_and_capped ... ok
+test typing::tests::a_failed_send_is_retried_on_the_next_keystroke ... ok
+test typing::tests::sent_once_every_few_seconds_per_channel ... ok
+test typing::tests::shown_until_stale_or_their_message ... ok
+test voice::lookup_tests::each_unknown_person_is_looked_up_once_and_latecomers_get_a_second_round ... ok
+test voice::tests::a_connections_seat_snapshot_older_than_a_join_doesnt_undo_it ... ok
+test emoji::tests::emoji_newer_than_the_system_fonts_are_not_offered ... ok
+test voice::tests::a_join_answered_after_the_seat_moved_on_doesnt_bring_it_back ... ok
+test voice::tests::a_joins_pass_arriving_after_the_call_asked_for_one_is_dropped ... ok
+test voice::tests::a_late_leave_doesnt_undo_a_move ... ok
+test voice::tests::after_leaving_here_the_seat_comes_back_only_by_joining ... ok
+test voice::tests::the_microphone_opens_only_here_unmuted_and_when_the_mode_says ... ok
+test voice::tests::the_seat_leaving_this_device_lets_go_of_the_key ... ok
+test voice::tests::who_is_in_voice_is_known_from_a_snapshot_until_the_connection_drops ... ok
+test voice::tests::your_seat_from_another_device_sets_the_choice_here ... ok
+test emoji::tests::an_exact_shortcode_comes_first_then_words_that_start_with_it ... ok
+test api::tests::a_failed_connection_says_why ... ok
+
+test result: ok. 55 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.03s
+
+     Running tests\account.rs (target\debug\build\yapp-client-core/48ce95ff606fa0fd\out\account-48ce95ff606fa0fd.exe)
+
+running 4 tests
+test signing_out_of_an_offline_cache_keeps_its_file ... ok
+test a_credential_store_session_is_saved_restored_and_removed_without_a_file ... ok
+test changing_the_password_signs_out_other_devices ... ok
+test own_sessions_are_listed_with_client_labels_and_can_be_revoked ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.75s
+
+     Running tests\attachments.rs (target\debug\build\yapp-client-core/23ec7505357c7f3a\out\attachments-23ec7505357c7f3a.exe)
+
+running 5 tests
+test a_file_over_the_limit_is_refused_with_a_reason ... ok
+test a_file_over_the_servers_limit_is_refused_before_sending ... ok
+test a_file_alone_is_a_message_but_nothing_at_all_is_not ... ok
+test a_photo_sent_here_arrives_elsewhere_and_downloads_intact ... ok
+test editing_adds_text_to_files_and_removes_files ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.29s
+
+     Running tests\cache.rs (target\debug\build\yapp-client-core/950e2d62ad7e57e8\out\cache-950e2d62ad7e57e8.exe)
+
+running 27 tests
+test a_newer_copy_with_no_reactions_clears_held_ones ... ok
+test a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes ... ok
+test an_older_reaction_frame_cant_undo_a_newer_one_and_edits_keep_reactions ... ok
+test a_v16_cache_gains_the_live_rows_index ... ok
+test apply_is_idempotent ... ok
+test cache_path_is_per_origin_and_user ... ok
+test channel_view_100k_rows_refresh_under_budget ... ignored, performance budget; run with --release -- --ignored
+test channel_view_100k_rows_window_under_budget ... ignored, performance budget; run with --release -- --ignored
+test cache_from_a_newer_build_is_refused ... ok
+test a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages ... ok
+test contiguous_seq_stops_at_hole_and_advances_when_filled ... ok
+test channel_view_rows_match_order ... ok
+test adopting_a_latest_page_does_not_create_holes_below_it ... ok
+test device_preferences_are_kept_across_restarts ... ok
+test enqueue_is_atomic ... ok
+test holes_are_reported ... ok
+test foreign_message_reusing_my_client_message_id_is_not_reconciled ... ok
+test mentions_sent_in_the_same_millisecond_keep_the_order_they_were_sent ... ok
+test message_by_client_id_tracks_delivery_for_its_author_only ... ok
+test outbox_fifo_per_channel ... ok
+test pending_reconciles_to_sent_by_client_message_id ... ok
+test position_of_finds_sent_and_pending_rows_of_this_channel_only ... ok
+test pre_release_v1_cache_is_rebuilt_not_trusted ... ok
+test reactions_and_edits_arriving_out_of_order_both_land ... ok
+test search_finds_cjk_and_emoji_substrings ... ok
+test the_newest_revision_wins_whatever_order_updates_arrive_in ... ok
+test upsert_removing_channel_purges_its_messages ... ok
+
+test result: ok. 25 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.35s
+
+     Running tests\calls.rs (target\debug\build\yapp-client-core/f02dc9a65541f3e0\out\calls-f02dc9a65541f3e0.exe)
+
+running 31 tests
+test a_dropped_call_comes_back_with_a_fresh_pass ... ok
+test a_call_report_says_how_it_goes_and_names_no_one ... ok
+test a_call_that_fails_to_connect_is_tried_again ... ok
+test a_listing_that_fails_keeps_the_last_list ... ok
+test a_muted_join_never_sends ... ok
+test a_calls_stats_are_announced_at_most_once_a_second ... ok
+test a_picked_device_that_goes_away_is_stood_in_for_until_it_is_back ... ok
+test a_hang_up_that_never_finishes_doesnt_hold_up_shutting_down ... ok
+test a_picked_device_unplugged_between_calls_isnt_asked_for ... ok
+test a_microphone_that_wont_open_waits_for_you_to_act ... ok
+test a_saved_pick_whose_id_now_names_another_device_isnt_used ... ok
+test a_slow_switch_doesnt_hold_up_muting_or_leaving ... ok
+test a_switch_that_fails_is_shown_and_not_retried_until_the_pick_changes ... ok
+test joining_connects_with_the_servers_pass_and_leaving_hangs_up ... ok
+test leaving_hangs_up_before_the_server_answers ... ok
+test muted_you_never_show_as_speaking ... ok
+test mute_deafen_and_push_to_talk_act_on_the_call_without_reconnecting ... ok
+test leaving_while_connecting_gives_the_connect_up ... ok
+test picking_a_device_from_a_stale_list_is_refused ... ok
+test muting_while_connecting_holds_once_connected ... ok
+test muting_acts_before_the_server_answers_and_unmuting_waits_for_it ... ok
+test picking_devices_during_a_call_switches_without_reconnecting ... ok
+test how_a_call_is_doing_is_sampled_and_announced_when_it_changes ... ok
+test shutting_the_client_down_hangs_up ... ok
+test someone_who_mutes_goes_dark_at_once ... ok
+test someone_who_stops_speaking_shows_a_moment_longer ... ok
+test the_call_follows_the_seat_to_another_device ... ok
+test the_devices_you_pick_are_remembered_and_used_from_the_start ... ok
+test who_is_speaking_is_named_by_user ... ok
+test without_a_media_service_you_are_in_voice_without_a_call ... ok
+test sampling_stops_when_the_call_ends ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.78s
+
+     Running tests\custom_emoji.rs (target\debug\build\yapp-client-core/eaf4b81f350ce947\out\custom_emoji-eaf4b81f350ce947.exe)
+
+running 1 test
+test an_added_emoji_reaches_other_members_with_its_image ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.66s
+
+     Running tests\direct.rs (target\debug\build\yapp-client-core/4b0698f282694283\out\direct-4b0698f282694283.exe)
+
+running 2 tests
+test strangers_cannot_be_messaged ... ok
+test a_dm_appears_for_both_and_carries_messages_live ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.05s
+
+     Running tests\direct_calls.rs (target\debug\build\yapp-client-core/b4fde322b131a3fc\out\direct_calls-b4fde322b131a3fc.exe)
+
+running 9 tests
+test a_decline_the_server_refuses_keeps_ringing ... ok
+test a_call_rings_the_other_person_and_answering_joins_it ... ok
+test a_reconnect_forgets_who_declined ... ok
+test a_reconnect_keeps_a_ring_going_without_a_flicker ... ok
+test declining_on_one_device_stops_the_ring_on_the_others ... ok
+test leaving_a_call_others_stay_in_forgets_who_declined_it ... ok
+test an_unanswered_call_stops_ringing_and_is_recorded_missed ... ok
+test the_caller_learns_who_declined_until_the_call_ends ... ok
+test you_dont_see_someone_you_blocked_decline ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.64s
+
+     Running tests\directory.rs (target\debug\build\yapp-client-core/9850c0d7776058ee\out\directory-9850c0d7776058ee.exe)
+
+running 1 test
+test a_new_channel_shows_up_and_talks ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.78s
+
+     Running tests\e2e.rs (target\debug\build\yapp-client-core/9a80a88ae94252c4\out\e2e-9a80a88ae94252c4.exe)
+
+running 11 tests
+test logout_deletes_cache ... ok
+test bad_credentials_and_auth_expiry ... ok
+test non_member_client_never_caches_foreign_messages ... ok
+test invalid_send_is_marked_failed_not_retried ... ok
+test offline_send_delivers_on_reconnect ... ok
+test server_restart_resumes_without_loss_or_dupes ... ok
+test switching_accounts_in_one_data_dir_leaves_nothing_behind ... ok
+test two_clients_exchange_persisted_messages ... ok
+test retry_after_lost_ack_creates_one_message ... ok
+test two_clients_converge_on_same_order ... ok
+test far_behind_client_resets_and_backfills_on_scroll ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.78s
+
+     Running tests\editing.rs (target\debug\build\yapp-client-core/8f82e194ea162feb\out\editing-8f82e194ea162feb.exe)
+
+running 2 tests
+test edits_and_deletes_show_here_at_once_and_live_elsewhere ... ok
+test a_client_that_was_offline_catches_up_on_edits_and_deletes ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.67s
+
+     Running tests\gifs.rs (target\debug\build\yapp-client-core/43f91a68fde8d7cf\out\gifs-43f91a68fde8d7cf.exe)
+
+running 11 tests
+test a_sent_gif_shows_in_the_channel_here_and_for_others ... ok
+test a_gif_can_answer_a_message ... ok
+test a_gif_goes_with_text_files_and_a_reply_in_one_message ... ok
+test a_gif_needs_a_connection_and_isnt_queued_without_one ... ok
+test favorites_are_kept_newest_first_and_can_be_dropped ... ok
+test a_server_without_gif_search_says_so ... ok
+test gif_files_load_only_from_https_addresses ... ok
+test the_text_with_a_gif_is_checked_before_it_goes ... ok
+test searching_and_trending_go_through_the_server ... ok
+test gifs_sent_become_recent_newest_first ... ok
+test sending_the_same_gif_message_again_posts_it_once ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.99s
+
+     Running tests\invites.rs (target\debug\build\yapp-client-core/73b6d5fe3c9d06ac\out\invites-73b6d5fe3c9d06ac.exe)
+
+running 3 tests
+test registration_problems_come_back_as_specific_errors ... ok
+test invites_are_for_admins_and_can_be_revoked ... ok
+test an_admin_invites_someone_who_registers_and_lands_in_the_workspace ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.95s
+
+     Running tests\mentions_inbox.rs (target\debug\build\yapp-client-core/ce94177485b39c2f\out\mentions_inbox-ce94177485b39c2f.exe)
+
+running 2 tests
+test mentions_of_you_newest_first ... ok
+test blocked_people_dont_crowd_out_the_rest ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.41s
+
+     Running tests\moderation.rs (target\debug\build\yapp-client-core/2b685303f48c1802\out\moderation-2b685303f48c1802.exe)
+
+running 2 tests
+test blocks_are_known_at_once_and_after_signing_in_again ... ok
+test a_ban_takes_the_workspace_away_and_is_in_the_log ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.06s
+
+     Running tests\mutes.rs (target\debug\build\yapp-client-core/a1b67e372cabf977\out\mutes-a1b67e372cabf977.exe)
+
+running 2 tests
+test conversations_mute_too ... ok
+test a_mute_reaches_your_other_devices ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.92s
+
+     Running tests\pins.rs (target\debug\build\yapp-client-core/e045bad0e06aa56e\out\pins-e045bad0e06aa56e.exe)
+
+running 1 test
+test pin_list_unpin ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.81s
+
+     Running tests\presence.rs (target\debug\build\yapp-client-core/54f90116bef92632\out\presence-54f90116bef92632.exe)
+
+running 3 tests
+test your_own_status_is_shown_like_anyone_elses ... ok
+test colleagues_see_your_status_and_when_you_leave ... ok
+test leaving_your_device_alone_shows_idle_even_after_reconnecting ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.44s
+
+     Running tests\profiles.rs (target\debug\build\yapp-client-core/9e52cf5264336fc6\out\profiles-9e52cf5264336fc6.exe)
+
+running 2 tests
+test bad_profiles_are_refused_before_sending ... ok
+test a_new_name_and_picture_reach_colleagues_and_messages ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.87s
+
+     Running tests\reactions.rs (target\debug\build\yapp-client-core/2bdf1eb178752169\out\reactions-2bdf1eb178752169.exe)
+
+running 2 tests
+test a_reaction_shows_at_once_here_live_elsewhere_and_marked_on_your_other_device ... ok
+test reactions_missed_while_offline_arrive_on_reconnecting ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.30s
+
+     Running tests\reading.rs (target\debug\build\yapp-client-core/f45baf44c67d018d\out\reading-f45baf44c67d018d.exe)
+
+running 4 tests
+test unread_mentions_of_you_are_counted_apart ... ok
+test replying_reads_what_came_before_and_deleted_messages_dont_count ... ok
+test reading_while_offline_reaches_other_devices_after_reconnecting ... ok
+test reading_on_one_device_clears_unread_on_the_others ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.05s
+
+     Running tests\replies.rs (target\debug\build\yapp-client-core/d8e5da5aae84b3a3\out\replies-d8e5da5aae84b3a3.exe)
+
+running 1 test
+test a_reply_quotes_its_original_everywhere ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.83s
+
+     Running tests\saved.rs (target\debug\build\yapp-client-core/a3dbc8acb0ba941c\out\saved-a3dbc8acb0ba941c.exe)
+
+running 1 test
+test save_list_unsave ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+
+     Running tests\search.rs (target\debug\build\yapp-client-core/ee7f7edd2c795259\out\search-ee7f7edd2c795259.exe)
+
+running 3 tests
+test search_can_be_narrowed_to_a_channel ... ok
+test from_and_in_narrow_both_searches ... ok
+test an_old_message_is_found_and_brought_into_view ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.10s
+
+     Running tests\stickers.rs (target\debug\build\yapp-client-core/99b25a006f346328\out\stickers-99b25a006f346328.exe)
+
+running 2 tests
+test a_changed_collection_is_announced ... ok
+test a_sticker_added_and_sent_arrives_as_a_sticker ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.04s
+
+     Running tests\tls.rs (target\debug\build\yapp-client-core/518a8eebce86b02e\out\tls-518a8eebce86b02e.exe)
+
+running 3 tests
+test plain_http_only_to_this_computer ... ok
+test an_untrusted_certificate_is_refused ... ok
+test signs_in_and_stays_live_over_tls ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.78s
+
+     Running tests\topics.rs (target\debug\build\yapp-client-core/aa27f81f3d9d3172\out\topics-aa27f81f3d9d3172.exe)
+
+running 2 tests
+test a_new_name_reaches_other_members ... ok
+test a_topic_reaches_other_members ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s
+
+     Running tests\typing.rs (target\debug\build\yapp-client-core/fcbf0a439659d095\out\typing-fcbf0a439659d095.exe)
+
+running 1 test
+test someone_typing_shows_until_their_message_arrives ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.80s
+
+     Running tests\voice.rs (target\debug\build\yapp-client-core/f6d79d6698b6db25\out\voice-f6d79d6698b6db25.exe)
+
+running 6 tests
+test a_seat_on_this_device_comes_with_a_media_pass ... ok
+test a_device_knows_when_your_seat_moves_to_another ... ok
+test a_restarted_server_forgets_voice_and_so_does_the_client ... ok
+test joining_muting_and_leaving_show_on_both_devices ... ok
+test mute_chosen_outside_voice_applies_when_joining ... ok
+test push_to_talk_is_kept_on_this_device_and_gates_the_microphone ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.30s
+
+     Running tests\workspaces.rs (target\debug\build\yapp-client-core/f74159b54b821f81\out\workspaces-f74159b54b821f81.exe)
+
+running 6 tests
+test a_refused_request_says_why_in_plain_words ... ok
+test an_invite_link_joins_an_existing_account_to_a_workspace ... ok
+test a_new_workspace_and_channel_show_up_at_once_here_and_live_elsewhere ... ok
+test a_removed_member_loses_the_workspace_and_its_messages_live ... ok
+test names_are_checked_here_first_and_server_refusals_are_specific ... ok
+test the_owner_promotes_a_member_who_then_sees_the_new_role ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.09s
+
+     Running unittests src\lib.rs (target\debug\build\yapp-domain/6fab36f5668c97cb\out\yapp_domain-6fab36f5668c97cb.exe)
+
+running 13 tests
+test custom_emoji::tests::standard_shortcodes_are_taken ... ok
+test mention::tests::a_mention_is_at_and_the_whole_name ... ok
+test custom_emoji::tests::names_are_short_lowercase_words ... ok
+test mention::tests::the_name_after_a_trailing_at_is_being_typed ... ok
+test mention::tests::the_whole_name_around_the_cursor_is_replaced ... ok
+test presence::tests::invisible_looks_offline ... ok
+test presence::tests::others_see_the_choice_only_while_you_are_connected ... ok
+test presence::tests::stored_spellings_round_trip ... ok
+test reaction::tests::a_custom_emoji_name_in_colons_is_a_reaction ... ok
+test reaction::tests::a_heart_with_or_without_its_selector_is_the_same_reaction ... ok
+test reaction::tests::anything_else_is_refused ... ok
+test reaction::tests::one_standard_emoji_is_a_reaction ... ok
+test sticker::tests::names_are_short_trimmed_text ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\text_rules.rs (target\debug\build\yapp-domain/ca8ade00fd3b5075\out\text_rules-ca8ade00fd3b5075.exe)
+
+running 13 tests
+test a_message_may_have_no_text_when_it_carries_files ... ok
+test channel_names_are_normalised_to_lowercase_slugs ... ok
+test body_limits_at_boundaries ... ok
+test bios_are_short_trimmed_and_may_be_empty ... ok
+test display_names_are_trimmed_1_to_64_characters_without_control_characters ... ok
+test file_names_lose_paths_and_control_characters ... ok
+test new_passwords_need_8_to_256_characters_and_no_nul ... ok
+test roles_round_trip_and_say_who_manages_channels ... ok
+test ids_roundtrip_as_strings ... ok
+test seq_rejects_negative ... ok
+test username_rules ... ok
+test workspace_names_are_trimmed_single_line_and_bounded ... ok
+test zwj_and_combining_count_as_scalars ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\build\yapp-fixtures/877b77ca25076e36\out\yapp_fixtures-877b77ca25076e36.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\determinism.rs (target\debug\build\yapp-fixtures/5d69dab63272986e\out\determinism-5d69dab63272986e.exe)
+
+running 5 tests
+test all_bodies_valid ... ok
+test frozen_v1_digest ... ok
+test spec_counts_match ... ok
+test same_seed_same_digest ... ok
+test open_offline_renders_fixture_without_network ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.72s
+
+     Running unittests src\main.rs (target\debug\build\yapp-gpui/a05ac4dc4bb5bccc\out\yapp_gpui-a05ac4dc4bb5bccc.exe)
+
+running 199 tests
+test attachments::tests::images_shrink_to_fit_keeping_their_shape ... ok
+test attachments::tests::image_names_are_recognized_case_insensitively ... ok
+test attachments::tests::sizes_read_naturally ... ok
+test attachments::tests::pasted_images_are_named_by_time_and_format ... ok
+test avatar::tests::initials_are_lifted_a_little_and_in_proportion ... ok
+test avatar::tests::hues_are_stable_and_spread ... ok
+test avatar::tests::initials_take_the_first_two_words ... ok
+test bench::tests::modes_from_flags ... ok
+test bench::tests::nearest_rank_percentiles_and_jank_counts ... ok
+test calls::tests::a_call_record_says_how_long_or_that_it_was_missed ... ok
+test calls::tests::a_group_ring_says_who_is_already_in_the_call ... ok
+test calls::tests::a_ring_names_who_is_calling_and_whether_it_is_a_group ... ok
+test calls::tests::accepting_says_when_it_moves_you_out_of_another_call ... ok
+test calls::tests::the_call_says_who_declined ... ok
+test bench::tests::switches_are_written_one_by_one_with_channel_names ... ok
+test calls::tests::names_fall_back_to_the_username_then_someone ... ok
+test calls::tests::the_header_starts_a_call_only_when_none_is_going ... ok
+test channel_editor::tests::a_rename_only_when_the_saved_name_differs ... ok
+test composer::tests::text_alone_is_queued_and_files_or_a_gif_go_at_once ... ok
+test channel_editor::tests::the_topic_hint_shows_once_room_is_short_and_counts_characters ... ok
+test custom_emoji::tests::a_change_while_loading_drops_what_was_on_the_way ... ok
+test custom_emoji::tests::everything_else_stays_text ... ok
+test custom_emoji::tests::known_names_in_colons_become_emoji ... ok
+test custom_emoji::tests::names_starting_with_the_code_come_first ... ok
+test details::tests::a_channel_is_described_in_words ... ok
+test details::tests::a_conversation_says_who_can_read_it ... ok
+test details::tests::people_who_are_here_come_first_then_by_name ... ok
+test draft_gif::tests::a_pick_goes_in_the_draft_and_another_replaces_it ... ok
+test draft_gif::tests::sending_a_draft_again_is_the_same_message_and_a_new_pick_another ... ok
+test draft_gif::tests::removing_the_gif_leaves_the_rest_of_the_draft ... ok
+test edit_gif::tests::a_gif_added_to_a_message_without_one_can_be_taken_back ... ok
+test edit_gif::tests::a_message_s_gif_can_be_swapped_removed_and_brought_back ... ok
+test draft_gif::tests::sending_makes_one_message_of_the_gif_text_files_and_reply ... ok
+test editing::tests::an_edit_needs_text_a_file_or_a_gif ... ok
+test emoji_picker::tests::it_opens_on_recent_only_once_recent_fills_a_row ... ok
+test errors::tests::failures_read_as_advice_not_internals ... ok
+test escape::tests::the_topmost_open_layer_goes_first ... ok
+test form::tests::a_new_password_is_checked_for_length_and_typos_before_sending ... ok
+test emoji_picker::tests::every_category_has_a_name_and_emoji ... ok
+test gif_images::tests::the_format_comes_from_the_first_bytes ... ok
+test gif_images::tests::the_oldest_files_go_first_to_stay_within_the_budget ... ok
+test gif_shelf::tests::gifs_keep_their_shape_and_go_under_the_shorter_column ... ok
+test icons::tests::every_icon_is_bundled_as_an_svg ... ok
+test icons::tests::unknown_paths_are_not_found ... ok
+test id_set::tests::a_load_replaces_the_ids_unless_you_acted_meanwhile ... ok
+test idle::tests::goes_idle_after_a_while_without_input_and_back_on_input ... ok
+test idle::tests::input_anywhere_or_in_the_app_counts ... ok
+test lifecycle::tests::a_display_is_chosen_by_its_number_from_one ... ok
+test lifecycle::tests::closing_the_window_hides_the_app_and_keeps_the_window ... ok
+test form::tests::a_long_subtitle_wraps_and_keeps_the_close_button_inside ... ok
+test list_scroll::tests::a_list_following_its_newest_row_stays_on_a_revealed_older_one ... ok
+test members::emoji::tests::a_file_name_becomes_an_emoji_name ... ok
+test members::moderation::tests::each_entry_reads_as_a_sentence ... ok
+test list_scroll::tests::the_reaction_may_read_the_list ... ok
+test members::tests::admins_remove_members_only_and_members_do_nothing ... ok
+test members::tests::invite_expiry_reads_naturally ... ok
+test members::tests::the_owner_promotes_demotes_and_removes_everyone_else ... ok
+test mentions::tests::usernames_first_then_display_name_words ... ok
+test message_actions::tests::owners_and_admins_delete_others_messages_outside_conversations ... ok
+test message_actions::tests::owners_and_admins_pin_in_channels_and_anyone_in_a_conversation ... ok
+test message_actions::tests::the_toolbar_shows_while_its_row_needs_it ... ok
+test message_actions::tests::up_edits_your_newest_sent_message ... ok
+test message_actions::tests::you_edit_only_your_own_sent_messages ... ok
+test message_list::pending_tests::a_quick_send_never_shows_as_pending ... ok
+test message_list::tests::a_call_record_stands_apart_from_messages ... ok
+test message_list::tests::splice_plan_keeps_old_rows_and_remeasures_the_tail ... ok
+test message_list::tests::groups_by_author_within_five_minutes_and_separates_days ... ok
+test message_panel::tests::a_saved_message_opens_from_the_server ... ok
+test message_panel::tests::who_where_and_what ... ok
+test motion::tests::each_systems_answer_is_read ... ok
+test palette::tests::every_word_typed_must_appear ... ok
+test palette::tests::people_by_name_or_username_but_not_you ... ok
+test palette::tests::voice_commands_only_in_voice ... ok
+test people::tests::a_conversation_is_named_by_the_other_people ... ok
+test people::tests::the_picker_matches_names_in_any_case ... ok
+test form::tests::form_buttons_are_named_by_their_text ... ok
+test form::tests::a_field_is_one_text_input_named_by_its_label ... ok
+test popover::tests::a_click_on_the_button_opens_it ... ok
+test popover::tests::a_click_on_the_button_while_open_closes_it ... ok
+test popover::tests::after_a_press_elsewhere_closed_it_the_button_opens_it_again ... ok
+test popover::tests::the_keyboard_toggles_it ... ok
+test push_to_talk::tests::keys_are_named_for_people ... ok
+test reactions::tests::reactions_are_read_out_with_counts_and_yours ... ok
+test replies::tests::a_quote_says_who_and_what_or_why_not ... ok
+test reactions::tests::the_quick_set_is_all_valid_reactions ... ok
+test replies::tests::an_excerpt_is_the_first_line_cut_short ... ok
+test search::tests::snippet_markers_become_a_highlight_range ... ok
+test search::tests::an_excerpt_highlights_where_a_word_starts_matching ... ok
+test search::tests::the_servers_messages_replace_only_messages ... ok
+test selection::tests::a_whole_range_can_be_selected_at_once ... ok
+test selection::tests::copying_across_messages_joins_the_parts_with_line_breaks ... ok
+test selection::tests::copying_keeps_line_breaks_inside_a_message_and_respects_char_boundaries ... ok
+test selection::tests::dragging_up_across_messages_highlights_every_row_in_between ... ok
+test selection::tests::dragging_within_one_message_selects_between_anchor_and_pointer ... ok
+test selection::tests::rows_shift_when_older_messages_load_above ... ok
+test settings::sounds::tests::every_group_says_what_it_covers ... ok
+test settings::sounds::tests::the_volume_shown_is_the_nearest_step ... ok
+test settings::tests::tabs_come_in_sections_and_server_tabs_only_for_instance_admins ... ok
+test settings::voice::tests::a_device_that_went_away_is_named_as_a_device ... ok
+test settings::voice::tests::the_system_default_comes_first_and_names_the_device_it_is ... ok
+test settings::voice::tests::your_pick_is_checked_and_a_missing_one_says_so ... ok
+test sounds::cues::tests::a_call_nobody_answers_stops_ringing_back_when_the_server_gives_up ... ok
+test sounds::cues::tests::a_burst_of_people_joining_plays_one_sound ... ok
+test sounds::cues::tests::a_call_rings_you_until_it_stops ... ok
+test sounds::cues::tests::a_network_blip_says_nothing_about_people ... ok
+test sounds::cues::tests::answering_stops_the_ring_and_plays_your_join_but_never_rings_back ... ok
+test sounds::cues::tests::hanging_up_while_it_rings_stops_the_ringing ... ok
+test sounds::cues::tests::joining_a_voice_room_alone_rings_nobody ... ok
+test sounds::cues::tests::joining_a_call_whose_ring_already_ended_doesnt_ring_back_while_the_others_arrive ... ok
+test sounds::cues::tests::joining_plays_your_join_and_not_someone_joined_for_who_was_already_there ... ok
+test sounds::cues::tests::leaving_or_moving_rooms_says_so ... ok
+test sounds::cues::tests::messages_in_a_burst_play_once ... ok
+test sounds::cues::tests::mute_and_deafen_say_which_and_deafen_wins ... ok
+test sounds::cues::tests::only_messages_for_you_while_you_are_away_get_a_sound ... ok
+test sounds::cues::tests::opening_the_app_mid_call_plays_nothing ... ok
+test sounds::cues::tests::someone_declining_a_call_already_going_says_nothing ... ok
+test sounds::cues::tests::starting_a_call_rings_back_until_someone_answers ... ok
+test sounds::cues::tests::the_first_snapshot_after_reconnecting_is_a_fresh_baseline ... ok
+test sounds::hooks::tests::a_call_rings_everyone_but_those_you_blocked ... ok
+test sounds::cues::tests::when_everyone_declines_the_ringing_stops_with_the_ended_sound ... ok
+test sounds::mixer::tests::a_sound_plays_once_at_its_gain_then_the_mixer_is_idle ... ok
+test sounds::mixer::tests::every_channel_gets_the_same_signal_and_loud_mixes_are_clipped ... ok
+test sounds::mixer::tests::a_ring_repeats_on_its_schedule_until_stopped_then_fades_without_a_jump ... ok
+test sounds::mixer::tests::a_sound_lasts_as_long_at_44_1_khz_as_at_48 ... ok
+test sounds::mixer::tests::starting_a_ring_again_restarts_it_instead_of_doubling_it ... ok
+test sounds::output::tests::a_busy_mixer_means_silence_not_waiting ... ok
+test sounds::ring::tests::a_ring_fades_in_over_its_first_two_loops ... ok
+test sounds::ring::tests::the_incoming_ring_spaces_out_and_softens_the_longer_it_rings ... ok
+test sounds::output::tests::a_request_larger_than_scratch_is_mixed_in_pieces_without_growing_it ... ok
+test sounds::ring::tests::the_outgoing_ring_stays_steady ... ok
+test sounds::tests::a_mention_is_new_once_and_only_after_the_last_one_seen ... ok
+test sounds::tests::a_ring_fits_inside_its_shortest_loop ... ok
+test sounds::tests::do_not_disturb_silences_rings_and_messages_but_not_your_own_actions ... ok
+test sounds::tests::every_sound_file_is_ours_and_not_empty ... ok
+test sounds::tests::settings_turn_sounds_off_by_group_and_set_their_volume ... ok
+test sounds::wav::tests::a_chunk_size_past_the_address_space_is_not_a_wav ... ok
+test sounds::wav::tests::anything_else_is_refused_without_panicking ... ok
+test sounds::wav::tests::only_16_bit_mono_at_48_khz_is_ours ... ok
+test sounds::wav::tests::other_chunks_before_the_data_are_skipped_even_odd_sized_ones ... ok
+test sounds::wav::tests::samples_come_out_scaled_to_plus_minus_one ... ok
+test stage::tests::faces_shrink_as_more_people_join ... ok
+test stage::tests::joining_says_when_it_moves_you_out_of_another_call ... ok
+test stage::tests::the_stage_resizes_within_bounds ... ok
+test stage::tests::the_stage_shows_your_call_or_one_you_could_join ... ok
+test status::tests::every_status_and_choice_has_words ... ok
+test sticker_shelves::tests::a_sticker_is_named_after_its_file ... ok
+test sticker_shelves::tests::the_search_box_narrows_stickers_by_name ... ok
+test sticker_suggestions::tests::a_list_fetched_before_a_change_is_dropped ... ok
+test sticker_suggestions::tests::a_short_phrase_suggests_stickers_with_a_word_starting_with_it ... ok
+test text_input::a11y::tests::a_character_is_what_the_caret_steps_over ... ok
+test text_input::a11y::tests::a_position_names_its_run_by_node_id ... ok
+test text_input::a11y::tests::an_empty_field_and_an_empty_last_line_are_empty_runs ... ok
+test text_input::a11y::tests::an_offset_inside_a_character_counts_as_its_start ... ok
+test text_input::a11y::tests::each_hard_line_is_a_run_that_keeps_its_line_break ... ok
+test text_input::a11y::tests::offsets_and_positions_convert_both_ways ... ok
+test sounds::mixer::tests::stopping_one_ring_leaves_other_sounds_playing ... ok
+test text_input::tests::a_field_is_a_text_input_with_its_name_text_and_editing_actions ... ok
+test text_input::tests::a_label_names_the_field_instead_of_its_placeholder ... ok
+test text_input::tests::a_multiline_field_describes_each_line ... ok
+test sounds::mixer::tests::a_ring_started_again_while_fading_out_lets_the_fade_finish ... ok
+test text_input::tests::a_multiline_field_is_one_line_of_its_own_text_tall ... ok
+test text_input::tests::a_password_field_never_tells_its_password ... ok
+test text_input::tests::images_and_copied_files_are ... ok
+test text_input::tests::a_screen_reader_can_select_text ... ok
+test text_input::tests::a_single_line_field_set_to_several_lines_keeps_one ... ok
+test text_input::tests::a_screen_reader_doesnt_move_the_selection_mid_composition ... ok
+test text_input::tests::text_alone_is_not_a_file ... ok
+test text_input::tests::replacing_the_selected_text_inserts_at_the_caret ... ok
+test text_model::tests::line_starts_mark_each_hard_line ... ok
+test text_model::tests::masked_text_shows_one_bullet_per_character_and_maps_offsets_both_ways ... ok
+test text_model::tests::offsets_map_to_their_hard_line ... ok
+test text_model::tests::pasted_line_breaks_become_spaces_in_single_line_inputs ... ok
+test text_model::tests::pasted_line_breaks_survive_in_multiline_inputs ... ok
+test text_model::tests::scrolling_reveals_the_cursor_and_otherwise_stays_put ... ok
+test text_input::tests::setting_the_value_replaces_the_text_as_if_typed ... ok
+test text_model::tests::splicing_replaces_a_range_and_puts_the_cursor_after ... ok
+test theme::tests::an_eight_digit_hex_keeps_its_alpha ... ok
+test text_model::tests::word_range_covers_the_word_under_the_offset ... ok
+test theme::tests::hex_parsing_rejects_malformed_values ... ok
+test theme::tests::the_backdrop_behind_a_dialog_darkens_in_both_appearances ... ok
+test typing::tests::one_two_three_then_several ... ok
+test theme::tests::tokens_parse_for_both_appearances ... ok
+test unread::tests::a_workspace_shows_mentions_then_unread_and_ignores_muted_chatter ... ok
+test unread::tests::badges_show_counts_up_to_99 ... ok
+test unread::tests::mentions_of_you_take_over_the_badge ... ok
+test unread::tests::muted_rows_show_only_mentions ... ok
+test unread::tests::the_line_goes_above_the_first_new_message_from_others ... ok
+test unread::tests::the_next_unread_row_wraps_around_and_skips_the_open_one ... ok
+test text_input::tests::the_focused_field_is_the_focused_node ... ok
+test views::tests::revisited_views_are_refreshed_not_reopened ... ok
+test voice::tests::a_text_channel_is_named_with_a_hash_and_a_voice_channel_without ... ok
+test voice::tests::people_in_voice_are_read_out_with_mute_or_deafen ... ok
+test voice::tests::the_connection_shows_as_bars_and_says_how_it_is ... ok
+test voice::tests::the_glow_follows_the_voice_level ... ok
+test voice::tests::the_ring_keeps_the_avatars_shape ... ok
+test voice::tests::the_voice_bar_says_how_the_call_is_doing ... ok
+test welcome::tests::the_welcome_shows_only_without_a_workspace_or_an_open_conversation ... ok
+test user_card::tests::the_chosen_status_is_checked ... ok
+test user_card::tests::every_status_menu_item_is_named_and_pressable ... ok
+
+test result: ok. 199 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src\lib.rs (target\debug\build\yapp-load/36e492425f3274a7\out\yapp_load-36e492425f3274a7.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\build\yapp-load/63ccfa2df813fce9\out\yapp_load-63ccfa2df813fce9.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\deliveries.rs (target\debug\build\yapp-load/39cbdb75360e627f\out\deliveries-39cbdb75360e627f.exe)
+
+running 3 tests
+test missing_and_contiguous_cursor ... ok
+test one_nonce_under_two_seqs_is_a_double_commit ... ok
+test redelivery_is_counted_but_not_a_double_commit ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\stats.rs (target\debug\build\yapp-load/5fb4ee688a96cfd7\out\stats-5fb4ee688a96cfd7.exe)
+
+running 1 test
+test latency_histogram_percentiles ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\build\yapp-marks/dba300e0a5d97e65\out\yapp_marks-dba300e0a5d97e65.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\marks.rs (target\debug\build\yapp-marks/d5950a1b5d30382e\out\marks-d5950a1b5d30382e.exe)
+
+running 2 tests
+test mark_line_format ... ok
+test time_since_process_start_is_plausible_and_monotonic ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src\lib.rs (target\debug\build\yapp-media-livekit/361559c2c5ff377d\out\yapp_media_livekit-361559c2c5ff377d.exe)
+
+running 19 tests
+test devices::tests::listing_cost ... ignored, lists this machine's real devices; run by hand
+test call::tests::being_taken_out_and_being_replaced_are_told_apart ... ok
+test call::tests::errors_never_quote_the_pass ... ok
+test devices::tests::macos_default_stand_in_is_hidden_and_marks_the_device_it_stands_for ... ok
+test devices::tests::a_picked_device_is_found_by_client_cores_rule ... ok
+test devices::tests::pulseaudio_default_stand_in_is_hidden_too ... ok
+test devices::tests::the_system_default_selects_the_stand_in_where_there_is_one ... ok
+test devices::tests::windows_lists_are_kept_as_they_are ... ok
+test headless::tests::a_tone_continues_smoothly_from_frame_to_frame ... ok
+test meter::tests::a_level_fallen_to_a_quarter_is_silence_until_it_rises ... ok
+test meter::tests::the_level_is_the_microphones ... ok
+test meter::tests::speech_is_from_minus_30_dbfs_in_eighths_up ... ok
+test stats::tests::a_stream_that_started_over_has_no_rate_until_the_next_sample ... ok
+test stats::tests::everyone_together_and_each_person ... ok
+test meter::tests::a_read_that_stalls_is_quiet ... ok
+test stats::tests::rates_come_from_how_the_totals_moved ... ok
+test stats::tests::a_first_sample_has_no_rates_yet ... ok
+test stats::tests::the_round_trip_falls_back_to_rtcps ... ok
+test stats::tests::what_isnt_measured_is_none_not_zero ... ok
+
+test result: ok. 18 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\calls.rs (target\debug\build\yapp-media-livekit/4925121ee7a21581\out\calls-4925121ee7a21581.exe)
+
+running 1 test
+test two_people_hear_each_other_and_mute_deafen_leave_and_drops_act_on_it ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+
+     Running tests\impaired.rs (target\debug\build\yapp-media-livekit/1aaaa97d8d1dd50a\out\impaired-1aaaa97d8d1dd50a.exe)
+
+running 1 test
+test calls_keep_going_over_lossy_and_slow_jittery_networks_and_stats_show_it ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+
+     Running tests\meter_cost.rs (target\debug\build\yapp-media-livekit/4675a30fd0923a3c\out\meter_cost-4675a30fd0923a3c.exe)
+
+running 1 test
+test what_reading_your_level_every_100_ms_costs ... ignored, a measurement: run by hand against a LiveKit (see the header)
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\mouth_to_ear.rs (target\debug\build\yapp-media-livekit/189d7cb31faf9b40\out\mouth_to_ear-189d7cb31faf9b40.exe)
+
+running 1 test
+test mouth_to_ear_delay_through_livekit_on_loopback ... ignored, a measurement: run by hand against a LiveKit (see the header)
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\multi_user.rs (target\debug\build\yapp-media-livekit/c90cb85df0a62fbd\out\multi_user-c90cb85df0a62fbd.exe)
+
+running 1 test
+test five_people_hear_and_see_each_other_and_mute_and_leaving_reach_everyone ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+
+     Running tests\mute_cost.rs (target\debug\build\yapp-media-livekit/a06b99e83505ad73\out\mute_cost-a06b99e83505ad73.exe)
+
+running 1 test
+test what_unmuting_costs_with_a_muted_track_and_with_a_new_one ... ignored, a measurement: run by hand against a LiveKit (see the header)
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\speaking.rs (target\debug\build\yapp-media-livekit/79290748de2363b7\out\speaking-79290748de2363b7.exe)
+
+running 1 test
+test the_speaking_ring_follows_the_voice ... ignored, a measurement: run by hand against a LiveKit (see the header)
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\tone.rs (target\debug\build\yapp-media-livekit/2b4e6f1d4f60aec3\out\tone-2b4e6f1d4f60aec3.exe)
+
+running 2 tests
+test a_tone_with_gaps_and_jumps_in_it_is_still_found ... ok
+test a_tone_is_found_at_its_own_pitch_and_not_at_its_neighbours ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\build\yapp-protocol/8b7041e436658806\out\yapp_protocol-8b7041e436658806.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\golden.rs (target\debug\build\yapp-protocol/247f57f170179772\out\golden-247f57f170179772.exe)
+
+running 33 tests
+test a_ring_end_this_app_does_not_know_reads_as_unknown ... ok
+test a_media_engine_this_app_does_not_know_reads_as_unsupported ... ok
+test attachment_types ... ok
+test custom_emoji_types ... ok
+test direct_message_types ... ok
+test frames_roundtrip ... ok
+test gif_types ... ok
+test call_types ... ok
+test editing_types ... ok
+test golden_error ... ok
+test golden_login ... ok
+test golden_gateway_frames ... ok
+test golden_sessions_and_password_change ... ok
+test golden_workspaces ... ok
+test malformed_server_frame_is_error ... ok
+test golden_messages ... ok
+test negotiation ... ok
+test post_request_rejects_unknown_fields ... ok
+test golden_invites_and_registration ... ok
+test presence_types ... ok
+test reaction_types ... ok
+test profile_types ... ok
+test secrets_never_appear_in_debug_output ... ok
+test moderation_types ... ok
+test unknown_client_frame_is_error ... ok
+test unknown_fields_are_ignored ... ok
+test unknown_server_frame_is_ignored ... ok
+test read_state_types ... ok
+test every_server_frame_with_a_golden_is_known_to_decode ... ok
+test sticker_types ... ok
+test workspace_invite_types ... ok
+test voice_types ... ok
+test workspace_management_types ... ok
+
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+     Running tests\invite_link.rs (target\debug\build\yapp-protocol/8b32004054e65ecf\out\invite_link-8b32004054e65ecf.exe)
+
+running 2 tests
+test links_are_the_server_origin_then_the_code ... ok
+test a_pasted_link_or_bare_code_is_understood ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\build\yapp-server/0d075aff0dac1cf0\out\yapp_server-0d075aff0dac1cf0.exe)
+
+running 30 tests
+test calls::tests::a_record_reads_plainly ... ok
+test attachments::tests::disposition_quotes_safely_and_keeps_the_real_name ... ok
+test channel_settings::tests::a_topic_is_one_trimmed_line ... ok
+test config::media_tests::a_media_service_is_configured_whole_or_not_at_all ... ok
+test frames::tests::apng_frames_are_counted_and_plain_png_is_one ... ok
+test frames::tests::frames_reaching_outside_the_canvas_are_refused ... ok
+test frames::tests::jpeg_is_one_frame ... ok
+test frames::tests::gif_frames_are_counted ... ok
+test frames::tests::truncated_or_malformed_containers_count_as_unknown ... ok
+test gifs::klipy::tests::a_slug_stays_one_path_segment ... ok
+test frames::tests::webp_frames_are_counted ... ok
+test gifs::tests::a_viewer_depends_on_the_person_and_the_key ... ok
+test gifs::tests::queries_are_trimmed_and_bounded ... ok
+test config::gif_tests::the_klipy_key_comes_from_the_environment_or_a_file ... ok
+test limits::tests::repeats_merge_and_the_log_stays_bounded ... ok
+test media::livekit::tests::a_secret_never_prints ... ok
+test gifs::klipy::tests::the_key_never_prints ... ok
+test gifs::klipy::tests::only_known_content_filters ... ok
+test media::tests::a_credential_never_prints_its_token ... ok
+test media::tests::only_our_names_make_a_seat ... ok
+test moderation::tests::stored_actions_round_trip_and_unknown_ones_are_tolerated ... ok
+test search::tests::nothing_to_search_for_or_too_much_is_refused ... ok
+test search::tests::query_syntax_is_only_a_separator ... ok
+test search::tests::words_become_required_prefixes ... ok
+test media::livekit::tests::taking_someone_out_also_voids_the_tokens_they_hold ... ok
+test storage::tests::stale_staging_files_are_swept ... ok
+test typing::tests::once_per_repeat_per_person_and_channel ... ok
+test media::livekit::tests::a_livekit_that_doesnt_revoke_tokens_is_found_out ... ok
+test storage::tests::an_upload_abandoned_midway_leaves_no_staging_file ... ok
+test storage::tests::a_client_that_stops_sending_is_cut_off ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running unittests src\main.rs (target\debug\build\yapp-server/5c19d5c57565e9b6\out\yapp_server-5c19d5c57565e9b6.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\account.rs (target\debug\build\yapp-server/35c98e9c3b7399f1\out\account-35c98e9c3b7399f1.exe)
+
+running 6 tests
+test revoking_another_own_session_signs_it_out ... ok
+test password_change_rejects_a_wrong_current_or_weak_new_password ... ok
+test password_change_guesses_are_rate_limited ... ok
+test password_change_signs_out_other_sessions_and_keeps_this_one ... ok
+test someone_elses_session_cannot_be_revoked_or_seen ... ok
+test session_list_shows_only_own_live_sessions_with_labels ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.48s
+
+     Running tests\attachments.rs (target\debug\build\yapp-server/85426d23e8ded7f0\out\attachments-85426d23e8ded7f0.exe)
+
+running 8 tests
+test animations_too_big_to_decode_download_as_files ... ok
+test anything_but_a_real_image_downloads_as_a_file ... ok
+test an_upload_goes_once_into_its_own_channel_by_its_uploader ... ok
+test an_image_sent_with_a_message_reaches_the_channel ... ok
+test deleting_a_message_deletes_its_files ... ok
+test too_big_uploads_are_refused_and_not_kept ... ok
+test uploads_never_sent_are_swept_after_a_day ... ok
+test only_people_who_can_read_the_channel_get_its_files ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.58s
+
+     Running tests\auth.rs (target\debug\build\yapp-server/615108c68fbe55e0\out\auth-615108c68fbe55e0.exe)
+
+running 17 tests
+test guessing_made_up_names_never_delays_a_real_account ... ok
+test limiter_blocks_11th_attempt ... ok
+test login_attempts_add_a_growing_capped_delay_until_a_success ... ok
+test login_succeeds_and_token_authenticates ... ok
+test a_device_signed_out_remotely_is_no_longer_trusted ... ok
+test a_login_verified_against_a_since_changed_password_gets_no_session ... ok
+test nonloopback_bind_refused_without_flag ... ok
+test expired_and_revoked_tokens_rejected ... ok
+test made_up_names_are_delayed_like_real_ones_whatever_their_spelling ... ok
+test password_hash_roundtrip_uses_argon2id ... ok
+test session_labels_come_from_the_user_agent_cleaned_and_bounded ... ok
+test logs_never_contain_token ... ok
+test seed_demo_is_idempotent_and_passwords_work ... ok
+test signing_out_a_device_or_changing_the_password_ends_that_networks_trust ... ok
+test seed_load_emits_working_private_tokens ... ok
+test token_is_not_stored_in_plaintext ... ok
+test wrong_password_and_unknown_user_same_error ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.56s
+
+     Running tests\blocking.rs (target\debug\build\yapp-server/b139853fa7e6ca85\out\blocking-b139853fa7e6ca85.exe)
+
+running 3 tests
+test your_blocks_are_yours_alone ... ok
+test blocking_someone_stops_direct_messages_both_ways ... ok
+test new_conversations_are_limited_but_reopening_is_free ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.74s
+
+     Running tests\calls.rs (target\debug\build\yapp-server/d4d9904b5c4644f1\out\calls-d4d9904b5c4644f1.exe)
+
+running 19 tests
+test a_caller_alone_who_leaves_ends_the_ring_and_the_call ... ok
+test a_block_landing_while_a_one_to_one_call_starts_refuses_it ... ok
+test a_block_landing_while_a_call_starts_leaves_no_ring ... ok
+test a_decline_before_the_ring_sounds_tells_nobody ... ok
+test a_decline_tells_nothing_a_block_hides ... ok
+test a_graceful_shutdown_records_the_calls_still_going ... ok
+test blocked_people_are_never_rung ... ok
+test blocking_someone_ends_your_one_to_one_call ... ok
+test losing_the_conversation_ends_your_part ... ok
+test declining_stops_the_ring_on_all_your_devices ... ok
+test nobody_answering_times_out_and_the_call_is_recorded_missed ... ok
+test only_the_conversations_people_can_join_or_decline ... ok
+test someone_you_just_blocked_never_rings_you_even_mid_answer ... ok
+test starting_calls_is_rate_limited_but_joining_one_is_not ... ok
+test the_caller_leaving_stops_the_rings_but_not_the_call ... ok
+test starting_a_call_rings_everyone_else_on_every_device_and_answering_stops_it ... ok
+test the_people_in_the_call_hear_who_declined ... ok
+test two_starting_at_once_spend_one_call_start ... ok
+test the_last_one_out_ends_the_call_and_the_record_says_how_long ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.21s
+
+     Running tests\custom_emoji.rs (target\debug\build\yapp-server/1b8b34a33abfe092\out\custom_emoji-1b8b34a33abfe092.exe)
+
+running 5 tests
+test a_workspace_has_at_most_so_many ... ok
+test owners_add_emoji_members_see_them_and_others_dont ... ok
+test custom_emoji_react_only_in_their_own_workspace ... ok
+test names_must_be_free_and_images_small ... ok
+test removing_one_tells_members_and_its_image_goes ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.39s
+
+     Running tests\db.rs (target\debug\build\yapp-server/1df2a33b1f326c90\out\db-1df2a33b1f326c90.exe)
+
+running 1 test
+test a_database_behind_the_code_lists_what_it_is_missing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s
+
+     Running tests\directory.rs (target\debug\build\yapp-server/1a05c4bed90f7599\out\directory-1a05c4bed90f7599.exe)
+
+running 3 tests
+test losing_access_still_closes ... ok
+test a_new_channel_reaches_open_connections_without_closing_them ... ok
+test a_new_conversation_and_being_added_too ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.78s
+
+     Running tests\dms.rs (target\debug\build\yapp-server/bf4067612dc31844\out\dms-bf4067612dc31844.exe)
+
+running 3 tests
+test you_can_only_dm_people_you_share_a_workspace_with ... ok
+test group_dms_are_small_and_named_by_their_members ... ok
+test two_people_in_a_workspace_share_one_dm_that_no_one_else_sees ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+
+     Running tests\editing.rs (target\debug\build\yapp-server/b9fd2e11a2cdb574\out\editing-b9fd2e11a2cdb574.exe)
+
+running 7 tests
+test with_files::a_message_of_only_files_can_be_given_text_and_back ... ok
+test in_a_conversation_people_delete_only_their_own ... ok
+test authors_delete_their_own_and_owners_and_admins_delete_any ... ok
+test only_the_author_edits_and_everyone_sees_the_new_text ... ok
+test with_files::an_edit_cannot_leave_a_message_empty ... ok
+test with_files::files_can_be_removed_while_editing_and_are_gone ... ok
+test with_files::only_this_messages_files_can_be_removed ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.48s
+
+     Running tests\gateway.rs (target\debug\build\yapp-server/c0b3fc50e29894f0\out\gateway-c0b3fc50e29894f0.exe)
+
+running 28 tests
+test a_grant_older_than_a_loss_of_access_resyncs_instead_of_subscribing ... ok
+test access_changed_after_reading_channels_resyncs_on_register ... ok
+test an_edit_reaches_connected_members_live ... ok
+test a_new_channel_makes_members_devices_resync_and_no_one_elses ... ok
+test a_profile_change_reaches_people_who_share_something_and_no_one_else ... ok
+test a_read_reaches_your_other_devices_and_no_one_else ... ok
+test database_error_during_handshake_is_retryable_not_auth_failure ... ok
+test bad_token_closes_4000 ... ok
+test garbage_and_second_hello_close_4002 ... ok
+test hello_timeout_closes_4005 ... ok
+test fresh_cursor_on_long_channel_gets_reset_not_full_replay ... ok
+test logout_closes_gateway_even_without_channels ... ok
+test live_message_reaches_other_member_once ... ok
+test logout_closes_gateway_with_4004 ... ok
+test password_change_closes_the_other_sessions_gateways_with_4004 ... ok
+test non_member_never_receives_foreign_channel_events ... ok
+test replayed_post_is_still_delivered_live ... ok
+test reconnecting_catches_up_on_edits_and_deletes_since_last_time ... ok
+test blocked_non_reading_client_is_dropped ... ok
+test resume_ahead_of_server_gets_channel_reset ... ok
+test revoke_during_registration_window_is_honoured ... ok
+test resume_replays_only_missing ... ok
+test resume_foreign_channel_gets_unavailable ... ok
+test shutdown_closes_with_1012 ... ok
+test unsupported_protocol_closes_4001 ... ok
+test session_expiry_closes_open_gateway ... ok
+test slow_consumer_is_disconnected_without_blocking_others ... ok
+test resume_far_behind_gets_channel_reset ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.43s
+
+     Running tests\gifs.rs (target\debug\build\yapp-server/5496ea74d9b6acce\out\gifs-5496ea74d9b6acce.exe)
+
+running 20 tests
+test a_gif_with_text_follows_the_posting_rules ... ok
+test a_gif_needs_no_text_but_its_text_follows_the_message_rules ... ok
+test a_gif_is_sent_as_the_provider_has_it ... ok
+test a_gif_message_can_be_given_text_and_keeps_its_gif ... ok
+test a_provider_that_fails_says_so ... ok
+test an_edit_can_swap_the_gif_for_another_from_the_provider ... ok
+test an_edit_can_remove_the_gif_if_text_is_left ... ok
+test a_message_carries_a_gif_with_its_text_files_and_reply ... ok
+test files_not_at_https_addresses_are_left_out ... ok
+test odd_searches_are_refused_before_the_provider_is_asked ... ok
+test deleting_a_gif_message_removes_the_gif ... ok
+test gif_searches_are_rate_limited_per_person ... ok
+test only_gifs_the_provider_has_at_https_addresses_are_sent ... ok
+test searching_goes_through_the_provider ... ok
+test sending_a_gif_follows_the_posting_rules ... ok
+test the_provider_sees_an_anonymous_id_not_the_person ... ok
+test without_a_provider_a_message_with_a_gif_is_refused ... ok
+test trending_goes_through_the_provider ... ok
+test without_a_provider_there_are_no_gifs ... ok
+test the_text_with_a_gif_is_found_and_mentions_arrive_live ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.68s
+
+     Running tests\gifs_klipy.rs (target\debug\build\yapp-server/fa032e32dcd747ab\out\gifs_klipy-fa032e32dcd747ab.exe)
+
+running 6 tests
+test a_search_asks_with_the_anonymous_id_and_the_content_filter ... ok
+test a_gif_is_looked_up_by_its_slug ... ok
+test a_slug_from_a_search_finds_its_gif ... ok
+test sending_one_is_reported_with_the_search_that_found_it ... ok
+test trending_has_no_query ... ok
+test errors_never_carry_the_app_key ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.03s
+
+     Running tests\http_api.rs (target\debug\build\yapp-server/1b72ca90c4190ccf\out\http_api-1b72ca90c4190ccf.exe)
+
+running 17 tests
+test author_field_in_body_is_rejected ... ok
+test an_address_the_server_does_not_have_says_so_distinctly ... ok
+test body_4001_chars_is_400 ... ok
+test a_message_with_nothing_in_it_is_400 ... ok
+test ipv6_limit_keys_cover_the_whole_slash_64 ... ok
+test login_limit_keys_never_lock_a_username_globally ... ok
+test cross_workspace_history_and_post_are_404 ... ok
+test login_then_list_workspaces ... ok
+test history_rejects_both_cursors ... ok
+test login_rate_limit_per_ip_and_username ... ok
+test logout_revokes_token ... ok
+test oversize_body_is_413 ... ok
+test post_returns_201_then_200_on_retry ... ok
+test missing_or_bad_token_is_401 ... ok
+test private_channel_is_404_for_non_member ... ok
+test send_limit_is_per_user_not_per_session ... ok
+test send_rate_limit_returns_429_with_retry_after ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.25s
+
+     Running tests\invites.rs (target\debug\build\yapp-server/e6f5379f16a388d3\out\invites-e6f5379f16a388d3.exe)
+
+running 8 tests
+test a_taken_username_or_bad_fields_do_not_use_up_the_invite ... ok
+test an_invited_person_registers_signed_in_and_joins_the_workspace ... ok
+test an_invite_works_only_as_many_times_as_allowed ... ok
+test a_network_that_signed_in_before_is_not_slowed_by_failed_logins ... ok
+test revoked_expired_and_unknown_invites_get_the_same_answer ... ok
+test failed_logins_slow_down_per_account ... ok
+test only_instance_admins_manage_invites ... ok
+test invite_options_are_bounded_and_the_list_shows_usable_invites ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.53s
+
+     Running tests\joining.rs (target\debug\build\yapp-server/7b03a6ce698b1fc9\out\joining-7b03a6ce698b1fc9.exe)
+
+running 5 tests
+test a_link_works_only_while_its_maker_may_invite ... ok
+test an_owner_invites_an_existing_account_which_joins_once ... ok
+test an_admins_links_stop_working_when_they_lose_the_role ... ok
+test only_owners_and_admins_invite_and_bad_codes_all_look_alike ... ok
+test workspace_links_never_create_accounts ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.31s
+
+     Running tests\media.rs (target\debug\build\yapp-server/6d16f9f223c5c489\out\media-6d16f9f223c5c489.exe)
+
+running 4 tests
+test without_a_media_service_there_is_no_pass ... ok
+test a_seat_comes_with_a_pass_into_that_room_only ... ok
+test leaving_or_losing_access_takes_you_out_of_the_room ... ok
+test anyone_in_a_room_without_a_seat_there_is_taken_out ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s
+
+     Running tests\media_livekit.rs (target\debug\build\yapp-server/0efb2f193082e4ef\out\media_livekit-0efb2f193082e4ef.exe)
+
+running 3 tests
+test a_pass_is_a_signed_token_for_one_room_and_the_microphone ... ok
+test evicting_asks_the_room_service_as_admin_of_that_room ... ok
+test occupants_are_everyone_in_every_room ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\members.rs (target\debug\build\yapp-server/1d9f068226c862cc\out\members-1d9f068226c862cc.exe)
+
+running 3 tests
+test the_owner_removes_a_member_who_then_sees_nothing ... ok
+test who_may_remove_whom ... ok
+test private_channel_members_add_people_from_the_workspace ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+
+     Running tests\messaging.rs (target\debug\build\yapp-server/da7f620f8a131b4e\out\messaging-da7f620f8a131b4e.exe)
+
+running 6 tests
+test list_workspaces_hides_foreign_and_private ... ok
+test non_member_cannot_read_or_post ... ok
+test history_pages_both_directions ... ok
+test reused_key_in_other_channel_is_rejected ... ok
+test concurrent_posts_get_gap_free_unique_seqs ... ok
+test post_assigns_seq_and_is_idempotent ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.92s
+
+     Running tests\moderation.rs (target\debug\build\yapp-server/954001c7e05f7d8b\out\moderation-954001c7e05f7d8b.exe)
+
+running 5 tests
+test each_join_link_shows_who_made_it ... ok
+test a_banned_person_is_removed_and_kept_out_until_unbanned ... ok
+test bans_follow_the_same_rules_as_removing ... ok
+test moderators_see_what_moderators_did ... ok
+test server_admins_see_who_hits_rate_limits ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.44s
+
+     Running tests\mutes.rs (target\debug\build\yapp-server/3a22c8681150c4f2\out\mutes-3a22c8681150c4f2.exe)
+
+running 2 tests
+test you_mute_only_what_you_can_read ... ok
+test muting_is_yours_and_reaches_your_other_devices ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.97s
+
+     Running tests\pins.rs (target\debug\build\yapp-server/ea3f2a57e967d01c\out\pins-ea3f2a57e967d01c.exe)
+
+running 5 tests
+test anyone_in_a_conversation_pins ... ok
+test a_block_stops_pinning_in_that_conversation ... ok
+test admins_pin_and_everyone_who_reads_sees_them ... ok
+test a_channel_holds_at_most_fifty ... ok
+test only_where_you_can_read ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.69s
+
+     Running tests\presence.rs (target\debug\build\yapp-server/764b9f946535b599\out\presence-764b9f946535b599.exe)
+
+running 9 tests
+test a_reconnecting_device_starts_out_active ... ok
+test a_device_left_alone_shows_idle_until_used_again ... ok
+test an_older_status_never_replaces_a_newer_one ... ok
+test a_chosen_status_wins_over_idle ... ok
+test a_chosen_status_is_shown_stored_and_invisible_looks_offline ... ok
+test clients_that_did_not_ask_get_no_presence_frames ... ok
+test a_second_device_changes_nothing_for_others ... ok
+test idle_only_when_every_device_is ... ok
+test people_who_share_something_see_you_come_and_go ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.52s
+
+     Running tests\profiles.rs (target\debug\build\yapp-server/19998733a8aa321b\out\profiles-19998733a8aa321b.exe)
+
+running 4 tests
+test bad_names_and_bios_are_refused ... ok
+test a_picture_shows_on_your_messages_and_to_people_who_see_you ... ok
+test pictures_must_be_images_and_old_ones_are_deleted ... ok
+test people_who_share_a_workspace_see_your_name_and_bio ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+
+     Running tests\reactions.rs (target\debug\build\yapp-server/c8eeb5b93371b4f6\out\reactions-c8eeb5b93371b4f6.exe)
+
+running 4 tests
+test reconnecting_catches_up_with_your_own_marks ... ok
+test an_edit_leaves_reactions_as_they_are ... ok
+test reactions_are_counted_live_and_yours_are_marked_only_for_you ... ok
+test who_may_react_and_with_what ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.10s
+
+     Running tests\reading.rs (target\debug\build\yapp-server/63d02ec8afc4daa3\out\reading-63d02ec8afc4daa3.exe)
+
+running 3 tests
+test only_channels_you_can_read_take_a_read_mark ... ok
+test conversations_keep_read_state_too ... ok
+test reading_only_moves_forward_and_never_past_the_newest_message ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.74s
+
+     Running tests\renames.rs (target\debug\build\yapp-server/2f9939514fc76dfa\out\renames-2f9939514fc76dfa.exe)
+
+running 2 tests
+test admins_rename_and_readers_see_it ... ok
+test a_valid_free_name_in_a_channel_you_can_read ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+
+     Running tests\replies.rs (target\debug\build\yapp-server/216b2f2f363eb676\out\replies-216b2f2f363eb676.exe)
+
+running 2 tests
+test only_a_message_in_the_same_channel_can_be_answered ... ok
+test a_reply_points_at_its_original ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s
+
+     Running tests\saved.rs (target\debug\build\yapp-server/e45dc62db7bda893\out\saved-e45dc62db7bda893.exe)
+
+running 2 tests
+test only_what_you_can_read ... ok
+test your_saved_messages_newest_saved_first ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+
+     Running tests\search.rs (target\debug\build\yapp-server/e9ab310897f5bf59\out\search-e9ab310897f5bf59.exe)
+
+running 7 tests
+test finds_words_and_word_beginnings_newest_first ... ok
+test narrowing_to_a_channel_or_workspace ... ok
+test narrowed_to_one_author ... ok
+test edits_and_deletes_are_searched_as_they_are_now ... ok
+test odd_queries_are_handled_not_parsed ... ok
+test pages_go_back_in_time ... ok
+test nothing_from_channels_you_cannot_read_ever_matches ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.49s
+
+     Running tests\stickers.rs (target\debug\build\yapp-server/156a2af5f3af8f89\out\stickers-156a2af5f3af8f89.exe)
+
+running 4 tests
+test your_own_stickers_are_only_yours ... ok
+test a_sent_sticker_is_an_attachment_readers_see ... ok
+test workspace_stickers_are_kept_by_admins_and_seen_by_members ... ok
+test changes_are_told_live_to_whoever_sees_the_stickers ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.05s
+
+     Running tests\tls.rs (target\debug\build\yapp-server/c031818b2982b8ab\out\tls-c031818b2982b8ab.exe)
+
+running 4 tests
+test missing_or_mismatched_files_are_explained ... ok
+test a_stalled_handshake_holds_up_no_one_else ... ok
+test serves_https_to_clients_that_trust_the_certificate ... ok
+test a_renewed_certificate_is_used_without_a_restart ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+     Running tests\topics.rs (target\debug\build\yapp-server/919acf92b60f4257\out\topics-919acf92b60f4257.exe)
+
+running 2 tests
+test one_short_line_in_a_channel_you_can_read ... ok
+test admins_set_the_topic_and_readers_see_it ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+
+     Running tests\typing.rs (target\debug\build\yapp-server/7e9327617496aaa4\out\typing-7e9327617496aaa4.exe)
+
+running 2 tests
+test typing_in_a_blocked_conversation_goes_nowhere ... ok
+test typing_reaches_the_other_readers_who_asked ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.88s
+
+     Running tests\voice.rs (target\debug\build\yapp-server/257bf19d6e8b8568\out\voice-257bf19d6e8b8568.exe)
+
+running 8 tests
+test channels_say_whether_they_are_voice ... ok
+test each_device_learns_whether_it_holds_your_seat ... ok
+test connecting_shows_who_is_there_and_old_clients_hear_nothing ... ok
+test signing_out_leaves_voice_without_waiting ... ok
+test losing_access_takes_you_out_of_voice_at_once ... ok
+test joining_muting_and_leaving_are_seen_live_by_readers_only ... ok
+test who_may_join_and_where ... ok
+test a_dropped_connection_keeps_you_in_voice_for_a_moment ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.72s
+
+     Running tests\workspaces.rs (target\debug\build\yapp-server/41dc2295e29cb556\out\workspaces-41dc2295e29cb556.exe)
+
+running 4 tests
+test anyone_can_create_a_workspace_and_owns_it_with_a_general_channel ... ok
+test a_private_channel_starts_with_only_its_creator ... ok
+test the_owner_makes_admins_who_manage_channels_but_not_roles ... ok
+test owners_create_channels_members_may_not_and_outsiders_see_nothing ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s
+
+   Doc-tests yapp_bench
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yapp_client_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yapp_domain
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yapp_fixtures
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yapp_load
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yapp_marks
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yapp_media_livekit
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yapp_protocol
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yapp_server
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+--- tests: pass
+
+==> release builds
+   Compiling windows v0.62.2
+   Compiling yapp-protocol v0.0.1 (<repo>\crates\protocol)
+   Compiling cpal v0.18.2
+   Compiling dasp_sample v0.11.0
+   Compiling yapp-client-core v0.0.1 (<repo>\crates\client-core)
+   Compiling yapp-fixtures v0.0.1 (<repo>\crates\fixtures)
+   Compiling yapp-media-livekit v0.0.1 (<repo>\crates\media-livekit)
+   Compiling yapp-cli v0.0.1 (<repo>\apps\cli)
+   Compiling gpui v0.3.0
+   Compiling accesskit_windows v0.34.0
+   Compiling sysinfo v0.40.5
+   Compiling yapp-bench v0.0.1 (<repo>\benchmarks\harness)
+   Compiling gpui_renderer_d3d11 v0.3.0
+   Compiling gpui_platform_windows v0.3.0
+   Compiling gpui_platform v0.3.0
+   Compiling yapp-gpui v0.0.1 (<repo>\apps\desktop-gpui)
+    Finished `release` profile [optimized + debuginfo] target(s) in 3m 59s
+--- build_gpui: pass
+
+==> fixture
+spec           v1 seed 0x59415050 (1497452624)
+digest         acd1c1486215149a531f448b3c52b8b37402c8b2dcde9544cf0b633f8311991f
+users          50
+workspaces     2
+channels       12
+messages       120000
+  general        100000
+  development    2000
+  design         2000
+  random         2000
+  releases       2000
+  support        2000
+  lobby          2000
+  art            2000
+  music          2000
+  events         2000
+  feedback       2000
+  archive        0
+generate       0.18 s
+import (sqlite+fts) 21.56 s
+file size      147578880 bytes (140.7 MiB)
+viewer user id 01943ad7-aa80-7386-a7cd-9ed743f517ef  (for ClientHandle::open_offline)
+--- fixture: ok
+E9175C6B3A6BA0A9449FE57B32C37B955B65018D7FE81A8E66D3B9D42F141441
+
+==> sizes
+
+Name            Length
+----            ------
+yapp-gpui.exe 55887872
+
+
+
+==> yapp-bench
+{
+  "os": "Windows",
+  "os_version": "11 (26300)",
+  "cpu": "AMD Ryzen 7 9800X3D 8-Core Processor",
+  "ram_bytes": 33490894848,
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "git_commit": "1e7eb69ed3e97e0b29d4502d84f2539a25b3820c",
+  "profile": "release",
+  "display_hz": null
+}
+run 1/11: {"idle_cpu_pct": 1.2762129963437048, "mark_first_frame_ms": 243.113, "mark_interactive_ms": 379.8249, "mark_process_start_ms": 0.0001, "memory_rss_mb": 75.63671875, "process_count": 1.0}
+run 2/11: {"idle_cpu_pct": 1.4312219335337804, "mark_first_frame_ms": 213.402, "mark_interactive_ms": 263.0331, "mark_process_start_ms": 0.0002, "memory_rss_mb": 77.36328125, "process_count": 1.0}
+run 3/11: {"idle_cpu_pct": 1.5361999204844927, "mark_first_frame_ms": 210.7431, "mark_interactive_ms": 261.4564, "mark_process_start_ms": 0.0002, "memory_rss_mb": 78.19921875, "process_count": 1.0}
+run 4/11: {"idle_cpu_pct": 1.4576091566640739, "mark_first_frame_ms": 217.556, "mark_interactive_ms": 269.1101, "mark_process_start_ms": 0.0001, "memory_rss_mb": 78.1875, "process_count": 1.0}
+run 5/11: {"idle_cpu_pct": 1.119521818645602, "mark_first_frame_ms": 203.8704, "mark_interactive_ms": 255.0393, "mark_process_start_ms": 0.0001, "memory_rss_mb": 78.0859375, "process_count": 1.0}
+run 6/11: {"idle_cpu_pct": 1.3795949210399594, "mark_first_frame_ms": 220.214, "mark_interactive_ms": 270.282, "mark_process_start_ms": 0.0001, "memory_rss_mb": 77.8671875, "process_count": 1.0}
+run 7/11: {"idle_cpu_pct": 1.091990159956816, "mark_first_frame_ms": 209.386, "mark_interactive_ms": 273.7086, "mark_process_start_ms": 0.0001, "memory_rss_mb": 78.1796875, "process_count": 1.0}
+run 8/11: {"idle_cpu_pct": 1.612804771513573, "mark_first_frame_ms": 214.9255, "mark_interactive_ms": 268.3786, "mark_process_start_ms": 0.0001, "memory_rss_mb": 78.16015625, "process_count": 1.0}
+run 9/11: {"idle_cpu_pct": 1.796062647804772, "mark_first_frame_ms": 213.8355, "mark_interactive_ms": 261.7256, "mark_process_start_ms": 0.0001, "memory_rss_mb": 78.07421875, "process_count": 1.0}
+run 10/11: {"idle_cpu_pct": 1.1976886873780912, "mark_first_frame_ms": 222.9132, "mark_interactive_ms": 273.678, "mark_process_start_ms": 0.0001, "memory_rss_mb": 72.13671875, "process_count": 1.0}
+run 11/11: {"idle_cpu_pct": 1.171275542624718, "mark_first_frame_ms": 211.4832, "mark_interactive_ms": 250.9164, "mark_process_start_ms": 0.0001, "memory_rss_mb": 77.375, "process_count": 1.0}
+wrote docs\benchmarks\raw\win-markus\xplat-2026-12-15-174643-gpui-launch.json (app stderr: docs\benchmarks\raw\win-markus\xplat-2026-12-15-174643-gpui-launch.stderr.log)
+--- bench_gpui_launch: pass
+run 1/5: {"duration_s": 20.0020774, "frame_max_ms": 51.9692, "frame_n": 876.0, "frame_over_16_7": 560.0, "frame_over_33_4": 220.0, "frame_p50_ms": 33.2401, "frame_p95_ms": 33.6467, "frame_p99_ms": 36.258, "refresh_hz": 239.9999808000015, "rows_passed": 4.0, "schema": 2.0, "scrolled_px": 60006.2322}
+run 2/5: {"duration_s": 20.0016286, "frame_max_ms": 33.5513, "frame_n": 4775.0, "frame_over_16_7": 3.0, "frame_over_33_4": 1.0, "frame_p50_ms": 4.1717, "frame_p95_ms": 4.5903, "frame_p99_ms": 4.7687, "refresh_hz": 239.9999808000015, "rows_passed": 1.0, "schema": 2.0, "scrolled_px": 60004.88579999999}
+run 3/5: {"duration_s": 20.0024528, "frame_max_ms": 41.158, "frame_n": 4774.0, "frame_over_16_7": 3.0, "frame_over_33_4": 2.0, "frame_p50_ms": 4.1731, "frame_p95_ms": 4.560899999999999, "frame_p99_ms": 4.7599, "refresh_hz": 239.9999808000015, "rows_passed": 1.0, "schema": 2.0, "scrolled_px": 60007.3584}
+run 4/5: {"duration_s": 20.0030601, "frame_max_ms": 33.9815, "frame_n": 4774.0, "frame_over_16_7": 3.0, "frame_over_33_4": 2.0, "frame_p50_ms": 4.1696, "frame_p95_ms": 4.6018, "frame_p99_ms": 4.8261, "refresh_hz": 239.9999808000015, "rows_passed": 1.0, "schema": 2.0, "scrolled_px": 60009.18029999994}
+run 5/5: {"duration_s": 20.0038904, "frame_max_ms": 33.7895, "frame_n": 4777.0, "frame_over_16_7": 3.0, "frame_over_33_4": 1.0, "frame_p50_ms": 4.1719, "frame_p95_ms": 4.5795, "frame_p99_ms": 4.8042, "refresh_hz": 239.9999808000015, "rows_passed": 1.0, "schema": 2.0, "scrolled_px": 60011.67119999987}
+wrote docs\benchmarks\raw\win-markus\xplat-2026-12-15-174643-gpui-scroll.json (app stderr: docs\benchmarks\raw\win-markus\xplat-2026-12-15-174643-gpui-scroll.stderr.log)
+--- bench_gpui_scroll: pass
+run 1/5: {"channels": 10.0, "next_frame_max_ms": 37.1443, "next_frame_n": 200.0, "next_frame_over_16_7": 3.0, "next_frame_over_33_4": 3.0, "next_frame_p50_ms": 4.0805, "next_frame_p95_ms": 11.3973, "next_frame_p99_ms": 33.414300000000004, "painted_max_ms": 28.434, "painted_n": 200.0, "painted_over_16_7": 1.0, "painted_over_33_4": 0.0, "painted_p50_ms": 2.5441000000000003, "painted_p95_ms": 11.0157, "painted_p99_ms": 12.6651, "refresh_hz": 239.9999808000015, "schema": 2.0}
+run 2/5: {"channels": 10.0, "next_frame_max_ms": 37.3581, "next_frame_n": 200.0, "next_frame_over_16_7": 3.0, "next_frame_over_33_4": 2.0, "next_frame_p50_ms": 4.079400000000001, "next_frame_p95_ms": 12.3783, "next_frame_p99_ms": 28.4087, "painted_max_ms": 33.530499999999996, "painted_n": 200.0, "painted_over_16_7": 1.0, "painted_over_33_4": 1.0, "painted_p50_ms": 2.5795000000000003, "painted_p95_ms": 11.2504, "painted_p99_ms": 13.1224, "refresh_hz": 239.9999808000015, "schema": 2.0}
+run 3/5: {"channels": 10.0, "next_frame_max_ms": 33.4732, "next_frame_n": 200.0, "next_frame_over_16_7": 3.0, "next_frame_over_33_4": 2.0, "next_frame_p50_ms": 4.119000000000001, "next_frame_p95_ms": 11.047899999999998, "next_frame_p99_ms": 33.2345, "painted_max_ms": 14.145, "painted_n": 200.0, "painted_over_16_7": 0.0, "painted_over_33_4": 0.0, "painted_p50_ms": 2.5299, "painted_p95_ms": 10.57, "painted_p99_ms": 12.9793, "refresh_hz": 239.9999808000015, "schema": 2.0}
+run 4/5: {"channels": 10.0, "next_frame_max_ms": 35.325700000000005, "next_frame_n": 200.0, "next_frame_over_16_7": 4.0, "next_frame_over_33_4": 1.0, "next_frame_p50_ms": 4.1034, "next_frame_p95_ms": 12.8269, "next_frame_p99_ms": 32.770100000000006, "painted_max_ms": 25.3345, "painted_n": 200.0, "painted_over_16_7": 2.0, "painted_over_33_4": 0.0, "painted_p50_ms": 2.7713, "painted_p95_ms": 11.647, "painted_p99_ms": 16.179, "refresh_hz": 239.9999808000015, "schema": 2.0}
+run 5/5: {"channels": 10.0, "next_frame_max_ms": 33.5776, "next_frame_n": 200.0, "next_frame_over_16_7": 3.0, "next_frame_over_33_4": 3.0, "next_frame_p50_ms": 4.1036, "next_frame_p95_ms": 11.3567, "next_frame_p99_ms": 33.516600000000004, "painted_max_ms": 26.7358, "painted_n": 200.0, "painted_over_16_7": 1.0, "painted_over_33_4": 0.0, "painted_p50_ms": 2.5962, "painted_p95_ms": 11.1045, "painted_p99_ms": 13.7785, "refresh_hz": 239.9999808000015, "schema": 2.0}
+switches by target channel (runs 1..=5):
+| to | from | n | painted p50 | painted p95 | painted max | next frame p95 |
+|---|---|---|---|---|---|---|
+| general | events | 100 | 11.0 | 14.6 | 17.1 | 15.4 |
+| development | general | 100 | 2.6 | 4.6 | 26.7 | 6.7 |
+| design | development | 100 | 2.8 | 4.4 | 5.1 | 5.2 |
+| support | releases | 100 | 2.9 | 4.1 | 6.0 | 4.9 |
+| lobby | support | 100 | 2.6 | 4.0 | 5.3 | 4.9 |
+| random | design | 100 | 2.5 | 4.0 | 33.5 | 4.6 |
+| music | art | 100 | 2.3 | 3.4 | 5.0 | 5.0 |
+| art | lobby | 100 | 2.1 | 3.2 | 3.7 | 4.6 |
+| releases | random | 100 | 2.1 | 3.2 | 25.3 | 4.7 |
+| events | music | 100 | 2.1 | 2.9 | 28.4 | 4.7 |
+System.Management.Automation.RemoteException
+wrote docs\benchmarks\raw\win-markus\xplat-2026-12-15-174643-gpui-switch.json (app stderr: docs\benchmarks\raw\win-markus\xplat-2026-12-15-174643-gpui-switch.stderr.log)
+--- bench_gpui_switch: pass
+
+==> summary
+
+{
+    "schema":  1,
+    "machine":  "win-markus",
+    "os":  "Windows",
+    "stamp":  "2026-12-15-174643",
+    "commit":  "1e7eb69ed3e97e0b29d4502d84f2539a25b3820c",
+    "steps":  {
+                  "prerequisites":  "ok",
+                  "libwebrtc":  "ok",
+                  "tests":  "pass",
+                  "build_gpui":  "pass",
+                  "fixture":  "ok",
+                  "bench_gpui_launch":  "pass",
+                  "bench_gpui_scroll":  "pass",
+                  "bench_gpui_switch":  "pass"
+              }
+}
+**********************
+Windows PowerShell transcript end
+End time: 20261215181711
+**********************

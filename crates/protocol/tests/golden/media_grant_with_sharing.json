@@ -1,0 +1,12 @@
+{
+  "engine": "livekit",
+  "expires_at": "2026-12-15T18:31:00Z",
+  "room": "01900000-0000-7000-8000-000000000003",
+  "sources": [
+    "microphone",
+    "screen_share",
+    "screen_share_audio"
+  ],
+  "token": "header.claims.signature",
+  "url": "wss://media.example.org"
+}

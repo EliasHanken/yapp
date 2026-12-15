@@ -261,6 +261,7 @@ impl Hub {
             directory: wants_directory,
             calls: wants_calls,
         };
+        let mut out = voice::Outbox::default();
         let mut inner = self.write();
         if inner.recently_revoked.contains_key(&session) {
             kill.kill(KillReason::SessionRevoked);
@@ -285,7 +286,7 @@ impl Hub {
             .or_default()
             .insert(conn, handle.clone());
         inner.choose(user, presence, presence_rev);
-        inner.voice_reconnected(user, session);
+        inner.voice_reconnected(user, session, &mut out);
         inner.conns.insert(
             conn,
             ConnEntry {
@@ -296,6 +297,8 @@ impl Hub {
                 _tx: tx,
             },
         );
+        drop(inner);
+        self.finish_voice(out);
     }
 
     pub fn unregister(&self, conn: ConnId) {

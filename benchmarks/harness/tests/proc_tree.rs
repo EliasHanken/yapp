@@ -116,7 +116,7 @@ fn desktop_launch_and_scroll_modes_produce_reports() {
     assert!(status.success());
     let r: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
-    assert_eq!(r["schema"], 1);
+    assert_eq!(r["schema"], 2);
     assert_eq!(r["runs"].as_array().unwrap().len(), 2);
     assert_eq!(r["summary"]["mark_interactive_ms"]["median"], 250.0);
     assert_eq!(r["summary"]["mark_first_paint_ms"]["max"], 120.0);

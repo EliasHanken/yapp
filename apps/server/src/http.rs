@@ -1,13 +1,12 @@
 //! HTTP handlers for the v1 API (ADR-0007). Authorization happens in the repository
 //! functions; handlers only authenticate, validate and translate.
 
-use std::net::SocketAddr;
 use std::time::Instant;
 
 use axum::Json;
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, State};
+use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -22,7 +21,7 @@ use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanRequest, ChangePasswordRequest,
     CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
     CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse, CustomEmojiDto,
-    CustomEmojiListResponse, EditMessageRequest, GifChange, GifPageDto, HistoryResponse,
+    CustomEmojiListResponse, EditMessageRequest, GifChange, GifChoice, GifPageDto, HistoryResponse,
     JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse,
     ListBansResponse, ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse,
     ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
@@ -32,11 +31,13 @@ use yapp_protocol::http::{
     SearchResponse, SendGifRequest, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
     StickerDto, StickerListResponse, UpdateProfileRequest, UpdateVoiceRequest,
 };
+use yapp_protocol::share::StartShareRequest;
 
 use crate::invites::{self, Registration};
 
 use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
+use crate::client_addr::{Client, ClientKey};
 use crate::error::AppError;
 use crate::messaging::{self, Page, PostOutcome};
 use crate::presence;
@@ -73,33 +74,16 @@ fn json_error(r: JsonRejection) -> AppError {
     }
 }
 
-/// Rate-limit keys for a login attempt: `[per-IP key, per-(IP, username) key]`.
+/// Rate-limit keys for a login attempt: `[per-client key, per-(client, username) key]`.
 ///
 /// No key depends on the username alone, so an attacker cannot lock a user out from
 /// elsewhere (threat model T4). Distributed guessing against one account is bounded by
-/// the per-IP limits and Argon2id cost; see the threat model for the residual risk.
-pub fn login_limit_keys(ip: std::net::IpAddr, username: &str) -> Vec<String> {
-    let client = client_key(ip);
+/// the per-client limits and Argon2id cost; see the threat model for the residual risk.
+pub fn login_limit_keys(client: &ClientKey, username: &str) -> Vec<String> {
     vec![
         format!("ip:{client}"),
         format!("ip-user:{client}|{username}"),
     ]
-}
-
-/// The rate-limit identity of a client address: IPv4 as-is (IPv4-mapped IPv6 unwrapped),
-/// IPv6 truncated to its /64, which one subscriber typically controls entirely.
-fn client_key(ip: std::net::IpAddr) -> String {
-    use std::net::IpAddr;
-    match ip {
-        IpAddr::V4(v4) => v4.to_string(),
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => v4.to_string(),
-            None => {
-                let s = v6.segments();
-                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
-            }
-        },
-    }
 }
 
 fn parse_channel(id: &str) -> Result<ChannelId, AppError> {
@@ -108,18 +92,18 @@ fn parse_channel(id: &str) -> Result<ChannelId, AppError> {
 
 pub async fn login(
     State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    client: Client,
     headers: HeaderMap,
     body: Result<Json<LoginRequest>, JsonRejection>,
 ) -> Result<Json<LoginResponse>, AppError> {
     let Json(req) = body.map_err(json_error)?;
     let username = Username::parse(&req.username).map_err(|_| AppError::Unauthorized)?;
-    let keys = login_limit_keys(peer.ip(), username.as_str());
+    let keys = login_limit_keys(client.limit_key(), username.as_str());
     let limited = |r: auth::RetryAfter| AppError::RateLimited { retry_after_s: r.0 };
     state.login_ip_limiter.check(&keys[0]).map_err(limited)?;
     state.login_limiter.check(&keys[1]).map_err(limited)?;
-    let client = client_key(peer.ip());
-    let standing = auth::login_standing(&state.pool, &username, &client).await?;
+    let network = client.network();
+    let standing = auth::login_standing(&state.pool, &username, &network).await?;
     let subject = match standing.user {
         Some(id) => auth::LoginSubject::Account(id),
         None => auth::LoginSubject::Unknown(username.as_str()),
@@ -136,7 +120,7 @@ pub async fn login(
     let label = auth::session_label(user_agent);
     let meta = auth::SessionMeta {
         label: label.as_deref(),
-        client: Some(&client),
+        client: Some(&network),
     };
     let (token, session, user) =
         match auth::login(&state.pool, &username, &req.password, meta).await {
@@ -332,7 +316,7 @@ pub async fn join_workspace(
 /// Create an account with an invite; the answer signs it in.
 pub async fn register(
     State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    client: Client,
     headers: HeaderMap,
     body: Result<Json<RegisterRequest>, JsonRejection>,
 ) -> Result<Json<LoginResponse>, AppError> {
@@ -341,7 +325,7 @@ pub async fn register(
     // valid code, a password hash): limit them per address like logins.
     state
         .login_ip_limiter
-        .check(&format!("register:{}", client_key(peer.ip())))
+        .check(&format!("register:{}", client.limit_key()))
         .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
     let invalid = |e: &dyn std::fmt::Display| AppError::InvalidRequest(e.to_string());
     let registration = Registration {
@@ -354,10 +338,10 @@ pub async fn register(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
     let label = auth::session_label(user_agent);
-    let client = client_key(peer.ip());
+    let network = client.network();
     let meta = auth::SessionMeta {
         label: label.as_deref(),
-        client: Some(&client),
+        client: Some(&network),
     };
     let (token, session, user) = invites::register(&state.pool, registration, meta).await?;
     Ok(Json(LoginResponse {
@@ -1313,7 +1297,9 @@ pub async fn trending_gifs(
     gif_page(&state, &session, &crate::gifs::Browse::Trending, q.page).await
 }
 
-/// `POST /v1/channels/{id}/gifs`: send a GIF from the server's provider, looked up here.
+/// `POST /v1/channels/{id}/gifs`: send a GIF from the server's provider on its own, for
+/// apps from before a message could carry one with its text
+/// ([`PostMessageRequest::gif`]).
 pub async fn send_gif(
     State(state): State<AppState>,
     session: AuthedSession,
@@ -1322,41 +1308,19 @@ pub async fn send_gif(
 ) -> Result<Response, AppError> {
     let channel = parse_channel(&id)?;
     let Json(req) = body.map_err(json_error)?;
-    let gifs = state.gifs.as_ref().ok_or(AppError::NotFound)?;
-    state.limit(RateLimitKind::Messages, session.user.id)?;
-    // Someone who can't post here learns nothing, and costs the provider nothing.
-    let mut conn = state.pool.acquire().await?;
-    let may_post = crate::authz::can_post(&mut conn, session.user.id, channel).await?;
-    drop(conn);
-    if !may_post {
-        return Err(AppError::NotFound);
-    }
-    let gif = gifs.resolve(&req.gif_id).await?;
-    let content = messaging::Content::gif(gif).replying_to(req.reply_to);
-    let outcome = messaging::post_message(
-        &state.pool,
-        session.user.id,
-        channel,
-        req.client_message_id,
-        content,
-    )
-    .await?;
-    let created = matches!(outcome, PostOutcome::Created(_));
-    if created {
-        gifs.report_sent(state.pool.clone(), session.user.id, req.gif_id, req.query);
-    }
-    let (status, message) = match outcome {
-        PostOutcome::Created(m) => (StatusCode::CREATED, m),
-        // Published again, as for any message: see `post_message`.
-        PostOutcome::Replayed(m) => (StatusCode::OK, m),
+    // No provider: no such endpoint.
+    state.gifs.as_ref().ok_or(AppError::NotFound)?;
+    let message = PostMessageRequest {
+        client_message_id: req.client_message_id,
+        body: String::new(),
+        attachment_ids: Vec::new(),
+        reply_to: req.reply_to,
+        gif: Some(GifChoice {
+            gif_id: req.gif_id,
+            query: req.query,
+        }),
     };
-    state.hub.publish(
-        channel,
-        &ServerFrame::MessageCreated {
-            message: message.clone(),
-        },
-    );
-    Ok((status, Json(message)).into_response())
+    post(&state, &session, channel, message).await
 }
 
 async fn gif_page(
@@ -1381,8 +1345,38 @@ pub async fn post_message(
 ) -> Result<Response, AppError> {
     let channel = parse_channel(&id)?;
     let Json(req) = body.map_err(json_error)?;
+    post(&state, &session, channel, req).await
+}
+
+/// Post `req` as the session's message in `channel`: its text and files checked first,
+/// then its GIF (if any) looked up with the server's provider, then the message posted
+/// and published.
+async fn post(
+    state: &AppState,
+    session: &AuthedSession,
+    channel: ChannelId,
+    req: PostMessageRequest,
+) -> Result<Response, AppError> {
     let content = messaging::Content::new(&req.body, req.attachment_ids)?.replying_to(req.reply_to);
     state.limit(RateLimitKind::Messages, session.user.id)?;
+    let (content, chosen) = match req.gif {
+        None => (content, None),
+        Some(choice) => {
+            let gifs = state
+                .gifs
+                .as_ref()
+                .ok_or_else(|| AppError::InvalidRequest("this server has no GIFs".into()))?;
+            // Someone who can't post here learns nothing, and costs the provider nothing.
+            let mut conn = state.pool.acquire().await?;
+            let may_post = crate::authz::can_post(&mut conn, session.user.id, channel).await?;
+            drop(conn);
+            if !may_post {
+                return Err(AppError::NotFound);
+            }
+            let gif = gifs.resolve(&choice.gif_id).await?;
+            (content.with_gif(gif), Some((gifs, choice)))
+        }
+    };
     let outcome = messaging::post_message(
         &state.pool,
         session.user.id,
@@ -1391,30 +1385,31 @@ pub async fn post_message(
         content,
     )
     .await?;
-    Ok(match outcome {
-        PostOutcome::Created(message) => {
-            // Post-commit only: the transaction is already durable.
-            state.hub.publish(
-                channel,
-                &ServerFrame::MessageCreated {
-                    message: message.clone(),
-                },
-            );
-            (StatusCode::CREATED, Json(message)).into_response()
+    let (status, message) = match outcome {
+        PostOutcome::Created(m) => {
+            if let Some((gifs, choice)) = chosen {
+                gifs.report_sent(
+                    state.pool.clone(),
+                    session.user.id,
+                    choice.gif_id,
+                    choice.query,
+                );
+            }
+            (StatusCode::CREATED, m)
         }
-        PostOutcome::Replayed(message) => {
-            // Publish again: the first attempt may have committed and then been cancelled
-            // (timeout, client disconnect) before it published. Clients drop duplicates by
-            // message id, so a second delivery is harmless; a missing one is not.
-            state.hub.publish(
-                channel,
-                &ServerFrame::MessageCreated {
-                    message: message.clone(),
-                },
-            );
-            (StatusCode::OK, Json(message)).into_response()
-        }
-    })
+        // Published again: the first attempt may have committed and then been cancelled
+        // (timeout, client disconnect) before it published. Clients drop duplicates by
+        // message id, so a second delivery is harmless; a missing one is not.
+        PostOutcome::Replayed(m) => (StatusCode::OK, m),
+    };
+    // Post-commit only: the transaction is already durable.
+    state.hub.publish(
+        channel,
+        &ServerFrame::MessageCreated {
+            message: message.clone(),
+        },
+    );
+    Ok((status, Json(message)).into_response())
 }
 
 /// Join a voice channel from this device (M2a), leaving any other.
@@ -1446,11 +1441,26 @@ pub async fn voice_media_token(
     State(state): State<AppState>,
     session: AuthedSession,
 ) -> Result<Json<MediaGrantDto>, AppError> {
-    Ok(Json(voice::media_grant(
-        &state,
-        session.user.id,
-        session.session_id,
-    )?))
+    Ok(Json(
+        voice::media_grant(&state, session.user.id, session.session_id).await?,
+    ))
+}
+
+/// `PUT /v1/voice/share`: you started sharing from this device (M2b).
+pub async fn start_share(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<StartShareRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    voice::start_share(&state, session.user.id, session.session_id, req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /v1/voice/share`: you stopped sharing from this device.
+pub async fn stop_share(State(state): State<AppState>, session: AuthedSession) -> StatusCode {
+    voice::stop_share(&state, session.user.id, session.session_id);
+    StatusCode::NO_CONTENT
 }
 
 /// `POST /v1/channels/{id}/call/decline`: stop the conversation's call ringing you, on

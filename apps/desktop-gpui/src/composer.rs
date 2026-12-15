@@ -1,14 +1,18 @@
-//! Composer: validates locally, queues through client-core, shows errors and delivery
-//! hints. Delivery state of sent messages is shown on the rows themselves.
+//! Composer: validates locally, queues text through client-core or sends a draft with
+//! files or a GIF at once, shows errors and delivery hints. Delivery state of sent
+//! messages is shown on the rows themselves.
 
 use gpui::{
     Context, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder, px,
 };
-use yapp_domain::MessageBody;
+use yapp_domain::{ChannelId, MessageBody, MessageId};
 
+use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::draft_gif::DraftGif;
+use crate::errors;
 use crate::icons::{Icon, icon_button};
 use crate::message_list::PENDING_GRACE_MS;
 use crate::shell::Shell;
@@ -23,25 +27,57 @@ const HINT: &str = if cfg!(target_os = "macos") {
     "Enter to send · ↑ to edit your last message · Ctrl+V or drop to attach images and files"
 };
 
+/// How the composer's draft goes out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sending {
+    /// There's nothing to send.
+    Nothing,
+    /// Text alone: queued, so it goes even while offline.
+    Queued,
+    /// With files or a GIF: they need a connection (files are uploaded, a GIF is looked
+    /// up by the server), so the draft stays until it's sent.
+    Now,
+}
+
+/// How a draft of `text`, `files` and maybe a GIF goes out.
+pub(crate) fn sending(text: &str, files: usize, gif: bool) -> Sending {
+    match (files > 0 || gif, text.trim().is_empty()) {
+        (true, _) => Sending::Now,
+        (false, true) => Sending::Nothing,
+        (false, false) => Sending::Queued,
+    }
+}
+
 impl Shell {
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let client = self.client.clone();
         let Some(channel) = self.channel else {
             return;
         };
         let text = self.composer.read(cx).text().to_string();
-        if !self.pending_files.is_empty() {
-            // Check the text before uploading, so a bad draft costs no upload.
-            if let Err(e) = MessageBody::parse_optional(&text) {
-                self.composer_error = Some(format!("Can't send: {e}"));
-                cx.notify();
-                return;
+        let gif = self.draft_gifs.get(channel).cloned();
+        match sending(&text, self.pending_files.len(), gif.is_some()) {
+            Sending::Nothing => {}
+            Sending::Queued => self.queue_text(channel, text, window, cx),
+            Sending::Now => {
+                // Check the text first, so a bad draft costs no upload.
+                if let Err(e) = MessageBody::parse_optional(&text) {
+                    self.composer_error = Some(format!("Can't send: {e}"));
+                    cx.notify();
+                    return;
+                }
+                self.send_now(channel, text, gif, window, cx);
             }
-            return self.send_with_files(channel, text, window, cx);
         }
-        if text.trim().is_empty() {
-            return;
-        }
+    }
+
+    /// Text alone: into the outbox, and the composer empties at once.
+    fn queue_text(
+        &mut self,
+        channel: ChannelId,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Validate before clearing, so a rejected draft stays editable.
         if let Err(e) = MessageBody::parse(&text) {
             self.composer_error = Some(format!("Can't send: {e}"));
@@ -50,6 +86,7 @@ impl Shell {
         }
         self.composer_error = None;
         self.composer.update(cx, |c, cx| c.clear(window, cx));
+        let client = self.client.clone();
         let replying_to = self.replying_to.take();
         let reply_to = replying_to.as_ref().map(|r| r.id);
         let job = self.rt.spawn(async move {
@@ -68,8 +105,9 @@ impl Shell {
                 };
                 if let Some(e) = err {
                     s.composer_error = Some(format!("Not queued: {e}"));
-                    // Keep answering, unless another reply was begun meanwhile.
-                    if s.replying_to.is_none() {
+                    // Keep answering, unless another reply was begun or the channel
+                    // changed meanwhile (a reply answers a message in its own channel).
+                    if s.replying_to.is_none() && s.channel == Some(channel) {
                         s.replying_to = replying_to;
                     }
                     cx.notify();
@@ -82,6 +120,92 @@ impl Shell {
             let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
+    }
+
+    /// With files or a GIF: upload the files, then send them with `text` and `gif` as
+    /// one message. The whole draft (text, files, GIF and reply) stays until it's sent,
+    /// so nothing is lost if this fails, offline included.
+    fn send_now(
+        &mut self,
+        channel: ChannelId,
+        text: String,
+        gif: Option<DraftGif>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sending {
+            return;
+        }
+        self.sending = true;
+        self.composer_error = None;
+        let files: Vec<PathBuf> = self.pending_files.iter().map(|f| f.path.clone()).collect();
+        let client = self.client.clone();
+        let reply_to = self.replying_to.as_ref().map(|r| r.id);
+        let sent_gif = gif.clone();
+        let job = self.rt.spawn(async move {
+            let mut uploaded = Vec::with_capacity(files.len());
+            for file in &files {
+                uploaded.push(client.upload_attachment(channel, file).await?);
+            }
+            match (gif, reply_to) {
+                (Some(gif), _) => {
+                    let message = gif.message(&text, uploaded, reply_to);
+                    client.send_gif(channel, message).await
+                }
+                (None, Some(to)) => client
+                    .send_reply(channel, to, &text, uploaded)
+                    .await
+                    .map(drop),
+                (None, None) => client
+                    .send_message_with(channel, &text, uploaded)
+                    .await
+                    .map(drop),
+            }
+        });
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |s, window, cx| {
+                s.sending = false;
+                match result {
+                    Ok(Ok(())) => s.clear_sent(channel, sent_gif, reply_to, window, cx),
+                    Ok(Err(e)) => {
+                        s.composer_error = Some(format!(
+                            "Not sent: {}",
+                            errors::user_message(&e, "the server")
+                        ))
+                    }
+                    Err(e) => s.composer_error = Some(format!("Not sent: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The draft just sent from `channel` goes: its files, its GIF and the reply (each
+    /// only if it's still the one sent), and its text.
+    fn clear_sent(
+        &mut self,
+        channel: ChannelId,
+        gif: Option<DraftGif>,
+        reply_to: Option<MessageId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_files.clear();
+        if gif.is_some() && self.draft_gifs.get(channel) == gif.as_ref() {
+            self.draft_gifs.take(channel);
+        }
+        if self.replying_to.as_ref().map(|r| r.id) == reply_to {
+            self.replying_to = None;
+        }
+        if self.channel == Some(channel) {
+            self.composer.update(cx, |c, cx| c.clear(window, cx));
+        } else {
+            // Sent after you moved on: what was saved as its draft has gone out.
+            self.forget_draft(channel);
+        }
     }
 
     pub(crate) fn render_composer(
@@ -101,6 +225,7 @@ impl Shell {
             .flex_none()
             .px(Theme::space(4))
             .pb(Theme::space(3))
+            .children(self.render_draft_gif(cx))
             .when(!self.pending_files.is_empty(), |d| {
                 d.child(self.render_pending_files(cx))
             })
@@ -169,5 +294,21 @@ impl Shell {
                     })
                     .child(hint),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_alone_is_queued_and_files_or_a_gif_go_at_once() {
+        assert_eq!(sending("", 0, false), Sending::Nothing);
+        assert_eq!(sending(" \n ", 0, false), Sending::Nothing);
+        assert_eq!(sending("hi", 0, false), Sending::Queued);
+        assert_eq!(sending("", 1, false), Sending::Now);
+        assert_eq!(sending("", 0, true), Sending::Now, "a GIF on its own");
+        assert_eq!(sending("look", 0, true), Sending::Now, "a GIF with text");
+        assert_eq!(sending("look", 2, true), Sending::Now);
     }
 }
