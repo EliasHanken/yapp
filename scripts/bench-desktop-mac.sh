@@ -3,6 +3,12 @@
 #
 #   scripts/bench-desktop-mac.sh               # warm launch ×11, scroll ×5, switch ×5
 #   COLD=1 scripts/bench-desktop-mac.sh        # also 5 cold launches (asks for sudo for `purge`)
+#   MODES="switch" scripts/bench-desktop-mac.sh                          # only some modes
+#   SPEC=v2 MODES="switch thread scroll" scripts/bench-desktop-mac.sh   # threads fixture
+#
+# SPEC picks the fixture (benchmarks/out/fixture-<spec>.sqlite3, built if missing); a
+# spec other than v1 is named in the reports (<date>-gpui-v2-switch.json). `thread`
+# (`--bench-thread`) needs v2. docs/benchmarks/threads.md compares v1 and v2.
 #
 # Needs an unlocked, awake screen (frame callbacks stop on a locked screen), power
 # connected, other heavy apps closed. Writes raw reports to
@@ -13,7 +19,9 @@ cd "$(dirname "$0")/.."
 MACHINE="${MACHINE:-mac-m5pro}"
 DATE="$(date +%Y-%m-%d)"
 OUT="docs/benchmarks/raw/$MACHINE"
-FIXTURE="$PWD/benchmarks/out/fixture-v1.sqlite3"
+SPEC="${SPEC:-v1}"
+MODES="${MODES:-launch scroll switch}"
+FIXTURE="$PWD/benchmarks/out/fixture-$SPEC.sqlite3"
 GPUI="$PWD/target/release/yapp-gpui"
 BENCH="$PWD/target/release/yapp-bench"
 
@@ -25,7 +33,6 @@ if pmset -g batt | grep -q "Battery Power"; then
   echo "On battery; connect power." >&2
   exit 1
 fi
-[ -f "$FIXTURE" ] || { echo "Missing $FIXTURE: run yapp-cli fixture build --out $FIXTURE" >&2; exit 1; }
 
 # Precompiled Metal shaders when Xcode's Metal Toolchain is installed (what a shipped
 # build uses); otherwise GPUI compiles them at startup and launch numbers are inflated.
@@ -36,7 +43,8 @@ else
 fi
 
 echo "==> build (release), gpui shaders: $SHADERS"
-cargo build --release -p yapp-bench
+cargo build --release -p yapp-bench -p yapp-cli
+[ -f "$FIXTURE" ] || ./target/release/yapp-cli fixture build --spec "$SPEC" --out "$FIXTURE"
 cargo build --release -p yapp-gpui ${GPUI_FEATURES[@]+"${GPUI_FEATURES[@]}"}
 
 mkdir -p "$OUT"
@@ -57,12 +65,16 @@ echo "environment: $ENV"
 
 run() { # app-name exe extra-harness-args...
   local name="$1" exe="$2"; shift 2
-  "$BENCH" desktop --app "$exe" --fixture "$FIXTURE" --machine "$MACHINE" --runs 11 \
-    --out "$OUT/$DATE-$name-launch.json" "$@"
-  "$BENCH" desktop --app "$exe" --fixture "$FIXTURE" --machine "$MACHINE" --runs 5 --mode scroll \
-    --out "$OUT/$DATE-$name-scroll.json" "$@"
-  "$BENCH" desktop --app "$exe" --fixture "$FIXTURE" --machine "$MACHINE" --runs 5 --mode switch \
-    --out "$OUT/$DATE-$name-switch.json" "$@"
+  [ "$SPEC" = v1 ] || name="$name-$SPEC"
+  for mode in $MODES; do
+    case "$mode" in
+      launch) runs=11 ;;
+      scroll | switch | thread) runs=5 ;;
+      *) echo "unknown mode $mode" >&2; exit 1 ;;
+    esac
+    "$BENCH" desktop --app "$exe" --fixture "$FIXTURE" --machine "$MACHINE" --runs "$runs" \
+      --mode "$mode" --out "$OUT/$DATE-$name-$mode.json" "$@"
+  done
   if [ "${COLD:-0}" = 1 ]; then
     for i in 1 2 3 4 5; do
       sudo purge

@@ -119,3 +119,43 @@ fn a_stalled_run_leaves_its_stderr() {
     assert!(log.contains("stuck waiting for a frame"), "{log}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn thread_mode_asks_the_app_for_its_thread_benchmark() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = scratch("thread");
+    let app = dir.join("fake-thread-app.sh");
+    std::fs::write(
+        &app,
+        r#"#!/bin/sh
+case "$*" in *--bench-thread*) ;; *) echo "not asked for threads: $*" >&2; exit 2 ;; esac
+echo '{"schema": 2, "painted_p95_ms": 12.5, "painted_n": 200, "replies": 5000}' > "$YAPP_BENCH_OUT"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = dir.join("x-gpui-thread.json");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_yapp-bench"));
+    let output = cmd
+        .args([
+            "desktop",
+            "--machine",
+            "test",
+            "--mode",
+            "thread",
+            "--runs",
+            "1",
+        ])
+        .arg("--app")
+        .arg(&app)
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let r: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(r["app"]["mode"], "thread");
+    assert_eq!(r["summary"]["painted_p95_ms"]["median"], 12.5);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

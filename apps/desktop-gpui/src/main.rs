@@ -1,8 +1,9 @@
 //! The YAPP desktop app, on GPUI (ADR-0008).
 //!
 //! `YAPP_FIXTURE=<cache>` opens a fixture with no network (benchmarks); otherwise the
-//! saved session is restored, or the sign-in screen shown. `--bench-scroll` / `--bench-switch`
-//! run the benchmarks in docs/benchmarks/README.md and write `YAPP_BENCH_OUT`.
+//! saved session is restored, or the sign-in screen shown. `--bench-scroll`,
+//! `--bench-switch` and `--bench-thread` run the benchmarks in docs/benchmarks/README.md
+//! and write `YAPP_BENCH_OUT`.
 // Same as yapp-tauri: no console window for Windows release builds (UX, launch parity).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
