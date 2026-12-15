@@ -93,6 +93,13 @@ icons! {
     Settings => "settings",
     SignOut => "log-out",
     Voice => "volume-2",
+    Share => "screen-share",
+    StopSharing => "screen-share-off",
+    Enlarge => "maximize-2",
+    Shrink => "minimize-2",
+    StopWatching => "eye-off",
+    Window => "app-window",
+    Screen => "monitor",
 }
 
 /// Serves the bundled icons to GPUI (`Application::with_assets`).

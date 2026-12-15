@@ -9893,6 +9893,7 @@ dependencies = [
  "dirs 7.0.0",
  "gpui",
  "gpui_platform",
+ "image",
  "jiff",
  "log",
  "objc2-core-graphics",

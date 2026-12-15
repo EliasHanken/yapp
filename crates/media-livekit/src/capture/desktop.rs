@@ -32,7 +32,10 @@ use livekit::webrtc::native::yuv_helper;
 use livekit::webrtc::prelude::I420Buffer;
 use yapp_client_core::call::{ShareEnd, SharePicking, ShareSource, ShareSupport, ShareTarget};
 
-use super::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, fit_within};
+use super::{
+    Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource,
+    answer_unless_called_off, fit_within,
+};
 
 /// How long finding the source and its first frame may take.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -145,18 +148,38 @@ impl ScreenSource for DesktopCapture {
         ))
     }
 
-    fn open(&self, target: ShareTarget) -> Result<Box<dyn OpenSource>, CaptureError> {
+    fn open(
+        &self,
+        target: ShareTarget,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenSource>, CaptureError> {
         // The capturer lives on its own thread from start to end: libwebrtc calls back
         // on the thread that asks for frames, and the capturer isn't `Send`.
         let (opened, open) = mpsc::channel();
         let (start, starting) = mpsc::channel();
+        let called_off = Arc::new(AtomicBool::new(false));
+        let gave_up = called_off.clone();
         std::thread::Builder::new()
             .name("yapp-desktop-capture".into())
-            .spawn(move || run(target, &opened, &starting))
+            .spawn(move || run(target, &opened, &starting, &gave_up))
             .map_err(|e| CaptureError::Failed(format!("couldn't start capturing: {e}")))?;
-        let size = open
-            .recv_timeout(OPEN_TIMEOUT)
-            .map_err(|_| CaptureError::Failed("the capturer didn't start".into()))??;
+        // The portal's picker waits for the person; anything else answers quickly.
+        let timeout = match target {
+            ShareTarget::SystemPicker => PICK_TIMEOUT + OPEN_TIMEOUT,
+            ShareTarget::Window(_) | ShareTarget::Screen(_) => OPEN_TIMEOUT,
+        };
+        let size = match answer_unless_called_off(&open, wanted, timeout) {
+            Ok(size) => size?,
+            Err(NoAnswer::CalledOff) => {
+                // The capturer's thread stops looking and ends.
+                called_off.store(true, Ordering::SeqCst);
+                return Err(CaptureError::Cancelled);
+            }
+            Err(NoAnswer::TimedOut) => {
+                called_off.store(true, Ordering::SeqCst);
+                return Err(CaptureError::Failed("the capturer didn't start".into()));
+            }
+        };
         Ok(Box::new(Opened { size, start }))
     }
 }
@@ -206,6 +229,7 @@ fn run(
     target: ShareTarget,
     opened: &mpsc::Sender<Result<FrameSize, CaptureError>>,
     start: &mpsc::Receiver<(FrameOut, Arc<AtomicBool>)>,
+    called_off: &AtomicBool,
 ) {
     let wanted = match wanted(target, under_wayland()) {
         Ok(wanted) => wanted,
@@ -277,6 +301,9 @@ fn run(
             });
         }
         drop(now);
+        if called_off.load(Ordering::SeqCst) {
+            break Err(CaptureError::Cancelled);
+        }
         if Instant::now() >= deadline {
             break Err(CaptureError::Failed("no picture came from it".into()));
         }

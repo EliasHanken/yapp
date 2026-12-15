@@ -1,5 +1,5 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (a panel, a menu, an edit, quick reactions, a pending delete, suggestions, a
+//! press (a panel, a menu, an enlarged share, an edit, quick reactions, a pending delete, suggestions, a
 //! GIF in the draft, a reply, a text selection, a highlight). Text boxes see Escape first; the composer and
 //! the edit box hand it here, so it works the same from them.
 
@@ -13,6 +13,7 @@ pub(crate) enum Layer {
     Panel,
     StatusMenu,
     CallDetails,
+    EnlargedShare,
     Edit,
     QuickReactions,
     PendingDelete,
@@ -24,10 +25,11 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 11] = [
+    const TOP_FIRST: [Layer; 12] = [
         Layer::Panel,
         Layer::StatusMenu,
         Layer::CallDetails,
+        Layer::EnlargedShare,
         Layer::Edit,
         Layer::QuickReactions,
         Layer::PendingDelete,
@@ -54,6 +56,7 @@ impl Shell {
             Layer::Panel => self.close_modal(window, cx),
             Layer::StatusMenu => self.status_menu.close(),
             Layer::CallDetails => self.call_details.close(),
+            Layer::EnlargedShare => self.enlarged_share = None,
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.reacting = None,
             Layer::PendingDelete => self.confirm_delete = None,
@@ -96,5 +99,11 @@ mod tests {
             "the GIF above the reply it answers with"
         );
         assert_eq!(topmost(|l| l == Layer::Highlight), Some(Layer::Highlight));
+        let open = [Layer::EnlargedShare, Layer::Edit, Layer::Selection];
+        assert_eq!(
+            topmost(|l| open.contains(&l)),
+            Some(Layer::EnlargedShare),
+            "an enlarged share covers the messages being edited"
+        );
     }
 }

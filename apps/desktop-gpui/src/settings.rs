@@ -1,6 +1,7 @@
 //! Account panel (⌘, or click your name): change your password, see and sign out the
-//! devices signed in to your account, see who you blocked (`safety`), this device's voice
-//! and sounds, and, for instance admins, invite people and see who hit rate limits.
+//! devices signed in to your account, see who you blocked (`safety`), this device's voice,
+//! screen sharing and sounds, and, for instance admins, invite people and see who hit
+//! rate limits.
 
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
@@ -23,6 +24,7 @@ use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
 
 mod safety;
+mod sharing;
 mod sounds;
 mod voice;
 
@@ -34,6 +36,7 @@ pub enum SettingsTab {
     Devices,
     Blocked,
     Voice,
+    Sharing,
     Sounds,
     Invites,
     RateLimits,
@@ -61,7 +64,11 @@ impl SettingsTab {
             },
             TabGroup {
                 title: "This device",
-                tabs: vec![SettingsTab::Voice, SettingsTab::Sounds],
+                tabs: vec![
+                    SettingsTab::Voice,
+                    SettingsTab::Sharing,
+                    SettingsTab::Sounds,
+                ],
             },
             TabGroup {
                 title: "This server",
@@ -82,6 +89,7 @@ impl SettingsTab {
             SettingsTab::Devices => Icon::Devices,
             SettingsTab::Blocked => Icon::Blocked,
             SettingsTab::Voice => Icon::Mic,
+            SettingsTab::Sharing => Icon::Share,
             SettingsTab::Sounds => Icon::ChannelUnmuted,
             SettingsTab::Invites => Icon::Invites,
             SettingsTab::RateLimits => Icon::RateLimits,
@@ -95,6 +103,7 @@ impl SettingsTab {
             SettingsTab::Devices => "Devices",
             SettingsTab::Blocked => "Blocked",
             SettingsTab::Voice => "Voice",
+            SettingsTab::Sharing => "Sharing",
             SettingsTab::Sounds => "Sounds",
             SettingsTab::Invites => "Invites",
             SettingsTab::RateLimits => "Rate limits",
@@ -722,6 +731,7 @@ impl Render for SettingsPanel {
             SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
             SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),
             SettingsTab::Voice => self.render_voice(cx).into_any_element(),
+            SettingsTab::Sharing => self.render_sharing().into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits().into_any_element(),
             SettingsTab::Invites => match self.render_invites(cx) {
@@ -791,7 +801,7 @@ mod tests {
         };
         let device = TabGroup {
             title: "This device",
-            tabs: vec![Voice, Sounds],
+            tabs: vec![Voice, Sharing, Sounds],
         };
         assert_eq!(
             SettingsTab::groups(false),

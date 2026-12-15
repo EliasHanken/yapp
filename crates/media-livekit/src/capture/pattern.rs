@@ -78,7 +78,11 @@ impl ScreenSource for TestPattern {
         }])
     }
 
-    fn open(&self, _: ShareTarget) -> Result<Box<dyn OpenSource>, CaptureError> {
+    fn open(
+        &self,
+        _: ShareTarget,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenSource>, CaptureError> {
         Ok(Box::new(self.clone()))
     }
 }

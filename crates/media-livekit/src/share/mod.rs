@@ -103,9 +103,11 @@ impl Sharer {
     /// Stop the share, if there is one.
     pub(crate) fn stop(&self, room: Arc<Room>) -> impl Future<Output = ()> + Send + 'static {
         let (now, shares) = (self.now.clone(), self.shares.clone());
+        // Counted before waiting for the lock: a share still starting holds it (perhaps
+        // with the system's picker open), and sees from this that it was called off.
+        shares.fetch_add(1, Ordering::SeqCst);
         let stopping = tokio::spawn(async move {
             let mut now = now.lock().await;
-            shares.fetch_add(1, Ordering::SeqCst);
             if let Some(old) = now.take() {
                 unpublish(&room, old).await;
             }
@@ -130,10 +132,12 @@ async fn publish(
     screens: Arc<dyn ScreenSource>,
     target: ShareTarget,
     ended: impl Fn(yapp_client_core::call::ShareEnd) + Send + Sync + 'static,
-    wanted: impl Fn() -> bool + Send + 'static,
+    wanted: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<Published, CallError> {
     // Finding a window asks the window server: not on an async worker.
-    let opened = tokio::task::spawn_blocking(move || screens.open(target))
+    let wanted = Arc::new(wanted);
+    let still_wanted = wanted.clone();
+    let opened = tokio::task::spawn_blocking(move || screens.open(target, &*still_wanted))
         .await
         .map_err(|e| CallError::Share(format!("finding it stopped: {e}")))?
         .map_err(capture_error)?;
@@ -165,7 +169,7 @@ async fn publish(
         ended,
     );
     // Starting capture waits for ScreenCaptureKit's answer: not on an async worker.
-    let capture = tokio::task::spawn_blocking(move || start_if_wanted(opened, out, wanted))
+    let capture = tokio::task::spawn_blocking(move || start_if_wanted(opened, out, &*wanted))
         .await
         .map_err(|e| CallError::Share(format!("starting capture stopped: {e}")));
     let capture = match capture.and_then(|c| c.map_err(capture_error)) {
@@ -198,7 +202,7 @@ async fn publish(
 fn start_if_wanted(
     opened: Box<dyn OpenSource>,
     out: FrameOut,
-    wanted: impl Fn() -> bool,
+    wanted: &dyn Fn() -> bool,
 ) -> Result<Capture, CaptureError> {
     if !wanted() {
         return Err(CaptureError::Cancelled);
@@ -286,10 +290,10 @@ mod tests {
             )
         };
         let started = Arc::new(AtomicBool::new(false));
-        let called_off = start_if_wanted(Box::new(Fake(started.clone())), out(), || false);
+        let called_off = start_if_wanted(Box::new(Fake(started.clone())), out(), &|| false);
         assert_eq!(called_off.err(), Some(CaptureError::Cancelled));
         assert!(!started.load(Ordering::SeqCst), "nothing captured");
-        start_if_wanted(Box::new(Fake(started.clone())), out(), || true).unwrap();
+        start_if_wanted(Box::new(Fake(started.clone())), out(), &|| true).unwrap();
         assert!(started.load(Ordering::SeqCst));
     }
 

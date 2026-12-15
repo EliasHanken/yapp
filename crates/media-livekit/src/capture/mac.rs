@@ -42,7 +42,10 @@ use objc2_screen_capture_kit::{
 };
 use yapp_client_core::call::{ShareEnd, SharePicking, ShareSupport, ShareTarget};
 
-use super::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, fit_within};
+use super::{
+    Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource,
+    answer_unless_called_off, fit_within,
+};
 
 /// `'420f'`: NV12, full range, which both VideoToolbox and GPUI's `surface` take as is.
 const NV12_FULL_RANGE: u32 = u32::from_be_bytes(*b"420f");
@@ -85,7 +88,11 @@ impl ScreenSource for ScreenCaptureKit {
         support(at_least(14, 4))
     }
 
-    fn open(&self, target: ShareTarget) -> Result<Box<dyn OpenSource>, CaptureError> {
+    fn open(
+        &self,
+        target: ShareTarget,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenSource>, CaptureError> {
         if !at_least(14, 4) {
             return Err(CaptureError::Failed(
                 "sharing needs macOS 14.4 or later".into(),
@@ -94,7 +101,7 @@ impl ScreenSource for ScreenCaptureKit {
         let filter = match target {
             ShareTarget::Window(id) => window_filter(id)?,
             ShareTarget::Screen(id) => screen_filter(id)?,
-            ShareTarget::SystemPicker => pick()?,
+            ShareTarget::SystemPicker => pick(wanted)?,
         };
         // SAFETY: a class method of ScreenCaptureKit (macOS 14+) on a valid filter.
         let info = unsafe { SCShareableContent::infoForFilter(&filter) };
@@ -136,8 +143,9 @@ enum Answer {
 /// before they choose.
 ///
 /// The picker is AppKit UI, so it is shown from the main thread, whose run loop GPUI
-/// runs; this thread only waits for the answer.
-fn pick() -> Result<Retained<SCContentFilter>, CaptureError> {
+/// runs; this thread only waits for the answer, until the share is no longer `wanted`
+/// (then the picker is put away unanswered).
+fn pick(wanted: &dyn Fn() -> bool) -> Result<Retained<SCContentFilter>, CaptureError> {
     let (tx, rx) = mpsc::channel();
     let observer = run_on_main(move |mtm| {
         let observer = PickerObserver::new(tx);
@@ -157,10 +165,10 @@ fn pick() -> Result<Retained<SCContentFilter>, CaptureError> {
         }
         MainThreadBound::new(observer, mtm)
     });
-    let answer = rx.recv_timeout(PICK_TIMEOUT);
+    let answer = answer_unless_called_off(&rx, wanted, PICK_TIMEOUT);
     run_on_main(move |mtm| {
         let observer = observer.into_inner(mtm);
-        // SAFETY: as above; the picker is put away once it has answered.
+        // SAFETY: as above. Inactive, the picker is put away, answered or not.
         unsafe {
             let picker = SCContentSharingPicker::sharedPicker();
             picker.removeObserver(ProtocolObject::from_ref(&*observer));
@@ -169,9 +177,9 @@ fn pick() -> Result<Retained<SCContentFilter>, CaptureError> {
     });
     match answer {
         Ok(Answer::Picked(Picked(filter))) => Ok(filter),
-        Ok(Answer::Cancelled) => Err(CaptureError::Cancelled),
+        Ok(Answer::Cancelled) | Err(NoAnswer::CalledOff) => Err(CaptureError::Cancelled),
         Ok(Answer::Failed(why)) => Err(CaptureError::Failed(why)),
-        Err(_) => Err(CaptureError::Failed(
+        Err(NoAnswer::TimedOut) => Err(CaptureError::Failed(
             "nothing was picked in the system's picker".into(),
         )),
     }

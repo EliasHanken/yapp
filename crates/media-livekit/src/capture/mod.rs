@@ -21,6 +21,7 @@ mod pattern;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use livekit::webrtc::prelude::{VideoBuffer, VideoFrame, VideoRotation};
 use livekit::webrtc::video_source::native::NativeVideoSource;
@@ -74,9 +75,15 @@ pub trait ScreenSource: Send + Sync + fmt::Debug {
 
     /// Find `target` and say how big its frames are, without capturing yet. Called only
     /// when the person starts a share: for [`ShareTarget::SystemPicker`] it shows the
-    /// system's picker and waits for their choice. May block (call it off the async
-    /// workers). Must never bring up a permission prompt.
-    fn open(&self, target: ShareTarget) -> Result<Box<dyn OpenSource>, CaptureError>;
+    /// system's picker and waits for their choice, giving up with
+    /// [`CaptureError::Cancelled`] once the share is no longer `wanted` (stopped, or the
+    /// call ended). May block (call it off the async workers). Must never bring up a
+    /// permission prompt.
+    fn open(
+        &self,
+        target: ShareTarget,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenSource>, CaptureError>;
 }
 
 /// A window or screen found, not captured yet.
@@ -185,6 +192,44 @@ impl fmt::Debug for FrameOut {
     }
 }
 
+/// How often a wait for the person (in a system picker) looks whether the share is
+/// still wanted.
+const LOOK_EVERY: Duration = Duration::from_millis(200);
+
+/// Waiting for an answer ended without one.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NoAnswer {
+    /// The share was stopped meanwhile.
+    CalledOff,
+    TimedOut,
+}
+
+/// Wait up to `timeout` for `answer`, but stop as soon as the share is no longer
+/// `wanted`, so stopping a share while its picker is open doesn't wait for the person.
+pub(crate) fn answer_unless_called_off<T>(
+    answer: &std::sync::mpsc::Receiver<T>,
+    wanted: &dyn Fn() -> bool,
+    timeout: Duration,
+) -> Result<T, NoAnswer> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match answer.recv_timeout(left.min(LOOK_EVERY)) {
+            Ok(answer) => return Ok(answer),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(NoAnswer::TimedOut);
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if !wanted() {
+            return Err(NoAnswer::CalledOff);
+        }
+        if left.is_zero() {
+            return Err(NoAnswer::TimedOut);
+        }
+    }
+}
+
 /// How this platform captures, for the app.
 pub fn platform() -> Arc<dyn ScreenSource> {
     #[cfg(target_os = "macos")]
@@ -206,9 +251,47 @@ impl ScreenSource for Unsupported {
         ShareSupport::unavailable("Sharing isn't available on this platform yet.")
     }
 
-    fn open(&self, _: ShareTarget) -> Result<Box<dyn OpenSource>, CaptureError> {
+    fn open(
+        &self,
+        _: ShareTarget,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenSource>, CaptureError> {
         Err(CaptureError::Failed(
             "sharing isn't available on this platform".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    use super::*;
+
+    #[test]
+    fn a_picker_waited_on_gives_up_as_soon_as_the_share_is_stopped() {
+        let (tx, rx) = mpsc::channel::<u32>();
+        let stopped_at = Instant::now() + Duration::from_millis(300);
+        let wanted = || Instant::now() < stopped_at;
+        let started = Instant::now();
+        assert_eq!(
+            answer_unless_called_off(&rx, &wanted, Duration::from_secs(30)),
+            Err(NoAnswer::CalledOff)
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "not waiting out the picker's time"
+        );
+        tx.send(7).unwrap();
+        assert_eq!(
+            answer_unless_called_off(&rx, &|| true, Duration::from_secs(1)),
+            Ok(7),
+            "an answer that came counts"
+        );
+        assert_eq!(
+            answer_unless_called_off(&rx, &|| true, Duration::from_millis(50)),
+            Err(NoAnswer::TimedOut)
+        );
     }
 }

@@ -76,6 +76,7 @@ pub(crate) enum ModalKind {
     Saved,
     Pins,
     ChannelEditor,
+    SharePicker,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -226,6 +227,12 @@ pub struct Shell {
     pub(crate) sounds: crate::sounds::Sounds,
     /// Checks back when a call you started would stop ringing unanswered.
     pub(crate) call_timeout: Option<Task<()>>,
+    /// Your screen share, as the "You're sharing" bar follows it (see `share.rs`).
+    pub(crate) your_share: crate::share::YourShare,
+    /// The newest picture of each share you watch (see `share_video.rs`).
+    pub(crate) share_videos: crate::share_video::ShareVideos,
+    /// Whose share you enlarged to fill the main area (see `watching.rs`).
+    pub(crate) enlarged_share: Option<UserId>,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -369,6 +376,9 @@ impl Shell {
                 !cfg!(test) && !fixture && crate::sounds::Sounds::allowed_by_env(),
             ),
             call_timeout: None,
+            your_share: Default::default(),
+            share_videos: Default::default(),
+            enlarged_share: None,
             _subs: subs,
             _tasks: Vec::new(),
         };
@@ -472,8 +482,12 @@ impl Shell {
             Some(ClientEvent::PresenceChanged) => self.sounds.status_changed(&self.client),
             // Whose messages are hidden is read while rendering.
             Some(ClientEvent::BlocksChanged) => {}
-            // Who is in voice is read while rendering; it may call for a sound.
-            Some(ClientEvent::VoiceChanged) => self.observe_sounds(cx),
+            // Who is in voice is read while rendering; it may call for a sound. A share
+            // that ended isn't watched any more: its last picture goes.
+            Some(ClientEvent::VoiceChanged) => {
+                self.observe_sounds(cx);
+                self.forget_unwatched_videos(cx);
+            }
             // The call's state (voice bar) and who is speaking (rings) are read while
             // rendering; a call that ends closes its details (below).
             Some(ClientEvent::CallChanged | ClientEvent::SpeakingChanged) => {
@@ -503,8 +517,18 @@ impl Shell {
                 }
             }
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
-            // Sharing has no UI yet (M2b slice 3).
-            Some(ClientEvent::ShareChanged | ClientEvent::ShareFrame { .. }) => {}
+            Some(ClientEvent::ShareChanged) => {
+                self.your_share.changed(self.client.screen_share());
+            }
+            // A new picture of a share you watch: take it, and give the one it replaces
+            // back to GPUI.
+            Some(ClientEvent::ShareFrame { user_id }) => {
+                if let Some(frame) = self.client.share_frame(user_id)
+                    && let Some(replaced) = self.share_videos.put(user_id, &frame)
+                {
+                    cx.drop_image(replaced, None);
+                }
+            }
             Some(ClientEvent::CustomEmojiChanged { workspace_id }) => {
                 self.custom_emoji_changed(workspace_id, cx)
             }
@@ -527,6 +551,11 @@ impl Shell {
                 self.channel_members.forget();
                 self.channels_changed(cx);
                 self.observe_sounds(cx);
+                // Events were dropped: your share's news among them, perhaps.
+                if ev.is_none() {
+                    self.your_share.changed(self.client.screen_share());
+                    self.forget_unwatched_videos(cx);
+                }
             }
         }
         cx.notify();
@@ -769,6 +798,7 @@ impl Shell {
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()
             }
+            Layer::EnlargedShare => self.enlarged_share_here().is_some(),
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.reacting.is_some(),
             Layer::PendingDelete => self.confirm_delete.is_some(),
@@ -2341,6 +2371,10 @@ impl Render for Shell {
                 let wide = window.viewport_size().width >= px(INSPECTOR_MIN_WINDOW);
                 let banner = self.render_banner();
                 let header = self.render_header(cx);
+                let sharing_bar = self.render_sharing_bar(cx);
+                // An enlarged share takes the place of the stage, messages and composer.
+                let enlarged =
+                    (self.enlarged_share_here()).map(|tile| self.render_enlarged_share(tile, cx));
                 let stage = self.render_stage(window, cx);
                 let body = self.render_body(cx);
                 let composer = match self.render_blocked_note() {
@@ -2361,12 +2395,15 @@ impl Render for Shell {
                             .h_full()
                             .flex()
                             .flex_col()
+                            .children(sharing_bar)
                             .map(|d| {
                                 if crate::welcome::welcome_shown(
                                     self.workspaces.len(),
                                     self.channel.is_some(),
                                 ) {
                                     d.child(self.render_welcome(cx))
+                                } else if let Some(share) = enlarged {
+                                    d.child(header).children(banner).child(share)
                                 } else {
                                     d.child(header)
                                         .children(banner)
