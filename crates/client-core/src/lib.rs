@@ -25,6 +25,7 @@ mod search;
 mod session;
 mod sound_prefs;
 mod stickers;
+mod threads;
 mod tls;
 mod typing;
 mod voice;

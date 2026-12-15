@@ -119,7 +119,18 @@ CREATE TABLE threads (
     -- The last repliers, newest first: a JSON array of the protocol's UserDto.
     repliers         TEXT NOT NULL,
     -- The channel revision it's from: only a newer one replaces it.
-    rev              INTEGER NOT NULL
+    rev              INTEGER NOT NULL,
+    -- Highest n with every reply in (the newest page's start, n] held: the thread's
+    -- resume cursor. Below last_seq, the thread has a hole to fill (ADR-0015).
+    contiguous_seq   INTEGER NOT NULL DEFAULT 0
+);
+
+-- What you typed in a thread's composer and haven't sent (this device only), as
+-- channels.draft is for a channel's.
+CREATE TABLE thread_drafts (
+    root_id    BLOB PRIMARY KEY,
+    channel_id BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+    text       TEXT NOT NULL
 );
 
 -- Trigram tokenizer: substring search that also works for CJK (queries >= 3 chars).
