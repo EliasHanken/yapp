@@ -26,9 +26,10 @@ yapp-protocol = { path = "../../crates/protocol" }
 # settings page (src/mic_test/): the thinnest cross-platform capture and output
 # there is (CoreAudio, WASAPI, ALSA), with no decoders; our own reader handles the WAVs.
 cpal = "0.18"
-# Shared screens' frames off macOS become GPUI images (`image::Frame`); already in the
-# tree through GPUI, at the same version.
-image = { version = "0.25", default-features = false }
+# Shared screens' frames off macOS become GPUI images (`image::Frame`), and pasted
+# bitmaps (BMP, TIFF, ICO, PNM) are re-encoded as PNG; already in the tree through GPUI,
+# at the same version and with these formats on.
+image = { version = "0.25", default-features = false, features = ["bmp", "ico", "png", "pnm", "tiff"] }
 dirs = "7"
 jiff = "0.2"
 log = "0.4"

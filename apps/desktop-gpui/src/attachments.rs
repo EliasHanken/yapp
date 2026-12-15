@@ -1,6 +1,7 @@
 //! Files in the desktop app (M1 slice 7): pick or drop files to send with a message,
 //! see images inline (animated GIF and WebP play), save other files.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 use gpui::{
@@ -70,6 +71,37 @@ pub fn format_size(bytes: u64) -> String {
     format!("{value:.1} TB")
 }
 
+/// Pasted image data in a format every client shows inline. A bitmap pasted on
+/// Windows (Print Screen, Paint and many Win32 apps put only `CF_DIB` on the clipboard)
+/// arrives as uncompressed BMP; it and the other formats that aren't web formats are
+/// re-encoded as PNG. Data that can't be decoded is kept as it came, so the paste
+/// still goes through, as a file.
+fn web_ready(image: &Image) -> (ImageFormat, Cow<'_, [u8]>) {
+    let decode_as = match image.format {
+        ImageFormat::Bmp => image::ImageFormat::Bmp,
+        ImageFormat::Tiff => image::ImageFormat::Tiff,
+        ImageFormat::Ico => image::ImageFormat::Ico,
+        ImageFormat::Pnm => image::ImageFormat::Pnm,
+        ImageFormat::Png
+        | ImageFormat::Jpeg
+        | ImageFormat::Webp
+        | ImageFormat::Gif
+        | ImageFormat::Svg => return (image.format, Cow::Borrowed(&image.bytes)),
+    };
+    let png = image::load_from_memory_with_format(&image.bytes, decode_as).and_then(|decoded| {
+        let mut png = std::io::Cursor::new(Vec::new());
+        decoded.write_to(&mut png, image::ImageFormat::Png)?;
+        Ok(png.into_inner())
+    });
+    match png {
+        Ok(png) => (ImageFormat::Png, Cow::Owned(png)),
+        Err(e) => {
+            log::warn!("pasted {:?} image kept as it came: {e}", image.format);
+            (image.format, Cow::Borrowed(&image.bytes))
+        }
+    }
+}
+
 /// A file waiting to go with the next message. A pasted image is written to a
 /// temporary folder of its own, removed when this is dropped (sent, removed from the
 /// composer, or abandoned).
@@ -86,8 +118,9 @@ impl PendingFile {
     /// Write pasted image data to a temporary file named like a screenshot.
     fn pasted(image: &Image, at: &jiff::civil::DateTime) -> std::io::Result<Self> {
         let dir = tempfile::Builder::new().prefix("yapp-paste-").tempdir()?;
-        let path = dir.path().join(pasted_image_name(image.format, at));
-        std::fs::write(&path, &image.bytes)?;
+        let (format, bytes) = web_ready(image);
+        let path = dir.path().join(pasted_image_name(format, at));
+        std::fs::write(&path, &bytes)?;
         Ok(PendingFile {
             path,
             _temp: Some(dir),
@@ -596,6 +629,95 @@ mod tests {
         );
         assert!(!looks_like_image("notes.pdf"));
         assert!(!looks_like_image("png"));
+    }
+
+    /// A 2×1 image (red, then half-transparent blue) encoded as `format`.
+    fn two_pixels(format: image::ImageFormat) -> Vec<u8> {
+        let pixels = image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 128])
+            .expect("2×1 RGBA buffer");
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(pixels)
+            .write_to(&mut bytes, format)
+            .expect("encode test image");
+        bytes.into_inner()
+    }
+
+    fn pasted(format: ImageFormat, bytes: Vec<u8>) -> PendingFile {
+        let at = jiff::civil::date(2026, 12, 15).at(23, 39, 25, 0);
+        PendingFile::pasted(&Image::from_bytes(format, bytes), &at).expect("write pasted image")
+    }
+
+    #[test]
+    fn a_pasted_bitmap_is_sent_as_a_png_with_the_same_pixels() {
+        let file = pasted(ImageFormat::Bmp, two_pixels(image::ImageFormat::Bmp));
+
+        assert_eq!(file.name(), "Pasted image 2026-12-15 at 23.39.25.png");
+        assert!(looks_like_image(&file.name()));
+        let written = std::fs::read(&file.path).expect("read pasted file");
+        let decoded = image::load_from_memory_with_format(&written, image::ImageFormat::Png)
+            .expect("a PNG")
+            .to_rgba8();
+        assert_eq!(decoded.dimensions(), (2, 1));
+        assert_eq!(decoded.into_raw(), vec![255, 0, 0, 255, 0, 0, 255, 128]);
+    }
+
+    /// What GPUI makes of a Windows `CF_DIB` clipboard bitmap: a 40-byte
+    /// BITMAPINFOHEADER, 32 bits per pixel, no compression, bottom-up rows, and the
+    /// fourth byte of each pixel left at zero.
+    fn windows_clipboard_bitmap() -> Vec<u8> {
+        let mut dib = Vec::new();
+        for v in [40u32, 2, 1] {
+            dib.extend_from_slice(&v.to_le_bytes()); // header size, width, height
+        }
+        dib.extend_from_slice(&1u16.to_le_bytes()); // planes
+        dib.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
+        dib.extend_from_slice(&[0; 24]); // BI_RGB, then sizes and palette counts
+        dib.extend_from_slice(&[0, 0, 255, 0, 255, 0, 0, 0]); // BGRx: red, blue
+        let mut bmp = b"BM".to_vec();
+        bmp.extend_from_slice(&(14 + dib.len() as u32).to_le_bytes());
+        bmp.extend_from_slice(&[0; 4]);
+        bmp.extend_from_slice(&54u32.to_le_bytes()); // pixels start after both headers
+        bmp.extend_from_slice(&dib);
+        bmp
+    }
+
+    #[test]
+    fn a_windows_clipboard_bitmap_is_sent_as_an_opaque_png() {
+        let file = pasted(ImageFormat::Bmp, windows_clipboard_bitmap());
+
+        assert_eq!(file.name(), "Pasted image 2026-12-15 at 23.39.25.png");
+        let written = std::fs::read(&file.path).expect("read pasted file");
+        let decoded = image::load_from_memory_with_format(&written, image::ImageFormat::Png)
+            .expect("a PNG")
+            .to_rgba8();
+        assert_eq!(decoded.into_raw(), vec![255, 0, 0, 255, 0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_pasted_tiff_is_sent_as_a_png() {
+        let file = pasted(ImageFormat::Tiff, two_pixels(image::ImageFormat::Tiff));
+
+        assert_eq!(file.path.extension().and_then(|e| e.to_str()), Some("png"));
+    }
+
+    #[test]
+    fn a_pasted_png_is_written_unchanged() {
+        let bytes = two_pixels(image::ImageFormat::Png);
+        let file = pasted(ImageFormat::Png, bytes.clone());
+
+        assert_eq!(file.name(), "Pasted image 2026-12-15 at 23.39.25.png");
+        assert_eq!(std::fs::read(&file.path).expect("read pasted file"), bytes);
+    }
+
+    #[test]
+    fn a_bitmap_that_cannot_be_read_is_kept_as_it_came() {
+        let file = pasted(ImageFormat::Bmp, b"BM not really a bitmap".to_vec());
+
+        assert_eq!(file.name(), "Pasted image 2026-12-15 at 23.39.25.bmp");
+        assert_eq!(
+            std::fs::read(&file.path).expect("read pasted file"),
+            b"BM not really a bitmap"
+        );
     }
 
     #[test]
