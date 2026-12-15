@@ -36,7 +36,7 @@ use crate::invites::{self, Registration};
 
 use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
-use crate::client_addr::ClientKey;
+use crate::client_addr::{Client, ClientKey};
 use crate::error::AppError;
 use crate::messaging::{self, Page, PostOutcome};
 use crate::presence;
@@ -91,17 +91,18 @@ fn parse_channel(id: &str) -> Result<ChannelId, AppError> {
 
 pub async fn login(
     State(state): State<AppState>,
-    client: ClientKey,
+    client: Client,
     headers: HeaderMap,
     body: Result<Json<LoginRequest>, JsonRejection>,
 ) -> Result<Json<LoginResponse>, AppError> {
     let Json(req) = body.map_err(json_error)?;
     let username = Username::parse(&req.username).map_err(|_| AppError::Unauthorized)?;
-    let keys = login_limit_keys(&client, username.as_str());
+    let keys = login_limit_keys(client.limit_key(), username.as_str());
     let limited = |r: auth::RetryAfter| AppError::RateLimited { retry_after_s: r.0 };
     state.login_ip_limiter.check(&keys[0]).map_err(limited)?;
     state.login_limiter.check(&keys[1]).map_err(limited)?;
-    let standing = auth::login_standing(&state.pool, &username, client.as_str()).await?;
+    let network = client.network();
+    let standing = auth::login_standing(&state.pool, &username, &network).await?;
     let subject = match standing.user {
         Some(id) => auth::LoginSubject::Account(id),
         None => auth::LoginSubject::Unknown(username.as_str()),
@@ -118,7 +119,7 @@ pub async fn login(
     let label = auth::session_label(user_agent);
     let meta = auth::SessionMeta {
         label: label.as_deref(),
-        client: Some(client.as_str()),
+        client: Some(&network),
     };
     let (token, session, user) =
         match auth::login(&state.pool, &username, &req.password, meta).await {
@@ -314,7 +315,7 @@ pub async fn join_workspace(
 /// Create an account with an invite; the answer signs it in.
 pub async fn register(
     State(state): State<AppState>,
-    client: ClientKey,
+    client: Client,
     headers: HeaderMap,
     body: Result<Json<RegisterRequest>, JsonRejection>,
 ) -> Result<Json<LoginResponse>, AppError> {
@@ -323,7 +324,7 @@ pub async fn register(
     // valid code, a password hash): limit them per address like logins.
     state
         .login_ip_limiter
-        .check(&format!("register:{client}"))
+        .check(&format!("register:{}", client.limit_key()))
         .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
     let invalid = |e: &dyn std::fmt::Display| AppError::InvalidRequest(e.to_string());
     let registration = Registration {
@@ -336,9 +337,10 @@ pub async fn register(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
     let label = auth::session_label(user_agent);
+    let network = client.network();
     let meta = auth::SessionMeta {
         label: label.as_deref(),
-        client: Some(client.as_str()),
+        client: Some(&network),
     };
     let (token, session, user) = invites::register(&state.pool, registration, meta).await?;
     Ok(Json(LoginResponse {

@@ -4,7 +4,8 @@
 //! The address is the connection's peer, or, when that peer is a reverse proxy the
 //! operator trusts, the client the proxy names in `X-Forwarded-For`: behind a proxy on
 //! the same machine every connection comes from the proxy, so without this everyone
-//! would share one address. The address then becomes a [`ClientKey`].
+//! would share one address. A [`Client`] carries that address, which a session's network
+//! is remembered by exactly, and the coarser [`ClientKey`] rate limits count under.
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
@@ -154,9 +155,9 @@ impl PerAddressIpv6 {
     }
 }
 
-/// The rate-limit identity of a client, and the network a session is remembered by: an
-/// IPv4 address (IPv4-mapped IPv6 unwrapped), or an IPv6 /64, which one subscriber
-/// typically controls entirely, unless the address is in a [`PerAddressIpv6`] range.
+/// The rate-limit identity of a client: an IPv4 address (IPv4-mapped IPv6 unwrapped), or
+/// an IPv6 /64, which one subscriber typically controls entirely, unless the address is
+/// in a [`PerAddressIpv6`] range. Never used for trust (see [`Client::network`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientKey(String);
 
@@ -173,11 +174,6 @@ impl ClientKey {
             }
         })
     }
-
-    /// The key as stored with a session.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
 }
 
 impl fmt::Display for ClientKey {
@@ -186,8 +182,35 @@ impl fmt::Display for ClientKey {
     }
 }
 
-/// A handler's caller: the peer, or the client behind a trusted proxy, keyed.
-impl FromRequestParts<AppState> for ClientKey {
+/// Who a request comes from: the peer, or the client behind a trusted proxy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Client {
+    address: IpAddr,
+    limit_key: ClientKey,
+}
+
+impl Client {
+    /// The client at `ip`, keyed for rate limits with `per_address`.
+    pub fn new(ip: IpAddr, per_address: &PerAddressIpv6) -> Self {
+        Self {
+            address: ip.to_canonical(),
+            limit_key: ClientKey::new(ip, per_address),
+        }
+    }
+
+    /// The key per-address rate limits count this client under.
+    pub fn limit_key(&self) -> &ClientKey {
+        &self.limit_key
+    }
+
+    /// The network a session is remembered by, to spare it the per-account login delay:
+    /// the exact address, never its /64, which other people may share (a LAN, a tailnet).
+    pub fn network(&self) -> String {
+        self.address.to_string()
+    }
+}
+
+impl FromRequestParts<AppState> for Client {
     type Rejection = AppError;
 
     async fn from_request_parts(
@@ -201,7 +224,7 @@ impl FromRequestParts<AppState> for ClientKey {
             .ok_or_else(|| AppError::Internal(anyhow::anyhow!("no peer address")))?;
         let config = &state.config;
         let ip = config.trusted_proxies.client_ip(peer.ip(), &parts.headers);
-        Ok(ClientKey::new(ip, &config.per_address_ipv6))
+        Ok(Client::new(ip, &config.per_address_ipv6))
     }
 }
 

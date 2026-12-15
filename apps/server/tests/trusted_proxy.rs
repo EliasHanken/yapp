@@ -152,3 +152,58 @@ async fn tailnet_ipv6_clients_are_separate_when_their_range_is_per_address(pool:
     exhaust_login_limit(&c, TAILNET_A).await;
     assert_eq!(login_as(&c, TAILNET_B, PW).await.status(), StatusCode::OK);
 }
+
+/// One /64 that more than one person may use (a LAN, a tailnet without
+/// `--per-address-ipv6`): alice's device, and someone else's.
+const ALICES_DEVICE: &str = "2001:db8:1:2::1";
+const NEIGHBOUR: &str = "2001:db8:1:2::99";
+
+/// Failed logins for alice from `client`, then whether any was held back by the
+/// per-account delay (5 free attempts by default).
+async fn delayed_after_failures(c: &Ctx, client: &str) -> bool {
+    let mut delayed = false;
+    for _ in 0..7 {
+        let r = login_as(c, client, "bad").await;
+        match r.status() {
+            StatusCode::UNAUTHORIZED => {}
+            StatusCode::TOO_MANY_REQUESTS => delayed = true,
+            other => panic!("unexpected {other}"),
+        }
+    }
+    delayed
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_remembered_address_is_trusted_but_not_the_rest_of_its_slash_64(pool: PgPool) {
+    let c = Ctx::with_config(pool, behind_a_proxy(Config::default())).await;
+    assert_eq!(
+        login_as(&c, ALICES_DEVICE, PW).await.status(),
+        StatusCode::OK
+    );
+    assert!(
+        delayed_after_failures(&c, NEIGHBOUR).await,
+        "another address in alice's /64 isn't her network"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_exact_address_a_session_signed_in_from_is_trusted(pool: PgPool) {
+    let c = Ctx::with_config(pool, behind_a_proxy(Config::default())).await;
+    assert_eq!(
+        login_as(&c, ALICES_DEVICE, PW).await.status(),
+        StatusCode::OK
+    );
+    assert!(!delayed_after_failures(&c, ALICES_DEVICE).await);
+    assert_eq!(
+        login_as(&c, ALICES_DEVICE, PW).await.status(),
+        StatusCode::OK
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn behind_a_trusted_proxy_rate_limits_still_group_ipv6_by_slash_64(pool: PgPool) {
+    let c = Ctx::with_config(pool, behind_a_proxy(no_backoff())).await;
+    exhaust_login_limit(&c, ALICES_DEVICE).await;
+    let r = login_as(&c, NEIGHBOUR, PW).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+}
