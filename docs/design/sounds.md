@@ -158,7 +158,12 @@ every 3 s at a quieter level throughout: the caller is looking at the app alread
 | Someone declines while you're still alone in your call; nobody answered in 30 s | `call_ended` |
 | A direct message (in a conversation you haven't muted) or a mention, while YAPP isn't the focused window | `message`, one per burst |
 
-- Opening the app plays nothing: the first state it sees is the baseline.
+- Opening the app doesn't announce what was already so: the voice room you're in and
+  the people in it make no sound. A call that is ringing you when the app connects does
+  ring, because you can still answer it.
+- A network blip says nothing about people. While offline, who's in the call is
+  unknown, so nobody "leaves", and the first snapshot after reconnecting is a fresh
+  baseline. Someone who left meanwhile makes no sound.
 - **Do Not Disturb** silences `ring_incoming` and `message` (things that come to you
   unasked); the ring card still shows. Going Do Not Disturb stops a ring already going.
   Your own actions still sound.

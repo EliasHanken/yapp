@@ -42,7 +42,8 @@ pub fn read(bytes: &[u8]) -> Result<Pcm<'_>, WavError> {
     while rest.len() >= 8 {
         let id = &rest[0..4];
         let size = u32::from_le_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
-        let body = rest.get(8..8 + size).ok_or(WavError::NotWav)?;
+        let (body_end, next) = chunk_ends(size).ok_or(WavError::NotWav)?;
+        let body = rest.get(8..body_end).ok_or(WavError::NotWav)?;
         match id {
             b"fmt " => format_ok = Some(is_ours(body)),
             b"data" => {
@@ -56,11 +57,17 @@ pub fn read(bytes: &[u8]) -> Result<Pcm<'_>, WavError> {
             }
             _ => {}
         }
-        // Chunks are padded to an even length.
-        let next = 8 + size + (size & 1);
         rest = rest.get(next..).unwrap_or_default();
     }
     Err(WavError::NoData)
+}
+
+/// Where a chunk with a `size`-byte body ends, counted from its header: the body, and
+/// the chunk (bodies are padded to an even length). `None` past `usize`, which a
+/// 32-bit target reaches with a hostile size.
+fn chunk_ends(size: usize) -> Option<(usize, usize)> {
+    let body = size.checked_add(8)?;
+    Some((body, body.checked_add(size & 1)?))
 }
 
 /// PCM (format 1), one channel, 48 kHz, 16 bits.
@@ -76,6 +83,14 @@ fn is_ours(fmt: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chunk_size_past_the_address_space_is_not_a_wav() {
+        assert_eq!(chunk_ends(10), Some((18, 18)));
+        assert_eq!(chunk_ends(11), Some((19, 20)));
+        assert_eq!(chunk_ends(usize::MAX), None);
+        assert_eq!(chunk_ends(usize::MAX - 8), None, "the padding overflows");
+    }
 
     /// A WAV file: `fmt` fields, optional chunks before the data, then the samples.
     fn file(

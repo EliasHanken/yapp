@@ -2,7 +2,8 @@
 //! new message deserves a sound.
 
 use gpui::Context;
-use yapp_domain::ChannelId;
+use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::http::UserDto;
 
 use super::cues::{self, Arrival, Moment, Seat};
 use crate::shell::Shell;
@@ -37,17 +38,14 @@ impl Shell {
         let me = client.user().id;
         let seat = client.voice_here().map(|channel| Seat {
             channel,
-            rings: self
-                .directs
-                .iter()
-                .find(|d| d.id == channel)
-                .map_or(0, |d| d.others.len()),
-            others: client
-                .voice_in(channel)
-                .into_iter()
-                .map(|s| s.user_id)
-                .filter(|u| *u != me)
-                .collect(),
+            rings: (self.directs.iter().find(|d| d.id == channel))
+                .map_or(0, |d| rung(&d.others, |u| client.is_blocked(u))),
+            others: client.voice_known().then(|| {
+                (client.voice_in(channel).into_iter())
+                    .map(|s| s.user_id)
+                    .filter(|u| *u != me)
+                    .collect()
+            }),
             declined: client.declined_in(channel).into_iter().collect(),
         });
         Moment {
@@ -108,5 +106,33 @@ impl Shell {
 
     fn newest_mention(&self) -> Option<yapp_client_core::cache::Mention> {
         self.client.mentions(1).ok()?.into_iter().next()
+    }
+}
+
+/// How many of a conversation's `others` its call rings: not those you blocked, as
+/// the server doesn't ring them and their declines don't reach you.
+fn rung(others: &[UserDto], blocked: impl Fn(UserId) -> bool) -> usize {
+    others.iter().filter(|u| !blocked(u.id)).count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn person(name: &str) -> UserDto {
+        UserDto {
+            id: UserId::new(),
+            username: name.into(),
+            display_name: name.into(),
+            avatar: None,
+        }
+    }
+
+    #[test]
+    fn a_call_rings_everyone_but_those_you_blocked() {
+        let people = [person("a"), person("b"), person("c")];
+        let blocked = people[1].id;
+        assert_eq!(rung(&people, |u| u == blocked), 2);
+        assert_eq!(rung(&people, |_| false), 3);
     }
 }

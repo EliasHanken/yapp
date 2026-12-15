@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
@@ -145,6 +145,38 @@ fn lock(mixer: &Mutex<Mixer>) -> std::sync::MutexGuard<'_, Mixer> {
     mixer.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The most frames mixed at once; a callback asking for more gets them in pieces.
+const CHUNK_FRAMES: usize = 1024;
+
+/// Fill `out` (interleaved, `channels` wide) from the mixer, through `scratch`, a
+/// whole number of frames long. Runs on the audio thread, so it never allocates and
+/// never waits: while the app holds the mixer (starting a sound), this is silence.
+fn render<T>(out: &mut [T], scratch: &mut [f32], mixer: &Mutex<Mixer>, channels: usize)
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let mut mixer = match mixer.try_lock() {
+        Ok(mixer) => mixer,
+        Err(TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(TryLockError::WouldBlock) => {
+            out.fill(T::EQUILIBRIUM);
+            return;
+        }
+    };
+    let piece = scratch.len() - scratch.len() % channels.max(1);
+    if piece == 0 {
+        out.fill(T::EQUILIBRIUM);
+        return;
+    }
+    for chunk in out.chunks_mut(piece) {
+        let mixed = &mut scratch[..chunk.len()];
+        mixer.fill(mixed, channels);
+        for (o, v) in chunk.iter_mut().zip(mixed.iter()) {
+            *o = T::from_sample(*v);
+        }
+    }
+}
+
 /// An open output stream, and whether it has failed for good.
 struct Speakers {
     _stream: cpal::Stream,
@@ -209,17 +241,12 @@ where
     let channels = usize::from(config.channels);
     let mixer = Arc::clone(mixer);
     let broken = Arc::clone(broken);
-    let mut scratch: Vec<f32> = Vec::new();
+    // Allocated here, never in the callback.
+    let mut scratch = vec![0.0; CHUNK_FRAMES * channels];
     device
         .build_output_stream::<T, _, _>(
             *config,
-            move |out: &mut [T], _| {
-                scratch.resize(out.len(), 0.0);
-                lock(&mixer).fill(&mut scratch, channels);
-                for (o, s) in out.iter_mut().zip(&scratch) {
-                    *o = T::from_sample(*s);
-                }
-            },
+            move |out: &mut [T], _| render(out, &mut scratch, &mixer, channels),
             move |e: cpal::Error| {
                 // Glitches and the system's default changing are passing; anything
                 // else means the stream is done.
@@ -235,4 +262,42 @@ where
             None,
         )
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playing() -> Mutex<Mixer> {
+        let mut mixer = Mixer::new(48_000);
+        mixer.play(Sound::JoinSelf.pcm(), 1.0);
+        Mutex::new(mixer)
+    }
+
+    #[test]
+    fn a_request_larger_than_scratch_is_mixed_in_pieces_without_growing_it() {
+        let (mixer, reference) = (playing(), playing());
+        let mut scratch = [0.0; 2 * 100];
+        let mut out = vec![9.0_f32; 2 * 3000];
+        render(&mut out, &mut scratch, &mixer, 2);
+        let mut whole = vec![0.0; 2 * 3000];
+        lock(&reference).fill(&mut whole, 2);
+        assert_eq!(out, whole);
+    }
+
+    #[test]
+    fn a_busy_mixer_means_silence_not_waiting() {
+        let mixer = std::sync::Arc::new(playing());
+        let held = lock(&mixer);
+        let (tx, rx) = mpsc::channel();
+        let inner = std::sync::Arc::clone(&mixer);
+        std::thread::spawn(move || {
+            let mut out = [7_i16; 64];
+            render(&mut out, &mut [0.0; 64], &inner, 2);
+            let _ = tx.send(out);
+        });
+        let out = rx.recv_timeout(Duration::from_millis(500));
+        drop(held);
+        assert_eq!(out.expect("didn't wait for the lock"), [0_i16; 64]);
+    }
 }

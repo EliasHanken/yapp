@@ -3,7 +3,8 @@
 //!
 //! The client says only "voice changed", so cues come from comparing one moment with
 //! the last. The first moment is a baseline and plays nothing: opening the app in the
-//! middle of a call isn't news.
+//! middle of a call isn't news. (A call ringing you still rings once the client hears
+//! of it, which is after that first moment.)
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
@@ -40,8 +41,9 @@ pub struct Seat {
     /// How many others a conversation's call rings; 0 in a voice room, which rings
     /// nobody.
     pub rings: usize,
-    /// Everyone else in it now.
-    pub others: BTreeSet<UserId>,
+    /// Everyone else in it now; `None` while that isn't known (offline, or the
+    /// reconnect's seat snapshot hasn't come yet).
+    pub others: Option<BTreeSet<UserId>>,
     /// Who declined this call.
     pub declined: BTreeSet<UserId>,
 }
@@ -166,7 +168,7 @@ impl Cues {
         if let Some(call) = self.calling {
             let over = match &now.seat {
                 None => true,
-                Some(seat) => moved || !seat.others.is_empty() || seat.declined.len() >= seat.rings,
+                Some(seat) => moved || has_company(seat) || seat.declined.len() >= seat.rings,
             };
             if over {
                 self.calling = None;
@@ -180,7 +182,7 @@ impl Cues {
         // the others in it show up, so the ringing back waits (see `tick`).
         if let (true, Some(seat)) = (moved, &now.seat) {
             let answering = before.ringing.contains(&seat.channel);
-            if seat.rings > 0 && seat.others.is_empty() && !answering {
+            if seat.rings > 0 && is_alone(seat) && !answering {
                 self.calling = Some(Calling {
                     since: at,
                     ringing: false,
@@ -189,12 +191,17 @@ impl Cues {
         }
     }
 
-    /// Others joining, leaving or declining the call you're in.
+    /// Others joining, leaving or declining the call you're in. Only between two
+    /// moments that both know who's there: offline that is forgotten, and the
+    /// reconnect's snapshot is a fresh baseline, so a network blip says nothing.
     fn people(&mut self, before: &Seat, now: &Seat, at: Instant, cues: &mut Vec<Cue>) {
+        let (Some(was), Some(is)) = (&before.others, &now.others) else {
+            return;
+        };
         // Someone declining matters while you're waiting for people, not once the
         // call is going.
         let declined = now.declined.difference(&before.declined).next().is_some();
-        if declined && now.others.is_empty() {
+        if declined && is.is_empty() {
             cues.push(Cue::Play(Sound::CallEnded));
         }
         let settling = self
@@ -203,9 +210,9 @@ impl Cues {
         if settling {
             return;
         }
-        let sound = if now.others.difference(&before.others).next().is_some() {
+        let sound = if is.difference(was).next().is_some() {
             Sound::JoinOther
-        } else if before.others.difference(&now.others).next().is_some() {
+        } else if was.difference(is).next().is_some() {
             Sound::LeaveOther
         } else {
             return;
@@ -225,6 +232,16 @@ impl Cues {
         self.played.insert(sound, at);
         Some(Cue::Play(sound))
     }
+}
+
+/// Someone else is known to be in the seat's call.
+fn has_company(seat: &Seat) -> bool {
+    seat.others.as_ref().is_some_and(|o| !o.is_empty())
+}
+
+/// Nobody else is known to be in it (unknown isn't alone).
+fn is_alone(seat: &Seat) -> bool {
+    seat.others.as_ref().is_some_and(BTreeSet::is_empty)
 }
 
 /// Mute and deafen: deafening changes both, and says the bigger thing.
@@ -284,7 +301,7 @@ mod tests {
             seat: Some(Seat {
                 channel: channel(ch),
                 rings: 0,
-                others: others.iter().map(|&n| user(n)).collect(),
+                others: Some(others.iter().map(|&n| user(n)).collect()),
                 declined: BTreeSet::new(),
             }),
             ..Moment::default()
@@ -300,6 +317,12 @@ mod tests {
 
     fn declined(mut m: Moment, who: &[u128]) -> Moment {
         m.seat.as_mut().unwrap().declined = who.iter().map(|&n| user(n)).collect();
+        m
+    }
+
+    /// The same seat, with who else is in it unknown: offline, or reconnecting.
+    fn unknown(mut m: Moment) -> Moment {
+        m.seat.as_mut().unwrap().others = None;
         m
     }
 
@@ -390,6 +413,26 @@ mod tests {
         let mut s = Script::new(room(1, &[2]));
         assert_eq!(s.after(10, room(9, &[2])), vec![Play(Sound::JoinSelf)]);
         assert_eq!(s.after(10, Moment::default()), vec![Play(Sound::LeaveSelf)]);
+    }
+
+    #[test]
+    fn a_network_blip_says_nothing_about_people() {
+        // Offline, who's in the call is forgotten; the reconnect brings them back.
+        let mut s = Script::new(room(1, &[2, 3]));
+        assert_eq!(s.after(3000, unknown(room(1, &[2, 3]))), vec![]);
+        assert_eq!(s.after(3000, room(1, &[2, 3])), vec![]);
+    }
+
+    #[test]
+    fn the_first_snapshot_after_reconnecting_is_a_fresh_baseline() {
+        let mut s = Script::new(room(1, &[2, 3]));
+        s.after(3000, unknown(room(1, &[2, 3])));
+        // 3 left while we were away: old news by now.
+        assert_eq!(s.after(3000, room(1, &[2])), vec![]);
+        assert_eq!(
+            s.after(3000, room(1, &[2, 4])),
+            vec![Play(Sound::JoinOther)]
+        );
     }
 
     #[test]
