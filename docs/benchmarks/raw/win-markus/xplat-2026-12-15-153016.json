@@ -1,0 +1,17 @@
+﻿{
+    "schema":  1,
+    "machine":  "win-markus",
+    "os":  "Windows",
+    "stamp":  "2026-12-15-153016",
+    "commit":  "5901090f70a2feab2e5d61d5a7de483f1f483700",
+    "steps":  {
+                  "prerequisites":  "ok",
+                  "libwebrtc":  "ok",
+                  "tests":  "pass",
+                  "build_gpui":  "pass",
+                  "fixture":  "ok",
+                  "bench_gpui_launch":  "pass",
+                  "bench_gpui_scroll":  "pass",
+                  "bench_gpui_switch":  "FAIL"
+              }
+}
