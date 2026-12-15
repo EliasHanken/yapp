@@ -190,7 +190,9 @@ pub struct Shell {
     pub(crate) confirm_delete: Option<i64>,
     /// The row (local id) whose quick reactions are open.
     pub(crate) reacting: Option<i64>,
-    /// The row (local id) whose toolbar the pointer is on.
+    /// The row (local id) the pointer is on, and the row whose toolbar it's on (the
+    /// toolbar reaches above its row). Together they decide which toolbar is drawn.
+    pub(crate) hovered_row: Option<i64>,
     pub(crate) over_toolbar: Option<i64>,
     /// When the system's reduced-motion setting was last read.
     motion_checked: Option<Instant>,
@@ -323,6 +325,7 @@ impl Shell {
             pinned: None,
             editing: None,
             confirm_delete: None,
+            hovered_row: None,
             over_toolbar: None,
             reacting: None,
             shortcode: None,
@@ -574,6 +577,8 @@ impl Shell {
         if self.channel != Some(channel) {
             // A reply answers a message in its own channel.
             self.replying_to = None;
+            self.hovered_row = None;
+            self.over_toolbar = None;
         }
         // Keep the view being left, so a revisit refreshes instead of rebuilding.
         if let (Some(prev), Some(list)) = (self.channel, self.list.take()) {
@@ -1250,7 +1255,6 @@ impl Shell {
         let editable = can_edit(&row, me);
         let deletable = can_delete(&row, me, self.moderator_role());
         let confirming = self.confirm_delete == Some(local_id);
-        let group: SharedString = format!("row-{local_id}").into();
         div()
             .id(("msg", local_id as u64 as usize))
             .w_full()
@@ -1297,6 +1301,17 @@ impl Shell {
             .child(
                 div()
                     .id(("msg-body", local_id as u64 as usize))
+                    .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                        let now = if *over {
+                            Some(local_id)
+                        } else {
+                            this.hovered_row.filter(|&r| r != local_id)
+                        };
+                        if now != this.hovered_row {
+                            this.hovered_row = now;
+                            cx.notify();
+                        }
+                    }))
                     .role(Role::ListItem)
                     .aria_label(SharedString::from(label))
                     .flex()
@@ -1309,7 +1324,6 @@ impl Shell {
                     })
                     .pb(px(1.0))
                     .relative()
-                    .group(group.clone())
                     // Lit while the pointer is on it, or on its toolbar (which blocks the
                     // row's own hover beneath it).
                     .when(
@@ -1472,17 +1486,27 @@ impl Shell {
                             }),
                     )
                     // The row being edited has its own controls; the bar would cover its box.
-                    .when(!being_edited && (editable || deletable || reactable), |d| {
-                        let can = RowActions {
-                            react: reactable,
-                            reply: reactable,
-                            save: reactable,
-                            pin: reactable && self.may_pin(),
-                            edit: editable,
-                            delete: deletable,
-                        };
-                        d.child(self.row_actions(&row, can, confirming, group, cx))
-                    }),
+                    .when(
+                        !being_edited
+                            && (editable || deletable || reactable)
+                            && crate::message_actions::toolbar_shown(
+                                local_id,
+                                self.hovered_row,
+                                self.over_toolbar,
+                                self.confirm_delete,
+                            ),
+                        |d| {
+                            let can = RowActions {
+                                react: reactable,
+                                reply: reactable,
+                                save: reactable,
+                                pin: reactable && self.may_pin(),
+                                edit: editable,
+                                delete: deletable,
+                            };
+                            d.child(self.row_actions(&row, can, confirming, cx))
+                        },
+                    ),
             )
             .into_any_element()
     }
@@ -1503,20 +1527,18 @@ impl Shell {
         row: &MessageView,
         can: RowActions,
         confirming: bool,
-        group: SharedString,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
         let id = row.local_id as u64 as usize;
         let local_id = row.local_id;
-        let held =
-            crate::message_actions::toolbar_held(local_id, self.over_toolbar, self.confirm_delete);
         div()
             // It reaches above its row, over the one before: it blocks that row's hover
-            // and keeps itself shown while the pointer is on it (docs/design/hover.md).
+            // (the scroll wheel still goes through) and keeps itself shown while the
+            // pointer is on it (docs/design/hover.md). It's only drawn while shown.
             .id(("msg-actions", id))
-            .occlude()
+            .block_mouse_except_scroll()
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 let now = if *over {
                     Some(local_id)
@@ -1540,7 +1562,6 @@ impl Shell {
             .border_color(c.line)
             .bg(c.surface_base)
             .text_size(px(t.size.caption))
-            .when(!held, |d| d.invisible().group_hover(group, |s| s.visible()))
             .when(can.react, |d| {
                 let local_id = row.local_id;
                 d.child(

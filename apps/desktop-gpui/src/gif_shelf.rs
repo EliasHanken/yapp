@@ -593,8 +593,12 @@ impl Shell {
                     Ok(Err(e)) => Some(errors::user_message(&e, "the server")),
                     Err(e) => Some(e.to_string()),
                 };
-                // Keep answering, unless another reply was begun meanwhile.
-                if this.composer_error.is_some() && this.replying_to.is_none() {
+                // Keep answering, unless another reply was begun or the channel changed
+                // meanwhile (a reply answers a message in its own channel).
+                if this.composer_error.is_some()
+                    && this.replying_to.is_none()
+                    && this.channel == Some(channel)
+                {
                     this.replying_to = replying_to;
                 }
                 cx.notify();

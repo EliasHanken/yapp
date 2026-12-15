@@ -20,10 +20,18 @@ pointer never chases a control that runs away.
 6. **The hit area is at least the size of what you see,** and small handles get a band
    wider than their visible mark (the call stage's resize edge is 10 px tall for a 4 px
    bar).
+7. **A hidden surface isn't drawn at all.** An invisible element still has a hit area in
+   GPUI, and one that blocks the mouse leaves a dead zone. Draw it only while it's shown.
+8. **It never steals the scroll wheel.** Block hover with `.block_mouse_except_scroll()`,
+   not `.occlude()`, over anything that scrolls.
 
-In code: keep the "is the pointer on it" state on the view (for example
-`Shell::over_toolbar`), decide visibility in a small pure function with a test (for
-example `message_actions::toolbar_held`), and pair `.occlude()` with `.on_hover`.
+In code:
+- Keep the "is the pointer on it" state on the view: `Shell::hovered_row` for the
+  owner, `Shell::over_toolbar` for the surface.
+- Decide visibility in a small pure function with a test, for example
+  `message_actions::toolbar_shown`.
+- Clear that state when the surface can vanish without a "pointer left" event: starting
+  an edit, or switching channels.
 
 Not yet covered: a short grace period before hiding, for a pointer crossing a gap on its
 way to the surface. Add it if a gap appears between an owner and its surface.

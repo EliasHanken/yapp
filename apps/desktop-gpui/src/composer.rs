@@ -68,8 +68,9 @@ impl Shell {
                 };
                 if let Some(e) = err {
                     s.composer_error = Some(format!("Not queued: {e}"));
-                    // Keep answering, unless another reply was begun meanwhile.
-                    if s.replying_to.is_none() {
+                    // Keep answering, unless another reply was begun or the channel
+                    // changed meanwhile (a reply answers a message in its own channel).
+                    if s.replying_to.is_none() && s.channel == Some(channel) {
                         s.replying_to = replying_to;
                     }
                     cx.notify();
