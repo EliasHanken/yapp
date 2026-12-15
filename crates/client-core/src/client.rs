@@ -662,6 +662,17 @@ impl ClientHandle {
         self.shared.cache.read_up_to(channel, self.shared.user.id)
     }
 
+    /// Others' messages in `channel` after `after` that this device holds, newest
+    /// first, at most `limit` (to tell what arrived since then).
+    pub fn others_messages_after(
+        &self,
+        channel: ChannelId,
+        after: Seq,
+        limit: usize,
+    ) -> Result<Vec<MessageView>> {
+        (self.shared.cache).others_messages_after(channel, self.shared.user.id, after, limit)
+    }
+
     /// Delete a message: your own, or any in a workspace channel you own or administer.
     /// It disappears here as soon as the server accepts it, and live for others.
     pub async fn delete_message(&self, channel: ChannelId, message: MessageId) -> Result<()> {

@@ -1,0 +1,196 @@
+//! Where the shell meets its notifications: what arrived and what it sees now, handed
+//! to the rules, and what a click on a notification opens.
+
+use std::time::Instant;
+
+use gpui::Context;
+use yapp_client_core::ConnectionState;
+use yapp_client_core::cache::MessageView;
+use yapp_domain::{ChannelId, Seq, Status};
+
+use super::rules::{Arrival, Click, Place, Ring, Situation};
+use super::text::{Content, Where};
+use super::{deliver, rules};
+use crate::calls::person_name;
+use crate::people::conversation_name;
+use crate::shell::Shell;
+
+/// The most new messages looked at in one go: a notification shows one of them.
+const LOOK_BACK: usize = 20;
+
+impl Shell {
+    /// Start listening for clicks on notifications, and take the connection as it is.
+    pub(crate) fn start_notifications(&mut self, cx: &mut Context<Self>) {
+        if self.notifications.is_none() {
+            return;
+        }
+        let state = self.client.connection();
+        self.notifications_connection(&state);
+        // App-wide: a later shell (after signing in again) takes it over.
+        let this = cx.weak_entity();
+        cx.on_system_notification_response(move |response, cx| {
+            let Some(click) = rules::clicked(&response.tag, response.action_id.as_deref()) else {
+                return;
+            };
+            if click.brings_back() {
+                crate::lifecycle::bring_back(cx);
+            }
+            let _ = this.update(cx, |shell, cx| shell.notification_clicked(click, cx));
+        });
+        self.notify_rings(cx);
+    }
+
+    /// The connection changed: what it catches up on when it comes online is no news.
+    pub(crate) fn notifications_connection(&mut self, state: &ConnectionState) {
+        let Some(notices) = self.notifications.as_mut() else {
+            return;
+        };
+        match state {
+            ConnectionState::Online => notices.online(crate::message_list::now_ms()),
+            _ => notices.offline(),
+        }
+    }
+
+    /// Messages arrived in `channel`: a notification if one is for you and you aren't
+    /// looking.
+    pub(crate) fn notify_messages(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        let Some(notices) = self.notifications.as_ref() else {
+            return;
+        };
+        let Some(place) = self.notice_place(channel) else {
+            return;
+        };
+        let Ok(read_to) = self.client.read_up_to(channel) else {
+            return;
+        };
+        let after = Seq::try_from(notices.after(channel, read_to.get())).unwrap_or(read_to);
+        let new = match self.client.others_messages_after(channel, after, LOOK_BACK) {
+            Ok(new) => new,
+            Err(e) => {
+                log::warn!("reading new messages for notifications: {e}");
+                return;
+            }
+        };
+        if new.is_empty() {
+            return;
+        }
+        let username = self.client.username().to_owned();
+        let arrivals: Vec<Arrival> = (new.iter())
+            .filter_map(|m| arrival(m, &username, self.client.is_blocked(m.author.id)))
+            .collect();
+        let situation = self.notice_situation();
+        let Some(notices) = self.notifications.as_mut() else {
+            return;
+        };
+        let posts = notices.messages(&place, &arrivals, &situation, Instant::now());
+        deliver(posts, &mut **cx);
+    }
+
+    /// Calls ringing you changed: notify the new ones, take away those that stopped.
+    pub(crate) fn notify_rings(&mut self, cx: &mut Context<Self>) {
+        if self.notifications.is_none() {
+            return;
+        }
+        let rings: Vec<Ring> = (self.client.incoming_calls().into_iter())
+            .map(|call| {
+                let direct = self.directs.iter().find(|d| d.id == call.channel);
+                Ring {
+                    channel: call.channel,
+                    caller: person_name(self.client.known_user(call.from).as_ref()),
+                    blocked: self.client.is_blocked(call.from),
+                    group: (direct.filter(|d| d.others.len() > 1))
+                        .map(|d| conversation_name(&d.others)),
+                }
+            })
+            .collect();
+        let situation = self.notice_situation();
+        let Some(notices) = self.notifications.as_mut() else {
+            return;
+        };
+        let posts = notices.rings(&rings, &situation);
+        deliver(posts, &mut **cx);
+    }
+
+    /// You read `channel`: its notification goes.
+    pub(crate) fn notification_read(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        let Some(notices) = self.notifications.as_mut() else {
+            return;
+        };
+        let posts = notices.read(channel);
+        deliver(posts, &mut **cx);
+    }
+
+    /// A notification was clicked (YAPP is in front again, unless it was Decline).
+    fn notification_clicked(&mut self, click: Click, cx: &mut Context<Self>) {
+        match click {
+            Click::Open(channel) => {
+                if self.notice_place(channel).is_some() {
+                    self.select_channel(channel, cx);
+                }
+            }
+            // Its ring card shows over whatever is open.
+            Click::ShowCall(_) => {}
+            Click::Answer(channel) => self.join_voice(channel, cx),
+            Click::Decline(channel) => {
+                let client = self.client.clone();
+                self.voice_job(async move { client.decline_call(channel).await }, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn notice_situation(&self) -> Situation {
+        Situation {
+            me: self.client.user_id(),
+            focused: self.window_active,
+            open: self.channel,
+            dnd: self.client.my_status() == Status::DoNotDisturb,
+            prefs: self.client.notification_prefs(),
+        }
+    }
+
+    /// `channel` as a notification names it, if the sidebar has it.
+    fn notice_place(&self, channel: ChannelId) -> Option<Place> {
+        if let Some(d) = self.directs.iter().find(|d| d.id == channel) {
+            let at = match d.others.as_slice() {
+                [_] => Where::Direct,
+                others => Where::Group(conversation_name(others)),
+            };
+            return Some(Place {
+                channel,
+                at,
+                muted: d.muted,
+            });
+        }
+        self.workspaces.iter().find_map(|w| {
+            let c = w.channels.iter().find(|c| c.id == channel)?;
+            Some(Place {
+                channel,
+                at: Where::Channel {
+                    name: c.name.clone(),
+                    workspace: w.name.clone(),
+                },
+                muted: c.muted,
+            })
+        })
+    }
+}
+
+/// A held message as the rules see it; `None` until the server has sequenced it.
+fn arrival(m: &MessageView, username: &str, blocked: bool) -> Option<Arrival> {
+    Some(Arrival {
+        seq: m.seq?.get(),
+        author: m.author.id,
+        sender: person_name(Some(&m.author)),
+        blocked,
+        mentions_you: yapp_domain::mentions(&m.body, username),
+        created_at_ms: m.created_at_ms,
+        call_record: m.call.is_some(),
+        content: Content {
+            text: m.body.clone(),
+            gif: m.gif.is_some(),
+            files: m.attachments.len(),
+            sticker: m.attachments.iter().any(|a| a.sticker),
+        },
+    })
+}

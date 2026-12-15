@@ -43,6 +43,7 @@ mod motion;
 mod muting;
 mod new_direct;
 mod new_item;
+mod notifications;
 mod palette;
 mod people;
 mod pins;
@@ -121,6 +122,8 @@ fn main() {
     let app = gpui_platform::application().with_assets(icons::Assets);
     app.on_reopen(lifecycle::bring_back);
     app.run(move |cx: &mut App| {
+        // Before any window or notification: Windows toasts need an AppUserModelID.
+        cx.set_app_identity(notifications::APP_ID, notifications::APP_NAME);
         bind_keys(cx);
         text_input::bind_keys(cx);
         form::bind_keys(cx);

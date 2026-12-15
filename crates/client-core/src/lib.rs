@@ -16,6 +16,7 @@ mod engine;
 pub mod error;
 pub mod gifs;
 mod moderation;
+mod notification_prefs;
 pub mod paths;
 mod presence;
 mod profiles;
@@ -34,6 +35,7 @@ pub use client::{
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::ClientError;
+pub use notification_prefs::NotificationPrefs;
 pub use profiles::ProfileImage;
 pub use rings::IncomingCall;
 pub use search::{MAX_REVEAL_PAGES, ParsedQuery, Revealed, SearchScope};

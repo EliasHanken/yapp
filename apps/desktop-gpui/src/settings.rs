@@ -1,6 +1,6 @@
 //! Account panel (⌘, or click your name): change your password, see and sign out the
 //! devices signed in to your account, see who you blocked (`safety`), this device's voice
-//! and sounds, and, for instance admins, invite people and see who hit rate limits.
+//! sounds and notifications, and, for instance admins, invite people and see who hit rate limits.
 
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
@@ -22,6 +22,8 @@ use crate::shell::input_colors;
 use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
 
+mod check;
+mod notifications;
 mod safety;
 mod sounds;
 mod voice;
@@ -35,6 +37,7 @@ pub enum SettingsTab {
     Blocked,
     Voice,
     Sounds,
+    Notifications,
     Invites,
     RateLimits,
 }
@@ -61,7 +64,11 @@ impl SettingsTab {
             },
             TabGroup {
                 title: "This device",
-                tabs: vec![SettingsTab::Voice, SettingsTab::Sounds],
+                tabs: vec![
+                    SettingsTab::Voice,
+                    SettingsTab::Sounds,
+                    SettingsTab::Notifications,
+                ],
             },
             TabGroup {
                 title: "This server",
@@ -82,7 +89,8 @@ impl SettingsTab {
             SettingsTab::Devices => Icon::Devices,
             SettingsTab::Blocked => Icon::Blocked,
             SettingsTab::Voice => Icon::Mic,
-            SettingsTab::Sounds => Icon::ChannelUnmuted,
+            SettingsTab::Sounds => Icon::Voice,
+            SettingsTab::Notifications => Icon::ChannelUnmuted,
             SettingsTab::Invites => Icon::Invites,
             SettingsTab::RateLimits => Icon::RateLimits,
         }
@@ -96,6 +104,7 @@ impl SettingsTab {
             SettingsTab::Blocked => "Blocked",
             SettingsTab::Voice => "Voice",
             SettingsTab::Sounds => "Sounds",
+            SettingsTab::Notifications => "Notifications",
             SettingsTab::Invites => "Invites",
             SettingsTab::RateLimits => "Rate limits",
         }
@@ -142,6 +151,8 @@ pub struct SettingsPanel {
     voice_result: Option<String>,
     /// Why the last sound setting didn't save.
     sounds_result: Option<String>,
+    /// Why the last notification setting didn't save.
+    notifications_result: Option<String>,
     tab: SettingsTab,
     profile: Entity<ProfileEditor>,
     focus: FocusHandle,
@@ -196,6 +207,7 @@ impl SettingsPanel {
             capturing_talk_key: false,
             voice_result: None,
             sounds_result: None,
+            notifications_result: None,
             tab: SettingsTab::Profile,
             profile,
             focus: cx.focus_handle(),
@@ -723,6 +735,7 @@ impl Render for SettingsPanel {
             SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),
             SettingsTab::Voice => self.render_voice(cx).into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
+            SettingsTab::Notifications => self.render_notifications(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits().into_any_element(),
             SettingsTab::Invites => match self.render_invites(cx) {
                 Some(invites) => invites.into_any_element(),
@@ -791,7 +804,7 @@ mod tests {
         };
         let device = TabGroup {
             title: "This device",
-            tabs: vec![Voice, Sounds],
+            tabs: vec![Voice, Sounds, Notifications],
         };
         assert_eq!(
             SettingsTab::groups(false),

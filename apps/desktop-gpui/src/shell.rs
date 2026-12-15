@@ -226,6 +226,9 @@ pub struct Shell {
     pub(crate) sounds: crate::sounds::Sounds,
     /// Checks back when a call you started would stop ringing unanswered.
     pub(crate) call_timeout: Option<Task<()>>,
+    /// Messages and calls for you while you aren't looking (see `notifications.rs`);
+    /// `None` when this run shows none.
+    pub(crate) notifications: Option<crate::notifications::Notices>,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -369,6 +372,8 @@ impl Shell {
                 !cfg!(test) && !fixture && crate::sounds::Sounds::allowed_by_env(),
             ),
             call_timeout: None,
+            // Never in tests or a fixture.
+            notifications: (!cfg!(test) && !fixture).then(Default::default),
             _subs: subs,
             _tasks: Vec::new(),
         };
@@ -383,6 +388,7 @@ impl Shell {
         if !shell.window_active {
             shell.note_mentions_seen();
         }
+        shell.start_notifications(cx);
         if let Some((ws, ch)) = shell.initial_channel() {
             shell.ws_ix = ws;
             shell.select_channel(ch, cx);
@@ -456,12 +462,16 @@ impl Shell {
                 let unread_before = self.unread_of(channel_id);
                 self.refresh_unread(channel_id);
                 self.message_sound(channel_id, unread_before);
+                self.notify_messages(channel_id, cx);
                 if self.channel == Some(channel_id) {
                     self.refresh_list();
                     self.mark_seen_if_watching(cx);
                 }
             }
-            Some(ClientEvent::ReadChanged { channel_id }) => self.refresh_unread(channel_id),
+            Some(ClientEvent::ReadChanged { channel_id }) => {
+                self.refresh_unread(channel_id);
+                self.notification_read(channel_id, cx);
+            }
             // Names and pictures on messages come from the cache: re-read what's shown.
             Some(ClientEvent::UserChanged { .. }) => {
                 self.channel_members.forget();
@@ -491,7 +501,8 @@ impl Shell {
             // Incoming calls (their cards, the stage) and who declined your call are
             // read while rendering; the ring itself is a sound.
             Some(ClientEvent::RingChanged { .. } | ClientEvent::DeclinesChanged { .. }) => {
-                self.observe_sounds(cx)
+                self.observe_sounds(cx);
+                self.notify_rings(cx);
             }
             // Settings' Voice page reads the devices while rendering: redraw it if open.
             Some(ClientEvent::AudioDevicesChanged) => {
@@ -517,6 +528,7 @@ impl Shell {
                     self.stickers_changed(None, cx);
                     self.load_saved_ids(cx);
                 }
+                self.notifications_connection(&state);
                 self.connection = state;
             }
             Some(ClientEvent::ChannelsChanged) | None => {
@@ -524,6 +536,7 @@ impl Shell {
                 self.channel_members.forget();
                 self.channels_changed(cx);
                 self.observe_sounds(cx);
+                self.notify_rings(cx);
             }
         }
         cx.notify();

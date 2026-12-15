@@ -3,12 +3,13 @@
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Toggled, div,
-    prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
+    px,
 };
 use yapp_client_core::{SoundGroup, SoundPrefs};
 
 use super::SettingsPanel;
+use super::check::Check;
 use crate::errors;
 use crate::form;
 use crate::theme::Theme;
@@ -41,16 +42,6 @@ fn group_text(group: SoundGroup) -> (&'static str, &'static str) {
     }
 }
 
-/// A setting that is on or off.
-struct Check {
-    id: &'static str,
-    label: &'static str,
-    detail: &'static str,
-    checked: bool,
-    /// Off while sounds as a whole are off.
-    enabled: bool,
-}
-
 impl SettingsPanel {
     fn save_sounds(&mut self, prefs: SoundPrefs, cx: &mut Context<Self>) {
         let client = self.client.clone();
@@ -70,72 +61,22 @@ impl SettingsPanel {
         }));
     }
 
-    /// A row that turns something on or off.
-    fn check_row(
+    /// A row that turns one of the sound settings on or off.
+    fn sound_check(
         &self,
         check: Check,
         change: impl Fn(&mut SoundPrefs, bool) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = self.theme;
-        let c = t.colors;
-        let Check {
-            id,
-            label,
-            detail,
-            checked,
-            enabled,
-        } = check;
-        div()
-            .id(id)
-            .role(Role::CheckBox)
-            .aria_label(SharedString::from(format!("{label}: {detail}")))
-            .aria_toggled(if checked {
-                Toggled::True
-            } else {
-                Toggled::False
-            })
-            .tab_stop(enabled)
-            .flex()
-            .items_start()
-            .gap(Theme::space(3))
-            .px(Theme::space(2))
-            .py(px(6.0))
-            .rounded(px(t.radius.sm))
-            .when(!enabled, |d| d.opacity(0.5))
-            .when(enabled, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.bg(c.surface_hover))
-                    .focus_visible(|s| s.bg(c.surface_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut prefs = this.client.sound_prefs();
-                        change(&mut prefs, !checked);
-                        this.save_sounds(prefs, cx);
-                    }))
-            })
-            .child(
-                div()
-                    .mt(px(2.0))
-                    .flex_none()
-                    .size(px(14.0))
-                    .rounded(px(3.0))
-                    .border_1()
-                    .border_color(if checked { c.accent } else { c.ink_muted })
-                    .when(checked, |d| d.bg(c.accent)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_size(px(t.size.small)).child(label))
-                    .child(
-                        div()
-                            .text_size(px(t.size.caption))
-                            .text_color(c.ink_muted)
-                            .child(detail),
-                    ),
-            )
-            .into_any_element()
+        self.check_row(
+            check,
+            move |this, on, cx| {
+                let mut prefs = this.client.sound_prefs();
+                change(&mut prefs, on);
+                this.save_sounds(prefs, cx);
+            },
+            cx,
+        )
     }
 
     fn render_volume(&self, prefs: SoundPrefs, cx: &mut Context<Self>) -> AnyElement {
@@ -188,7 +129,7 @@ impl SettingsPanel {
         let t = self.theme;
         let c = t.colors;
         let prefs = self.client.sound_prefs();
-        let master = self.check_row(
+        let master = self.sound_check(
             Check {
                 id: "sounds-on",
                 label: "Play sounds",
@@ -217,7 +158,7 @@ impl SettingsPanel {
                     checked: SoundPrefs { on: true, ..prefs }.plays(group),
                     enabled: prefs.on,
                 };
-                self.check_row(check, move |p, on| p.set(group, on), cx)
+                self.sound_check(check, move |p, on| p.set(group, on), cx)
             })
             .collect();
         div()
