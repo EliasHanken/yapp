@@ -110,9 +110,12 @@ impl Occupant {
     }
 }
 
+/// Whether someone with these rights may publish a source.
+type Needs = fn(MediaRights) -> bool;
+
 /// Which right each source needs, in the order a pass lists them. Cameras (M2b slice 6)
 /// are one more row.
-const SOURCES: [(MediaSource, fn(MediaRights) -> bool); 3] = [
+const SOURCES: [(MediaSource, Needs); 3] = [
     (MediaSource::Microphone, |r| r.speak),
     (MediaSource::ScreenShare, |r| r.share_screen),
     (MediaSource::ScreenShareAudio, |r| r.share_screen),
