@@ -127,6 +127,10 @@ pub struct Shell {
     signing_out: bool,
     /// The status menu above the user card is open.
     pub(crate) status_menu: crate::popover::PopoverToggle,
+    /// The call's details over the voice bar's connection bars.
+    pub(crate) call_details: crate::popover::PopoverToggle,
+    /// The call's report was just copied (cleared when the details open again).
+    pub(crate) call_report_copied: bool,
     /// Why the last status change failed, shown in the menu.
     pub(crate) presence_error: Option<String>,
     /// Decides when this device has been left alone.
@@ -289,6 +293,8 @@ impl Shell {
             fixture,
             signing_out: false,
             status_menu: Default::default(),
+            call_details: Default::default(),
+            call_report_copied: false,
             presence_error: None,
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
@@ -433,11 +439,19 @@ impl Shell {
             // Who is in voice is read while rendering.
             Some(ClientEvent::VoiceChanged) => {}
             // The call's state (voice bar) and who is speaking (rings) are read while
-            // rendering.
-            Some(ClientEvent::CallChanged | ClientEvent::SpeakingChanged) => {}
-            // How the call is doing isn't shown yet (slice 5, the UI half).
-            Some(ClientEvent::CallStatsChanged) => {}
-            // Device choice isn't shown yet (slice 3b, the UI half).
+            // rendering; a call that ends closes its details (below).
+            Some(ClientEvent::CallChanged | ClientEvent::SpeakingChanged) => {
+                if self.connection_quality().is_none() {
+                    self.call_details.close();
+                }
+            }
+            // The call details go with the connection bars: a call that ends or loses its
+            // numbers closes them, so they don't come back by themselves next call.
+            Some(ClientEvent::CallStatsChanged) => {
+                if self.connection_quality().is_none() {
+                    self.call_details.close();
+                }
+            }
             // Settings' Voice page reads the devices while rendering: redraw it if open.
             Some(ClientEvent::AudioDevicesChanged) => {
                 if let Some(modal) = &self.modal {
@@ -705,6 +719,9 @@ impl Shell {
         match layer {
             Layer::Panel => self.modal.is_some(),
             Layer::StatusMenu => self.status_menu.is_open(),
+            Layer::CallDetails => {
+                self.call_details.is_open() && self.connection_quality().is_some()
+            }
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.reacting.is_some(),
             Layer::PendingDelete => self.confirm_delete.is_some(),
