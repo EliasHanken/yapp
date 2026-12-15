@@ -121,7 +121,7 @@ async fn a_sent_gif_shows_in_the_channel_here_and_for_others(pool: PgPool) {
     let ch = env.s.a_general;
 
     alice
-        .send_gif(ch, &gif("wave"), Some("hello"))
+        .send_gif(ch, &gif("wave"), Some("hello"), None)
         .await
         .unwrap();
     let shows = |who: &ClientHandle| {
@@ -139,6 +139,40 @@ async fn a_sent_gif_shows_in_the_channel_here_and_for_others(pool: PgPool) {
         "at once for the sender"
     );
     assert!(eventually(T, || shows(&bob)).await, "live for others");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_gif_can_answer_a_message(pool: PgPool) {
+    let env = with_gifs(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let ch = env.s.a_general;
+    let key = alice.send_message(ch, "how was it?").await.unwrap();
+    let id = || alice.sent_message(key).unwrap().and_then(|m| m.id);
+    assert!(eventually(T, || async { id().is_some() }).await);
+    let original = id().unwrap();
+
+    bob.send_gif(ch, &gif("wave"), Some("great"), Some(original))
+        .await
+        .unwrap();
+    let answers = |who: &ClientHandle| {
+        let who = who.clone();
+        async move {
+            let Ok(view) = who.open_channel(ch) else {
+                return false;
+            };
+            let rows = view.rows(0..view.len()).unwrap();
+            rows.last().is_some_and(|r| {
+                r.gif == Some(gif("wave")) && r.reply_to.as_ref().map(|q| q.id) == Some(original)
+            })
+        }
+    };
+    assert!(eventually(T, || answers(&bob)).await, "for the sender");
+    assert!(
+        eventually(T, || answers(&alice)).await,
+        "for the one answered"
+    );
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -197,8 +231,11 @@ async fn gifs_sent_become_recent_newest_first(pool: PgPool) {
     let ch = env.s.a_general;
     assert!(alice.recent_gifs().is_empty());
 
-    alice.send_gif(ch, &gif("wave"), None).await.unwrap();
-    alice.send_gif(ch, &gif("cat"), Some("cat")).await.unwrap();
-    alice.send_gif(ch, &gif("wave"), None).await.unwrap();
+    alice.send_gif(ch, &gif("wave"), None, None).await.unwrap();
+    alice
+        .send_gif(ch, &gif("cat"), Some("cat"), None)
+        .await
+        .unwrap();
+    alice.send_gif(ch, &gif("wave"), None, None).await.unwrap();
     assert_eq!(alice.recent_gifs(), vec![gif("wave"), gif("cat")]);
 }
