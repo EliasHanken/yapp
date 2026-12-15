@@ -143,12 +143,8 @@ impl Driver {
                     if controls != live.controls {
                         live.call.apply(controls);
                         live.controls = controls;
-                        // Muted (or push-to-talk let go): you're quiet now, not soon.
-                        if !controls.send {
-                            live.speaking.silence(sh.user.id);
-                            set_speakers(sh, live.speaking.shown());
-                        }
                     }
+                    hush(sh, live);
                     if live.switching.is_none() {
                         start_switch(live, devices::selection(sh));
                     }
@@ -481,19 +477,51 @@ fn set_state(sh: &Shared, state: CallState) {
 }
 
 /// The others in `heard`. Our rooms name people by user id; anyone else isn't someone we
-/// can show, and you come from [`CallEvent::YouSpeaking`] only (so that muted, you
-/// never show).
+/// can show. You come from [`CallEvent::YouSpeaking`] only, and someone muted is quiet
+/// whatever is heard of them (audio still on its way).
 fn others(sh: &Shared, heard: &[HeardSpeaker]) -> Vec<Speaker> {
     heard
         .iter()
         .filter_map(|h| {
             let user = h.identity.parse::<UserId>().ok()?;
-            (user != sh.user.id).then_some(Speaker {
+            (user != sh.user.id && !muted(sh, user)).then_some(Speaker {
                 user,
                 level: h.level,
             })
         })
         .collect()
+}
+
+/// Whether `user` muted themselves (deafened is muted too), as their voice state says.
+fn muted(sh: &Shared, user: UserId) -> bool {
+    sh.voice
+        .of(user)
+        .is_some_and(|state| state.self_mute || state.self_deaf)
+}
+
+/// Whoever is muted now goes dark at once, without the hold: you when not sending
+/// (muted, or push-to-talk let go), others by their voice state.
+fn hush(sh: &Shared, live: &mut Live) {
+    let quiet: Vec<UserId> = live
+        .speaking
+        .shown()
+        .iter()
+        .map(|s| s.user)
+        .filter(|&user| {
+            if user == sh.user.id {
+                !live.controls.send
+            } else {
+                muted(sh, user)
+            }
+        })
+        .collect();
+    if quiet.is_empty() {
+        return;
+    }
+    for user in quiet {
+        live.speaking.silence(user);
+    }
+    set_speakers(sh, live.speaking.shown());
 }
 
 fn set_speakers(sh: &Shared, speakers: Vec<Speaker>) {

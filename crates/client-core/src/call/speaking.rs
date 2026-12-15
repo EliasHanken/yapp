@@ -1,7 +1,8 @@
 //! Who shows as speaking in a call. Someone lights up as soon as they're reported
 //! speaking, and stays lit for [`HOLD`] after they stop, so a ring doesn't flicker
 //! between words. You are reported apart from the others (measured on this device, see
-//! [`super::CallEvent::YouSpeaking`]), and going quiet on purpose (mute) hides you at once.
+//! [`super::CallEvent::YouSpeaking`]). Going quiet on purpose (mute) hides anyone at
+//! once.
 
 use std::time::Duration;
 

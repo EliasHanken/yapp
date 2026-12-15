@@ -27,7 +27,7 @@
 //!
 //! Who is speaking: the others as LiveKit reports them (judged every 100 ms with the
 //! settings in docs/self-hosting.md), and you from your microphone's level, read here
-//! every 50 ms ([`meter`]), which lights your ring within about 0.1 s.
+//! every 100 ms ([`meter`]), which lights your ring within about 0.15 s.
 //!
 //! Muting keeps the track published. libwebrtc (LiveKit's fork) then also stops capturing
 //! once every track it sends is muted, which should turn the OS's "microphone in use"

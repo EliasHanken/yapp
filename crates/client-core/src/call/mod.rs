@@ -330,7 +330,8 @@ impl ClientHandle {
 
     /// Who is speaking in your call now, loudest first; empty outside a call. Someone
     /// who stops still shows for a moment (0.3 s), so rings don't flicker between words;
-    /// muted, you never show. Changes come with [`crate::ClientEvent::SpeakingChanged`].
+    /// someone muted never shows. Changes come with
+    /// [`crate::ClientEvent::SpeakingChanged`].
     pub fn speakers(&self) -> Vec<Speaker> {
         self.shared.calls.lock().speakers.clone()
     }

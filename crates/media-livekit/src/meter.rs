@@ -10,13 +10,17 @@
 //! nothing from the device module (libwebrtc's `LocalAudioSource::AddSink` does
 //! nothing), and the SDK doesn't expose the audio processing module's numbers.
 //!
-//! libwebrtc updates the level every 110 ms and caches stats for 50 ms: reading more
-//! often than [`EVERY`] gains nothing. Each update is the loudest sample since the last,
+//! libwebrtc updates the level every 110 ms: reading more often than [`EVERY`] gains
+//! little, and costs a stats report each time. Each update is the loudest sample since the last,
 //! or the last level down to a quarter if nothing since came near it (libwebrtc's
 //! `voe::AudioLevel`). So a level that fell to a quarter means you stopped: that's
 //! taken as silence at once, rather than waiting for it to decay below [`SPEAKING`],
 //! which would add 100 to 300 ms.
+//!
+//! The level goes out in LiveKit's steps of an eighth, as others' levels come: so the
+//! ring glows alike for you and them, and the event goes out only when the step changes.
 
+use std::future::Future;
 use std::time::Duration;
 
 use livekit::prelude::LocalAudioTrack;
@@ -26,7 +30,9 @@ use tokio::time::MissedTickBehavior;
 use yapp_client_core::call::{CallEvent, CallEvents};
 
 /// How often the level is read.
-const EVERY: Duration = Duration::from_millis(50);
+const EVERY: Duration = Duration::from_millis(100);
+/// A read that takes longer than this is given up on: you're taken as quiet.
+const STALLED: Duration = Duration::from_millis(200);
 /// From this level up is speech: -30 dBFS, as loudest samples go. Speech after
 /// automatic gain peaks well above it; a quiet room after noise suppression stays well
 /// below.
@@ -35,25 +41,38 @@ const SPEAKING: f32 = 0.0316;
 /// Reports [`CallEvent::YouSpeaking`] for `track` whenever it changes, until aborted.
 /// A muted track isn't measured: it never speaks.
 pub(crate) fn watch(track: LocalAudioTrack, events: CallEvents) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut ticks = tokio::time::interval(EVERY);
-        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let (mut voice, mut was) = (Voice::default(), None);
-        loop {
-            ticks.tick().await;
-            let level = if track.is_muted() {
-                None
-            } else {
-                // An error: not published yet, or the call is ending. Nothing to say.
-                track.get_stats().await.ok().and_then(|stats| level(&stats))
-            };
-            let now = voice.hear(level);
-            if now != was {
-                events.send(CallEvent::YouSpeaking(now));
-                was = now;
+    let read = move || {
+        let track = track.clone();
+        async move {
+            if track.is_muted() {
+                return None;
             }
+            // An error: not published yet, or the call is ending. Nothing to say.
+            track.get_stats().await.ok().and_then(|stats| level(&stats))
         }
-    })
+    };
+    tokio::spawn(follow(read, events))
+}
+
+/// Reads the level with `read` every [`EVERY`], and says when whether you speak, or
+/// how loud, changes.
+async fn follow<F, Fut>(mut read: F, events: CallEvents)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Option<f32>>,
+{
+    let mut ticks = tokio::time::interval(EVERY);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let (mut voice, mut was) = (Voice::default(), None);
+    loop {
+        ticks.tick().await;
+        let level = tokio::time::timeout(STALLED, read()).await.ok().flatten();
+        let now = voice.hear(level);
+        if now != was {
+            events.send(CallEvent::YouSpeaking(now));
+            was = now;
+        }
+    }
 }
 
 /// How loud the microphone is in `stats`, from 0 to 1.
@@ -66,6 +85,11 @@ fn level(stats: &[RtcStats]) -> Option<f32> {
     })
 }
 
+/// `level` up to the next eighth, as LiveKit gives others' levels.
+fn eighths(level: f32) -> f32 {
+    (level * 8.0).ceil() / 8.0
+}
+
 /// Whether you are speaking, from one reading of the level after another.
 #[derive(Debug, Default)]
 struct Voice {
@@ -76,7 +100,8 @@ struct Voice {
 }
 
 impl Voice {
-    /// Takes the level read now (`None`: there's none); returns it if that's speech.
+    /// Takes the level read now (`None`: there's none); returns it if that's speech, in
+    /// eighths.
     fn hear(&mut self, level: Option<f32>) -> Option<f32> {
         let Some(level) = level else {
             *self = Voice::default();
@@ -88,7 +113,7 @@ impl Voice {
             self.fell = level * 4.0 <= self.level;
             self.level = level;
         }
-        (level >= SPEAKING && !self.fell).then_some(level)
+        (level >= SPEAKING && !self.fell).then(|| eighths(level))
     }
 }
 
@@ -121,11 +146,16 @@ mod tests {
     }
 
     #[test]
-    fn speech_is_from_minus_30_dbfs() {
+    fn speech_is_from_minus_30_dbfs_in_eighths_up() {
         let mut voice = Voice::default();
-        assert_eq!(voice.hear(Some(0.04)), Some(0.04));
+        assert_eq!(voice.hear(Some(0.04)), Some(0.125));
         assert_eq!(voice.hear(Some(0.25)), Some(0.25));
-        assert_eq!(voice.hear(Some(0.1)), Some(0.1), "quieter is still speech");
+        assert_eq!(voice.hear(Some(0.26)), Some(0.375));
+        assert_eq!(
+            voice.hear(Some(0.1)),
+            Some(0.125),
+            "quieter is still speech"
+        );
         assert_eq!(voice.hear(Some(0.02)), None, "a quiet room");
         assert_eq!(voice.hear(None), None);
     }
@@ -140,7 +170,34 @@ mod tests {
         assert_eq!(voice.hear(of(8_000 >> 2)), None, "stopped");
         assert_eq!(voice.hear(of(8_000 >> 2)), None, "the same reading again");
         assert_eq!(voice.hear(of(8_000 >> 4)), None);
-        assert_eq!(voice.hear(of(3_000)), of(3_000), "speaking again");
-        assert_eq!(voice.hear(of(1_500)), of(1_500), "half is a quieter voice");
+        assert!(voice.hear(of(3_000)).is_some(), "speaking again");
+        assert!(voice.hear(of(1_500)).is_some(), "half is a quieter voice");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_that_stalls_is_quiet() {
+        let (events, mut said) = CallEvents::channel();
+        let mut reads = 0;
+        let read = move || {
+            reads += 1;
+            let first = reads == 1;
+            async move {
+                if first {
+                    Some(0.25)
+                } else {
+                    std::future::pending().await
+                }
+            }
+        };
+        let meter = tokio::spawn(follow(read, events));
+        assert_eq!(said.recv().await, Some(CallEvent::YouSpeaking(Some(0.25))));
+        let stalled = tokio::time::Instant::now();
+        assert_eq!(said.recv().await, Some(CallEvent::YouSpeaking(None)));
+        assert!(
+            stalled.elapsed() <= EVERY + STALLED,
+            "{:?}",
+            stalled.elapsed()
+        );
+        meter.abort();
     }
 }

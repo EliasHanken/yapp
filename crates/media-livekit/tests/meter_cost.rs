@@ -1,5 +1,5 @@
 //! What measuring your own voice costs (src/meter.rs): the CPU time of reading the
-//! microphone track's stats every 50 ms during a call, against the same call without.
+//! microphone track's stats every 100 ms during a call, against the same call without.
 //!
 //! A measurement, not a check: it prints the numbers. Two people in a room, one saying a
 //! tone (no microphone), the other hearing it; the process's CPU time is taken over
@@ -35,11 +35,11 @@ use yapp_server::media::{MediaBackend, Pass};
 const ROUNDS: usize = 3;
 const STRETCH: Duration = Duration::from_secs(10);
 /// As src/meter.rs reads.
-const EVERY: Duration = Duration::from_millis(50);
+const EVERY: Duration = Duration::from_millis(100);
 
 #[tokio::test]
 #[ignore = "a measurement: run by hand against a LiveKit (see the header)"]
-async fn what_reading_your_level_every_50_ms_costs() {
+async fn what_reading_your_level_every_100_ms_costs() {
     let var = |name: &str| std::env::var(name).expect(name);
     let url = var("YAPP_TEST_LIVEKIT_URL");
     let media = LiveKit::new(LiveKitConfig {
