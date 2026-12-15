@@ -20,6 +20,7 @@ use crate::error::AppError;
 use crate::moderation;
 use crate::profiles::user_dto;
 use crate::reactions;
+use crate::threads;
 use crate::workspaces;
 
 /// Result of a post: a new message, or the original one for a repeated idempotency key.
@@ -49,7 +50,7 @@ pub enum Page {
 pub(crate) struct MessageRow {
     id: Uuid,
     channel_id: Uuid,
-    seq: i64,
+    seq: Option<i64>,
     client_message_id: Uuid,
     body: String,
     created_at: OffsetDateTime,
@@ -65,6 +66,9 @@ pub(crate) struct MessageRow {
     reply_to_seq: Option<i64>,
     gif: Option<sqlx::types::Json<GifDto>>,
     call: Option<sqlx::types::Json<CallRecordDto>>,
+    reply_to_thread_seq: Option<i64>,
+    thread_root: Option<Uuid>,
+    thread_seq: Option<i64>,
 }
 
 impl MessageRow {
@@ -72,7 +76,7 @@ impl MessageRow {
         Ok(MessageDto {
             id: MessageId::from_uuid(self.id),
             channel_id: ChannelId::from_uuid(self.channel_id),
-            seq: Seq::try_from(self.seq).map_err(|e| AppError::Internal(e.into()))?,
+            seq: self.seq.map(seq_of).transpose()?,
             author: user_dto(
                 self.author_id,
                 self.username,
@@ -86,18 +90,30 @@ impl MessageRow {
             deleted: self.deleted_at.is_some(),
             rev: self.rev.max(0) as u64,
             attachments: self.attachments.0,
-            reply_to: match (self.reply_to, self.reply_to_seq) {
-                (Some(id), Some(seq)) => Some(ReplyRef {
-                    id: MessageId::from_uuid(id),
-                    seq: Seq::try_from(seq).map_err(|e| AppError::Internal(e.into()))?,
-                }),
-                _ => None,
-            },
+            reply_to: self
+                .reply_to
+                .map(|id| {
+                    Ok::<_, AppError>(ReplyRef {
+                        id: MessageId::from_uuid(id),
+                        seq: self.reply_to_seq.map(seq_of).transpose()?,
+                        thread_seq: self.reply_to_thread_seq.map(seq_of).transpose()?,
+                    })
+                })
+                .transpose()?,
             reactions: None,
             gif: self.gif.map(|g| g.0),
             call: self.call.map(|c| c.0),
+            thread_root: self.thread_root.map(MessageId::from_uuid),
+            thread_seq: self.thread_seq.map(seq_of).transpose()?,
+            // Put on by `threads::attach` where it's wanted (history, a thread's root).
+            thread: None,
         })
     }
+}
+
+/// A stored seq (channel or thread) as the protocol's.
+fn seq_of(stored: i64) -> Result<Seq, AppError> {
+    Seq::try_from(stored).map_err(|e| AppError::Internal(e.into()))
 }
 
 /// `SELECT ... FROM messages m JOIN users u` prefix shared by message queries.
@@ -110,8 +126,10 @@ macro_rules! select_messages {
              THEN NULL ELSE json_build_object('width', a.width, 'height', a.height) END, \
              'sticker', a.sticker) \
              ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments, \
-         m.reply_to, (SELECT r.seq FROM messages r WHERE r.id = m.reply_to) AS reply_to_seq, m.gif, m.call \
-         FROM messages m JOIN users u ON u.id = m.author_id "
+         m.reply_to, r.seq AS reply_to_seq, m.gif, m.call, r.thread_seq AS reply_to_thread_seq, \
+         m.thread_root, m.thread_seq \
+         FROM messages m JOIN users u ON u.id = m.author_id \
+         LEFT JOIN messages r ON r.id = m.reply_to "
     };
 }
 pub(crate) use select_messages;
@@ -123,6 +141,7 @@ pub struct Content {
     attachments: Vec<AttachmentId>,
     reply_to: Option<MessageId>,
     gif: Option<GifDto>,
+    thread_root: Option<MessageId>,
 }
 
 impl Content {
@@ -142,6 +161,7 @@ impl Content {
             attachments,
             reply_to: None,
             gif: None,
+            thread_root: None,
         })
     }
 
@@ -153,10 +173,19 @@ impl Content {
         }
     }
 
-    /// Answering `message`, which must be in the same channel.
+    /// Answering `message`, which must be in the same channel: a channel message, or in
+    /// a thread, the root or a reply in that thread.
     pub fn replying_to(self, message: Option<MessageId>) -> Self {
         Content {
             reply_to: message,
+            ..self
+        }
+    }
+
+    /// In the thread under `root` (ADR-0015), if any.
+    pub fn in_thread(self, root: Option<MessageId>) -> Self {
+        Content {
+            thread_root: root,
             ..self
         }
     }
@@ -173,6 +202,7 @@ impl From<MessageBody> for Content {
             attachments: Vec::new(),
             reply_to: None,
             gif: None,
+            thread_root: None,
         }
     }
 }
@@ -233,9 +263,10 @@ async fn try_post(
     if !authz::can_post(&mut tx, author, channel).await? {
         return Err(PostError::App(AppError::NotFound));
     }
-    // Serializes writers per channel; seq order == commit order.
-    let last_seq: i64 =
-        sqlx::query_scalar("SELECT last_seq FROM channels WHERE id = $1 FOR UPDATE")
+    // Serializes writers per channel (thread replies included); seq order == commit
+    // order, and so is thread_seq order.
+    let (last_seq, last_rev): (i64, i64) =
+        sqlx::query_as("SELECT last_seq, last_rev FROM channels WHERE id = $1 FOR UPDATE")
             .bind(channel.as_uuid())
             .fetch_one(&mut *tx)
             .await?;
@@ -249,7 +280,9 @@ async fn try_post(
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(row) = existing {
-        if row.channel_id != channel.as_uuid() {
+        if row.channel_id != channel.as_uuid()
+            || row.thread_root != content.thread_root.map(|r| r.as_uuid())
+        {
             return Err(PostError::App(AppError::InvalidRequest(
                 "client_message_id reused".to_owned(),
             )));
@@ -266,27 +299,55 @@ async fn try_post(
         return Err(PostError::App(AppError::Forbidden));
     }
 
-    if let Some(original) = content.reply_to {
-        // Deleted ones too: a reply queued offline still sends.
-        let here: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND channel_id = $2)",
-        )
-        .bind(original.as_uuid())
-        .bind(channel.as_uuid())
-        .fetch_one(&mut *tx)
-        .await?;
-        if !here {
-            return Err(PostError::App(AppError::InvalidRequest(
-                "the message replied to isn't in this channel".to_owned(),
-            )));
+    // Deleted ones too: a reply queued offline still sends, and a deleted root keeps
+    // its thread.
+    let (seq, thread_seq) = match content.thread_root {
+        None => {
+            if let Some(original) = content.reply_to {
+                // Only a channel message: one in a thread only has no seq to show older
+                // apps (ADR-0015).
+                let here: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND channel_id = $2 \
+                     AND seq IS NOT NULL)",
+                )
+                .bind(original.as_uuid())
+                .bind(channel.as_uuid())
+                .fetch_one(&mut *tx)
+                .await?;
+                if !here {
+                    return Err(PostError::App(AppError::InvalidRequest(
+                        "the message replied to isn't in this channel".to_owned(),
+                    )));
+                }
+            }
+            (Some(last_seq + 1), None)
         }
-    }
+        Some(root) => {
+            threads::check_root(&mut tx, channel, root)
+                .await
+                .map_err(PostError::App)?;
+            if let Some(quoted) = content.reply_to {
+                threads::check_quote(&mut tx, root, quoted)
+                    .await
+                    .map_err(PostError::App)?;
+            }
+            let rev = last_rev + 1;
+            let thread_seq = threads::take_reply_seq(&mut tx, channel, root, author, rev)
+                .await
+                .map_err(PostError::App)?;
+            sqlx::query("UPDATE channels SET last_rev = $2 WHERE id = $1")
+                .bind(channel.as_uuid())
+                .bind(rev)
+                .execute(&mut *tx)
+                .await?;
+            (None, Some(thread_seq))
+        }
+    };
 
-    let seq = last_seq + 1;
     let id = MessageId::new();
     sqlx::query(
-        "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body, reply_to, gif) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body, reply_to, gif, \
+         thread_root, thread_seq) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(id.as_uuid())
     .bind(channel.as_uuid())
@@ -296,14 +357,18 @@ async fn try_post(
     .bind(&content.body)
     .bind(content.reply_to.map(|m| m.as_uuid()))
     .bind(content.gif.clone().map(sqlx::types::Json))
+    .bind(content.thread_root.map(|m| m.as_uuid()))
+    .bind(thread_seq)
     .execute(&mut *tx)
     .await?;
     attach(&mut tx, id, author, channel, &content.attachments).await?;
-    sqlx::query("UPDATE channels SET last_seq = $1 WHERE id = $2")
-        .bind(seq)
-        .bind(channel.as_uuid())
-        .execute(&mut *tx)
-        .await?;
+    if let Some(seq) = seq {
+        sqlx::query("UPDATE channels SET last_seq = $1 WHERE id = $2")
+            .bind(seq)
+            .bind(channel.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+    }
     let row: MessageRow = sqlx::query_as(concat!(select_messages!(), "WHERE m.id = $1"))
         .bind(id.as_uuid())
         .fetch_one(&mut *tx)
@@ -368,7 +433,8 @@ pub async fn history(
         Page::Latest => (
             concat!(
                 select_messages!(),
-                "WHERE m.channel_id = $1 ORDER BY m.seq DESC LIMIT $2"
+                // Thread-only replies have no seq, and Postgres puts NULLs first here.
+                "WHERE m.channel_id = $1 AND m.seq IS NOT NULL ORDER BY m.seq DESC LIMIT $2"
             ),
             None,
         ),
@@ -404,6 +470,7 @@ pub async fn history(
         .map(MessageRow::into_dto)
         .collect::<Result<Vec<_>, _>>()?;
     reactions::attach(&mut conn, viewer, &mut messages).await?;
+    threads::attach(&mut conn, &mut messages).await?;
     Ok((messages, has_more))
 }
 
@@ -413,6 +480,9 @@ pub(crate) struct Changing {
     pub(crate) deleted: bool,
     /// The server's record of a call (ADR-0013): it doesn't change.
     pub(crate) call_record: bool,
+    /// A reply only in a thread (no channel seq): news of it goes only to apps that
+    /// speak threads (ADR-0015).
+    pub(crate) thread_only: bool,
     pub(crate) workspace: Option<WorkspaceId>,
     /// The revision the change takes.
     pub(crate) rev: i64,
@@ -434,19 +504,20 @@ pub(crate) async fn lock_for_change(
             .bind(channel.as_uuid())
             .fetch_one(&mut *tx)
             .await?;
-    let found: Option<(Uuid, bool, bool)> = sqlx::query_as(
-        "SELECT author_id, deleted_at IS NOT NULL, call IS NOT NULL FROM messages \
+    let found: Option<(Uuid, bool, bool, bool)> = sqlx::query_as(
+        "SELECT author_id, deleted_at IS NOT NULL, call IS NOT NULL, seq IS NULL FROM messages \
          WHERE id = $1 AND channel_id = $2",
     )
     .bind(message.as_uuid())
     .bind(channel.as_uuid())
     .fetch_optional(&mut *tx)
     .await?;
-    let (author, deleted, call_record) = found.ok_or(AppError::NotFound)?;
+    let (author, deleted, call_record, thread_only) = found.ok_or(AppError::NotFound)?;
     Ok(Changing {
         author: UserId::from_uuid(author),
         deleted,
         call_record,
+        thread_only,
         workspace: workspace.map(WorkspaceId::from_uuid),
         rev: last_rev + 1,
     })

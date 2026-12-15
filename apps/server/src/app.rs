@@ -335,6 +335,10 @@ pub fn router(state: AppState) -> Router {
             get(http::history).post(http::post_message),
         )
         .route(
+            "/v1/channels/{id}/threads/{root}/messages",
+            get(http::thread_page),
+        )
+        .route(
             "/v1/workspaces/{id}/members/{user_id}",
             delete(http::remove_member),
         )

@@ -94,6 +94,34 @@ struct Conn {
     directory: bool,
     /// Negotiated `calls.v1`.
     calls: bool,
+    /// Negotiated `threads.v1`.
+    threads: bool,
+}
+
+/// Which of a channel's connections a frame may reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Audience {
+    Everyone,
+    /// Only connections that negotiated `threads.v1`: a frame carrying (or about) a reply
+    /// that is only in a thread, which older apps must never see (ADR-0015).
+    Threads,
+}
+
+impl Audience {
+    /// Who may get a frame about `message`.
+    pub fn of(message: &yapp_protocol::http::MessageDto) -> Audience {
+        match message.seq {
+            Some(_) => Audience::Everyone,
+            None => Audience::Threads,
+        }
+    }
+
+    fn admits(self, conn: &Conn) -> bool {
+        match self {
+            Audience::Everyone => true,
+            Audience::Threads => conn.threads,
+        }
+    }
 }
 
 /// A gateway connection joining the hub.
@@ -116,6 +144,7 @@ pub struct Registration {
     pub wants_typing: bool,
     pub wants_directory: bool,
     pub wants_calls: bool,
+    pub wants_threads: bool,
 }
 
 struct ConnEntry {
@@ -251,6 +280,7 @@ impl Hub {
             wants_typing,
             wants_directory,
             wants_calls,
+            wants_threads,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -260,6 +290,7 @@ impl Hub {
             typing: wants_typing,
             directory: wants_directory,
             calls: wants_calls,
+            threads: wants_threads,
         };
         let mut inner = self.write();
         if inner.recently_revoked.contains_key(&session) {
@@ -325,7 +356,27 @@ impl Hub {
 
     /// Encode `frame` once and offer it to every connection subscribed to `channel`.
     pub fn publish(&self, channel: ChannelId, frame: &ServerFrame) -> PublishStats {
-        self.offer(frame, |inner| inner.by_channel.get(&channel))
+        self.publish_to(channel, frame, Audience::Everyone)
+    }
+
+    /// [`Hub::publish`] to those of `channel`'s connections `audience` admits.
+    pub fn publish_to(
+        &self,
+        channel: ChannelId,
+        frame: &ServerFrame,
+        audience: Audience,
+    ) -> PublishStats {
+        let Some(text) = encode(frame) else {
+            return PublishStats::default();
+        };
+        let (stats, dead) = {
+            let inner = self.read();
+            let Some(conns) = inner.by_channel.get(&channel) else {
+                return PublishStats::default();
+            };
+            deliver(conns.iter().filter(|(_, c)| audience.admits(c)), &text)
+        };
+        self.finish(stats, dead)
     }
 
     /// Encode `frame` once and offer it to every connection of `user` (their devices).

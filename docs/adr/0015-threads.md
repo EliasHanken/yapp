@@ -1,0 +1,102 @@
+# ADR-0015: Threads
+
+- Status: accepted (founder, 2026-12-15: the threads plan and its open questions)
+- Date: 2026-12-15
+- Deciders: founder, founding engineer
+
+## Context
+
+Any message in a channel or conversation should be able to start a thread, where people
+answer under it without filling the channel (issue #64, AGENT.md §5–6). Everything a
+channel message can do should work in a thread, it should work offline from the cache and
+outbox, and older apps must keep working. The full design and its slices are in
+[docs/plans/2026-12-15-threads.md](../plans/2026-12-15-threads.md); this records the
+decisions that are hard to change later.
+
+What it builds on: one `messages` table with a gap-free per-channel `seq` (ADR-0004), whose
+holes clients backfill; edits, deletes and reactions taking the channel's next `last_rev`
+and replayed on reconnect; feature negotiation in `hello`/`ready` with per-connection
+filtering in the hub, and clients that ignore unknown frame types (ADR-0007). HTTP had no
+feature negotiation.
+
+## Decision
+
+### Data model
+
+1. **A thread reply is a row in `messages`** (`thread_root`, `thread_seq`), so reactions,
+   attachments, edits, deletes, pins, saves, search and quotes work on it unchanged. No
+   nesting: a root is never itself a thread reply, and a call's record can't be a root.
+2. **A thread has its own gap-free sequence** (`thread_seq`, from 1 per root, unique per
+   root). A reply only in the thread has **no channel seq**: `seq` is nullable, with
+   `CHECK (seq IS NOT NULL OR thread_root IS NOT NULL)` and `thread_seq` present exactly
+   when `thread_root` is. The channel's seqs stay gap-free, hole detection is unchanged,
+   and every `seq > $n` filter skips thread replies. Queries that order by `seq` without
+   such a filter must say `seq IS NOT NULL` (Postgres puts NULLs first in `DESC`).
+3. **A `threads` table holds each root's summary** (`last_seq`, `reply_count` of replies
+   not deleted, `last_reply_at`, the last three distinct repliers newest first, `rev`), so
+   a reply doesn't rewrite its root's row and every index on `messages`.
+4. **Writes keep ADR-0004's lock.** A reply locks the channel row as every post does, takes
+   its thread's `last_seq + 1`, and its summary takes the channel's next `last_rev`.
+   Idempotency stays `(author, client_message_id)`; a key replayed into another channel,
+   another thread, or between a thread and the channel is refused.
+5. **Permissions are the channel's**: replying needs `can_post`, reading needs `can_read`,
+   blocks apply as for posts, a thread you can't read is `not_found`.
+6. **Quotes stay in their timeline.** A reply in a thread quotes its root or a reply in that
+   thread. A channel message can quote only a channel message, since a quote of a
+   thread-only reply would reach older apps without a seq.
+7. **A deleted root keeps its thread**, open to replies.
+
+### Wire (ADR-0007): a feature, `threads.v1`, no protocol bump
+
+8. **Thread-only replies travel only in new frames, and only to `threads.v1` peers**:
+   `thread.reply { message }`, `thread.reply_updated { message }` (an edit, delete or the
+   reconnect replay of one), and `thread.updated { thread }` (a summary). The hub filters
+   by connection (`Audience::Threads`), and an older app would ignore those frame types
+   anyway. A reaction on a thread-only reply goes only to `threads.v1` connections too.
+9. **`MessageDto.seq` becomes optional**, and `MessageDto` gains `thread_root`,
+   `thread_seq` and, on roots in history and thread pages, `thread: ThreadDto`. `ReplyRef`
+   gains `thread_seq`, and its `seq` is optional. A message with a seq encodes exactly as
+   before, so older apps read every message they're sent.
+10. **HTTP learns the feature from a header.** Clients send `Yapp-Features: threads.v1` on
+    every request. Search, pins and saved include thread-only replies only for such
+    requests. New endpoints (only new apps call them):
+    `POST /v1/channels/{id}/messages` with `thread_root` (an older server refuses the
+    field with `invalid_request`) and
+    `GET /v1/channels/{id}/threads/{root}/messages?before_seq|after_seq&limit`, which
+    answers `ThreadPageResponse { root, messages, has_more }`, ascending by `thread_seq`.
+    The plan also listed a separate `thread` field there; it is left out because `root`
+    carries the summary already.
+11. **A new app on an older server** shows no "Reply in thread" unless `ready.features` has
+    `threads.v1`.
+
+### Client
+
+12. **One timeline type.** `TimelineView` over `Timeline::{Channel, Thread}` keys sent rows
+    by `seq` or `thread_seq`, with local (unsent) rows after them.
+13. **"Local" means `state <> 'sent'`, not `seq IS NULL`**, in the cache's views, its partial
+    index and its purge; otherwise every sent thread reply would look pending in its
+    channel and survive a purge. The outbox is FIFO per timeline (channel, thread), so a
+    stuck thread reply never holds up the channel.
+
+## Alternatives considered
+
+- **Thread replies with channel seqs, hidden by a flag.** Every channel query, unread
+  count and hole check would need the flag, and an older app would see the replies (or
+  holes). Lost to a nullable seq, which most queries skip for free.
+- **A separate table for thread replies.** Reactions, files, edits, pins, saves and search
+  would each need a second path. Lost to one table.
+- **The summary on the root's row.** Each reply would rewrite the root and its index
+  entries, the full-text one included. Lost to a `threads` table.
+- **A plain-text stand-in in the channel for older apps.** It would fill the channel,
+  which threads exist to avoid (founder, 2026-12-15).
+
+## Consequences
+
+- Older apps don't see thread-only replies and show roots without a count, by design.
+- Any new server query that orders or pages by `seq` must leave thread replies out
+  explicitly; any client code must not read "no seq" as "not sent".
+- Every reply takes a second row lock (its summary) on top of the channel's. Measure with
+  the server load tool if busy threads show up.
+- Thread replay on reconnect, following, per-thread unread and mentions come in later
+  slices (the plan's slices 3 and 6); until then a reply missed while offline appears when
+  its thread is opened.

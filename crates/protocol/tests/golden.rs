@@ -38,7 +38,7 @@ fn message() -> MessageDto {
     MessageDto {
         id: MessageId::from_uuid(uid(4)),
         channel_id: ChannelId::from_uuid(uid(3)),
-        seq: Seq::try_from(42).unwrap(),
+        seq: Some(Seq::try_from(42).unwrap()),
         author: user(),
         client_message_id: ClientMessageId::from_uuid(uid(5)),
         body: "hello 👋".into(),
@@ -51,6 +51,9 @@ fn message() -> MessageDto {
         reactions: None,
         gif: None,
         call: None,
+        thread_root: None,
+        thread_seq: None,
+        thread: None,
     }
 }
 
@@ -131,6 +134,7 @@ fn golden_messages() {
             attachment_ids: Vec::new(),
             reply_to: None,
             gif: None,
+            thread_root: None,
         },
     );
     check("message", &message());
@@ -142,12 +146,14 @@ fn golden_messages() {
             attachment_ids: Vec::new(),
             reply_to: Some(MessageId::from_uuid(uid(4))),
             gif: None,
+            thread_root: None,
         },
     );
     let mut reply = message();
     reply.reply_to = Some(ReplyRef {
         id: MessageId::from_uuid(uid(6)),
-        seq: Seq::try_from(41).unwrap(),
+        seq: Some(Seq::try_from(41).unwrap()),
+        thread_seq: None,
     });
     check("message_reply", &reply);
     check(
@@ -745,6 +751,7 @@ fn attachment_types() {
             attachment_ids: vec![photo.id],
             reply_to: None,
             gif: None,
+            thread_root: None,
         },
     );
 }
@@ -1090,6 +1097,7 @@ fn gif_types() {
                 gif_id: "happy-cat-AbC123".into(),
                 query: Some("happy cat".into()),
             }),
+            thread_root: None,
         },
     );
     check(
@@ -1173,4 +1181,166 @@ fn a_ring_end_this_app_does_not_know_reads_as_unknown() {
             ..
         })
     ));
+}
+
+fn thread() -> ThreadDto {
+    ThreadDto {
+        root_id: MessageId::from_uuid(uid(4)),
+        channel_id: ChannelId::from_uuid(uid(3)),
+        last_seq: Seq::try_from(3).unwrap(),
+        reply_count: 3,
+        last_reply_at: datetime!(2026-12-15 09:30:00 UTC),
+        repliers: vec![UserDto {
+            id: UserId::from_uuid(uid(2)),
+            username: "bob".into(),
+            display_name: "Bob".into(),
+            avatar: None,
+        }],
+        rev: 9,
+    }
+}
+
+/// A reply only in the thread under `message()`: no channel seq.
+fn thread_reply() -> MessageDto {
+    MessageDto {
+        id: MessageId::from_uuid(uid(7)),
+        seq: None,
+        body: "in the thread".into(),
+        reply_to: Some(ReplyRef {
+            id: MessageId::from_uuid(uid(8)),
+            seq: None,
+            thread_seq: Some(Seq::try_from(2).unwrap()),
+        }),
+        thread_root: Some(MessageId::from_uuid(uid(4))),
+        thread_seq: Some(Seq::try_from(3).unwrap()),
+        ..message()
+    }
+}
+
+#[test]
+fn thread_types() {
+    check(
+        "post_message_request_in_thread",
+        &PostMessageRequest {
+            client_message_id: ClientMessageId::from_uuid(uid(5)),
+            body: "in the thread".into(),
+            attachment_ids: Vec::new(),
+            reply_to: None,
+            gif: None,
+            thread_root: Some(MessageId::from_uuid(uid(4))),
+        },
+    );
+    check(
+        "frame_thread_reply",
+        &ServerFrame::ThreadReply {
+            message: thread_reply(),
+        },
+    );
+    check(
+        "frame_thread_reply_updated",
+        &ServerFrame::ThreadReplyUpdated {
+            message: MessageDto {
+                body: String::new(),
+                deleted: true,
+                rev: 10,
+                ..thread_reply()
+            },
+        },
+    );
+    check(
+        "frame_thread_updated",
+        &ServerFrame::ThreadUpdated { thread: thread() },
+    );
+    check(
+        "thread_page_response",
+        &ThreadPageResponse {
+            root: MessageDto {
+                thread: Some(thread()),
+                ..message()
+            },
+            messages: vec![thread_reply()],
+            has_more: false,
+        },
+    );
+}
+
+/// The frame types an app from before threads knows (its `KNOWN_SERVER_FRAMES`).
+const BEFORE_THREADS: &[&str] = &[
+    "ready",
+    "message.created",
+    "message.updated",
+    "channel.revised",
+    "read.updated",
+    "user.updated",
+    "presence.snapshot",
+    "presence.updated",
+    "presence.set",
+    "voice.snapshot",
+    "voice.joined",
+    "voice.left",
+    "voice.seat",
+    "typing.started",
+    "directory.changed",
+    "reaction.changed",
+    "emoji.changed",
+    "stickers.changed",
+    "call.rings",
+    "call.ringing",
+    "call.ring_ended",
+    "call.declined",
+    "channel.reset",
+    "channel.unavailable",
+    "resync_required",
+];
+
+#[test]
+fn an_older_decoder_ignores_thread_frames() {
+    let frames = [
+        ServerFrame::ThreadReply {
+            message: thread_reply(),
+        },
+        ServerFrame::ThreadReplyUpdated {
+            message: thread_reply(),
+        },
+        ServerFrame::ThreadUpdated { thread: thread() },
+    ];
+    for frame in frames {
+        let text = serde_json::to_string(&frame).unwrap();
+        assert_eq!(
+            ServerFrame::decode_knowing(&text, BEFORE_THREADS).unwrap(),
+            None,
+            "{text}"
+        );
+        assert_eq!(ServerFrame::decode(&text).unwrap(), Some(frame));
+    }
+    // A root with a summary still reads as a plain message to it.
+    let root = ServerFrame::MessageCreated {
+        message: MessageDto {
+            thread: Some(thread()),
+            ..message()
+        },
+    };
+    let text = serde_json::to_string(&root).unwrap();
+    assert!(matches!(
+        ServerFrame::decode_knowing(&text, BEFORE_THREADS).unwrap(),
+        Some(ServerFrame::MessageCreated { .. })
+    ));
+}
+
+#[test]
+fn a_message_with_a_seq_encodes_as_before_threads() {
+    let encoded = serde_json::to_value(message()).unwrap();
+    assert_eq!(encoded["seq"], 42);
+    for field in ["thread_root", "thread_seq", "thread"] {
+        assert!(encoded.get(field).is_none(), "{field} left out");
+    }
+}
+
+#[test]
+fn the_features_header_names_threads() {
+    use yapp_protocol::version::{THREADS, header_names};
+    assert!(header_names("threads.v1", THREADS));
+    assert!(header_names("x.v1, threads.v1", THREADS));
+    assert!(!header_names("threads.v10", THREADS));
+    assert!(!header_names("", THREADS));
 }

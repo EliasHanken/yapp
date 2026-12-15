@@ -61,18 +61,24 @@ pub async fn set(
     Ok(())
 }
 
-/// `user`'s saved messages they can still read, newest saved first.
-pub async fn list(pool: &PgPool, user: UserId) -> Result<Vec<MessageDto>, AppError> {
+/// `user`'s saved messages they can still read, newest saved first; those only in a
+/// thread only with `thread_replies` (for apps that speak threads, ADR-0015).
+pub async fn list(
+    pool: &PgPool,
+    user: UserId,
+    thread_replies: bool,
+) -> Result<Vec<MessageDto>, AppError> {
     const SQL: &str = concat!(
         select_messages!(),
         "JOIN saved_messages s ON s.message_id = m.id JOIN channels c ON c.id = m.channel_id ",
-        "WHERE s.user_id = $1 AND m.deleted_at IS NULL AND ",
+        "WHERE s.user_id = $1 AND m.deleted_at IS NULL AND ($3 OR m.seq IS NOT NULL) AND ",
         readable_predicate!("$1"),
         " ORDER BY s.id DESC LIMIT $2"
     );
     let rows: Vec<MessageRow> = sqlx::query_as(SQL)
         .bind(user.as_uuid())
         .bind(MAX_LISTED)
+        .bind(thread_replies)
         .fetch_all(pool)
         .await?;
     rows.into_iter().map(MessageRow::into_dto).collect()

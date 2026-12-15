@@ -109,7 +109,7 @@ impl Ctx {
         )
         .await
         .unwrap();
-        out.message().seq
+        out.message().seq.expect("a channel message")
     }
     /// Post through the HTTP API so the hub publishes.
     async fn post_http(&self, token: &str, ch: ChannelId, text: &str) -> reqwest::StatusCode {
@@ -156,7 +156,7 @@ fn seqs(frames: &[ServerFrame]) -> Vec<i64> {
     frames
         .iter()
         .filter_map(|f| match f {
-            ServerFrame::MessageCreated { message } => Some(message.seq.get()),
+            ServerFrame::MessageCreated { message } => Some(message.seq.unwrap().get()),
             _ => None,
         })
         .collect()
@@ -560,6 +560,7 @@ fn revoke_during_registration_window_is_honoured() {
         wants_typing: false,
         wants_directory: false,
         wants_calls: false,
+        wants_threads: false,
     });
     assert!(kill.is_killed());
 }
@@ -589,6 +590,7 @@ fn access_changed_after_reading_channels_resyncs_on_register() {
             wants_typing: false,
             wants_directory: false,
             wants_calls: false,
+            wants_threads: false,
         });
         kill.is_killed()
     };
@@ -892,7 +894,7 @@ async fn reconnecting_catches_up_on_edits_and_deletes_since_last_time(pool: PgPo
         .iter()
         .map(|f| match f {
             ServerFrame::MessageUpdated { message } if message.deleted => {
-                format!("deleted {}", message.seq.get())
+                format!("deleted {}", message.seq.unwrap().get())
             }
             ServerFrame::MessageUpdated { message } => format!("edited {}", message.body),
             ServerFrame::ChannelRevised { rev, .. } => format!("revised {rev}"),
@@ -1003,6 +1005,7 @@ fn a_grant_older_than_a_loss_of_access_resyncs_instead_of_subscribing() {
         wants_typing: false,
         wants_directory: true,
         wants_calls: false,
+        wants_threads: false,
     });
     assert!(!kill.is_killed());
     hub.access_grew(&[user], &[channel], grant_as_of);
