@@ -630,13 +630,23 @@ async fn who_is_speaking_is_named_by_user(pool: PgPool) {
         CallEvent::Speakers(vec![
             heard(b.to_string(), 0.25),
             heard("a-bot-not-ours".into(), 0.9),
-            heard(a.to_string(), 0.5),
+            heard(a.to_string(), 0.75),
         ]),
     );
     let told = tokio::time::timeout(T, async {
         while events.recv().await.unwrap() != ClientEvent::SpeakingChanged {}
     });
     told.await.expect("announced");
+    assert_eq!(
+        alice.speakers(),
+        vec![Speaker {
+            user: b,
+            level: 0.25
+        }],
+        "you come from this device's own measure, not the media server's"
+    );
+    engine.report(0, CallEvent::YouSpeaking(Some(0.5)));
+    assert!(eventually(T, || async { alice.is_speaking(a) }).await);
     assert_eq!(
         alice.speakers(),
         vec![
@@ -656,6 +666,81 @@ async fn who_is_speaking_is_named_by_user(pool: PgPool) {
     alice.leave_voice().await.unwrap();
     assert!(state_becomes(&alice, CallState::Idle).await);
     assert!(alice.speakers().is_empty(), "nobody, outside a call");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn someone_who_stops_speaking_shows_a_moment_longer(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let b = env.s.bob;
+    let bob_speaks = CallEvent::Speakers(vec![HeardSpeaker {
+        identity: b.to_string(),
+        level: 0.25,
+    }]);
+
+    engine.report(0, bob_speaks);
+    assert!(eventually(T, || async { alice.is_speaking(b) }).await);
+    let stopped = std::time::Instant::now();
+    engine.report(0, CallEvent::Speakers(Vec::new()));
+    // Something after it, so that it has surely been taken in.
+    engine.report(0, CallEvent::YouSpeaking(Some(0.5)));
+    assert!(eventually(T, || async { alice.is_speaking(env.s.alice) }).await);
+    assert!(alice.is_speaking(b), "still lit right after");
+    assert!(eventually(T, || async { !alice.is_speaking(b) }).await);
+    let held = stopped.elapsed();
+    assert!(
+        held >= Duration::from_millis(250),
+        "lit for a moment, between words: {held:?}"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn muted_you_never_show_as_speaking(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let (a, b) = (env.s.alice, env.s.bob);
+    let applied = |want: CallControls| {
+        let engine = engine.clone();
+        move || {
+            let engine = engine.clone();
+            async move { engine.call(0).is_some_and(|(_, c, _)| c == want) }
+        }
+    };
+
+    // Speaking, then muted: dark at once, without the hold.
+    engine.report(0, CallEvent::YouSpeaking(Some(0.5)));
+    assert!(eventually(T, || async { alice.is_speaking(a) }).await);
+    alice.set_self_mute(true).await.unwrap();
+    assert!(eventually(T, applied(MUTED)).await);
+    assert!(!alice.is_speaking(a), "dark as the mute is applied");
+
+    // Whatever the engine says while muted.
+    engine.report(0, CallEvent::YouSpeaking(Some(0.5)));
+    engine.report(
+        0,
+        CallEvent::Speakers(vec![HeardSpeaker {
+            identity: b.to_string(),
+            level: 0.25,
+        }]),
+    );
+    assert!(eventually(T, || async { alice.is_speaking(b) }).await);
+    assert!(!alice.is_speaking(a), "muted");
+
+    alice.set_self_mute(false).await.unwrap();
+    assert!(eventually(T, applied(OPEN)).await);
+    engine.report(0, CallEvent::YouSpeaking(Some(0.5)));
+    assert!(
+        eventually(T, || async { alice.is_speaking(a) }).await,
+        "unmuted"
+    );
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

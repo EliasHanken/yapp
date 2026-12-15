@@ -5,7 +5,7 @@
 //!
 //! Skipped unless a LiveKit is running, with `token_revocation` on. This LiveKit also
 //! serves tests/multi_user.rs, tests/impaired.rs and the measurements (tests/mute_cost.rs,
-//! tests/mouth_to_ear.rs). From the repository root (LiveKit's documented dev key and
+//! tests/mouth_to_ear.rs, tests/speaking.rs, tests/meter_cost.rs). From the repository root (LiveKit's documented dev key and
 //! secret, on 127.0.0.1 only):
 //!
 //! ```sh
@@ -79,15 +79,20 @@ async fn two_people_hear_each_other_and_mute_deafen_leave_and_drops_act_on_it(po
     eprintln!("{}", alice.call_report());
     let speaking = || async { bob.is_speaking(s.alice) && alice.is_speaking(s.bob) };
     assert!(eventually(speaking).await, "and see each other speaking");
+    let yourself = || async { alice.is_speaking(s.alice) && bob.is_speaking(s.bob) };
+    assert!(eventually(yourself).await, "and themselves");
 
     // Mute stops sending; unmute brings it back on the same call.
     alice.set_self_mute(true).await.unwrap();
+    let dark = || async { !alice.is_speaking(s.alice) };
+    assert!(eventually(dark).await, "muted: alice's own ring goes dark");
     assert!(
         goes_quiet(bob_hears, s.alice, Instant::now()).await,
         "muted: bob hears nothing"
     );
     let not_speaking = || async { !bob.is_speaking(s.alice) };
     assert!(eventually(not_speaking).await, "nor sees alice speaking");
+    assert!(!alice.is_speaking(s.alice), "and alice still doesn't");
     let unmuted = Instant::now();
     alice.set_self_mute(false).await.unwrap();
     assert!(eventually(|| async { bob_hears.loud_since(s.alice, unmuted) }).await);

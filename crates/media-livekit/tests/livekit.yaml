@@ -13,3 +13,9 @@ logging:
 # Taking someone out also voids their tokens; YAPP's server requires it.
 token_revocation:
   enabled: true
+# Who is speaking, as docs/self-hosting.md says: judged every 100 ms (LiveKit's default
+# is 400) without averaging two of those, so others' speaking rings follow their voice.
+# LiveKit sends an update only when someone's level changes.
+audio:
+  update_interval: 100
+  smooth_intervals: 1

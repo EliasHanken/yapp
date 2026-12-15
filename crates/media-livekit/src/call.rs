@@ -18,6 +18,7 @@ use yapp_client_core::call::{
 use crate::Audio;
 use crate::devices::{self, IfGone, devices_error};
 use crate::headless::{self, Hear, SAMPLE_RATE};
+use crate::meter;
 use crate::stats::{self, Totals};
 
 /// How much of what is sent the headless source queues, in ms.
@@ -30,6 +31,8 @@ pub(crate) struct LiveKitCall {
     deafened: Arc<AtomicBool>,
     /// Follows the room's events: what to tell client-core, and deafen for new tracks.
     follower: JoinHandle<()>,
+    /// Tells client-core whether you are speaking, measured here.
+    meter: JoinHandle<()>,
     /// Headless only: sends what [`headless::Headless::say`] says, and hands what is
     /// heard to its `hear`.
     mouth: Option<JoinHandle<()>>,
@@ -95,7 +98,7 @@ impl LiveKitCall {
         }
         let mut options = RoomOptions::default();
         options.publish_tracks = vec![(
-            LocalTrack::Audio(track),
+            LocalTrack::Audio(track.clone()),
             TrackPublishOptions {
                 source: TrackSource::Microphone,
                 ..Default::default()
@@ -116,6 +119,7 @@ impl LiveKitCall {
             ));
         };
 
+        let room = Arc::new(room);
         let deafened = Arc::new(AtomicBool::new(controls.deafened));
         let ears = Arc::new(Mutex::new(Vec::new()));
         let (mouth, hear) = match headless {
@@ -131,7 +135,9 @@ impl LiveKitCall {
                 events.clone(),
             )
         });
+        let meter = meter::watch(track, events.clone());
         let follower = tokio::spawn(follow(
+            room.clone(),
             room_events,
             events,
             deafened.clone(),
@@ -143,10 +149,11 @@ impl LiveKitCall {
             None => (None, (Ok(()), Ok(()))),
         };
         let call = LiveKitCall {
-            room: Arc::new(room),
+            room,
             microphone,
             deafened,
             follower,
+            meter,
             mouth,
             ears,
             devices: platform,
@@ -159,6 +166,7 @@ impl LiveKitCall {
 
     fn stop_tasks(&self) {
         self.follower.abort();
+        self.meter.abort();
         for task in [&self.mouth, &self.watcher].into_iter().flatten() {
             task.abort();
         }
@@ -287,6 +295,21 @@ fn owners(room: &Room) -> HashMap<String, String> {
     owners
 }
 
+/// The others speaking now. Not the event's own list: LiveKit sends only the speakers
+/// whose level changed, and the SDK passes that on as if it were everyone (and the
+/// steadier voices drop out). It does keep each person's latest word on them, which is
+/// what's read here. You: the meter says, sooner.
+fn others_speaking(room: &Room) -> Vec<HeardSpeaker> {
+    room.remote_participants()
+        .values()
+        .filter(|p| p.is_speaking())
+        .map(|p| HeardSpeaker {
+            identity: p.identity().to_string(),
+            level: p.audio_level(),
+        })
+        .collect()
+}
+
 /// Deafened: the media server stops sending us that track, and it isn't played.
 fn hear_or_not(publication: &RemoteTrackPublication, deafened: bool) {
     if publication.kind() == TrackKind::Audio {
@@ -296,6 +319,7 @@ fn hear_or_not(publication: &RemoteTrackPublication, deafened: bool) {
 
 /// Turns the room's events into the call's, until the room ends.
 async fn follow(
+    room: Arc<Room>,
     mut room_events: mpsc::UnboundedReceiver<RoomEvent>,
     events: CallEvents,
     deafened: Arc<AtomicBool>,
@@ -316,15 +340,8 @@ async fn follow(
                     ears.lock().unwrap_or_else(|p| p.into_inner()).push(ear);
                 }
             }
-            RoomEvent::ActiveSpeakersChanged { speakers } => {
-                let heard = speakers
-                    .iter()
-                    .map(|p| HeardSpeaker {
-                        identity: p.identity().to_string(),
-                        level: p.audio_level(),
-                    })
-                    .collect();
-                events.send(CallEvent::Speakers(heard));
+            RoomEvent::ActiveSpeakersChanged { .. } => {
+                events.send(CallEvent::Speakers(others_speaking(&room)));
             }
             RoomEvent::Reconnecting => events.send(CallEvent::Reconnecting),
             RoomEvent::Reconnected => events.send(CallEvent::Reconnected),

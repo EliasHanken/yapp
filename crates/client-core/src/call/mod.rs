@@ -12,6 +12,7 @@
 mod devices;
 mod driver;
 mod report;
+mod speaking;
 mod stats;
 
 use std::fmt;
@@ -140,8 +141,14 @@ pub enum CallEvent {
     /// The call is over. Client-core connects again with a fresh pass if the seat is
     /// still this device's.
     Ended(CallEnd),
-    /// Everyone speaking now (yourself included), by the media server's name for them.
+    /// The others speaking now, by the media server's name for them. Not you: see
+    /// [`CallEvent::YouSpeaking`].
     Speakers(Vec<HeardSpeaker>),
+    /// Whether you are speaking, measured on this device as you speak (the media
+    /// server's word on it comes too late for your own ring): how loud, from 0 (silent)
+    /// to 1 (loudest), or `None` when you aren't. Sent when it changes. Never `Some`
+    /// while muted.
+    YouSpeaking(Option<f32>),
     /// The microphones and speakers there are changed (one was plugged in or out, or
     /// the system's default moved): all of them now. Client-core switches the call if
     /// that changes what it should use.
@@ -321,8 +328,9 @@ impl ClientHandle {
         self.shared.calls.lock().state
     }
 
-    /// Who is speaking in your call now, loudest first; empty outside a call. Changes
-    /// come with [`crate::ClientEvent::SpeakingChanged`].
+    /// Who is speaking in your call now, loudest first; empty outside a call. Someone
+    /// who stops still shows for a moment (0.3 s), so rings don't flicker between words;
+    /// muted, you never show. Changes come with [`crate::ClientEvent::SpeakingChanged`].
     pub fn speakers(&self) -> Vec<Speaker> {
         self.shared.calls.lock().speakers.clone()
     }

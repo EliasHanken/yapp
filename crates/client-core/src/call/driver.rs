@@ -13,6 +13,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 use yapp_domain::{ChannelId, UserId};
 
+use super::speaking::Speaking;
 use super::{
     BoxFuture, Call, CallControls, CallEngine, CallError, CallEvent, CallEvents, CallState,
     DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, Speaker, devices, stats,
@@ -51,6 +52,8 @@ struct Live {
     switching: Option<Switching>,
     /// Samples how the call is doing; goes with it.
     sampler: stats::Sampler,
+    /// Who shows as speaking in it.
+    speaking: Speaking,
 }
 
 struct Switching {
@@ -64,6 +67,8 @@ enum FromCall {
     Event(Option<CallEvent>),
     Switched(DeviceKind, Result<(), String>),
     Sample(stats::Sampling),
+    /// Someone who stopped speaking has shown long enough.
+    HoldOver,
 }
 
 /// Why no call came up this time.
@@ -138,6 +143,11 @@ impl Driver {
                     if controls != live.controls {
                         live.call.apply(controls);
                         live.controls = controls;
+                        // Muted (or push-to-talk let go): you're quiet now, not soon.
+                        if !controls.send {
+                            live.speaking.silence(sh.user.id);
+                            set_speakers(sh, live.speaking.shown());
+                        }
                     }
                     if live.switching.is_none() {
                         start_switch(live, devices::selection(sh));
@@ -224,6 +234,13 @@ impl Driver {
                             stats::sampled(&self.sh, sample);
                             continue;
                         }
+                        FromCall::HoldOver => {
+                            if let Some(live) = self.live.as_mut() {
+                                live.speaking.expire(Instant::now());
+                                set_speakers(&self.sh, live.speaking.shown());
+                            }
+                            continue;
+                        }
                         FromCall::Switched(kind, result) => {
                             if let Some(live) = self.live.as_mut() {
                                 live.switching = None;
@@ -234,7 +251,26 @@ impl Driver {
                         }
                     };
                     match event {
-                        Some(CallEvent::Speakers(heard)) => set_speakers(&self.sh, &heard),
+                        Some(CallEvent::Speakers(heard)) => {
+                            if let Some(live) = self.live.as_mut() {
+                                let others = others(&self.sh, &heard);
+                                live.speaking.others(others, Instant::now());
+                                set_speakers(&self.sh, live.speaking.shown());
+                            }
+                        }
+                        Some(CallEvent::YouSpeaking(level)) => {
+                            if let Some(live) = self.live.as_mut() {
+                                // Muted, you never show, whatever the engine says.
+                                let you = level.filter(|_| live.controls.send).map(|level| {
+                                    Speaker {
+                                        user: self.sh.user.id,
+                                        level,
+                                    }
+                                });
+                                live.speaking.you(you, Instant::now());
+                                set_speakers(&self.sh, live.speaking.shown());
+                            }
+                        }
                         Some(CallEvent::DevicesChanged(lists)) => devices::listed(&self.sh, lists),
                         Some(CallEvent::Reconnecting) => {
                             set_state(&self.sh, CallState::Reconnecting);
@@ -314,6 +350,7 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
                 asked: devices,
                 switching: None,
                 sampler: stats::Sampler::new(),
+                speaking: Speaking::default(),
             })
         }
         Ok(Err(e @ CallError::Devices(_))) => {
@@ -372,7 +409,7 @@ async fn hang_up(sh: &Shared, live: Option<Live>) {
     {
         tracing::warn!("hanging up took too long; left to the media server");
     }
-    set_speakers(sh, &[]);
+    set_speakers(sh, Vec::new());
     stats::ended(sh);
     for kind in [DeviceKind::Input, DeviceKind::Output] {
         switch_failed(sh, kind, None);
@@ -401,6 +438,7 @@ async fn from_call(live: Option<&mut Live>) -> FromCall {
         events,
         switching,
         sampler,
+        speaking,
         ..
     }) = live
     else {
@@ -415,10 +453,17 @@ async fn from_call(live: Option<&mut Live>) -> FromCall {
             None => std::future::pending().await,
         }
     };
+    let hold_over = async {
+        match speaking.next_expiry() {
+            Some(at) => tokio::time::sleep_until(at).await,
+            None => std::future::pending().await,
+        }
+    };
     tokio::select! {
         event = events.recv() => FromCall::Event(event),
         switched = switched => switched,
         sampling = sampler.next() => FromCall::Sample(sampling),
+        () = hold_over => FromCall::HoldOver,
     }
 }
 
@@ -435,19 +480,23 @@ fn set_state(sh: &Shared, state: CallState) {
     }
 }
 
-/// Our rooms name people by user id; anyone else isn't someone we can show.
-fn set_speakers(sh: &Shared, heard: &[HeardSpeaker]) {
-    let mut speakers: Vec<Speaker> = heard
+/// The others in `heard`. Our rooms name people by user id; anyone else isn't someone we
+/// can show, and you come from [`CallEvent::YouSpeaking`] only (so that muted, you
+/// never show).
+fn others(sh: &Shared, heard: &[HeardSpeaker]) -> Vec<Speaker> {
+    heard
         .iter()
         .filter_map(|h| {
             let user = h.identity.parse::<UserId>().ok()?;
-            Some(Speaker {
+            (user != sh.user.id).then_some(Speaker {
                 user,
                 level: h.level,
             })
         })
-        .collect();
-    speakers.sort_by(|a, b| b.level.total_cmp(&a.level));
+        .collect()
+}
+
+fn set_speakers(sh: &Shared, speakers: Vec<Speaker>) {
     if sh.calls.set_speakers(speakers) {
         let _ = sh.events.send(ClientEvent::SpeakingChanged);
     }
