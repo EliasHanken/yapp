@@ -9816,6 +9816,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-bot"
+version = "0.0.1"
+dependencies = [
+ "fastrand",
+ "futures-util",
+ "hmac",
+ "reqwest 0.13.5",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "yapp-domain",
+ "yapp-protocol",
+]
+
+[[package]]
 name = "yapp-cli"
 version = "0.0.1"
 dependencies = [

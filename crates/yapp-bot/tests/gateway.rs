@@ -1,0 +1,206 @@
+//! The gateway client against a scripted server: it says hello with its token, handles
+//! each event once and acks it, reconnects with backoff after a drop, resumes (an event
+//! re-sent after a lost ack is acked again but not handled twice), and stops for good
+//! when its token is revoked or another connection takes over.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use yapp_bot::gateway::{Options, run};
+use yapp_bot::types::{DeliveryId, EventEnvelope};
+use yapp_bot::{Bot, BotToken, Client, Error};
+use yapp_protocol::bot_gateway::{BotClientFrame, BotServerFrame, close};
+
+const TOKEN: &str = "yapp_b_gateway-test-token-never-logged";
+const GOLDEN: &str = include_str!("../../protocol/tests/golden/event_message_created.json");
+
+type Ws = WebSocketStream<TcpStream>;
+
+fn event() -> EventEnvelope {
+    let mut e: EventEnvelope = serde_json::from_str(GOLDEN).unwrap();
+    e.delivery_id = DeliveryId::new();
+    e
+}
+
+fn ready() -> BotServerFrame {
+    let e = event();
+    BotServerFrame::Ready {
+        installation_id: e.installation_id,
+        app_id: e.app_id,
+        workspace_id: e.workspace_id,
+    }
+}
+
+async fn accept(listener: &TcpListener) -> Ws {
+    let (tcp, _) = listener.accept().await.unwrap();
+    tokio_tungstenite::accept_async(tcp).await.unwrap()
+}
+
+async fn recv(ws: &mut Ws) -> BotClientFrame {
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("a frame in time")
+            .expect("open")
+            .unwrap();
+        if let Message::Text(text) = msg {
+            return BotClientFrame::decode(&text).unwrap();
+        }
+    }
+}
+
+async fn send(ws: &mut Ws, frame: &BotServerFrame) {
+    ws.send(Message::text(serde_json::to_string(frame).unwrap()))
+        .await
+        .unwrap();
+}
+
+async fn hello(ws: &mut Ws) {
+    match recv(ws).await {
+        BotClientFrame::Hello { token } => assert_eq!(token, TOKEN),
+        other => panic!("expected hello, got {other:?}"),
+    }
+    send(ws, &ready()).await;
+}
+
+async fn acked(ws: &mut Ws) -> DeliveryId {
+    match recv(ws).await {
+        BotClientFrame::Ack { delivery_id } => delivery_id,
+        other => panic!("expected an ack, got {other:?}"),
+    }
+}
+
+async fn close_with(ws: &mut Ws, code: u16) {
+    ws.close(Some(CloseFrame {
+        code: code.into(),
+        reason: "".into(),
+    }))
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn it_resumes_after_a_drop_without_handling_an_event_twice_and_stops_when_revoked() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let handled = Arc::new(Mutex::new(Vec::<DeliveryId>::new()));
+    let seen = Arc::clone(&handled);
+    let bot = Bot::new(Client::new(&server, BotToken::new(TOKEN).unwrap()).unwrap()).on_event(
+        move |_client, e| {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.lock().unwrap().push(e.delivery_id);
+                Ok(())
+            }
+        },
+    );
+    let options = Options {
+        min_backoff: Duration::from_millis(10),
+        max_backoff: Duration::from_millis(50),
+        ready_timeout: Duration::from_secs(5),
+    };
+    let running = tokio::spawn(run(Arc::new(bot), options));
+
+    // 1. The server restarts before saying ready: the bot comes back.
+    let mut ws = accept(&listener).await;
+    assert!(matches!(recv(&mut ws).await, BotClientFrame::Hello { .. }));
+    close_with(&mut ws, close::SERVER_RESTART).await;
+    drop(ws);
+
+    // 2. One event, handled and acked; then the connection drops (the ack never counted).
+    let first = event();
+    let mut ws = accept(&listener).await;
+    hello(&mut ws).await;
+    send(
+        &mut ws,
+        &BotServerFrame::Event {
+            event: Box::new(first.clone()),
+        },
+    )
+    .await;
+    assert_eq!(acked(&mut ws).await, first.delivery_id);
+    drop(ws);
+
+    // 3. Resume: the server sends what it hadn't had acked, then what's new.
+    let second = event();
+    let mut ws = accept(&listener).await;
+    hello(&mut ws).await;
+    for e in [&first, &second] {
+        send(
+            &mut ws,
+            &BotServerFrame::Event {
+                event: Box::new(e.clone()),
+            },
+        )
+        .await;
+    }
+    let mut acks = vec![acked(&mut ws).await, acked(&mut ws).await];
+    acks.sort();
+    let mut want = vec![first.delivery_id, second.delivery_id];
+    want.sort();
+    assert_eq!(acks, want, "both acked, the re-sent one too");
+
+    // 4. The token is revoked: the bot stops, and says why.
+    close_with(&mut ws, close::REVOKED).await;
+    let ended = tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .expect("stops")
+        .unwrap();
+    assert!(matches!(ended, Err(Error::TokenRefused(_))), "{ended:?}");
+
+    assert_eq!(
+        *handled.lock().unwrap(),
+        vec![first.delivery_id, second.delivery_id],
+        "each event handled once, in order"
+    );
+}
+
+#[tokio::test]
+async fn a_handler_that_fails_is_not_acked_and_runs_again_when_resent() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let tries = Arc::new(Mutex::new(0_u32));
+    let count = Arc::clone(&tries);
+    let bot = Bot::new(Client::new(&server, BotToken::new(TOKEN).unwrap()).unwrap()).on_event(
+        move |_client, _e| {
+            let count = Arc::clone(&count);
+            async move {
+                let mut n = count.lock().unwrap();
+                *n += 1;
+                if *n == 1 {
+                    Err(Error::Network("the first try fails".into()))
+                } else {
+                    Ok(())
+                }
+            }
+        },
+    );
+    let running = tokio::spawn(run(Arc::new(bot), Options::default()));
+
+    let e = event();
+    let mut ws = accept(&listener).await;
+    hello(&mut ws).await;
+    let frame = BotServerFrame::Event {
+        event: Box::new(e.clone()),
+    };
+    send(&mut ws, &frame).await;
+    // No ack comes for the failed try: the server would re-send after its ack timeout.
+    let nothing = tokio::time::timeout(Duration::from_millis(300), ws.next()).await;
+    assert!(nothing.is_err(), "no ack for a failed handler: {nothing:?}");
+    send(&mut ws, &frame).await;
+    assert_eq!(acked(&mut ws).await, e.delivery_id);
+    assert_eq!(*tries.lock().unwrap(), 2);
+
+    close_with(&mut ws, close::REPLACED).await;
+    let ended = tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ended, Err(Error::Replaced)), "{ended:?}");
+}
