@@ -1,8 +1,8 @@
 //! Editing and deleting messages from the chat. Edit opens the message's text in place,
 //! in a box of its own (Enter saves, Escape cancels; Up in an empty composer edits your
 //! newest message), so a draft in the composer is left alone. While editing, files can
-//! be removed and the GIF swapped, removed or added (`edit_gif.rs`). Delete asks for a
-//! second click.
+//! be removed and the GIF swapped, removed or added (`edit_gif.rs`). Delete asks first,
+//! in the confirm dialog.
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
@@ -12,6 +12,7 @@ use gpui::{
 use yapp_client_core::cache::MessageView;
 use yapp_domain::{AttachmentId, ChannelId, MessageBody, MessageId};
 
+use crate::confirm::Confirmation;
 use crate::emoji_picker::EmojiTarget;
 use crate::errors;
 use crate::icons::{Icon, icon_button};
@@ -95,7 +96,6 @@ impl Shell {
             typing_here: true,
             _subs: subs,
         });
-        self.confirm_delete = None;
         cx.notify();
     }
 
@@ -278,17 +278,24 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Delete on a message: the first click asks, the second deletes.
-    pub(crate) fn delete_row(&mut self, row: &MessageView, cx: &mut Context<Self>) {
+    /// Delete on a message: ask first, quoting it.
+    pub(crate) fn delete_row(
+        &mut self,
+        row: &MessageView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(channel), Some(message)) = (self.channel, row.id) else {
             return;
         };
-        if self.confirm_delete != Some(row.local_id) {
-            self.confirm_delete = Some(row.local_id);
-            cx.notify();
-            return;
-        }
-        self.confirm_delete = None;
+        let ask = crate::confirm::asks::delete_message(&row.body);
+        let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
+            this.delete_message(channel, message, cx)
+        });
+        self.ask(confirmation, window, cx);
+    }
+
+    fn delete_message(&mut self, channel: ChannelId, message: MessageId, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = self
             .rt

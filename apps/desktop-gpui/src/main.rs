@@ -20,6 +20,8 @@ mod calls;
 mod channel_editor;
 mod composer;
 mod composer_notice;
+mod confirm;
+mod confirming;
 mod custom_emoji;
 mod details;
 mod draft_gif;
@@ -30,6 +32,7 @@ mod editing;
 mod emoji_picker;
 mod errors;
 mod escape;
+mod flags;
 mod form;
 mod gif_images;
 mod gif_library;
@@ -40,6 +43,7 @@ mod idle;
 mod lifecycle;
 mod list_scroll;
 mod members;
+mod mention_pills;
 mod mentions;
 mod message_actions;
 mod message_list;
@@ -137,10 +141,12 @@ fn main() {
     app.run(move |cx: &mut App| {
         // Before any window or notification: Windows toasts need an AppUserModelID.
         cx.set_app_identity(notifications::APP_ID, notifications::APP_NAME);
+        flags::register(cx);
         bind_keys(cx);
         text_input::bind_keys(cx);
         form::bind_keys(cx);
         dropdown::bind_keys(cx);
+        confirm::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         cx.open_window(

@@ -9,7 +9,7 @@ use yapp_domain::{AppId, InstallationId, WorkspaceId};
 use yapp_protocol::apps::{
     InstallAppResponse, InstallationDto, ListInstallationsResponse, RegisterAppResponse,
 };
-use yapp_protocol::http::{AuditAction, AuditLogResponse};
+use yapp_protocol::http::{AccountDto, AuditAction, AuditLogResponse};
 
 use crate::support::Ctx;
 
@@ -53,9 +53,19 @@ impl Ctx {
         r.json().await.unwrap()
     }
 
+    /// Register an app from `toml` as `token`'s person, made an instance admin first:
+    /// only instance admins may register apps.
     pub async fn register(&self, token: &str, toml: &str) -> reqwest::Response {
+        self.make_developer(token).await;
         self.post_json(token, "/v1/apps", &json!({ "manifest": toml }))
             .await
+    }
+
+    /// Make `token`'s person an instance admin, who may register apps.
+    pub async fn make_developer(&self, token: &str) {
+        let account: AccountDto = self.get(token, "/v1/account").await.json().await.unwrap();
+        self.make_instance_admin(account.user.username.as_str())
+            .await;
     }
 
     /// Register the poll app as `token`'s person, at 1.0.0 with [`SCOPES`].
@@ -148,9 +158,13 @@ impl Ctx {
     }
 
     pub async fn make_instance_admin(&self, name: &str) {
+        self.set_instance_admin(name, true).await;
+    }
+
+    pub async fn set_instance_admin(&self, name: &str, admin: bool) {
         let name = yapp_domain::Username::parse(name).unwrap();
         assert!(
-            yapp_server::invites::set_instance_admin(&self.pool, &name, true)
+            yapp_server::invites::set_instance_admin(&self.pool, &name, admin)
                 .await
                 .unwrap()
         );

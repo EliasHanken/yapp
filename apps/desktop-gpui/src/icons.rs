@@ -51,7 +51,12 @@ icons! {
     Add => "plus",
     AtSign => "at-sign",
     Attach => "paperclip",
-    Blocked => "ban",
+    Ban => "ban",
+    Block => "user-x",
+    Unblock => "user-check",
+    RemovePerson => "user-minus",
+    MakeAdmin => "shield-plus",
+    MakeMember => "shield-minus",
     Save => "bookmark",
     Saved => "bookmark-check",
     Pin => "pin",
@@ -145,6 +150,28 @@ pub fn icon_button(
     label: &'static str,
     t: &Theme,
 ) -> Stateful<Div> {
+    quiet_button(id, glyph, label, t.colors.ink, t)
+}
+
+/// An [`icon_button`] for something that removes, bans or ends: its icon turns the
+/// danger colour on hover, so a row's quiet icons say which ones bite.
+pub fn danger_icon_button(
+    id: impl Into<gpui::ElementId>,
+    glyph: Icon,
+    label: &'static str,
+    t: &Theme,
+) -> Stateful<Div> {
+    quiet_button(id, glyph, label, t.colors.danger, t)
+}
+
+/// An icon button whose icon takes `hover` on hover.
+fn quiet_button(
+    id: impl Into<gpui::ElementId>,
+    glyph: Icon,
+    label: &'static str,
+    hover: Hsla,
+    t: &Theme,
+) -> Stateful<Div> {
     let c = t.colors;
     div()
         .id(id)
@@ -164,7 +191,9 @@ pub fn icon_button(
         .focus_visible(|s| s.border_color(c.focus_ring))
         .cursor_pointer()
         .tooltip(Tooltip::builder(label, *t))
-        .child(icon(glyph, 16.0, c.ink_muted).group_hover(BUTTON_GROUP, |s| s.text_color(c.ink)))
+        .child(
+            icon(glyph, 16.0, c.ink_muted).group_hover(BUTTON_GROUP, move |s| s.text_color(hover)),
+        )
 }
 
 /// A small dark label that appears on hover.

@@ -29,8 +29,9 @@ details later slices build on, so they can be built in parallel without guessing
 
 ### 1. Apps, installations and bots
 
-1. **An app** is registered on the instance from a manifest (section 2) by any signed-in
-   person, who becomes its **developer**. Registering gives an app id (UUIDv7) and a
+1. **An app** is registered on the instance from a manifest (section 2) by an **instance
+   admin**, who becomes its **developer** (the founder's decision, 2026-12-16: admins only
+   for now, to be opened to everyone later). Registering gives an app id (UUIDv7) and a
    webhook secret (section 5), shown once. The developer uploads new versions, sets the
    webhook address, rotates the secret and deletes the app (only while it has no
    installations). At most 25 apps per developer. Registering grants nothing by itself: an

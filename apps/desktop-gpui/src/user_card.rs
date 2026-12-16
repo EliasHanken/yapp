@@ -18,7 +18,7 @@ use crate::shell::Shell;
 use crate::status;
 use crate::theme::Theme;
 
-const AVATAR: f32 = 32.0;
+const AVATAR: f32 = 36.0;
 /// The status menu's width: wider than the sidebar can be, so its hints stay on one line.
 const MENU_WIDTH: f32 = 264.0;
 
