@@ -5,6 +5,7 @@
 //! wire protocol or storage directly.
 
 mod api;
+mod appearance;
 mod backlog;
 pub mod cache;
 pub mod call;
@@ -33,6 +34,7 @@ mod tls;
 mod typing;
 mod voice;
 
+pub use appearance::Appearance;
 pub use call::NoiseSuppression;
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, NewAccount,

@@ -57,7 +57,7 @@ impl SignIn {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let theme = Theme::for_appearance(window.appearance());
+        let theme = crate::appearance::theme(window, cx);
         let colors = input_colors(&theme);
         let server_text = config
             .server_origin
@@ -77,7 +77,7 @@ impl SignIn {
         let confirm = cx.new(|cx| TextInput::new("Repeat the password", colors, cx).masked());
         let mut subs = vec![
             cx.observe_window_appearance(window, |this, window, cx| {
-                this.theme = Theme::for_appearance(window.appearance());
+                this.theme = crate::appearance::theme(window, cx);
                 let colors = input_colors(&this.theme);
                 for input in this.all_inputs() {
                     input.update(cx, |i, cx| i.set_colors(colors, cx));
