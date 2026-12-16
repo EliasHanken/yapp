@@ -77,7 +77,7 @@ impl<'a> Registry<'a> {
                 ranked.push((order, action));
             }
         }
-        ranked.sort_by(|a, b| a.0.cmp(&b.0));
+        ranked.sort_by_key(|(order, _)| *order);
         let mut groups: Vec<Group> = Vec::new();
         for ((section, ..), action) in ranked.into_iter().take(self.limit) {
             match groups.last_mut() {

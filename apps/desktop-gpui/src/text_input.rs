@@ -232,7 +232,7 @@ impl TextInput {
     /// Home/End go to the start/end of the current hard line (the whole text when
     /// single-line).
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
-        if self.to_list(ListKey::Home, cx) {
+        if self.send_to_list(ListKey::Home, cx) {
             return;
         }
         let starts = line_starts(&self.content);
@@ -241,7 +241,7 @@ impl TextInput {
     }
 
     fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
-        if self.to_list(ListKey::End, cx) {
+        if self.send_to_list(ListKey::End, cx) {
             return;
         }
         let starts = line_starts(&self.content);
@@ -276,7 +276,7 @@ impl TextInput {
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
-        if self.to_list(ListKey::Up, cx) {
+        if self.send_to_list(ListKey::Up, cx) {
             return;
         }
         if self.content.is_empty() {
@@ -287,7 +287,7 @@ impl TextInput {
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
-        if self.to_list(ListKey::Down, cx) {
+        if self.send_to_list(ListKey::Down, cx) {
             return;
         }
         self.move_to(self.vertical_target(1.), window, cx);
@@ -645,7 +645,7 @@ impl TextInput {
 
     /// Send `key` to the list open over the input, if there is one (not while composing
     /// with an IME). Returns whether it went there.
-    fn to_list(&mut self, key: ListKey, cx: &mut Context<Self>) -> bool {
+    fn send_to_list(&mut self, key: ListKey, cx: &mut Context<Self>) -> bool {
         let to_list = self.list_open && self.marked_range.is_none();
         if to_list {
             cx.emit(Navigate(key));
@@ -658,7 +658,7 @@ impl TextInput {
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
-        if self.marked_range.is_none() && !self.to_list(ListKey::Enter, cx) {
+        if self.marked_range.is_none() && !self.send_to_list(ListKey::Enter, cx) {
             cx.emit(Submit);
         }
     }
