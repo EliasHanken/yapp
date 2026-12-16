@@ -1,3 +1,45 @@
+/// What an upload is for, which decides its size limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadKind {
+    /// A file sent with a message: the server's limit, said on connecting.
+    File,
+    /// An image added as a sticker: [`yapp_domain::MAX_STICKER_BYTES`].
+    Sticker,
+}
+
+/// "files can be up to 25 MB"; without a known limit, that it was too large.
+fn too_large(what: UploadKind, max_bytes: Option<u64>) -> String {
+    let things = match what {
+        UploadKind::File => "files",
+        UploadKind::Sticker => "stickers",
+    };
+    match max_bytes {
+        Some(max) => format!("{things} can be up to {}", size_text(max)),
+        None => match what {
+            UploadKind::File => "that file is larger than the server accepts".to_owned(),
+            UploadKind::Sticker => "that image is larger than a sticker may be".to_owned(),
+        },
+    }
+}
+
+/// A size for people, in powers of 1024: "512 B", "512 KB", "25 MB", "1.6 MB". Whole
+/// numbers drop the decimal, so a limit reads as it was set.
+pub fn size_text(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    for unit in ["KB", "MB", "GB"] {
+        if value < 1024.0 {
+            let rounded = format!("{value:.1}");
+            let number = rounded.strip_suffix(".0").unwrap_or(&rounded);
+            return format!("{number} {unit}");
+        }
+        value /= 1024.0;
+    }
+    format!("{value:.1} TB")
+}
+
 /// Errors from the client core.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -52,8 +94,12 @@ pub enum ClientError {
     InvalidMessage(String),
     #[error("{0}")]
     InvalidProfile(String),
-    #[error("that file is larger than the server accepts")]
-    FileTooLarge,
+    /// A file over a size limit. `max_bytes` is the limit, when it is known.
+    #[error("{}", too_large(*.what, *.max_bytes))]
+    FileTooLarge {
+        what: UploadKind,
+        max_bytes: Option<u64>,
+    },
     #[error("keychain error: {0}")]
     Keychain(String),
     #[error("{0}")]
@@ -95,7 +141,10 @@ impl From<crate::api::ApiError> for ClientError {
             ApiError::Status {
                 code: ErrorCode::PayloadTooLarge,
                 ..
-            } => ClientError::FileTooLarge,
+            } => ClientError::FileTooLarge {
+                what: UploadKind::File,
+                max_bytes: None,
+            },
             // An endpoint the server lacks, or a method it doesn't take there (405 has no
             // JSON body): the server predates this client.
             ApiError::Status {
@@ -173,5 +222,35 @@ mod tests {
                 limit: None
             }
         ));
+    }
+
+    #[test]
+    fn sizes_read_as_set_with_a_decimal_only_when_needed() {
+        assert_eq!(size_text(512), "512 B");
+        assert_eq!(size_text(512 * 1024), "512 KB");
+        assert_eq!(size_text(25 * 1024 * 1024), "25 MB");
+        assert_eq!(size_text(1_600 * 1024), "1.6 MB");
+        assert_eq!(size_text(30 * 1024 * 1024 + 1), "30 MB");
+    }
+
+    #[test]
+    fn a_too_large_file_says_the_limit_when_known() {
+        let file = |max_bytes| ClientError::FileTooLarge {
+            what: UploadKind::File,
+            max_bytes,
+        };
+        assert_eq!(
+            file(Some(25 * 1024 * 1024)).to_string(),
+            "files can be up to 25 MB"
+        );
+        assert_eq!(
+            file(None).to_string(),
+            "that file is larger than the server accepts"
+        );
+        let sticker = ClientError::FileTooLarge {
+            what: UploadKind::Sticker,
+            max_bytes: Some(512 * 1024),
+        };
+        assert_eq!(sticker.to_string(), "stickers can be up to 512 KB");
     }
 }

@@ -162,6 +162,12 @@ impl Shell {
                     cx.notify();
                     return;
                 }
+                // A file the server is known to refuse: said before any upload starts.
+                if let Some(why) = self.pending_too_large() {
+                    self.show_problem(format!("Not sent: {why}"));
+                    cx.notify();
+                    return;
+                }
                 self.send_now(channel, text, gif, window, cx);
             }
         }

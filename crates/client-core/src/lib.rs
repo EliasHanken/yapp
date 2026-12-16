@@ -38,7 +38,7 @@ pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, NewAccount,
 };
 pub use custom_emoji::CustomEmojiList;
-pub use error::ClientError;
+pub use error::{ClientError, UploadKind, size_text};
 pub use input_sensitivity::{InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};
 pub use notification_prefs::NotificationPrefs;
 pub use profiles::ProfileImage;

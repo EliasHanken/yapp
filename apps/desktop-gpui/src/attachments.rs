@@ -11,9 +11,11 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::error::ClientError;
+use yapp_client_core::{UploadKind, size_text};
 use yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE;
 use yapp_protocol::http::AttachmentDto;
 
+use crate::errors;
 use crate::form;
 use crate::icons::{Icon, icon, icon_button};
 use crate::shell::Shell;
@@ -106,12 +108,20 @@ fn web_ready(image: &Image) -> (ImageFormat, Cow<'_, [u8]>) {
 /// composer, or abandoned).
 pub struct PendingFile {
     pub path: PathBuf,
+    /// Its size when it was added, if it could be read; checked against the upload
+    /// limit before anything is sent.
+    pub size: Option<u64>,
     _temp: Option<tempfile::TempDir>,
 }
 
 impl PendingFile {
     fn on_disk(path: PathBuf) -> Self {
-        PendingFile { path, _temp: None }
+        let size = std::fs::metadata(&path).ok().map(|m| m.len());
+        PendingFile {
+            path,
+            size,
+            _temp: None,
+        }
     }
 
     /// Write pasted image data to a temporary file named like a screenshot.
@@ -122,6 +132,7 @@ impl PendingFile {
         std::fs::write(&path, &bytes)?;
         Ok(PendingFile {
             path,
+            size: Some(bytes.len() as u64),
             _temp: Some(dir),
         })
     }
@@ -132,6 +143,24 @@ impl PendingFile {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default()
     }
+}
+
+/// Why a file named `name` of `size` bytes can't be sent when the server takes at most
+/// `limit` bytes ("big.bin is 30 MB. Files can be up to 25 MB."); none if it can, or
+/// if either isn't known (the server still checks).
+pub fn too_large(name: &str, size: Option<u64>, limit: Option<u64>) -> Option<String> {
+    let (size, limit) = (size?, limit?);
+    (size > limit).then(|| {
+        let why = ClientError::FileTooLarge {
+            what: UploadKind::File,
+            max_bytes: Some(limit),
+        };
+        format!(
+            "{name} is {}. {}",
+            size_text(size),
+            errors::sentence(&why.to_string())
+        )
+    })
 }
 
 /// Whether a file's name says it is an image the composer can show a thumbnail of
@@ -221,6 +250,7 @@ impl Shell {
         files: impl IntoIterator<Item = PendingFile>,
         cx: &mut Context<Self>,
     ) {
+        let limit = self.client.upload_limit();
         for file in files {
             if self.pending_files.len() >= MAX_ATTACHMENTS_PER_MESSAGE {
                 self.show_problem(format!(
@@ -229,10 +259,22 @@ impl Shell {
                 break;
             }
             if !self.pending_files.iter().any(|f| f.path == file.path) {
+                // Said at once, and the chip stays marked until it's removed.
+                if let Some(why) = too_large(&file.name(), file.size, limit) {
+                    self.show_problem(why);
+                }
                 self.pending_files.push(file);
             }
         }
         cx.notify();
+    }
+
+    /// Why the files waiting to be sent can't all go, naming the first too-large one.
+    pub(crate) fn pending_too_large(&self) -> Option<String> {
+        let limit = self.client.upload_limit();
+        self.pending_files
+            .iter()
+            .find_map(|f| too_large(&f.name(), f.size, limit))
     }
 
     fn show_composer_error(&mut self, message: String, cx: &mut Context<Self>) {
@@ -534,6 +576,7 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let sending = self.sending;
+        let limit = self.client.upload_limit();
         div()
             .flex()
             .flex_wrap()
@@ -541,6 +584,7 @@ impl Shell {
             .pb(Theme::space(2))
             .children(self.pending_files.iter().enumerate().map(|(i, file)| {
                 let name = file.name();
+                let over = too_large(&name, file.size, limit);
                 let thumbnail = looks_like_image(&name).then(|| {
                     img(file.path.clone())
                         .size(px(28.0))
@@ -548,6 +592,7 @@ impl Shell {
                         .object_fit(ObjectFit::Cover)
                 });
                 div()
+                    .id(("pending-file", i))
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))
@@ -555,9 +600,24 @@ impl Shell {
                     .py(px(2.0))
                     .rounded(px(t.radius.sm))
                     .bg(c.surface_hover)
+                    .border_1()
+                    .border_color(if over.is_some() {
+                        c.danger
+                    } else {
+                        c.surface_hover
+                    })
                     .text_size(px(t.size.small))
+                    .aria_label(over.clone().unwrap_or_else(|| name.clone()))
                     .children(thumbnail)
                     .child(div().max_w(px(220.0)).truncate().child(name))
+                    .when_some(file.size.filter(|_| over.is_some()), |d, size| {
+                        // The size, in the colour of a problem: why this one can't go.
+                        d.child(
+                            div()
+                                .text_color(c.danger)
+                                .child(format!("{}, too large", size_text(size))),
+                        )
+                    })
                     .when(!sending, |d| {
                         d.child(
                             form::link(("pending-remove", i), "×", c.ink_muted, &t)
@@ -617,6 +677,22 @@ mod tests {
             pasted_image_name(ImageFormat::Webp, &at).rsplit('.').next(),
             Some("webp")
         );
+    }
+
+    #[test]
+    fn a_file_over_the_limit_is_named_with_its_size_and_the_limit() {
+        const MB: u64 = 1024 * 1024;
+        assert_eq!(
+            too_large("big.bin", Some(30 * MB), Some(25 * MB)).as_deref(),
+            Some("big.bin is 30 MB. Files can be up to 25 MB.")
+        );
+        assert_eq!(too_large("ok.bin", Some(25 * MB), Some(25 * MB)), None);
+        assert_eq!(
+            too_large("big.bin", Some(30 * MB), None),
+            None,
+            "before the server says its limit, the server decides"
+        );
+        assert_eq!(too_large("gone.bin", None, Some(25 * MB)), None);
     }
 
     #[test]

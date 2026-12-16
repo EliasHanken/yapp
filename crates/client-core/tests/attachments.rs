@@ -10,11 +10,13 @@ use yapp_protocol::http::GifChange;
 use sqlx::PgPool;
 use support::{Env, eventually};
 use yapp_client_core::cache::MessageView;
-use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
+use yapp_client_core::{ClientError, ClientHandle, ConnectionState, UploadKind};
 use yapp_domain::ChannelId;
 use yapp_protocol::http::ImageInfo;
 
 const T: Duration = Duration::from_secs(5);
+/// The test server's attachment limit (its default).
+const LIMIT: u64 = 25 * 1024 * 1024;
 
 /// A valid 1×1 PNG.
 const PNG: &[u8] = &[
@@ -126,10 +128,19 @@ async fn a_file_over_the_limit_is_refused_with_a_reason(pool: PgPool) {
     let alice = env.client("alice").await;
     online(&alice).await;
     let big = file(&env, "big.bin", &vec![0u8; 26 * 1024 * 1024]);
+    let refused = alice.upload_attachment(env.s.a_general, &big).await;
     assert!(matches!(
-        alice.upload_attachment(env.s.a_general, &big).await,
-        Err(ClientError::FileTooLarge)
+        refused,
+        Err(ClientError::FileTooLarge {
+            what: UploadKind::File,
+            max_bytes: Some(LIMIT),
+        })
     ));
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "files can be up to 25 MB",
+        "the reason names the limit"
+    );
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -142,8 +153,22 @@ async fn a_file_over_the_servers_limit_is_refused_before_sending(pool: PgPool) {
     env.stop_server().await;
     assert!(matches!(
         alice.upload_attachment(env.s.a_general, &big).await,
-        Err(ClientError::FileTooLarge)
+        Err(ClientError::FileTooLarge {
+            max_bytes: Some(LIMIT),
+            ..
+        })
     ));
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_servers_upload_limit_is_known_once_connected(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    assert!(
+        eventually(T, || async { alice.upload_limit() == Some(LIMIT) }).await,
+        "known before anything is picked, so a too-large file can be marked at once"
+    );
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
