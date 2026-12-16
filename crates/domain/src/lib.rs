@@ -18,7 +18,7 @@ pub use ids::{
     AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId, IdParseError,
     InstallationId, InviteId, MessageId, ProfileImageId, SessionId, StickerId, UserId, WorkspaceId,
 };
-pub use mention::{mention_at, mention_being_typed, mentions};
+pub use mention::{mention_at, mention_being_typed, mention_spans, mentions};
 pub use model::{
     ChannelKind, ChannelMedium, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DIRECT_MEMBERS,
     MAX_VOICE_PARTICIPANTS, Message, Role, Seq, SeqError,

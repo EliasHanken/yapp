@@ -7,9 +7,10 @@ fn name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')
 }
 
-/// The names `text` mentions, as typed (any case, sentence punctuation trimmed). An `@`
-/// right after a name character (as in an e-mail address) isn't a mention.
-fn mentioned(text: &str) -> impl Iterator<Item = &str> {
+/// Each mention in `text`: its byte range (the `@` included, sentence punctuation after
+/// it not) and the name as typed, in any case. An `@` right after a name character (as
+/// in an e-mail address) isn't a mention.
+pub fn mention_spans(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &str)> {
     text.match_indices('@').filter_map(move |(at, _)| {
         if text[..at].chars().next_back().is_some_and(name_char) {
             return None;
@@ -17,8 +18,13 @@ fn mentioned(text: &str) -> impl Iterator<Item = &str> {
         let rest = &text[at + 1..];
         let end = rest.find(|c: char| !name_char(c)).unwrap_or(rest.len());
         let name = rest[..end].trim_end_matches(['.', '-']);
-        (!name.is_empty()).then_some(name)
+        (!name.is_empty()).then(|| (at..at + 1 + name.len(), name))
     })
+}
+
+/// The names `text` mentions, as typed.
+fn mentioned(text: &str) -> impl Iterator<Item = &str> {
+    mention_spans(text).map(|(_, name)| name)
 }
 
 /// Whether `text` mentions `username`.
@@ -48,6 +54,23 @@ pub fn mention_at(text: &str, cursor: usize) -> Option<(std::ops::Range<usize>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_mention_is_found_where_it_stands() {
+        let text = "hi @Alice, and @bob. mail me@x.org or @here!";
+        let found: Vec<_> = mention_spans(text)
+            .map(|(range, name)| (&text[range], name))
+            .collect();
+        assert_eq!(
+            found,
+            [("@Alice", "Alice"), ("@bob", "bob"), ("@here", "here")],
+            "the full stop and the e-mail address left out"
+        );
+        assert_eq!(mention_spans("x@y @ @.").count(), 0);
+        let text = "über @ann.";
+        let (range, _) = mention_spans(text).next().unwrap();
+        assert_eq!(&text[range], "@ann", "byte offsets past a wide character");
+    }
 
     #[test]
     fn the_whole_name_around_the_cursor_is_replaced() {

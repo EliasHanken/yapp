@@ -12,8 +12,10 @@ use gpui::{
     MouseUpEvent, Pixels, Point, SharedString, Size, Style, Window, point, px, relative,
 };
 
-use crate::text_layout::{Layout, MeasureKey, TextMetrics, lay_out, runs_for, selection_quads};
+use crate::mention_pills::{self, Pill, PillColors};
+use crate::text_layout::{Layout, MeasureKey, TextMetrics, colored_runs, lay_out, selection_quads};
 use crate::text_model::word_range;
+use crate::theme::Theme;
 
 /// What the pointer did, in byte offsets into this element's text.
 #[derive(Clone, Debug)]
@@ -34,9 +36,12 @@ pub struct SelectableText {
     text: SharedString,
     color: Hsla,
     highlight: Option<(Range<usize>, Hsla)>,
+    /// Mentions, drawn as pills.
+    pills: Vec<(Range<usize>, PillColors)>,
     /// A selection drag is in progress somewhere in the list.
     drag_active: bool,
-    on_select: Handler,
+    /// Where pointer events go; none for text that's only read.
+    on_select: Option<Handler>,
 }
 
 impl SelectableText {
@@ -49,14 +54,47 @@ impl SelectableText {
             text: text.into(),
             color,
             highlight: None,
+            pills: Vec::new(),
             drag_active: false,
-            on_select: Rc::new(on_select),
+            on_select: Some(Rc::new(on_select)),
+        }
+    }
+
+    /// The same text, drawn alike (mentions included), but not for selecting.
+    pub fn read_only(text: impl Into<SharedString>, color: Hsla) -> Self {
+        SelectableText {
+            on_select: None,
+            ..SelectableText::new(text, color, |_, _, _| {})
         }
     }
 
     pub fn highlight(mut self, range: Option<Range<usize>>, color: Hsla) -> Self {
         self.highlight = range.map(|r| (r, color));
         self
+    }
+
+    /// Draw `pills` (mentions in this text) as pills in `t`'s colors.
+    pub fn mentions(mut self, pills: Vec<Pill>, t: &Theme) -> Self {
+        self.pills = pills
+            .into_iter()
+            .map(|p| (p.range, PillColors::of(p.named, t)))
+            .collect();
+        self
+    }
+
+    /// The text's runs: its color, and each mention's.
+    fn runs(&self, window: &Window) -> Vec<gpui::TextRun> {
+        let spans: Vec<_> = self
+            .pills
+            .iter()
+            .map(|(range, colors)| (range.clone(), colors.text))
+            .collect();
+        colored_runs(
+            self.text.len(),
+            window.text_style().font(),
+            self.color,
+            &spans,
+        )
     }
 
     pub fn drag_active(mut self, active: bool) -> Self {
@@ -92,7 +130,7 @@ impl Element for SelectableText {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         let text = self.text.clone();
-        let runs = runs_for(text.len(), window.text_style().font(), self.color, None);
+        let runs = self.runs(window);
         let key = MeasureKey::new(text.clone(), usize::MAX, window);
         let metrics = key.metrics();
         let id =
@@ -119,12 +157,7 @@ impl Element for SelectableText {
         window: &mut Window,
         _cx: &mut App,
     ) -> Prepaint {
-        let runs = runs_for(
-            self.text.len(),
-            window.text_style().font(),
-            self.color,
-            None,
-        );
+        let runs = self.runs(window);
         let metrics = TextMetrics::of(window);
         let (lines, height) = lay_out(
             self.text.clone(),
@@ -152,8 +185,22 @@ impl Element for SelectableText {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
         let layout = &prepaint.layout;
+        for (range, colors) in &self.pills {
+            let rows = selection_quads(
+                layout,
+                range.clone(),
+                bounds.origin,
+                bounds.size.width,
+                colors.fill,
+            );
+            for row in rows {
+                let bounds = mention_pills::pill_bounds(row.bounds);
+                window.paint_quad(
+                    gpui::fill(bounds, colors.fill).corner_radii(px(mention_pills::RADIUS)),
+                );
+            }
+        }
         if let Some((range, color)) = self.highlight.clone() {
             for quad in selection_quads(layout, range, bounds.origin, bounds.size.width, color) {
                 window.paint_quad(quad);
@@ -171,6 +218,10 @@ impl Element for SelectableText {
             );
         }
 
+        let Some(on_select) = self.on_select.clone() else {
+            return;
+        };
+        window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
         // Pointer offsets are answered from this frame's layout.
         let lines = std::mem::take(&mut prepaint.layout.lines);
         let layout = Rc::new(Layout {
@@ -194,9 +245,9 @@ impl Element for SelectableText {
         };
 
         let hitbox = prepaint.hitbox.clone();
-        let on_select = self.on_select.clone();
         let text = self.text.clone();
         let at = offset_at.clone();
+        let on_down = on_select.clone();
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble
                 || e.button != MouseButton::Left
@@ -210,10 +261,10 @@ impl Element for SelectableText {
                 2 => SelectEvent::Select(word_range(&text, offset)),
                 _ => SelectEvent::Select(0..text.len()),
             };
-            on_select(event, window, cx);
+            on_down(event, window, cx);
         });
         if self.drag_active {
-            let on_select = self.on_select.clone();
+            let on_move = on_select.clone();
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                 // Only the text whose rows are under the pointer answers, whatever the x.
                 let over_rows = (bounds.top()..bounds.bottom()).contains(&e.position.y);
@@ -221,10 +272,9 @@ impl Element for SelectableText {
                     && e.pressed_button == Some(MouseButton::Left)
                     && over_rows
                 {
-                    on_select(SelectEvent::Extend(offset_at(e.position)), window, cx);
+                    on_move(SelectEvent::Extend(offset_at(e.position)), window, cx);
                 }
             });
-            let on_select = self.on_select.clone();
             window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
                     on_select(SelectEvent::Finish, window, cx);
