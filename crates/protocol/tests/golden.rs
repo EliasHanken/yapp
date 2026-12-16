@@ -36,6 +36,7 @@ fn user() -> UserDto {
 
 fn message() -> MessageDto {
     MessageDto {
+        components: Vec::new(),
         id: MessageId::from_uuid(uid(4)),
         channel_id: ChannelId::from_uuid(uid(3)),
         seq: Some(Seq::try_from(42).unwrap()),
@@ -1238,6 +1239,7 @@ fn gif_types() {
     check(
         "message_with_gif",
         &MessageDto {
+            components: Vec::new(),
             body: String::new(),
             gif: Some(gif),
             ..message()
@@ -1282,6 +1284,7 @@ fn call_types() {
     check(
         "message_call_record",
         &MessageDto {
+            components: Vec::new(),
             body: "Call, 12 min".into(),
             call: Some(record),
             ..message()
@@ -1290,6 +1293,7 @@ fn call_types() {
     check(
         "message_missed_call",
         &MessageDto {
+            components: Vec::new(),
             body: "Missed call".into(),
             call: Some(CallRecordDto {
                 ended_at: record.started_at,
@@ -1338,6 +1342,7 @@ fn thread() -> ThreadDto {
 /// A reply only in the thread under `message()`: no channel seq.
 fn thread_reply() -> MessageDto {
     MessageDto {
+        components: Vec::new(),
         id: MessageId::from_uuid(uid(7)),
         seq: None,
         body: "in the thread".into(),
@@ -1375,6 +1380,7 @@ fn thread_types() {
         "frame_thread_reply_updated",
         &ServerFrame::ThreadReplyUpdated {
             message: MessageDto {
+                components: Vec::new(),
                 body: String::new(),
                 deleted: true,
                 rev: 10,
@@ -1390,6 +1396,7 @@ fn thread_types() {
         "thread_page_response",
         &ThreadPageResponse {
             root: MessageDto {
+                components: Vec::new(),
                 thread: Some(thread()),
                 ..message()
             },
@@ -1451,6 +1458,7 @@ fn an_older_decoder_ignores_thread_frames() {
     // A root with a summary still reads as a plain message to it.
     let root = ServerFrame::MessageCreated {
         message: MessageDto {
+            components: Vec::new(),
             thread: Some(thread()),
             ..message()
         },

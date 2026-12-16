@@ -1,0 +1,15 @@
+{
+  "commands": [
+    {
+      "bot": {
+        "display_name": "Poll",
+        "id": "01900000-0000-7000-8000-00000000001e",
+        "username": "poll-bot"
+      },
+      "description": "Start a poll",
+      "installation_id": "01900000-0000-7000-8000-000000000015",
+      "name": "poll",
+      "usage": "<question> | <option> | <option>"
+    }
+  ]
+}

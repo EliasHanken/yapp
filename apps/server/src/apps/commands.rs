@@ -1,0 +1,123 @@
+//! Which apps someone may use in a channel (M3 slice 5): those installed in its
+//! workspace, enabled, not switched off, approved for `commands`, and whose bot can
+//! read the channel (by the unchanged rule in [`crate::authz`]). Their commands come
+//! from the version the workspace approved.
+
+use sqlx::{FromRow, PgConnection};
+use uuid::Uuid;
+use yapp_app_manifest::Manifest;
+use yapp_domain::{AppId, ChannelId, InstallationId, WorkspaceId};
+use yapp_protocol::http::UserDto;
+use yapp_protocol::interactions::CommandDto;
+
+use crate::apps::outbox::Interacted;
+use crate::authz::readable_predicate;
+use crate::error::AppError;
+use crate::profiles::user_dto;
+
+/// An installation people may interact with in a channel, and its bot.
+#[derive(FromRow)]
+struct Row {
+    installation: Uuid,
+    app: Uuid,
+    workspace: Uuid,
+    manifest: String,
+    bot_id: Uuid,
+    username: String,
+    display_name: String,
+    avatar_id: Option<Uuid>,
+}
+
+/// An installation reachable from a channel.
+pub struct Reachable {
+    pub to: Interacted,
+    pub bot: UserDto,
+    /// Its approved version's manifest.
+    pub manifest: Manifest,
+}
+
+/// Installations in channel `$1`'s workspace that may get interactions there through
+/// `$2`, the scope they need (`commands` or `widgets`).
+macro_rules! reachable {
+    () => {
+        concat!(
+            "SELECT i.id AS installation, i.app_id AS app, i.workspace_id AS workspace, \
+             v.manifest, u.id AS bot_id, u.username, u.display_name, u.avatar_id \
+             FROM channels c JOIN app_installations i ON i.workspace_id = c.workspace_id \
+             JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
+             JOIN users u ON u.id = i.bot_id \
+             WHERE c.id = $1 AND i.enabled AND a.killed_at IS NULL AND $2 = ANY(v.scopes) AND ",
+            readable_predicate!("i.bot_id")
+        )
+    };
+}
+
+const IN_CHANNEL: &str = concat!(reachable!(), " ORDER BY lower(u.display_name), i.id");
+const ONE: &str = concat!(reachable!(), " AND i.id = $3");
+
+impl Row {
+    fn into_reachable(self) -> Result<Reachable, AppError> {
+        let manifest = Manifest::from_json(&self.manifest)
+            .map_err(|e| AppError::Internal(anyhow::anyhow!("a stored manifest: {e}")))?;
+        Ok(Reachable {
+            to: Interacted {
+                installation: InstallationId::from_uuid(self.installation),
+                app: AppId::from_uuid(self.app),
+                workspace: WorkspaceId::from_uuid(self.workspace),
+            },
+            bot: user_dto(
+                self.bot_id,
+                self.username,
+                self.display_name,
+                self.avatar_id,
+            ),
+            manifest,
+        })
+    }
+}
+
+/// Every installation that may get interactions in `channel` by `scope`.
+pub async fn reachable(
+    conn: &mut PgConnection,
+    channel: ChannelId,
+    scope: yapp_app_manifest::Scope,
+) -> Result<Vec<Reachable>, AppError> {
+    let rows: Vec<Row> = sqlx::query_as(IN_CHANNEL)
+        .bind(channel.as_uuid())
+        .bind(scope.as_str())
+        .fetch_all(conn)
+        .await?;
+    rows.into_iter().map(Row::into_reachable).collect()
+}
+
+/// `installation`, if it may get interactions in `channel` by `scope`.
+pub async fn reachable_one(
+    conn: &mut PgConnection,
+    channel: ChannelId,
+    scope: yapp_app_manifest::Scope,
+    installation: InstallationId,
+) -> Result<Option<Reachable>, AppError> {
+    let row: Option<Row> = sqlx::query_as(ONE)
+        .bind(channel.as_uuid())
+        .bind(scope.as_str())
+        .bind(installation.as_uuid())
+        .fetch_optional(conn)
+        .await?;
+    row.map(Row::into_reachable).transpose()
+}
+
+/// The commands people may use in `channel`, by bot name then as each app lists them.
+pub fn commands_of(reachable: &[Reachable]) -> Vec<CommandDto> {
+    reachable
+        .iter()
+        .flat_map(|r| {
+            r.manifest.commands().iter().map(|c| CommandDto {
+                installation_id: r.to.installation,
+                name: c.name.clone(),
+                description: c.description.clone(),
+                usage: c.usage.clone(),
+                bot: r.bot.clone(),
+            })
+        })
+        .collect()
+}

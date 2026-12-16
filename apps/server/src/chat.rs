@@ -5,9 +5,7 @@
 //! for bots are written in each change's transaction; the sender is woken after commit.
 
 use axum::http::StatusCode;
-use yapp_domain::{
-    AttachmentId, ChannelId, ClientMessageId, MessageBody, MessageId, ReactionEmoji, UserId,
-};
+use yapp_domain::{ChannelId, ClientMessageId, MessageId, ReactionEmoji, UserId};
 use yapp_protocol::gateway::{ReactionChange, ServerFrame};
 use yapp_protocol::http::MessageDto;
 
@@ -15,7 +13,7 @@ use crate::app::AppState;
 use crate::attachments;
 use crate::error::AppError;
 use crate::hub::Audience;
-use crate::messaging::{self, Content, GifEdit, PostOutcome};
+use crate::messaging::{self, Content, PostOutcome, Revision};
 use crate::reactions::{self, Changed};
 
 /// What [`post`] did: `created` is false when the same `client_message_id` had already
@@ -88,12 +86,9 @@ pub async fn edit(
     editor: UserId,
     channel: ChannelId,
     message: MessageId,
-    text: Option<MessageBody>,
-    remove: &[AttachmentId],
-    gif: GifEdit,
+    revision: Revision,
 ) -> Result<MessageDto, AppError> {
-    let edited =
-        messaging::edit_message(&state.pool, editor, channel, message, text, remove, gif).await?;
+    let edited = messaging::edit_message(&state.pool, editor, channel, message, revision).await?;
     state.events_queued();
     attachments::delete_objects(state, &edited.files).await;
     let (frame, audience) = crate::threads::updated(edited.message.clone());

@@ -12,7 +12,9 @@ use yapp_protocol::http::{
     AttachmentDto, AuditAction, CallRecordDto, ChannelDto, GifDto, MessageDto, ReplyRef, ThreadDto,
     WorkspaceDto,
 };
+use yapp_protocol::interactions::ComponentDto;
 
+use crate::apps::components::Components;
 use crate::apps::outbox;
 use crate::authz;
 use crate::blocks;
@@ -79,6 +81,7 @@ pub(crate) struct MessageRow {
     reply_to_thread_seq: Option<i64>,
     thread_root: Option<Uuid>,
     thread_seq: Option<i64>,
+    components: Option<sqlx::types::Json<Vec<ComponentDto>>>,
 }
 
 impl MessageRow {
@@ -117,6 +120,7 @@ impl MessageRow {
             thread_seq: self.thread_seq.map(seq_of).transpose()?,
             // Put on by `threads::attach` where it's wanted (history, a thread's root).
             thread: None,
+            components: self.components.map(|c| c.0).unwrap_or_default(),
         })
     }
 }
@@ -137,7 +141,7 @@ macro_rules! select_messages {
              'sticker', a.sticker) \
              ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments, \
          m.reply_to, r.seq AS reply_to_seq, m.gif, m.call, r.thread_seq AS reply_to_thread_seq, \
-         m.thread_root, m.thread_seq \
+         m.thread_root, m.thread_seq, m.components \
          FROM messages m JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages r ON r.id = m.reply_to "
     };
@@ -152,6 +156,7 @@ pub struct Content {
     reply_to: Option<MessageId>,
     gif: Option<GifDto>,
     thread_root: Option<MessageId>,
+    components: Components,
 }
 
 impl Content {
@@ -172,6 +177,7 @@ impl Content {
             reply_to: None,
             gif: None,
             thread_root: None,
+            components: Components::default(),
         })
     }
 
@@ -200,6 +206,11 @@ impl Content {
         }
     }
 
+    /// With a bot's buttons and select (M3 slice 5), checked by the caller's rules.
+    pub fn with_components(self, components: Components) -> Self {
+        Content { components, ..self }
+    }
+
     fn is_empty(&self) -> bool {
         self.body.is_empty() && self.attachments.is_empty() && self.gif.is_none()
     }
@@ -213,6 +224,7 @@ impl From<MessageBody> for Content {
             reply_to: None,
             gif: None,
             thread_root: None,
+            components: Components::default(),
         }
     }
 }
@@ -357,7 +369,7 @@ async fn try_post(
     let id = MessageId::new();
     sqlx::query(
         "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body, reply_to, gif, \
-         thread_root, thread_seq) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+         thread_root, thread_seq, components) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(id.as_uuid())
     .bind(channel.as_uuid())
@@ -369,6 +381,7 @@ async fn try_post(
     .bind(content.gif.clone().map(sqlx::types::Json))
     .bind(content.thread_root.map(|m| m.as_uuid()))
     .bind(thread_seq)
+    .bind(components_json(&content.components))
     .execute(&mut *tx)
     .await?;
     attach(&mut tx, id, author, channel, &content.attachments).await?;
@@ -606,16 +619,42 @@ async fn finish_change(
     Ok(changed)
 }
 
+/// What an edit changes: the text always; files, the GIF and components as asked.
+pub struct Revision {
+    pub body: Option<MessageBody>,
+    /// Files to take off it.
+    pub remove: Vec<AttachmentId>,
+    pub gif: GifEdit,
+    /// A bot's new components; `None` keeps them.
+    pub components: Option<Components>,
+}
+
+impl Revision {
+    /// New text, everything else kept.
+    pub fn text(body: Option<MessageBody>) -> Self {
+        Revision {
+            body,
+            remove: Vec::new(),
+            gif: GifEdit::Keep,
+            components: None,
+        }
+    }
+}
+
 /// Replace the text of your own message. Deleted messages can't be edited.
 pub async fn edit_message(
     pool: &PgPool,
     actor: UserId,
     channel: ChannelId,
     message: MessageId,
-    body: Option<MessageBody>,
-    remove: &[AttachmentId],
-    gif: GifEdit,
+    revision: Revision,
 ) -> Result<Edited, AppError> {
+    let Revision {
+        body,
+        remove,
+        gif,
+        components,
+    } = revision;
     let mut tx = pool.begin().await?;
     let found = lock_for_change(&mut tx, actor, channel, message).await?;
     if found.author != actor {
@@ -673,13 +712,16 @@ pub async fn edit_message(
     };
     sqlx::query(
         "UPDATE messages SET body = $2, edited_at = now(), rev = $3,
-         gif = CASE WHEN $4 THEN $5 ELSE gif END WHERE id = $1",
+         gif = CASE WHEN $4 THEN $5 ELSE gif END,
+         components = CASE WHEN $6 THEN $7 ELSE components END WHERE id = $1",
     )
     .bind(message.as_uuid())
     .bind(body.as_ref().map_or("", MessageBody::as_str))
     .bind(found.rev)
     .bind(change_gif)
     .bind(new_gif)
+    .bind(components.is_some())
+    .bind(components.as_ref().and_then(components_json))
     .execute(&mut *tx)
     .await?;
     Ok(Edited {
@@ -758,7 +800,8 @@ pub async fn delete_message(
         });
     }
     sqlx::query(
-        "UPDATE messages SET body = '', gif = NULL, deleted_at = now(), rev = $2 WHERE id = $1",
+        "UPDATE messages SET body = '', gif = NULL, components = NULL, deleted_at = now(), \
+         rev = $2 WHERE id = $1",
     )
     .bind(message.as_uuid())
     .bind(found.rev)
@@ -914,4 +957,9 @@ pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<Worksp
             })
         })
         .collect()
+}
+
+/// A message's components as stored: none when there are none.
+fn components_json(c: &Components) -> Option<sqlx::types::Json<&[ComponentDto]>> {
+    (!c.is_empty()).then(|| sqlx::types::Json(c.as_slice()))
 }

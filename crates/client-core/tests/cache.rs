@@ -37,6 +37,7 @@ fn seq(n: i64) -> Seq {
 
 fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
     MessageDto {
+        components: Vec::new(),
         id: MessageId::new(),
         channel_id: ch,
         seq: Some(seq(n)),
@@ -590,6 +591,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              ALTER TABLE messages DROP COLUMN thread_root;
              ALTER TABLE messages DROP COLUMN thread_seq;
              ALTER TABLE outbox DROP COLUMN thread_root;
+             ALTER TABLE messages DROP COLUMN components;
              PRAGMA user_version = 16;",
         )
         .unwrap();
@@ -696,7 +698,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 19);
+    assert_eq!(version, 20);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -829,6 +831,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              ALTER TABLE messages DROP COLUMN reply_to_seq;
              ALTER TABLE messages DROP COLUMN gif;
              ALTER TABLE messages DROP COLUMN call;
+             ALTER TABLE messages DROP COLUMN components;
              DROP TABLE prefs;
              ALTER TABLE users DROP COLUMN avatar_id;
              ALTER TABLE messages DROP COLUMN edited_at_ms;
@@ -957,6 +960,7 @@ async fn an_older_reaction_frame_cant_undo_a_newer_one_and_edits_keep_reactions(
     assert_eq!(shown(&f.cache), vec![(2, true)]);
 
     let edited = MessageDto {
+        components: Vec::new(),
         body: "pizza!".into(),
         rev: 3,
         edited_at: Some(datetime!(2026-12-14 05:00:00 UTC)),
@@ -993,6 +997,7 @@ async fn reactions_and_edits_arriving_out_of_order_both_land() {
         added: true,
     };
     let edit = |rev, body: &str| MessageDto {
+        components: Vec::new(),
         body: body.into(),
         rev,
         edited_at: Some(datetime!(2026-12-14 05:00:00 UTC)),
@@ -1050,12 +1055,14 @@ async fn a_newer_copy_with_no_reactions_clears_held_ones() {
         me: false,
     };
     let held = MessageDto {
+        components: Vec::new(),
         rev: 2,
         reactions: Some(vec![wave]),
         ..m.clone()
     };
     f.cache.apply_messages(vec![held]).await.unwrap();
     let newer = MessageDto {
+        components: Vec::new(),
         rev: 3,
         reactions: Some(Vec::new()),
         ..m.clone()

@@ -107,6 +107,11 @@ id_type!(
     DeliveryId
 );
 id_type!(
+    /// One person's use of an app's command or button (ADR-0016, M3 slice 5): answered
+    /// once, only by that installation's bot, within seconds.
+    InteractionId
+);
+id_type!(
     /// Client-generated idempotency key for a message send (ADR-0004).
     ClientMessageId
 );

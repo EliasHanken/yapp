@@ -1,0 +1,362 @@
+//! Interactions (M3 slice 5, ADR-0016 section 7): a person uses an app's slash command,
+//! or clicks a button or chooses in a select on its bot's message; the bot gets an
+//! `interaction` event (through the outbox, by webhook or the bot gateway) and answers it
+//! once, before it expires: in the channel, or only to that person.
+//!
+//! - **Who may interact**: someone who may post in the channel, with an app installed in
+//!   its workspace, enabled, not switched off, approved for the scope (`commands`), and
+//!   whose bot can read the channel. A command must be in the approved version; a click
+//!   must name a component the bot's message carries. Each person's interactions count
+//!   against their own limit.
+//! - **Who may answer**: only that installation's bot, with the scope still approved,
+//!   once, before the interaction expires. An answer in the channel needs what posting
+//!   needs; an answer only to the person is sent to their connections alone and never
+//!   stored.
+
+use std::time::Instant;
+
+use sqlx::PgConnection;
+use time::OffsetDateTime;
+use uuid::Uuid;
+use yapp_app_manifest::Scope;
+use yapp_domain::{ChannelId, ClientMessageId, InteractionId, MessageBody, MessageId, UserId};
+use yapp_protocol::bot::{BotMemberDto, BotMessageDto};
+use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::http::{MessageDto, RateLimitKind, UserDto};
+use yapp_protocol::interactions::{
+    BotAnswerRequest, BotAnswerResponse, CommandsResponse, ComponentDto, EphemeralMessage,
+    InteractRequest, InteractResponse, InteractionAction, InteractionData,
+};
+
+use crate::app::AppState;
+use crate::apps::bot::BotPrincipal;
+use crate::apps::commands::{self, Reachable};
+use crate::apps::components::Components;
+use crate::apps::limits::Use;
+use crate::apps::outbox;
+use crate::authz;
+use crate::chat;
+use crate::error::AppError;
+use crate::messaging::Content;
+
+/// `GET /v1/channels/{id}/commands`: the commands `person` may use in `channel`.
+pub async fn commands(
+    state: &AppState,
+    person: UserId,
+    channel: ChannelId,
+) -> Result<CommandsResponse, AppError> {
+    let mut conn = state.pool.acquire().await?;
+    if !authz::can_read(&mut conn, person, channel).await? {
+        return Err(AppError::NotFound);
+    }
+    let reachable = commands::reachable(&mut conn, channel, Scope::Commands).await?;
+    Ok(CommandsResponse {
+        commands: commands::commands_of(&reachable),
+    })
+}
+
+/// `POST /v1/channels/{id}/interactions`: `person` uses a command or a component.
+pub async fn interact(
+    state: &AppState,
+    person: &UserDto,
+    channel: ChannelId,
+    req: InteractRequest,
+) -> Result<InteractResponse, AppError> {
+    state.limit(RateLimitKind::Interactions, person.id)?;
+    let mut tx = state.pool.begin().await?;
+    if !authz::can_post(&mut tx, person.id, channel).await? {
+        return Err(AppError::NotFound);
+    }
+    let (target, action) = match req {
+        InteractRequest::Command {
+            installation_id,
+            name,
+            text,
+        } => {
+            let text = MessageBody::parse_optional(text.trim())
+                .map_err(|e| AppError::InvalidRequest(e.to_string()))?
+                .map(MessageBody::into_string)
+                .unwrap_or_default();
+            let target =
+                commands::reachable_one(&mut tx, channel, Scope::Commands, installation_id)
+                    .await?
+                    .filter(|r| r.manifest.commands().iter().any(|c| c.name == name))
+                    .ok_or(AppError::NotFound)?;
+            (target, InteractionAction::Command { name, text })
+        }
+        InteractRequest::Button {
+            message_id,
+            custom_id,
+        } => {
+            let target = on_message(
+                &mut tx,
+                channel,
+                message_id,
+                |c| matches!(c, ComponentDto::Button(b) if b.custom_id == custom_id),
+            )
+            .await?;
+            let action = InteractionAction::Button {
+                message_id,
+                custom_id,
+            };
+            (target, action)
+        }
+        InteractRequest::Select {
+            message_id,
+            custom_id,
+            value,
+        } => {
+            let target = on_message(&mut tx, channel, message_id, |c| {
+                matches!(c, ComponentDto::Select(s)
+                    if s.custom_id == custom_id && s.options.iter().any(|o| o.value == value))
+            })
+            .await?;
+            let action = InteractionAction::Select {
+                message_id,
+                custom_id,
+                value,
+            };
+            (target, action)
+        }
+    };
+    let id = InteractionId::new();
+    let expires_at: OffsetDateTime = sqlx::query_scalar(
+        "INSERT INTO app_interactions (id, installation_id, user_id, channel_id, scope, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6)) RETURNING expires_at",
+    )
+    .bind(id.as_uuid())
+    .bind(target.to.installation.as_uuid())
+    .bind(person.id.as_uuid())
+    .bind(channel.as_uuid())
+    .bind(Scope::Commands.as_str())
+    .bind(state.config.delivery.interaction_timeout.as_secs_f64())
+    .fetch_one(&mut *tx)
+    .await?;
+    let data = InteractionData {
+        interaction_id: id,
+        channel_id: channel,
+        user: BotMemberDto {
+            id: person.id,
+            username: person.username.clone(),
+            display_name: person.display_name.clone(),
+            avatar: person.avatar,
+            bot: false,
+        },
+        expires_at,
+        action,
+    };
+    outbox::interaction(&mut tx, target.to, &data).await?;
+    tx.commit().await?;
+    state.events_queued();
+    Ok(InteractResponse {
+        interaction_id: id,
+        expires_at,
+    })
+}
+
+/// The installation whose bot wrote `message` in `channel`, if people may interact
+/// with it there and the message carries a component `wanted` takes.
+async fn on_message(
+    conn: &mut PgConnection,
+    channel: ChannelId,
+    message: MessageId,
+    wanted: impl Fn(&ComponentDto) -> bool,
+) -> Result<Reachable, AppError> {
+    let found: Option<(Uuid, Option<sqlx::types::Json<Vec<ComponentDto>>>)> = sqlx::query_as(
+        "SELECT i.id, m.components FROM messages m \
+         JOIN app_installations i ON i.bot_id = m.author_id \
+         WHERE m.id = $1 AND m.channel_id = $2 AND m.deleted_at IS NULL",
+    )
+    .bind(message.as_uuid())
+    .bind(channel.as_uuid())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((installation, Some(components))) = found else {
+        return Err(AppError::NotFound);
+    };
+    if !components.0.iter().any(wanted) {
+        return Err(AppError::NotFound);
+    }
+    let installation = yapp_domain::InstallationId::from_uuid(installation);
+    commands::reachable_one(conn, channel, Scope::Commands, installation)
+        .await?
+        .ok_or(AppError::NotFound)
+}
+
+/// An interaction as its bot finds it.
+#[derive(sqlx::FromRow)]
+struct Pending {
+    user_id: Uuid,
+    channel_id: Uuid,
+    scope: String,
+}
+
+/// `POST /v1/bot/interactions/{id}/answer`, checked in the bot API's order: the limit,
+/// the scope, the read rule, then the interaction's own rule (its bot's, once, in time).
+pub async fn answer(
+    state: &AppState,
+    bot: &BotPrincipal,
+    id: InteractionId,
+    req: BotAnswerRequest,
+) -> Result<BotAnswerResponse, AppError> {
+    state
+        .bot_limiter
+        .take(
+            bot.installation,
+            state.config.bot_limits.lowered_by(bot.asked),
+            Use::Answer,
+            Instant::now(),
+        )
+        .map_err(AppError::BotLimited)?;
+    // Another installation's interaction is the same 404 as none at all.
+    let pending: Pending = sqlx::query_as(
+        "SELECT user_id, channel_id, scope FROM app_interactions \
+         WHERE id = $1 AND installation_id = $2",
+    )
+    .bind(id.as_uuid())
+    .bind(bot.installation.as_uuid())
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let scope = Scope::parse(&pending.scope).ok_or(AppError::NotFound)?;
+    if !bot.scopes.contains(&scope) {
+        return Err(AppError::MissingScope(scope));
+    }
+    let reply = Reply::parse(req)?;
+    let channel = ChannelId::from_uuid(pending.channel_id);
+    let person = UserId::from_uuid(pending.user_id);
+    {
+        let mut conn = state.pool.acquire().await?;
+        let allowed = match &reply {
+            Reply::InChannel { .. } => authz::can_post(&mut conn, bot.user.id, channel).await?,
+            Reply::OnlyTo(_) => authz::can_read(&mut conn, person, channel).await?,
+            Reply::Acknowledge => true,
+        };
+        if !allowed {
+            return Err(AppError::NotFound);
+        }
+    }
+    let claimed: Option<bool> = sqlx::query_scalar(
+        "UPDATE app_interactions SET answered_at = now() \
+         WHERE id = $1 AND installation_id = $2 AND answered_at IS NULL AND expires_at > now() \
+         RETURNING true",
+    )
+    .bind(id.as_uuid())
+    .bind(bot.installation.as_uuid())
+    .fetch_optional(&state.pool)
+    .await?;
+    if claimed.is_none() {
+        return Err(AppError::InteractionExpired);
+    }
+    let posted = match reply {
+        Reply::InChannel { body, components } => {
+            let content = Content::from(body).with_components(components);
+            // The interaction's id makes a retried answer post once.
+            let key = ClientMessageId::from_uuid(id.as_uuid());
+            match chat::post(state, bot.user.id, channel, key, content).await {
+                Ok(sent) => Some(sent.message),
+                Err(e) => {
+                    // Not posted: give the claim back, so the bot may try again while
+                    // the interaction lasts (a post that did land is found by its key).
+                    release(state, bot, id).await;
+                    return Err(e);
+                }
+            }
+        }
+        Reply::OnlyTo(body) => {
+            let frame = ServerFrame::EphemeralMessage(EphemeralMessage {
+                interaction_id: id,
+                message: ephemeral(bot, channel, id, body),
+            });
+            state.hub.send_to_user(person, &frame);
+            None
+        }
+        Reply::Acknowledge => None,
+    };
+    state.hub.send_to_user(
+        person,
+        &ServerFrame::InteractionAnswered { interaction_id: id },
+    );
+    let message: Option<BotMessageDto> = posted.map(|m| crate::apps::api::bot_message(&m, true));
+    Ok(BotAnswerResponse { message })
+}
+
+/// Undo the claim on interaction `id` after its answer failed to post.
+async fn release(state: &AppState, bot: &BotPrincipal, id: InteractionId) {
+    let released = sqlx::query(
+        "UPDATE app_interactions SET answered_at = NULL WHERE id = $1 AND installation_id = $2",
+    )
+    .bind(id.as_uuid())
+    .bind(bot.installation.as_uuid())
+    .execute(&state.pool)
+    .await;
+    if let Err(e) = released {
+        tracing::warn!(error = %e, "releasing an interaction whose answer failed");
+    }
+}
+
+/// How a bot answers.
+enum Reply {
+    /// A message in the channel, maybe with components.
+    InChannel {
+        body: MessageBody,
+        components: Components,
+    },
+    /// Text only the person sees.
+    OnlyTo(MessageBody),
+    /// No message: the click is taken.
+    Acknowledge,
+}
+
+impl Reply {
+    fn parse(req: BotAnswerRequest) -> Result<Reply, AppError> {
+        let components = Components::parse(req.components)?;
+        let body = req
+            .body
+            .map(|b| MessageBody::parse(&b))
+            .transpose()
+            .map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+        match (body, req.ephemeral) {
+            (None, false) if components.is_empty() => Ok(Reply::Acknowledge),
+            (None, _) => Err(AppError::InvalidRequest(
+                "an answer with components or only for the person needs a body".into(),
+            )),
+            (Some(body), true) if components.is_empty() => Ok(Reply::OnlyTo(body)),
+            (Some(_), true) => Err(AppError::InvalidRequest(
+                "an answer only for the person is text only".into(),
+            )),
+            (Some(body), false) => Ok(Reply::InChannel { body, components }),
+        }
+    }
+}
+
+/// The message only the person sees: shaped like any other, but with no seq, and stored
+/// nowhere.
+fn ephemeral(
+    bot: &BotPrincipal,
+    channel: ChannelId,
+    id: InteractionId,
+    body: MessageBody,
+) -> MessageDto {
+    MessageDto {
+        id: MessageId::new(),
+        channel_id: channel,
+        seq: None,
+        author: bot.user.clone(),
+        client_message_id: ClientMessageId::from_uuid(id.as_uuid()),
+        body: body.into_string(),
+        created_at: OffsetDateTime::now_utc(),
+        edited_at: None,
+        deleted: false,
+        rev: 0,
+        attachments: Vec::new(),
+        reply_to: None,
+        reactions: None,
+        gif: None,
+        call: None,
+        thread_root: None,
+        thread_seq: None,
+        thread: None,
+        components: Vec::new(),
+    }
+}

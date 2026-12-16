@@ -78,6 +78,8 @@ pub(crate) struct Shared {
     pub(crate) thread_catch_up: std::sync::Mutex<crate::threads::CatchUp>,
     /// Who is typing where, and when you last said you were.
     pub(crate) typists: crate::typing::Typists,
+    /// Interactions waiting for bots' answers, and answers only you see.
+    pub(crate) interactions: crate::interactions::Interactions,
     /// Keeps an older workspace list from replacing a newer one.
     pub(crate) directory_order: crate::directory::FetchOrder,
     pub(crate) backlog: crate::backlog::Backlog,
@@ -497,6 +499,15 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 return Some(Outcome::Retry);
             }
         },
+        ServerFrame::InteractionAnswered { interaction_id } => {
+            if let Some(channel) = sh.interactions.answered(interaction_id) {
+                crate::interactions::changed(&sh.events, channel);
+            }
+        }
+        ServerFrame::EphemeralMessage(answer) => {
+            let channel = sh.interactions.ephemeral(answer);
+            crate::interactions::changed(&sh.events, channel);
+        }
         ServerFrame::TypingStarted {
             channel_id,
             user_id,

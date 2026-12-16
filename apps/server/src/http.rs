@@ -818,16 +818,13 @@ pub async fn edit_message(
             )
         }
     };
-    let edited = crate::chat::edit(
-        &state,
-        session.user.id,
-        channel,
-        message,
-        text,
-        &req.remove_attachments,
+    let revision = messaging::Revision {
+        body: text,
+        remove: req.remove_attachments,
         gif,
-    )
-    .await?;
+        components: None,
+    };
+    let edited = crate::chat::edit(&state, session.user.id, channel, message, revision).await?;
     if let Some((gifs, id, query)) = shared {
         gifs.report_sent(state.pool.clone(), session.user.id, id, query);
     }
