@@ -87,6 +87,7 @@ mod tests {
 
     fn row(author: UserId, state: DeliveryState, body: &str) -> MessageView {
         MessageView {
+            components: Vec::new(),
             local_id: 1,
             id: matches!(state, DeliveryState::Sent).then(MessageId::new),
             seq: None,

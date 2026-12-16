@@ -689,6 +689,29 @@ impl Api {
         self.send(reqwest::Method::DELETE, &path).await
     }
 
+    pub(crate) async fn commands(
+        &self,
+        channel: ChannelId,
+    ) -> Result<Vec<yapp_protocol::interactions::CommandDto>, ApiError> {
+        let body: yapp_protocol::interactions::CommandsResponse = self
+            .get_json(&format!("/v1/channels/{channel}/commands"))
+            .await?;
+        Ok(body.commands)
+    }
+
+    pub(crate) async fn interact(
+        &self,
+        channel: ChannelId,
+        req: &yapp_protocol::interactions::InteractRequest,
+    ) -> Result<yapp_protocol::interactions::InteractResponse, ApiError> {
+        let path = format!("/v1/channels/{channel}/interactions");
+        self.send_json(reqwest::Method::POST, &path, req)
+            .await?
+            .json()
+            .await
+            .map_err(transport)
+    }
+
     pub(crate) async fn channel_members(
         &self,
         channel: ChannelId,

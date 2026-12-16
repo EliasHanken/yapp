@@ -455,6 +455,12 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(apps::bot_react).delete(apps::bot_unreact),
         )
         .route(
+            "/v1/bot/interactions/{id}/answer",
+            post(apps::bot_answer),
+        )
+        .route("/v1/channels/{id}/commands", get(apps::channel_commands))
+        .route("/v1/channels/{id}/interactions", post(apps::interact))
+        .route(
             "/v1/workspaces/{id}/members/{user_id}/role",
             axum::routing::put(http::set_role),
         )

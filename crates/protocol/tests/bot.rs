@@ -34,6 +34,7 @@ fn check<T: Serialize>(name: &str, value: &T) {
 
 fn message() -> BotMessageDto {
     BotMessageDto {
+        components: Vec::new(),
         id: MessageId::from_uuid(uid(40)),
         channel_id: ChannelId::from_uuid(uid(10)),
         seq: Some(Seq::try_from(42).unwrap()),
@@ -58,6 +59,7 @@ fn golden_bot_api() {
             messages: vec![
                 message(),
                 BotMessageDto {
+                    components: Vec::new(),
                     id: MessageId::from_uuid(uid(41)),
                     seq: None,
                     thread_root: Some(MessageId::from_uuid(uid(40))),
@@ -82,12 +84,14 @@ fn golden_bot_api() {
             body: "Poll: lunch?".into(),
             reply_to: None,
             thread_root: Some(MessageId::from_uuid(uid(40))),
+            components: Vec::new(),
         },
     );
     check(
         "bot_edit_request",
         &BotEditRequest {
             body: "Poll: lunch at 12?".into(),
+            components: None,
         },
     );
     check(

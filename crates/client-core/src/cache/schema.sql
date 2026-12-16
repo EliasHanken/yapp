@@ -78,6 +78,8 @@ CREATE TABLE messages (
     gif               TEXT,
     -- The record of a conversation's call, as JSON (CallRecordDto); NULL otherwise.
     call              TEXT,
+    -- A bot's buttons and select, as JSON (a list of ComponentDto); NULL for none.
+    components        TEXT,
     -- A thread reply (ADR-0015): its root's server id, and its place in the thread once
     -- sent. One only in the thread has no seq, so "no seq" doesn't mean "not sent": a
     -- row is local (pending or failed) when state <> 'sent'.

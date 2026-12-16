@@ -206,6 +206,7 @@ mod tests {
 
     fn row(author: UserId, seq: Option<i64>) -> MessageView {
         MessageView {
+            components: Vec::new(),
             local_id: seq.unwrap_or(-1),
             id: None,
             seq: seq.map(|s| Seq::try_from(s).unwrap()),

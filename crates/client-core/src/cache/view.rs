@@ -25,7 +25,8 @@ macro_rules! select_rows {
          m.reply_to, coalesce(q.seq, m.reply_to_seq), q.local_id, q.author_id, \
          coalesce(qu.username, ''), coalesce(qu.display_name, ''), qu.avatar_id, q.body, q.deleted, \
          q.attachments, m.channel_id, m.gif, q.gif IS NOT NULL, m.call, \
-         m.thread_root, m.thread_seq, t.reply_count, t.last_reply_at_ms, t.repliers \
+         m.thread_root, m.thread_seq, t.reply_count, t.last_reply_at_ms, t.repliers, \
+         m.components \
          FROM messages m \
          LEFT JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages q ON q.id = m.reply_to \
@@ -70,6 +71,8 @@ pub struct MessageView {
     pub thread_seq: Option<Seq>,
     /// The thread under it, if it has replies.
     pub thread: Option<ThreadSummary>,
+    /// A bot's buttons and select: clicking one is an interaction.
+    pub components: Vec<yapp_protocol::interactions::ComponentDto>,
 }
 
 /// A thread under a message, as its summary line shows it.
@@ -234,6 +237,7 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
             .get::<_, Option<i64>>(29)?
             .and_then(|s| Seq::try_from(s).ok()),
         thread: map_thread(r)?,
+        components: super::components_from(r.get(33)?),
     })
 }
 

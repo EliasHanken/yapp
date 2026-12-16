@@ -7,7 +7,7 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
-use yapp_domain::{AppId, ChannelId, InstallationId, MessageId, WorkspaceId};
+use yapp_domain::{AppId, ChannelId, InstallationId, InteractionId, MessageId, WorkspaceId};
 use yapp_protocol::apps::{
     AppDto, Approval, BotSelfDto, BotTokenResponse, InstallAppRequest, InstallAppResponse,
     InstallationDto, ListAppsResponse, ListInstallationsResponse, ManifestUpload,
@@ -16,10 +16,13 @@ use yapp_protocol::apps::{
 use yapp_protocol::bot::{
     BotEditRequest, BotHistoryResponse, BotMembersResponse, BotMessageDto, BotPostRequest,
 };
+use yapp_protocol::interactions::{
+    BotAnswerRequest, BotAnswerResponse, CommandsResponse, InteractRequest, InteractResponse,
+};
 
 use crate::app::AppState;
 use crate::apps::bot::{self, BotPrincipal};
-use crate::apps::{api, installs, registry};
+use crate::apps::{api, installs, interactions, registry};
 use crate::auth::AuthedSession;
 use crate::error::AppError;
 use crate::http::{HistoryQuery, json_error, parse_id, require_instance_admin};
@@ -305,4 +308,42 @@ async fn bot_reaction(
     let message = parse_id::<MessageId>(&message)?;
     api::react(&state, &bot, channel, message, &emoji, on).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /v1/channels/{id}/commands`: the slash commands you may use there.
+pub async fn channel_commands(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+) -> Result<Json<CommandsResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    interactions::commands(&state, session.user.id, channel)
+        .await
+        .map(Json)
+}
+
+/// `POST /v1/channels/{id}/interactions`: use a command, or a bot message's button or
+/// select.
+pub async fn interact(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+    body: Result<Json<InteractRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<InteractResponse>), AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    let started = interactions::interact(&state, &session.user, channel, req).await?;
+    Ok((StatusCode::ACCEPTED, Json(started)))
+}
+
+/// `POST /v1/bot/interactions/{id}/answer`.
+pub async fn bot_answer(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path(id): Path<String>,
+    body: Result<Json<BotAnswerRequest>, JsonRejection>,
+) -> Result<Json<BotAnswerResponse>, AppError> {
+    let id = parse_id::<InteractionId>(&id)?;
+    let Json(req) = body.map_err(json_error)?;
+    interactions::answer(&state, &bot, id, req).await.map(Json)
 }

@@ -10,6 +10,7 @@ pub mod bot_gateway;
 pub mod events;
 pub mod gateway;
 pub mod http;
+pub mod interactions;
 pub mod invite;
 pub mod share;
 pub mod version;

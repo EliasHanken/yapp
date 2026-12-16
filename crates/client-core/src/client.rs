@@ -179,6 +179,12 @@ pub enum ClientEvent {
     DeclinesChanged {
         channel_id: ChannelId,
     },
+    /// An interaction in a channel was answered or failed, or an answer only you see
+    /// came or went (see [`ClientHandle::interaction`] and
+    /// [`ClientHandle::ephemeral_in`]).
+    InteractionsChanged {
+        channel_id: ChannelId,
+    },
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
@@ -439,6 +445,7 @@ impl ClientHandle {
             public_origin: Default::default(),
             thread_catch_up: Default::default(),
             typists: Default::default(),
+            interactions: Default::default(),
             directory_order: Default::default(),
             backlog: Default::default(),
         })

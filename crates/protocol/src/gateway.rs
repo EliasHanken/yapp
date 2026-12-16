@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{
-    ChannelId, MessageId, Presence, ReactionEmoji, Seq, Status, UserId, WorkspaceId,
+    ChannelId, InteractionId, MessageId, Presence, ReactionEmoji, Seq, Status, UserId, WorkspaceId,
 };
 
 use crate::http::{MessageDto, ReactionDto, ThreadDto, UserDto, VoiceStateDto};
+use crate::interactions::EphemeralMessage;
 
 /// Maximum size of one gateway frame in bytes.
 pub const MAX_FRAME_BYTES: usize = 65536;
@@ -176,6 +177,14 @@ pub enum ServerFrame {
     /// A thread's summary changed (`threads.v1`): keep it if its `rev` is newer.
     #[serde(rename = "thread.updated")]
     ThreadUpdated { thread: ThreadDto },
+    /// A bot answered your interaction (M3 slice 5): stop waiting for it. Sent only to
+    /// your own connections.
+    #[serde(rename = "interaction.answered")]
+    InteractionAnswered { interaction_id: InteractionId },
+    /// A bot's answer to your interaction that only you see (M3 slice 5). Sent only to
+    /// your own connections, never stored: keep it in memory for as long as you show it.
+    #[serde(rename = "message.ephemeral")]
+    EphemeralMessage(EphemeralMessage),
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -288,6 +297,8 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "thread.reply",
     "thread.reply_updated",
     "thread.updated",
+    "interaction.answered",
+    "message.ephemeral",
     "channel.reset",
     "channel.unavailable",
     "resync_required",
