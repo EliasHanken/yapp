@@ -41,7 +41,10 @@ pub use share::{
     PICK_WAIT, Picture, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames, SharePicking,
     ShareSource, ShareStop, ShareSupport, ShareTarget,
 };
-pub use stats::{CallQuality, CallStats, MeasuredPerson, MeasuredStats, PersonStats, Reception};
+pub use stats::{
+    CallQuality, CallStats, MeasuredPerson, MeasuredShare, MeasuredStats, PersonStats, Reception,
+    ShareStats, ShareVideo,
+};
 
 use crate::client::ClientHandle;
 

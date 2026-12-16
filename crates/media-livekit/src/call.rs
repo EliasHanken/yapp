@@ -372,15 +372,18 @@ impl Drop for LiveKitCall {
     }
 }
 
-/// Who sends each remote audio track, by the track's id (what libwebrtc's stats call
-/// its `trackIdentifier`).
+/// Who sends each remote track, audio or video, by the track's id (what libwebrtc's
+/// stats call its `trackIdentifier`).
 fn owners(room: &Room) -> HashMap<String, String> {
     let mut owners = HashMap::new();
     for person in room.remote_participants().values() {
         for publication in person.track_publications().values() {
-            if let Some(RemoteTrack::Audio(track)) = publication.track() {
-                owners.insert(track.rtc_track().id(), person.identity().to_string());
-            }
+            let id = match publication.track() {
+                Some(RemoteTrack::Audio(track)) => track.rtc_track().id(),
+                Some(RemoteTrack::Video(track)) => track.rtc_track().id(),
+                None => continue,
+            };
+            owners.insert(id, person.identity().to_string());
         }
     }
     owners
