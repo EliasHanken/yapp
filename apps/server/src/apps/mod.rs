@@ -22,5 +22,7 @@ pub mod queue;
 pub mod registry;
 pub mod rules;
 pub mod signing;
+pub mod widget_tree;
+pub mod widgets;
 
 pub use installs::is_bot;

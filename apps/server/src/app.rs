@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -455,6 +455,11 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(apps::bot_react).delete(apps::bot_unreact),
         )
         .route("/v1/bot/interactions/{id}/answer", post(apps::bot_answer))
+        .route(
+            "/v1/bot/channels/{id}/widgets/{widget_id}",
+            put(apps::bot_set_widget).delete(apps::bot_clear_widget),
+        )
+        .route("/v1/channels/{id}/widgets", get(apps::channel_widgets))
         .route("/v1/channels/{id}/commands", get(apps::channel_commands))
         .route("/v1/channels/{id}/interactions", post(apps::interact))
         .route(

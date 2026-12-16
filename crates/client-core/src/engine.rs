@@ -504,6 +504,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 crate::interactions::changed(&sh.events, channel);
             }
         }
+        ServerFrame::WidgetsChanged { channel_id } => {
+            let _ = sh.events.send(ClientEvent::WidgetsChanged { channel_id });
+        }
         ServerFrame::EphemeralMessage(answer) => {
             let channel = sh.interactions.ephemeral(answer);
             crate::interactions::changed(&sh.events, channel);

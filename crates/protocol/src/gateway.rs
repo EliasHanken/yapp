@@ -185,6 +185,10 @@ pub enum ServerFrame {
     /// your own connections, never stored: keep it in memory for as long as you show it.
     #[serde(rename = "message.ephemeral")]
     EphemeralMessage(EphemeralMessage),
+    /// What an app's widgets show in a channel changed (M3 slice 6): fetch
+    /// `GET /v1/channels/{id}/widgets` again if you show them.
+    #[serde(rename = "widgets.changed")]
+    WidgetsChanged { channel_id: ChannelId },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -299,6 +303,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "thread.updated",
     "interaction.answered",
     "message.ephemeral",
+    "widgets.changed",
     "channel.reset",
     "channel.unavailable",
     "resync_required",
