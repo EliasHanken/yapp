@@ -86,11 +86,45 @@ pub fn draft_command<'a>(
     }
 }
 
+/// The list of commands open over the composer, if any.
+#[derive(Debug, Clone, Copy)]
+pub enum Offered<'a> {
+    Nothing,
+    /// Those matching the `/name` being typed.
+    Suggestions(&'a [CommandDto]),
+    /// Those sharing the name used, to pick the one meant: nothing runs until one is.
+    Choice(&'a [CommandDto]),
+}
+
+/// Taking the first suggestion (Tab, or Enter on an unfinished name).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Completion<'a> {
+    /// The draft becomes this command.
+    Take(&'a CommandDto),
+    /// Several apps have its name: never one of them silently, the person picks.
+    Choose(Vec<&'a CommandDto>),
+}
+
+/// Take the first of `suggested`, unless another of the channel's `commands` has its
+/// name: then those are offered to choose from.
+pub fn complete<'a>(
+    suggested: &'a [CommandDto],
+    commands: &'a [CommandDto],
+) -> Option<Completion<'a>> {
+    let first = suggested.first()?;
+    let same: Vec<&CommandDto> = commands.iter().filter(|c| c.name == first.name).collect();
+    Some(if same.len() > 1 {
+        Completion::Choose(same)
+    } else {
+        Completion::Take(first)
+    })
+}
+
 /// What Enter does with a draft in the channel's composer.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Enter<'a> {
-    /// Commands are suggested: take the first, as Tab does (the name is unfinished).
-    Complete,
+    /// Commands are suggested: take this one, the first, as Tab does.
+    Complete(&'a CommandDto),
     /// Send this as a message: not a command (`//text` is the literal `/text`).
     Message(&'a str),
     /// Send this command, with what follows its name.
@@ -102,15 +136,23 @@ pub enum Enter<'a> {
 }
 
 /// What Enter does with `text`, given the channel's `commands`, the one `picked` from
-/// the suggestions, and whether suggestions are showing.
+/// the suggestions, and the list `offered` over the composer.
 pub fn on_enter<'a>(
     text: &'a str,
     commands: &'a [CommandDto],
     picked: Option<&PickedCommand>,
-    suggesting: bool,
+    offered: Offered<'a>,
 ) -> Enter<'a> {
-    if suggesting {
-        return Enter::Complete;
+    match offered {
+        Offered::Suggestions(suggested) => match complete(suggested, commands) {
+            Some(Completion::Take(command)) => return Enter::Complete(command),
+            Some(Completion::Choose(found)) => return Enter::Choose(found),
+            None => {}
+        },
+        Offered::Choice(found) if !found.is_empty() => {
+            return Enter::Choose(found.iter().collect());
+        }
+        Offered::Choice(_) | Offered::Nothing => {}
     }
     let start = text.trim_start();
     if start.starts_with("//") {
@@ -252,51 +294,91 @@ mod tests {
         );
     }
 
+    fn suggested(query: &str, all: &[CommandDto]) -> Vec<CommandDto> {
+        matching_commands(query, all).into_iter().cloned().collect()
+    }
+
     #[test]
     fn enter_completes_an_unfinished_name_and_never_posts_an_unknown_one() {
-        let all = [
-            command("poll", "Poll"),
-            command("poll", "Other"),
-            command("roll", "Dice"),
-        ];
-        assert_eq!(on_enter("/po", &all, None, true), Enter::Complete, "as Tab");
-        assert_eq!(on_enter("/roll", &all, None, true), Enter::Complete);
+        let all = [command("poll", "Poll"), command("roll", "Dice")];
+        let po = suggested("po", &all);
+        assert_eq!(
+            on_enter("/po", &all, None, Offered::Suggestions(&po)),
+            Enter::Complete(&all[0]),
+            "as Tab"
+        );
         assert!(matches!(
-            on_enter("/roll 2d6", &all, None, false),
+            on_enter("/roll 2d6", &all, None, Offered::Nothing),
             Enter::Use(c, "2d6") if c.name == "roll"
         ));
-        assert!(
-            matches!(on_enter("/poll Lunch?", &all, None, false), Enter::Choose(c) if c.len() == 2)
-        );
-        let picked = PickedCommand::of(&all[1]);
-        assert!(matches!(
-            on_enter("/poll Lunch?", &all, Some(&picked), false),
-            Enter::Use(c, "Lunch?") if c.bot.display_name == "Other"
-        ));
         assert_eq!(
-            on_enter("/po", &all, None, false),
+            on_enter("/po", &all, None, Offered::Nothing),
             Enter::NoSuchCommand("po")
         );
         assert_eq!(
-            on_enter("/shrug ok", &all, None, false),
+            on_enter("/shrug ok", &all, None, Offered::Nothing),
             Enter::NoSuchCommand("shrug"),
             "not posted"
         );
         assert_eq!(
-            on_enter("/shrug", &[], None, false),
+            on_enter("/shrug", &[], None, Offered::Nothing),
             Enter::NoSuchCommand("shrug")
         );
         assert_eq!(
-            on_enter("//shrug ok", &all, None, false),
+            on_enter("//shrug ok", &all, None, Offered::Nothing),
             Enter::Message("/shrug ok")
         );
         assert_eq!(
-            on_enter("hello /po", &all, None, false),
+            on_enter("hello /po", &all, None, Offered::Nothing),
             Enter::Message("hello /po")
         );
         assert_eq!(
-            on_enter("/ spaced", &all, None, false),
+            on_enter("/ spaced", &all, None, Offered::Nothing),
             Enter::Message("/ spaced")
+        );
+    }
+
+    #[test]
+    fn enter_never_picks_between_apps_with_the_same_name() {
+        let all = [
+            command("poll", "Poll"),
+            command("poll", "Other"),
+            command("pomodoro", "Tomato"),
+        ];
+        let po = suggested("po", &all);
+        let Enter::Choose(found) = on_enter("/po", &all, None, Offered::Suggestions(&po)) else {
+            panic!("a name two apps have is chosen, not completed");
+        };
+        assert_eq!(found, [&all[0], &all[1]]);
+        assert_eq!(
+            complete(&po, &all),
+            Some(Completion::Choose(vec![&all[0], &all[1]])),
+            "Tab too"
+        );
+
+        // Enter again with the choice open: still nothing sent, the choice stays.
+        let choice: Vec<CommandDto> = found.into_iter().cloned().collect();
+        let again = on_enter("/po", &all, None, Offered::Choice(&choice));
+        assert_eq!(again, Enter::Choose(vec![&choice[0], &choice[1]]));
+        assert!(matches!(
+            on_enter("/poll Lunch?", &all, None, Offered::Nothing),
+            Enter::Choose(c) if c.len() == 2
+        ));
+
+        // Picking one sends to that installation.
+        let picked = PickedCommand::of(&choice[1]);
+        let Enter::Use(command, "Lunch?") =
+            on_enter("/poll Lunch?", &all, Some(&picked), Offered::Nothing)
+        else {
+            panic!("the one picked is used");
+        };
+        assert_eq!(command.installation_id, all[1].installation_id);
+
+        // A name only one app has completes, even among shared ones.
+        let pom = suggested("pom", &all);
+        assert_eq!(
+            on_enter("/pom", &all, None, Offered::Suggestions(&pom)),
+            Enter::Complete(&all[2])
         );
     }
 }

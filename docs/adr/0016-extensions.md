@@ -353,7 +353,8 @@ and answers it once, within 3 seconds.
   it, and one not sent by its expiry is deleted. Stored interactions are deleted 10
   minutes after they expire.
 - **In the composer**: Enter on an unfinished `/name` takes the first suggestion, as Tab
-  does. A `/name` no app in the channel has is not posted (the app says so); `//text`
+  does, unless another app has its name: then neither key picks one, the apps sharing
+  it are offered, and nothing runs until the person picks one. A `/name` no app in the channel has is not posted (the app says so); `//text`
   posts `/text`.
 - **Answering**: `POST /v1/bot/interactions/{id}/answer` with the bot's token, within 3 s
   of the use. Only the installation the interaction was for can answer (anything else is

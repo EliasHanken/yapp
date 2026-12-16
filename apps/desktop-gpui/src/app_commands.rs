@@ -12,7 +12,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use yapp_client_core::commands::{
-    Enter, PickedCommand, command_being_typed, matching_commands, on_enter,
+    Completion, Enter, Offered, PickedCommand, command_being_typed, complete, matching_commands,
+    on_enter,
 };
 use yapp_client_core::interactions::{
     FAILED_SHOWN, InteractionState, InteractionTarget, WAIT_FOR_ANSWER,
@@ -25,9 +26,28 @@ use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
 
-/// Commands suggested for the `/name` being typed.
+/// Commands offered over the channel's composer: those matching the `/name` being
+/// typed, or (`choosing`) the apps sharing the name used, to pick the one meant.
 pub(crate) struct CommandMatches {
     pub(crate) found: Vec<CommandDto>,
+    pub(crate) choosing: bool,
+}
+
+impl CommandMatches {
+    fn offered(&self) -> Offered<'_> {
+        if self.choosing {
+            Offered::Choice(&self.found)
+        } else {
+            Offered::Suggestions(&self.found)
+        }
+    }
+
+    fn choice(found: Vec<&CommandDto>) -> Self {
+        CommandMatches {
+            found: found.into_iter().cloned().collect(),
+            choosing: true,
+        }
+    }
 }
 
 impl Shell {
@@ -71,7 +91,10 @@ impl Shell {
                 .into_iter()
                 .cloned()
                 .collect();
-            (!found.is_empty()).then_some(CommandMatches { found })
+            (!found.is_empty()).then_some(CommandMatches {
+                found,
+                choosing: false,
+            })
         });
         if found.is_some() || self.composer.command.is_some() {
             self.composer.command = found;
@@ -103,8 +126,22 @@ impl Shell {
         let Some(matches) = self.composer.command.take() else {
             return false;
         };
-        if let Some(first) = matches.found.first() {
-            self.use_command_match(&first.clone(), cx);
+        let commands = self.commands_here().unwrap_or_default();
+        let next = match matches.offered() {
+            Offered::Suggestions(suggested) => match complete(suggested, commands) {
+                Some(Completion::Take(command)) => Ok(command.clone()),
+                Some(Completion::Choose(found)) => Err(CommandMatches::choice(found)),
+                None => return true,
+            },
+            // Choosing: only a click (or focus and Enter) on one picks it.
+            Offered::Choice(_) | Offered::Nothing => Err(matches),
+        };
+        match next {
+            Ok(command) => self.use_command_match(&command, cx),
+            Err(open) => {
+                self.composer.command = Some(open);
+                cx.notify();
+            }
         }
         true
     }
@@ -193,12 +230,17 @@ impl Shell {
     ) -> Option<String> {
         let commands = self.commands_here().unwrap_or_default();
         let picked = self.composer.picked_command.as_ref();
-        let suggesting = self.composer.command.is_some();
-        let (command, args) = match on_enter(text, commands, picked, suggesting) {
+        let offered = self
+            .composer
+            .command
+            .as_ref()
+            .map_or(Offered::Nothing, CommandMatches::offered);
+        let (command, args) = match on_enter(text, commands, picked, offered) {
             Enter::Message(text) => return Some(text.to_owned()),
             Enter::Use(command, args) => (command.clone(), args.to_owned()),
-            Enter::Complete => {
-                self.accept_first_command(ComposeTarget::Channel, cx);
+            Enter::Complete(command) => {
+                let command = command.clone();
+                self.use_command_match(&command, cx);
                 return None;
             }
             Enter::NoSuchCommand(name) => {
@@ -209,8 +251,7 @@ impl Shell {
             }
             Enter::Choose(found) => {
                 let name = found.first().map(|c| c.name.clone()).unwrap_or_default();
-                let found = found.into_iter().cloned().collect();
-                self.composer.command = Some(CommandMatches { found });
+                self.composer.command = Some(CommandMatches::choice(found));
                 self.show_problem(format!(
                     "More than one app has /{name}: pick the one you mean."
                 ));
