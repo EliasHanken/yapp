@@ -106,6 +106,10 @@ icons! {
     ShowYourShare => "eye",
     Window => "app-window",
     Screen => "monitor",
+    Previous => "chevron-left",
+    OpenExternally => "external-link",
+    ShowInFolder => "folder-open",
+    Copy => "copy",
 }
 
 /// Serves the bundled icons to GPUI (`Application::with_assets`).

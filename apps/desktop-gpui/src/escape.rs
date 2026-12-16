@@ -1,8 +1,8 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (a question, a panel, a menu, an enlarged share, an edit, quick reactions,
-//! suggestions, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
-//! boxes see Escape first; the composer and the edit box hand it here, so it works the same
-//! from them.
+//! press (a question, a panel, the image viewer, a menu, an enlarged share, an edit, quick
+//! reactions, suggestions, a GIF in the draft, a reply, a thread, a text selection, a
+//! highlight). Text boxes see Escape first; the composer and the edit box hand it here, so
+//! it works the same from them.
 
 use gpui::{Context, Window};
 
@@ -13,6 +13,8 @@ use crate::shell::Shell;
 pub(crate) enum Layer {
     Confirm,
     Panel,
+    /// The image viewer, over the whole app.
+    ImageViewer,
     StatusMenu,
     CallDetails,
     EnlargedShare,
@@ -29,9 +31,10 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 14] = [
+    const TOP_FIRST: [Layer; 15] = [
         Layer::Confirm,
         Layer::Panel,
+        Layer::ImageViewer,
         Layer::StatusMenu,
         Layer::CallDetails,
         Layer::EnlargedShare,
@@ -60,6 +63,7 @@ impl Shell {
         };
         match layer {
             Layer::Panel => self.close_modal(window, cx),
+            Layer::ImageViewer => self.close_image_viewer(window, cx),
             Layer::StatusMenu => self.status_menu.close(),
             Layer::CallDetails => self.call_details.close(),
             Layer::EnlargedShare => self.enlarged_share = None,
@@ -122,6 +126,23 @@ mod tests {
             topmost(|l| open.contains(&l)),
             Some(Layer::EnlargedShare),
             "an enlarged share covers the messages being edited"
+        );
+    }
+
+    #[test]
+    fn the_image_viewer_closes_before_what_it_covers_but_after_a_dialog_over_it() {
+        let open = [
+            Layer::ImageViewer,
+            Layer::Edit,
+            Layer::Thread,
+            Layer::EnlargedShare,
+        ];
+        assert_eq!(topmost(|l| open.contains(&l)), Some(Layer::ImageViewer));
+        let open = [Layer::ImageViewer, Layer::Panel];
+        assert_eq!(
+            topmost(|l| open.contains(&l)),
+            Some(Layer::Panel),
+            "Settings opened over the viewer closes first"
         );
     }
 }
