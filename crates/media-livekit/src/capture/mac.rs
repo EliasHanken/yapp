@@ -51,8 +51,10 @@ use super::{
 const NV12_FULL_RANGE: u32 = u32::from_be_bytes(*b"420f");
 /// Frames a second, at most.
 const FPS: i32 = 60;
-/// Frames ScreenCaptureKit may hold for us before dropping; the spike's choice.
-const QUEUE_DEPTH: isize = 5;
+/// Frames ScreenCaptureKit may hold for us before dropping: the spike's 5, and 2 more
+/// for your own share drawn in the app, which holds the frame waiting to be drawn and
+/// the one on screen (its own surfaces, not copies; at most 8).
+const QUEUE_DEPTH: isize = 7;
 /// ScreenCaptureKit answers within a moment; past this it won't.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -114,10 +116,20 @@ impl ScreenSource for ScreenCaptureKit {
             ShareTarget::SystemPicker => picked_window(&filter),
             ShareTarget::Screen(_) => None,
         };
+        // SAFETY: a plain getter on a filter ScreenCaptureKit gave us.
+        let display = unsafe { filter.style() } == SCShareableContentStyle::Display;
+        let shows_this_app = shows_us(
+            display,
+            // A screen shared by id leaves this app out; one picked in the system's
+            // picker only where macOS says which display it is ([`leaving_us_out`]).
+            target != ShareTarget::SystemPicker || leave_us_out(display, at_least(15, 2)),
+            window.is_some_and(is_ours),
+        );
         Ok(Box::new(Opened {
             filter,
             size,
             window,
+            shows_this_app,
         }))
     }
 }
@@ -183,6 +195,26 @@ fn pick(wanted: &dyn Fn() -> bool) -> Result<Retained<SCContentFilter>, CaptureE
             "nothing was picked in the system's picker".into(),
         )),
     }
+}
+
+/// Whether what a filter captures includes this app's own windows: a whole `display`
+/// they weren't `left_out` of, or a window that is `ours`.
+fn shows_us(display: bool, left_out: bool, ours: bool) -> bool {
+    (display && !left_out) || ours
+}
+
+/// Whether window `id` is one of this app's own (asking needs no permission).
+fn is_ours(id: u32) -> bool {
+    let Ok(own) = shareable(Shareable::ThisProcess) else {
+        return false;
+    };
+    let pid = std::process::id() as i32;
+    // SAFETY: plain getters on objects ScreenCaptureKit returned.
+    unsafe { own.windows() }.iter().any(|w| unsafe {
+        w.windowID() == id
+            && w.owningApplication()
+                .is_some_and(|app| app.processID() == pid)
+    })
 }
 
 /// Whether a filter from the system's picker is rebuilt to leave this app's windows out:
@@ -539,6 +571,7 @@ struct Opened {
     size: FrameSize,
     /// The window's number, when sharing a window.
     window: Option<u32>,
+    shows_this_app: bool,
 }
 
 // SAFETY: an SCContentFilter is immutable once made, and ScreenCaptureKit takes it on
@@ -548,6 +581,10 @@ unsafe impl Send for Opened {}
 impl OpenSource for Opened {
     fn size(&self) -> FrameSize {
         self.size
+    }
+
+    fn shows_this_app(&self) -> bool {
+        self.shows_this_app
     }
 
     fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
@@ -765,6 +802,17 @@ mod tests {
             !leave_us_out(true, false),
             "before 15.2 macOS doesn't say which display a filter holds"
         );
+    }
+
+    #[test]
+    fn a_share_shows_this_app_only_if_a_display_kept_it_in_or_it_is_our_window() {
+        assert!(!shows_us(true, true, false), "a display, this app left out");
+        assert!(
+            shows_us(true, false, false),
+            "a display before macOS 15.2's picker"
+        );
+        assert!(!shows_us(false, false, false), "someone else's window");
+        assert!(shows_us(false, false, true), "a window of this app");
     }
 
     #[test]

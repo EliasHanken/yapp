@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
     ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass, NoiseFrames,
-    ShareFrames, ShareTarget,
+    PreviewSize, ShareFrames, ShareStarted, ShareTarget,
 };
 
 use crate::Audio;
@@ -341,7 +341,7 @@ impl Call for LiveKitCall {
         })
     }
 
-    fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<(), CallError>> {
+    fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
         let room = self.room.clone();
         let sharing = self.sharer.share(room, target);
         Box::pin(sharing)
@@ -358,6 +358,10 @@ impl Call for LiveKitCall {
 
     fn unwatch(&self, identity: &str) {
         self.watchers.unwatch(&self.room, identity);
+    }
+
+    fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
+        self.sharer.preview.set(preview);
     }
 
     fn hang_up(mut self: Box<Self>) -> BoxFuture<'static, ()> {

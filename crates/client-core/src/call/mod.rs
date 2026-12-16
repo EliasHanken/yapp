@@ -38,8 +38,8 @@ pub use devices::{
 pub(crate) use driver::run;
 pub use noise::NoiseSuppression;
 pub use share::{
-    PICK_WAIT, Picture, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames, SharePicking,
-    ShareSource, ShareStop, ShareSupport, ShareTarget,
+    PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames,
+    SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
 };
 pub use stats::{
     CallQuality, CallStats, MeasuredPerson, MeasuredShare, MeasuredStats, NoiseFrames, PersonStats,
@@ -47,6 +47,9 @@ pub use stats::{
 };
 
 use crate::client::ClientHandle;
+
+/// The preference that keeps your own share hidden from your call's stage.
+const HIDE_YOUR_SHARE: &str = "share.hide_your_own";
 
 /// A future an adapter returns; boxed so that adapters can sit behind `dyn`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -129,7 +132,7 @@ pub trait Call: Send {
     /// anything shared now. Done once it is captured and published. If the capture
     /// later stops by itself (the window closed), the engine says so with
     /// [`CallEvent::ShareEnded`]. Engines that can't share say so here (the default).
-    fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<(), CallError>> {
+    fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
         let _ = target;
         Box::pin(async { Err(CallError::Share("this app can't share a screen".into())) })
     }
@@ -150,6 +153,13 @@ pub trait Call: Send {
     /// Stop receiving the screen share of `identity`.
     fn unwatch(&self, identity: &str) {
         let _ = identity;
+    }
+
+    /// Hand the frames of your own share, as captured, to `frames`, scaled to fit and
+    /// no more often than its [`PreviewSize`] says, now and for any share started later
+    /// in this call; `None`: stop. Never received back from the media server.
+    fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
+        let _ = preview;
     }
 }
 
@@ -321,8 +331,8 @@ pub(crate) struct Calls {
 pub(crate) enum ShareCommand {
     Start(ShareTarget, oneshot::Sender<Result<(), ShareError>>),
     Stop(oneshot::Sender<()>),
-    /// The shares you want to watch changed.
-    Watching,
+    /// The shares you want to watch, or how your own is shown, changed.
+    Follow,
 }
 
 #[derive(Debug, Default)]
@@ -343,6 +353,12 @@ struct CallsInner {
     share: ScreenShare,
     /// Whose shares you asked to watch (see [`share::still_watchable`]).
     watching: HashSet<UserId>,
+    /// How the app shows your own share now; `None` while it doesn't.
+    preview: Option<PreviewSize>,
+    /// Your share, on, captures this app's own windows.
+    share_shows_us: bool,
+    /// You hid your own share from the stage; `None` until read or set.
+    hide_yours: Option<bool>,
 }
 
 impl Calls {
@@ -434,12 +450,27 @@ impl Calls {
             .is_some_and(|commands| commands.send(command).is_ok())
     }
 
-    /// Returns whether it changed.
-    pub(crate) fn set_share(&self, share: ScreenShare) -> bool {
+    /// Returns whether it changed. `started` says what a share that is on captures.
+    pub(crate) fn set_share(&self, share: ScreenShare, started: ShareStarted) -> bool {
         let mut inner = self.lock();
-        let changed = inner.share != share;
+        let shows_us = matches!(share, ScreenShare::On(_)) && started.shows_this_app;
+        let changed = inner.share != share || inner.share_shows_us != shows_us;
         inner.share = share;
+        inner.share_shows_us = shows_us;
         changed
+    }
+
+    pub(crate) fn share_shows_us(&self) -> bool {
+        self.lock().share_shows_us
+    }
+
+    pub(crate) fn preview(&self) -> Option<PreviewSize> {
+        self.lock().preview
+    }
+
+    /// Returns whether it changed.
+    fn set_preview(&self, preview: Option<PreviewSize>) -> bool {
+        std::mem::replace(&mut self.lock().preview, preview) != preview
     }
 
     pub(crate) fn share(&self) -> ScreenShare {
@@ -557,7 +588,7 @@ impl ClientHandle {
             .calls
             .update_watching(|watching| watching.insert(user))
         {
-            self.shared.calls.command(ShareCommand::Watching);
+            self.shared.calls.command(ShareCommand::Follow);
         }
     }
 
@@ -568,13 +599,49 @@ impl ClientHandle {
             .calls
             .update_watching(|watching| watching.remove(&user))
         {
-            self.shared.calls.command(ShareCommand::Watching);
+            self.shared.calls.command(ShareCommand::Follow);
         }
     }
 
     /// The shares you watch now.
     pub fn watched_shares(&self) -> HashSet<UserId> {
         self.shared.calls.watching()
+    }
+
+    /// Show your own share at `size` (`None`: it isn't shown): its frames come as
+    /// captured, scaled to fit, as [`Self::share_frame`] of your own id. Kept for calls
+    /// to come in this run; only frames of a share that is on come.
+    pub fn show_your_share(&self, size: Option<PreviewSize>) {
+        if self.shared.calls.set_preview(size) {
+            self.shared.calls.command(ShareCommand::Follow);
+        }
+    }
+
+    /// Whether you hid your own share from your call's stage on this device.
+    pub fn your_share_hidden(&self) -> bool {
+        let calls = &self.shared.calls;
+        if let Some(hidden) = calls.lock().hide_yours {
+            return hidden;
+        }
+        let stored = self.shared.cache.pref(HIDE_YOUR_SHARE).ok().flatten();
+        let hidden = stored.as_deref() == Some("true");
+        *calls.lock().hide_yours.get_or_insert(hidden)
+    }
+
+    /// Hide your own share from your call's stage, or show it again; kept on this
+    /// device.
+    pub fn hide_your_share(&self, hidden: bool) {
+        self.shared.calls.lock().hide_yours = Some(hidden);
+        let value = if hidden { "true" } else { "false" };
+        if let Err(e) = self.shared.cache.queue_pref(HIDE_YOUR_SHARE, value) {
+            tracing::warn!(error = %e, "couldn't keep hiding your share");
+        }
+    }
+
+    /// Whether what your share captures includes this app's own windows, so that,
+    /// drawn here, it would show itself (false without a share).
+    pub fn your_share_shows_this_app(&self) -> bool {
+        self.shared.calls.share_shows_us()
     }
 
     /// The newest frame of `user`'s share, if one came since the last you took.

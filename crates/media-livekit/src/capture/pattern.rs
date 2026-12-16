@@ -113,6 +113,11 @@ impl OpenSource for TestPattern {
         *self.size.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Painted, not captured.
+    fn shows_this_app(&self) -> bool {
+        false
+    }
+
     fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
         let stop = Arc::new(AtomicBool::new(false));
         {
