@@ -19,6 +19,8 @@ mod calls;
 mod channel_editor;
 mod composer;
 mod composer_notice;
+mod confirm;
+mod confirming;
 mod custom_emoji;
 mod details;
 mod draft_gif;
@@ -142,6 +144,7 @@ fn main() {
         text_input::bind_keys(cx);
         form::bind_keys(cx);
         dropdown::bind_keys(cx);
+        confirm::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         cx.open_window(

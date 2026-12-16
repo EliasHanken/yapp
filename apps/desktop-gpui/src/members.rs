@@ -1,7 +1,8 @@
 //! The members panel: who is in a workspace (and in the open private channel), with the
 //! actions your role allows: the owner sets roles, the owner and admins remove or ban
 //! people, anyone but the owner may leave, and anyone may block anyone else. Removing,
-//! banning or leaving asks for a second click. The owner and admins also make invite
+//! banning, blocking, leaving, revoking a link and deleting an emoji ask first, in the
+//! confirm dialog the shell shows (#143). The owner and admins also make invite
 //! links that existing accounts use to join, and see who is banned and the moderation
 //! log (`moderation`).
 
@@ -14,13 +15,15 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{ChannelId, InviteId, Role, Status, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, Role, Status, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditLogResponse, BanDto, InviteDto, MemberDto, UserDto};
 
 use crate::avatar::{self, ProfileImages};
+use crate::blocking::shown_name;
+use crate::confirm::{Ask, Confirmation, asks};
 use crate::errors;
 use crate::form;
-use crate::icons::{Icon, icon_button};
+use crate::icons::{Icon, danger_icon_button, icon_button};
 use crate::message_list::now_ms;
 use crate::remote::Remote;
 use crate::status;
@@ -47,20 +50,11 @@ pub enum MembersEvent {
     Dismiss,
     /// You left the workspace or the channel.
     Left,
+    /// Ask this before doing it (the shell shows the question).
+    Confirm(Confirmation),
 }
 
 impl EventEmitter<MembersEvent> for MembersPanel {}
-
-/// An action waiting for its second click.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Confirm {
-    Remove(UserId),
-    Ban(UserId),
-    RemoveFromChannel(UserId),
-    LeaveWorkspace,
-    LeaveChannel,
-    RemoveEmoji(yapp_domain::CustomEmojiId),
-}
 
 /// What follows a successful action.
 enum After {
@@ -90,7 +84,6 @@ pub struct MembersPanel {
     /// The name for the next emoji added.
     emoji_name: gpui::Entity<crate::text_input::TextInput>,
     tz: TimeZone,
-    confirming: Option<Confirm>,
     busy: bool,
     error: Option<String>,
     images: ProfileImages,
@@ -147,7 +140,6 @@ impl MembersPanel {
             tz: TimeZone::system(),
             target,
             members: Remote::Loading,
-            confirming: None,
             busy: false,
             error: None,
             images: ProfileImages::default(),
@@ -210,7 +202,6 @@ impl MembersPanel {
             return;
         }
         self.busy = true;
-        self.confirming = None;
         self.error = None;
         let job = self.rt.spawn(job);
         self._tasks.push(cx.spawn(async move |this, cx| {
@@ -232,14 +223,14 @@ impl MembersPanel {
         cx.notify();
     }
 
-    /// The first click arms `confirm`; the second (on the same thing) returns true.
-    fn confirmed(&mut self, confirm: Confirm, cx: &mut Context<Self>) -> bool {
-        if self.confirming == Some(confirm) {
-            return true;
-        }
-        self.confirming = Some(confirm);
-        cx.notify();
-        false
+    /// Ask `ask` (the shell shows it), and on yes run `yes` here.
+    fn ask(
+        &self,
+        ask: Ask,
+        cx: &mut Context<Self>,
+        yes: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        cx.emit(MembersEvent::Confirm(Confirmation::new(ask, cx, yes)));
     }
 
     fn set_role(&mut self, user: UserId, role: Role, cx: &mut Context<Self>) {
@@ -251,26 +242,29 @@ impl MembersPanel {
         );
     }
 
-    fn remove(&mut self, user: UserId, cx: &mut Context<Self>) {
-        if self.confirmed(Confirm::Remove(user), cx) {
-            let (client, ws) = (self.client.clone(), self.target.workspace);
-            self.act(
+    fn remove(&mut self, user: &UserDto, cx: &mut Context<Self>) {
+        let ask = asks::remove_member(shown_name(user), &self.target.workspace_name);
+        let user = user.id;
+        self.ask(ask, cx, move |this, _, cx| {
+            let (client, ws) = (this.client.clone(), this.target.workspace);
+            this.act(
                 async move { client.remove_member(ws, user).await },
                 After::Reload,
                 cx,
             );
-        }
+        });
     }
 
     fn leave_workspace(&mut self, cx: &mut Context<Self>) {
-        if self.confirmed(Confirm::LeaveWorkspace, cx) {
-            let (client, ws, me) = (self.client.clone(), self.target.workspace, self.me);
-            self.act(
+        let ask = asks::leave_workspace(&self.target.workspace_name);
+        self.ask(ask, cx, |this, _, cx| {
+            let (client, ws, me) = (this.client.clone(), this.target.workspace, this.me);
+            this.act(
                 async move { client.remove_member(ws, me).await },
                 After::Left,
                 cx,
             );
-        }
+        });
     }
 
     fn add_to_channel(&mut self, channel: ChannelId, user: UserId, cx: &mut Context<Self>) {
@@ -282,22 +276,29 @@ impl MembersPanel {
         );
     }
 
-    fn remove_from_channel(&mut self, channel: ChannelId, user: UserId, cx: &mut Context<Self>) {
-        let leaving = user == self.me;
-        let confirm = if leaving {
-            Confirm::LeaveChannel
+    /// Take `user` out of the private channel `channel` (called `name`); you, to leave.
+    fn remove_from_channel(
+        &mut self,
+        (channel, name): (ChannelId, &str),
+        user: &UserDto,
+        cx: &mut Context<Self>,
+    ) {
+        let leaving = user.id == self.me;
+        let ask = if leaving {
+            asks::leave_channel(name)
         } else {
-            Confirm::RemoveFromChannel(user)
+            asks::remove_from_channel(shown_name(user), name)
         };
-        if self.confirmed(confirm, cx) {
-            let client = self.client.clone();
+        let user = user.id;
+        self.ask(ask, cx, move |this, _, cx| {
+            let client = this.client.clone();
             let after = if leaving { After::Left } else { After::Reload };
-            self.act(
+            this.act(
                 async move { client.remove_channel_member(channel, user).await },
                 after,
                 cx,
             );
-        }
+        });
     }
 
     /// Make a join link and put it on the clipboard (it is never shown or kept).
@@ -329,14 +330,22 @@ impl MembersPanel {
         }));
     }
 
-    fn revoke_link(&mut self, id: InviteId, cx: &mut Context<Self>) {
-        let (client, ws) = (self.client.clone(), self.target.workspace);
-        self.invite_note = None;
-        self.act(
-            async move { client.revoke_workspace_invite(ws, id).await },
-            After::Reload,
-            cx,
+    fn revoke_link(&mut self, invite: &InviteDto, cx: &mut Context<Self>) {
+        let ask = asks::revoke_invite(
+            Some(&self.target.workspace_name),
+            invite.uses,
+            invite.max_uses,
         );
+        let id = invite.id;
+        self.ask(ask, cx, move |this, _, cx| {
+            let (client, ws) = (this.client.clone(), this.target.workspace);
+            this.invite_note = None;
+            this.act(
+                async move { client.revoke_workspace_invite(ws, id).await },
+                After::Reload,
+                cx,
+            );
+        });
     }
 
     fn render_invites(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -355,7 +364,7 @@ impl MembersPanel {
                     .iter()
                     .enumerate()
                     .map(|(i, inv)| {
-                        let id = inv.id;
+                        let invite = inv.clone();
                         let kind = if inv.creates_accounts {
                             "Account invite"
                         } else {
@@ -385,9 +394,10 @@ impl MembersPanel {
                                     .child(div().text_color(c.ink_muted).child(detail)),
                             )
                             .child(
-                                form::link(("revoke-link", i), "Revoke", c.danger, &t).on_click(
-                                    cx.listener(move |this, _, _, cx| this.revoke_link(id, cx)),
-                                ),
+                                danger_icon_button(("revoke-link", i), Icon::Delete, "Revoke", &t)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.revoke_link(&invite, cx)
+                                    })),
                             )
                             .into_any_element()
                     })
@@ -428,9 +438,8 @@ impl MembersPanel {
                     .map(|(i, m)| {
                         let acts = actions_for(self.me, self.target.my_role, m);
                         let id = m.user.id;
-                        let removing = self.confirming == Some(Confirm::Remove(id));
-                        let banning = self.confirming == Some(Confirm::Ban(id));
                         let blocked = self.client.is_blocked(id);
+                        let user = m.user.clone();
                         person_row(
                             &m.user,
                             role_badge(m.role),
@@ -441,47 +450,68 @@ impl MembersPanel {
                         .child(
                             div()
                                 .flex()
-                                .gap(Theme::space(3))
+                                .flex_none()
+                                .gap(px(2.0))
                                 .when_some(acts.set_role, |d, role| {
-                                    let label = match role {
-                                        Role::Admin => "Make admin",
-                                        _ => "Make member",
+                                    let (glyph, label) = match role {
+                                        Role::Admin => (Icon::MakeAdmin, "Make admin"),
+                                        _ => (Icon::MakeMember, "Make member"),
                                     };
                                     d.child(
-                                        form::link(("member-role", i), label, c.accent, &t)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                        icon_button(("member-role", i), glyph, label, &t).on_click(
+                                            cx.listener(move |this, _, _, cx| {
                                                 this.set_role(id, role, cx)
-                                            })),
-                                    )
-                                })
-                                .when(acts.remove, |d| {
-                                    let label = if removing {
-                                        "Click again to remove"
-                                    } else {
-                                        "Remove"
-                                    };
-                                    d.child(
-                                        form::link(("member-remove", i), label, c.danger, &t)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.remove(id, cx)
-                                            })),
-                                    )
-                                })
-                                .when(acts.remove, |d| {
-                                    let label = if banning { "Click again to ban" } else { "Ban" };
-                                    d.child(
-                                        form::link(("member-ban", i), label, c.danger, &t)
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| this.ban(id, cx)),
-                                            ),
+                                            }),
+                                        ),
                                     )
                                 })
                                 .when(id != self.me, |d| {
-                                    let label = if blocked { "Unblock" } else { "Block" };
+                                    let user = user.clone();
+                                    d.child(if blocked {
+                                        icon_button(
+                                            ("member-block", i),
+                                            Icon::Unblock,
+                                            "Unblock",
+                                            &t,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.toggle_block(&user, cx)
+                                            }),
+                                        )
+                                    } else {
+                                        danger_icon_button(
+                                            ("member-block", i),
+                                            Icon::Block,
+                                            "Block",
+                                            &t,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.toggle_block(&user, cx)
+                                            }),
+                                        )
+                                    })
+                                })
+                                .when(acts.remove, |d| {
+                                    let (for_remove, for_ban) = (user.clone(), user.clone());
                                     d.child(
-                                        form::link(("member-block", i), label, c.ink_muted, &t)
+                                        danger_icon_button(
+                                            ("member-remove", i),
+                                            Icon::RemovePerson,
+                                            "Remove from the workspace",
+                                            &t,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.remove(&for_remove, cx)
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        danger_icon_button(("member-ban", i), Icon::Ban, "Ban", &t)
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.toggle_block(id, cx)
+                                                this.ban(&for_ban, cx)
                                             })),
                                     )
                                 }),
@@ -492,22 +522,12 @@ impl MembersPanel {
                 div().flex().flex_col().gap(Theme::space(2)).children(rows)
             }
         };
-        let leaving = self.confirming == Some(Confirm::LeaveWorkspace);
         section(format!("People in {}", self.target.workspace_name), &t)
             .child(body)
             .when(self.target.my_role != Role::Owner, |d| {
                 d.child(
-                    form::link(
-                        "leave-workspace",
-                        if leaving {
-                            "Click again to leave the workspace"
-                        } else {
-                            "Leave workspace"
-                        },
-                        c.danger,
-                        &t,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.leave_workspace(cx))),
+                    form::link("leave-workspace", "Leave workspace", c.danger, &t)
+                        .on_click(cx.listener(|this, _, _, cx| this.leave_workspace(cx))),
                 )
             })
     }
@@ -526,26 +546,19 @@ impl MembersPanel {
                     .iter()
                     .enumerate()
                     .map(|(i, u)| {
-                        let id = u.id;
-                        let me = id == self.me;
-                        let armed = self.confirming
-                            == Some(if me {
-                                Confirm::LeaveChannel
-                            } else {
-                                Confirm::RemoveFromChannel(id)
-                            });
-                        let label = match (me, armed) {
-                            (true, false) => "Leave",
-                            (true, true) => "Click again to leave",
-                            (false, false) => "Remove",
-                            (false, true) => "Click again to remove",
+                        let me = u.id == self.me;
+                        let (glyph, label) = if me {
+                            (Icon::SignOut, "Leave the channel")
+                        } else {
+                            (Icon::RemovePerson, "Remove from the channel")
                         };
+                        let (user, name) = (u.clone(), name.clone());
                         person_row(u, None, self.client.status_of(u.id), &self.images, &t)
                             .when(me || manages, |d| {
                                 d.child(
-                                    form::link(("channel-remove", i), label, c.danger, &t)
+                                    danger_icon_button(("channel-remove", i), glyph, label, &t)
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.remove_from_channel(channel, id, cx)
+                                            this.remove_from_channel((channel, &name), &user, cx)
                                         })),
                                 )
                             })
