@@ -248,6 +248,54 @@ impl AppState {
         kind: yapp_protocol::http::RateLimitKind,
         user: yapp_domain::UserId,
     ) -> Result<(), crate::error::AppError> {
+        self.limit_at(kind, user).map(drop)
+    }
+
+    /// [`Self::limit`], returning when the action was counted, for [`Self::forgive`].
+    pub fn limit_at(
+        &self,
+        kind: yapp_protocol::http::RateLimitKind,
+        user: yapp_domain::UserId,
+    ) -> Result<std::time::Instant, crate::error::AppError> {
+        let (limiter, key) = self.limiter_for(kind, user);
+        limiter.check_at(&key).map_err(|r| {
+            self.rate_limit_hits
+                .record(user, kind, time::OffsetDateTime::now_utc());
+            crate::error::AppError::RateLimited {
+                retry_after_s: r.0,
+                limit: Some(kind),
+            }
+        })
+    }
+
+    /// Take back the `kind` of action `user` was counted for `at` ([`Self::limit_at`]),
+    /// when it turned out to be no abuse (a call someone it rang picked up).
+    pub fn forgive(
+        &self,
+        kind: yapp_protocol::http::RateLimitKind,
+        user: yapp_domain::UserId,
+        at: std::time::Instant,
+    ) {
+        let (limiter, key) = self.limiter_for(kind, user);
+        limiter.forgive(&key, at);
+    }
+
+    /// How many `kind` of action `user` is counted for in its window now (tests and
+    /// diagnostics).
+    pub fn counted(
+        &self,
+        kind: yapp_protocol::http::RateLimitKind,
+        user: yapp_domain::UserId,
+    ) -> usize {
+        let (limiter, key) = self.limiter_for(kind, user);
+        limiter.counted(&key)
+    }
+
+    fn limiter_for(
+        &self,
+        kind: yapp_protocol::http::RateLimitKind,
+        user: yapp_domain::UserId,
+    ) -> (&LoginLimiter, String) {
         use yapp_protocol::http::RateLimitKind;
         let limiter = match kind {
             RateLimitKind::NewConversations => &self.conversation_limiter,
@@ -256,12 +304,10 @@ impl AppState {
             RateLimitKind::Voice => &self.voice_limiter,
             _ => &self.send_limiter,
         };
-        let key = format!("{}:{user}", crate::limits::key_prefix(kind));
-        limiter.check(&key).map_err(|r| {
-            self.rate_limit_hits
-                .record(user, kind, time::OffsetDateTime::now_utc());
-            crate::error::AppError::RateLimited { retry_after_s: r.0 }
-        })
+        (
+            limiter,
+            format!("{}:{user}", crate::limits::key_prefix(kind)),
+        )
     }
 
     /// Number of live gateway socket tasks (diagnostics, tests, load benchmarks).

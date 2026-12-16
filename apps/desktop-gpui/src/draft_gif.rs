@@ -94,7 +94,7 @@ impl Shell {
             return;
         };
         self.draft_gifs.put(channel, DraftGif::new(gif, query));
-        self.composer_error = None;
+        self.drop_problem();
         cx.notify();
     }
 

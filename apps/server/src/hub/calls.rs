@@ -5,7 +5,9 @@
 //! answers (takes a seat there), declines, the ring times out, or the caller leaves.
 //! When the last seat in it ends, the call is reported ([`CallEnded`]) for its record.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, SessionId, UserId};
@@ -23,6 +25,10 @@ struct Call {
     started_at: OffsetDateTime,
     /// Someone besides the caller took a seat.
     answered: bool,
+    /// Someone it rang picked up, while it rang them.
+    picked_up: bool,
+    /// When its start was counted against the caller's limit.
+    counted_at: Option<Instant>,
     /// Whom it rings now (since `started_at`).
     ringing: HashSet<UserId>,
     /// Those rung were told ([`Hub::announce_rings`]). Until then nobody hears of the
@@ -47,6 +53,10 @@ pub struct CallEnded {
     pub ended_at: OffsetDateTime,
     /// Someone besides the caller joined.
     pub answered: bool,
+    /// Someone it rang picked up, while it rang them: a wanted call.
+    pub picked_up: bool,
+    /// When its start was counted against the caller's limit on starting calls.
+    pub counted_at: Option<Instant>,
 }
 
 impl Outbox {
@@ -125,6 +135,8 @@ impl Outbox {
                 started_at: call.started_at,
                 ended_at: OffsetDateTime::now_utc(),
                 answered: call.answered,
+                picked_up: call.picked_up,
+                counted_at: call.counted_at,
             });
         }
     }
@@ -135,6 +147,7 @@ impl Hub {
     /// voice room: answering it if one is going on, or starting it, if `may_start`
     /// allows (a rate limit, asked only for a real start), to ring `ring` (those of the
     /// conversation's others the caller may ring; the caller checked `user` may join).
+    /// `may_start` returns when the start was counted, which the call keeps.
     /// A start's rings are kept quiet until [`Hub::announce_rings`] with the id this
     /// returns. Returns everyone in the call too.
     pub fn join_call(
@@ -144,14 +157,14 @@ impl Hub {
         channel: ChannelId,
         (self_mute, self_deaf): (bool, bool),
         ring: &[UserId],
-        may_start: impl FnOnce() -> Result<(), JoinRefused>,
+        may_start: impl FnOnce() -> Result<Instant, JoinRefused>,
     ) -> Result<(Vec<VoiceStateDto>, Option<u64>), JoinRefused> {
+        let counted_at = Cell::new(None);
         let allow = |inner: &Inner| {
-            if inner.calls.by_channel.contains_key(&channel) {
-                Ok(())
-            } else {
-                may_start()
+            if !inner.calls.by_channel.contains_key(&channel) {
+                counted_at.set(Some(may_start()?));
             }
+            Ok(())
         };
         self.take_seat(
             user,
@@ -163,6 +176,7 @@ impl Hub {
                 Some(call) => {
                     call.answered |= user != call.caller;
                     let was_rung = call.ringing.remove(&user);
+                    call.picked_up |= was_rung;
                     if was_rung && call.announced {
                         let here = |s| s == Some(session);
                         let answered = |reason| ServerFrame::CallRingEnded {
@@ -180,7 +194,7 @@ impl Hub {
                     }
                     None
                 }
-                None => Some(start(inner, user, channel, ring)),
+                None => Some(start(inner, user, channel, ring, counted_at.get())),
             },
         )
     }
@@ -326,7 +340,13 @@ impl Hub {
 
 /// `caller` took the first seat in `channel`: the call starts, to ring those of `ring`
 /// who aren't in it already once announced. Returns the call's id.
-fn start(inner: &mut Inner, caller: UserId, channel: ChannelId, ring: &[UserId]) -> u64 {
+fn start(
+    inner: &mut Inner,
+    caller: UserId,
+    channel: ChannelId,
+    ring: &[UserId],
+    counted_at: Option<Instant>,
+) -> u64 {
     let id = inner.calls.next_id;
     inner.calls.next_id += 1;
     let started_at = OffsetDateTime::now_utc();
@@ -342,6 +362,8 @@ fn start(inner: &mut Inner, caller: UserId, channel: ChannelId, ring: &[UserId])
             caller,
             started_at,
             answered: false,
+            picked_up: false,
+            counted_at,
             ringing,
             announced: false,
         },

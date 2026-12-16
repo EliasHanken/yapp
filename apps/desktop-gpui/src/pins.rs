@@ -94,14 +94,13 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
-                let error = match result {
+                let what = if on { "Not pinned" } else { "Not unpinned" };
+                match result {
                     Ok(Ok(())) => return,
-                    Ok(Err(e)) => errors::user_message(&e, "the server"),
-                    Err(e) => e.to_string(),
-                };
+                    Ok(Err(e)) => this.show_failure(Some(what), &e, cx),
+                    Err(e) => this.show_problem(format!("{what}: {e}")),
+                }
                 this.mark_pinned(channel, message, !on);
-                let what = if on { "pinned" } else { "unpinned" };
-                this.composer_error = Some(format!("Not {what}: {error}"));
                 cx.notify();
             });
         })

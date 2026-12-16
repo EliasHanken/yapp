@@ -25,8 +25,8 @@ use yapp_protocol::http::{
     ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
     ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MemberDto,
     MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto,
-    RateLimitHitDto, RateLimitHitsResponse, ReactionsResponse, RegisterRequest, SearchResponse,
-    SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
+    RateLimitHitDto, RateLimitHitsResponse, RateLimitKind, ReactionsResponse, RegisterRequest,
+    SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
     StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto,
     WorkspaceDto,
 };
@@ -62,6 +62,8 @@ pub(crate) enum ApiError {
         code: ErrorCode,
         message: String,
         retry_after_s: Option<u64>,
+        /// With `RateLimited`: which limit, when the server says.
+        limit: Option<RateLimitKind>,
     },
 }
 
@@ -185,11 +187,12 @@ async fn check(resp: Response) -> Result<Response, ApiError> {
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse().ok());
-    let (code, message) = match resp.json::<ErrorBody>().await {
-        Ok(b) => (b.error.code, b.error.message),
+    let (code, message, limit) = match resp.json::<ErrorBody>().await {
+        Ok(b) => (b.error.code, b.error.message, b.error.limit),
         Err(_) => (
             ErrorCode::Unknown,
             status.canonical_reason().unwrap_or("error").to_owned(),
+            None,
         ),
     };
     Err(ApiError::Status {
@@ -197,6 +200,7 @@ async fn check(resp: Response) -> Result<Response, ApiError> {
         code,
         message,
         retry_after_s,
+        limit,
     })
 }
 

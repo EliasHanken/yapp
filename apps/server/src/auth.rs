@@ -537,7 +537,25 @@ pub async fn login_standing(
 pub struct LoginLimiter {
     max: usize,
     window: Duration,
-    hits: Mutex<HashMap<String, VecDeque<Instant>>>,
+    keys: Mutex<HashMap<String, Window>>,
+}
+
+/// One key's attempts, and attempts taken back, within the window.
+#[derive(Debug, Default)]
+struct Window {
+    hits: VecDeque<Instant>,
+    forgiven: VecDeque<Instant>,
+}
+
+impl Window {
+    /// Forget what's older than `window` at `now`.
+    fn trim(&mut self, now: Instant, window: Duration) {
+        for q in [&mut self.hits, &mut self.forgiven] {
+            while q.front().is_some_and(|t| now.duration_since(*t) >= window) {
+                q.pop_front();
+            }
+        }
+    }
 }
 
 impl LoginLimiter {
@@ -545,31 +563,113 @@ impl LoginLimiter {
         Self {
             max,
             window,
-            hits: Mutex::new(HashMap::new()),
+            keys: Mutex::new(HashMap::new()),
         }
     }
 
     /// Record an attempt for `key`; error if the window is already full.
     pub fn check(&self, key: &str) -> Result<(), RetryAfter> {
+        self.check_at(key).map(drop)
+    }
+
+    /// [`Self::check`], returning when the attempt was counted: what [`Self::forgive`]
+    /// takes back.
+    pub fn check_at(&self, key: &str) -> Result<Instant, RetryAfter> {
         let now = Instant::now();
-        let mut hits = self.hits.lock().unwrap_or_else(|p| p.into_inner());
-        if hits.len() > 10_000 {
+        let mut keys = self.lock();
+        if keys.len() > 10_000 {
             let window = self.window;
-            hits.retain(|_, q| q.back().is_some_and(|t| now.duration_since(*t) < window));
+            keys.retain(|_, w| {
+                w.trim(now, window);
+                !w.hits.is_empty() || !w.forgiven.is_empty()
+            });
         }
-        let q = hits.entry(key.to_owned()).or_default();
-        while q
-            .front()
-            .is_some_and(|t| now.duration_since(*t) >= self.window)
-        {
-            q.pop_front();
-        }
-        if q.len() >= self.max {
-            let oldest = q.front().copied().unwrap_or(now);
+        let w = keys.entry(key.to_owned()).or_default();
+        w.trim(now, self.window);
+        if w.hits.len() >= self.max {
+            let oldest = w.hits.front().copied().unwrap_or(now);
             let wait = self.window.saturating_sub(now.duration_since(oldest));
             return Err(RetryAfter(wait.as_secs().max(1)));
         }
-        q.push_back(now);
-        Ok(())
+        w.hits.push_back(now);
+        Ok(now)
+    }
+
+    /// How many attempts `key` has in the window.
+    pub fn counted(&self, key: &str) -> usize {
+        let now = Instant::now();
+        let mut keys = self.lock();
+        keys.get_mut(key).map_or(0, |w| {
+            w.trim(now, self.window);
+            w.hits.len()
+        })
+    }
+
+    /// Take back `key`'s attempt counted `at` ([`Self::check_at`]), if it's still in the
+    /// window. At most the limit's worth are taken back per window, so taking back can
+    /// at most double what gets through.
+    pub fn forgive(&self, key: &str, at: Instant) {
+        let now = Instant::now();
+        let mut keys = self.lock();
+        let Some(w) = keys.get_mut(key) else {
+            return;
+        };
+        w.trim(now, self.window);
+        if w.forgiven.len() >= self.max {
+            return;
+        }
+        if let Some(ix) = w.hits.iter().position(|t| *t == at) {
+            w.hits.remove(ix);
+            w.forgiven.push_back(now);
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Window>> {
+        self.keys.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod limiter_tests {
+    use super::*;
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn forgiving_takes_back_exactly_the_attempt_named() {
+        let limiter = LoginLimiter::new(2, MINUTE);
+        let first = limiter.check_at("k").unwrap();
+        let second = limiter.check_at("k").unwrap();
+        assert!(limiter.check("k").is_err(), "full");
+        limiter.forgive("k", first);
+        assert_eq!(limiter.counted("k"), 1);
+        limiter.forgive("k", first);
+        assert_eq!(
+            limiter.counted("k"),
+            1,
+            "already taken back: nothing else goes"
+        );
+        limiter.forgive("k", second);
+        assert_eq!(limiter.counted("k"), 0);
+    }
+
+    #[test]
+    fn forgiving_an_attempt_that_isnt_counted_changes_nothing() {
+        let limiter = LoginLimiter::new(2, MINUTE);
+        let at = limiter.check_at("k").unwrap();
+        limiter.forgive("k", at + Duration::from_nanos(1));
+        limiter.forgive("other", at);
+        assert_eq!(limiter.counted("k"), 1);
+    }
+
+    #[test]
+    fn no_more_attempts_are_forgiven_in_a_window_than_the_limit_allows() {
+        let limiter = LoginLimiter::new(1, MINUTE);
+        let first = limiter.check_at("k").unwrap();
+        limiter.forgive("k", first);
+        let second = limiter.check_at("k").unwrap();
+        limiter.forgive("k", second);
+        assert_eq!(limiter.counted("k"), 1, "the second refund isn't given");
+        assert!(limiter.check("k").is_err());
     }
 }

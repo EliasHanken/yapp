@@ -12,7 +12,6 @@ use yapp_domain::{ChannelId, MessageId, ReactionEmoji};
 use yapp_protocol::http::ReactionDto;
 
 use crate::emoji_picker::EmojiTarget;
-use crate::errors;
 use crate::icons::{Icon, icon_button};
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -208,10 +207,8 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
-                        this.composer_error = Some(errors::user_message(&e, "the server"))
-                    }
-                    Err(e) => this.composer_error = Some(e.to_string()),
+                    Ok(Err(e)) => this.show_failure(None, &e, cx),
+                    Err(e) => this.show_problem(e.to_string()),
                 }
                 cx.notify();
             });
