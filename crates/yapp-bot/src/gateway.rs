@@ -120,6 +120,8 @@ async fn connection(bot: &Arc<Bot>, options: &Options) -> End {
             frame = stream.next() => match frame {
                 Some(Ok(Frame::Text(text))) => match serde_json::from_str::<BotServerFrame>(&text) {
                     Ok(BotServerFrame::Event { event }) => {
+                        // Detached on purpose: a handler may outlive this connection; its
+                        // ack is then dropped, and the event comes again on the next one.
                         tokio::spawn(handle(Arc::clone(bot), *event, acks.clone()));
                     }
                     Ok(BotServerFrame::Ready { .. }) => {}
