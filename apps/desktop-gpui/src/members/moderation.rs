@@ -222,6 +222,23 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             _ if same => format!("{actor} revoked their join link"),
             _ => format!("{actor} revoked {target}'s join link"),
         },
+        // Apps (M3, ADR-0016). The target is the app's bot; the detail names the app and,
+        // for versions, its scopes. Updates and requests have no actor.
+        AuditAction::AppInstalled => format!("{actor} installed {}", entry.detail),
+        AuditAction::AppUpgraded => format!("{target} was updated ({})", entry.detail),
+        AuditAction::AppUpgradeRequested => {
+            format!(
+                "A new version of {target} waits for approval ({})",
+                entry.detail
+            )
+        }
+        AuditAction::AppUpgradeApproved => format!("{actor} approved {}", entry.detail),
+        AuditAction::AppDisabled => format!("{actor} disabled {target}"),
+        AuditAction::AppEnabled => format!("{actor} enabled {target}"),
+        AuditAction::AppTokenRotated => format!("{actor} gave {target} a new token"),
+        AuditAction::AppUninstalled => format!("{actor} uninstalled {target}"),
+        AuditAction::AppKilled => format!("{actor} switched {target} off on this server"),
+        AuditAction::AppUnkilled => format!("{actor} let {target} run on this server again"),
         AuditAction::Unknown => format!("{actor} did something this version of YAPP can't show"),
     }
 }
@@ -308,6 +325,37 @@ mod tests {
         for (e, want) in cases {
             assert_eq!(describe(&e), want, "{:?}", e.action);
         }
+        let apps = [
+            (
+                entry(AppInstalled, Some("Poll"), "Poll 1.0.0: commands"),
+                "Alice installed Poll 1.0.0: commands",
+            ),
+            (
+                entry(AppDisabled, Some("Poll"), "Poll"),
+                "Alice disabled Poll",
+            ),
+            (
+                entry(AppTokenRotated, Some("Poll"), "Poll"),
+                "Alice gave Poll a new token",
+            ),
+            (
+                entry(AppKilled, Some("Poll"), "com.example.poll"),
+                "Alice switched Poll off on this server",
+            ),
+        ];
+        for (e, want) in apps {
+            assert_eq!(describe(&e), want, "{:?}", e.action);
+        }
+        let mut waiting = entry(
+            AppUpgradeRequested,
+            Some("Poll"),
+            "Poll 2.0.0: members:read",
+        );
+        waiting.actor = None;
+        assert_eq!(
+            describe(&waiting),
+            "A new version of Poll waits for approval (Poll 2.0.0: members:read)"
+        );
         let mut own = entry(InviteRevoked, None, "");
         own.target = own.actor.clone();
         assert_eq!(describe(&own), "Alice revoked their join link");

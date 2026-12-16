@@ -250,6 +250,9 @@ pub async fn set_role(
             "the owner's role can't change".into(),
         ));
     }
+    if crate::apps::is_bot(&mut conn, target).await? {
+        return Err(AppError::UninstallApp);
+    }
     let done =
         sqlx::query("UPDATE memberships SET role = $3 WHERE workspace_id = $1 AND user_id = $2")
             .bind(workspace.as_uuid())
@@ -337,6 +340,9 @@ pub async fn remove_member(
         };
         if !allowed {
             return Err(AppError::Forbidden);
+        }
+        if crate::apps::is_bot(&mut tx, target).await? {
+            return Err(AppError::UninstallApp);
         }
     }
     remove_in(&mut tx, actor, workspace, target).await?;

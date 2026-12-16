@@ -1,0 +1,15 @@
+//! Apps (M3, ADR-0016): registered from a manifest by a developer, installed into a
+//! workspace by its owner or an admin, who approves the scopes it asks for.
+//!
+//! An installation's bot is a user of kind `bot` with an ordinary `member` row, so the one
+//! read rule in [`crate::authz`] applies to it unchanged. Scopes only ever narrow that
+//! rule: they are checked in addition to it, never instead of it. A bot never signs in;
+//! it uses its own token on the bot API ([`bot`]).
+
+pub mod bot;
+pub mod http;
+pub mod installs;
+pub mod registry;
+pub mod rules;
+
+pub use installs::is_bot;

@@ -32,6 +32,22 @@ pub enum AppError {
     NameTaken,
     #[error("this server has no such endpoint")]
     UnknownEndpoint,
+    /// An app's manifest has problems, one line per field.
+    #[error("{0}")]
+    InvalidManifest(String),
+    #[error("another app already uses that manifest id")]
+    AppIdTaken,
+    #[error("the app has changed since you looked: review its version and scopes again")]
+    ManifestChanged,
+    #[error("this app is switched off on this server")]
+    AppKilled,
+    #[error("this app is disabled")]
+    AppDisabled,
+    #[error("that's an app's bot: uninstall the app instead")]
+    UninstallApp,
+    /// The app is installed where that conflicts; the message says where.
+    #[error("{0}")]
+    AppInstalled(&'static str),
     /// A service we rely on failed; the message says which, in plain words.
     #[error("{0}")]
     Unavailable(&'static str),
@@ -60,6 +76,13 @@ impl AppError {
             AppError::NameTaken => ErrorCode::NameTaken,
             AppError::UnknownEndpoint => ErrorCode::UnknownEndpoint,
             AppError::Unavailable(_) => ErrorCode::Unavailable,
+            AppError::InvalidManifest(_) => ErrorCode::InvalidManifest,
+            AppError::AppIdTaken => ErrorCode::AppIdTaken,
+            AppError::ManifestChanged => ErrorCode::ManifestChanged,
+            AppError::AppKilled => ErrorCode::AppKilled,
+            AppError::AppDisabled => ErrorCode::AppDisabled,
+            AppError::UninstallApp => ErrorCode::UninstallApp,
+            AppError::AppInstalled(_) => ErrorCode::AppInstalled,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -76,6 +99,12 @@ impl AppError {
             AppError::UsernameTaken | AppError::NameTaken => StatusCode::CONFLICT,
             AppError::UnknownEndpoint => StatusCode::NOT_FOUND,
             AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            AppError::InvalidManifest(_) => StatusCode::BAD_REQUEST,
+            AppError::AppIdTaken
+            | AppError::ManifestChanged
+            | AppError::UninstallApp
+            | AppError::AppInstalled(_) => StatusCode::CONFLICT,
+            AppError::AppKilled | AppError::AppDisabled => StatusCode::FORBIDDEN,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -89,7 +118,7 @@ impl IntoResponse for AppError {
                 "internal error".to_owned()
             }
             // The code already says what kind of error it is: the message is the reason.
-            AppError::InvalidRequest(why) => why.clone(),
+            AppError::InvalidRequest(why) | AppError::InvalidManifest(why) => why.clone(),
             other => other.to_string(),
         };
         let limit = match &self {

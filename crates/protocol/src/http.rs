@@ -9,7 +9,7 @@ use yapp_domain::{
 };
 
 /// Writes `<redacted>` in place of a secret field in `Debug` output.
-struct Redacted;
+pub(crate) struct Redacted;
 
 impl std::fmt::Debug for Redacted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -770,6 +770,20 @@ pub enum ErrorCode {
     UnknownEndpoint,
     /// A service the server relies on (such as GIF search) isn't answering; try later.
     Unavailable,
+    /// An app's manifest has problems; the message names each field, one per line.
+    InvalidManifest,
+    /// Another app already registered that manifest id.
+    AppIdTaken,
+    /// The approval doesn't name the app's current version and scopes: look again.
+    ManifestChanged,
+    /// An instance admin switched this app off everywhere.
+    AppKilled,
+    /// The bot's installation is disabled, or its app switched off (a bot token).
+    AppDisabled,
+    /// That's a bot: uninstall its app instead.
+    UninstallApp,
+    /// The app is already installed there, or still installed somewhere (to delete it).
+    AppInstalled,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -801,6 +815,21 @@ pub enum AuditAction {
     StickerAdded,
     /// `detail` is the sticker's name.
     StickerRemoved,
+    /// An app was installed; `target` is its bot, `detail` the app, version and scopes.
+    AppInstalled,
+    /// An app moved to a new version that asks for nothing new (no actor).
+    AppUpgraded,
+    /// A new version asks for more scopes and waits for approval (no actor).
+    AppUpgradeRequested,
+    AppUpgradeApproved,
+    AppDisabled,
+    AppEnabled,
+    /// The bot's token was replaced. The token itself is never recorded.
+    AppTokenRotated,
+    AppUninstalled,
+    /// An instance admin switched the app off everywhere.
+    AppKilled,
+    AppUnkilled,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

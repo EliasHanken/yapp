@@ -33,6 +33,16 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::EmojiRemoved => "emoji_removed",
         AuditAction::StickerAdded => "sticker_added",
         AuditAction::StickerRemoved => "sticker_removed",
+        AuditAction::AppInstalled => "app_installed",
+        AuditAction::AppUpgraded => "app_upgraded",
+        AuditAction::AppUpgradeRequested => "app_upgrade_requested",
+        AuditAction::AppUpgradeApproved => "app_upgrade_approved",
+        AuditAction::AppDisabled => "app_disabled",
+        AuditAction::AppEnabled => "app_enabled",
+        AuditAction::AppTokenRotated => "app_token_rotated",
+        AuditAction::AppUninstalled => "app_uninstalled",
+        AuditAction::AppKilled => "app_killed",
+        AuditAction::AppUnkilled => "app_unkilled",
         AuditAction::Unknown => "unknown",
     }
 }
@@ -51,12 +61,35 @@ pub(crate) async fn record(
     target: Option<UserId>,
     detail: &str,
 ) -> Result<(), AppError> {
+    insert(db, workspace, Some(actor), action, target, detail).await
+}
+
+/// Record something no one in the workspace did, such as an app's developer uploading a
+/// version (they may not be a member): the entry has no actor.
+pub(crate) async fn record_without_actor(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    action: AuditAction,
+    target: Option<UserId>,
+    detail: &str,
+) -> Result<(), AppError> {
+    insert(db, workspace, None, action, target, detail).await
+}
+
+async fn insert(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    actor: Option<UserId>,
+    action: AuditAction,
+    target: Option<UserId>,
+    detail: &str,
+) -> Result<(), AppError> {
     sqlx::query(
         "INSERT INTO audit_log (workspace_id, actor_id, action, target_user_id, detail) \
          VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(workspace.as_uuid())
-    .bind(actor.as_uuid())
+    .bind(actor.map(|a| a.as_uuid()))
     .bind(action_name(action))
     .bind(target.map(|t| t.as_uuid()))
     .bind(detail)
@@ -160,6 +193,9 @@ pub async fn ban(
         && !wrote_in(&mut tx, workspace, target).await?
     {
         return Err(AppError::NotFound);
+    }
+    if crate::apps::is_bot(&mut tx, target).await? {
+        return Err(AppError::UninstallApp);
     }
     workspaces::remove_in(&mut tx, actor, workspace, target).await?;
     sqlx::query(
