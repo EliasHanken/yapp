@@ -61,6 +61,7 @@ mod palette;
 mod people;
 mod pins;
 mod popover;
+mod profile_card;
 mod profile_editor;
 mod push_to_talk;
 mod reactions;

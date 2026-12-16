@@ -146,6 +146,8 @@ pub struct Shell {
     pub(crate) status_menu: crate::popover::PopoverToggle,
     /// The status menu's highlight and keys.
     pub(crate) status_menu_keys: crate::ui::menu::MenuState,
+    /// A person's profile card, when one is open (#145).
+    pub(crate) profile_card: crate::profile_card::ProfileCards,
     /// The toast over the page ("Muted #general. Undo").
     pub(crate) toasts: crate::ui::toast::Toasts<Shell>,
     /// The call's details over the voice bar's connection bars.
@@ -358,6 +360,7 @@ impl Shell {
             signing_out: false,
             status_menu: Default::default(),
             status_menu_keys: crate::ui::menu::MenuState::new(cx),
+            profile_card: Default::default(),
             toasts: Default::default(),
             call_details: Default::default(),
             call_report_copied: false,
@@ -674,7 +677,7 @@ impl Shell {
             .chain(self.directs.iter().map(|d| d.id))
     }
 
-    fn reload_workspaces(&mut self) {
+    pub(crate) fn reload_workspaces(&mut self) {
         match self
             .client
             .workspaces()
@@ -886,6 +889,7 @@ impl Shell {
             Layer::Panel => self.modal.is_some(),
             Layer::Actions => self.actions.is_some(),
             Layer::StatusMenu => self.status_menu.is_open(),
+            Layer::ProfileCard => self.profile_card.is_open(),
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()
             }
@@ -1209,7 +1213,7 @@ impl Shell {
     }
 
     /// Open the one-to-one conversation with `user`, starting it if there is none.
-    fn open_conversation_with(&mut self, user: UserId, cx: &mut Context<Self>) {
+    pub(crate) fn open_conversation_with(&mut self, user: UserId, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = self
             .rt
@@ -1663,7 +1667,8 @@ impl Shell {
                                                 ),
                                                 &t,
                                             )
-                                            .drag_active(drag_active),
+                                            .drag_active(drag_active)
+                                            .on_mention(self.mention_opens_card(cx)),
                                         )
                                     })
                                     .when(row.edited, |d| {
@@ -2576,6 +2581,7 @@ impl Render for Shell {
         };
         let root = root
             .children(self.render_incoming_calls(cx))
+            .children(self.render_profile_card(cx))
             .children(self.render_toast(cx));
         let confirm = self.render_confirm(cx);
         root.when_some(self.modal.as_ref(), |d, modal| {

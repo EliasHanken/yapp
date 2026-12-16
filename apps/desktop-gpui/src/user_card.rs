@@ -1,6 +1,6 @@
-//! The profile bar at the bottom of the sidebar: your picture with your status on it
-//! (it opens the status menu), your name and status (they open your profile), and the
-//! Settings gear.
+//! The profile bar at the bottom of the sidebar: your picture and name (they open your
+//! profile card, #145), the status dot on the picture's corner (it opens the status
+//! menu), and the Settings gear.
 
 use gpui::{
     Anchor, AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -12,6 +12,7 @@ use yapp_domain::{Presence, Status};
 
 use crate::icons::Icon;
 use crate::popover;
+use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::status;
 use crate::theme::Theme;
@@ -20,6 +21,8 @@ use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
 
 const AVATAR: AvatarSize = AvatarSize::Message;
+/// How far the status dot's button reaches past its ring, to be easy to hit.
+const DOT_SLACK: f32 = 3.0;
 /// The status menu's width: wider than the sidebar can be, so its hints stay on one line.
 const MENU_WIDTH: f32 = 264.0;
 
@@ -49,7 +52,6 @@ impl Shell {
         } else {
             self.client.my_status()
         };
-        let picture = avatar::with_status(picture, AVATAR, shown, c.sidebar, &t);
         // Under the name: a connection problem if there is one, else your status unless
         // it's plain online (the dot says that), else your username.
         let (caption, caption_color) = match (&self.connection, self.fixture) {
@@ -69,35 +71,14 @@ impl Shell {
             (ConnectionState::AuthExpired, _) => ("Session expired".to_string(), c.danger),
         };
         let open = self.status_menu.is_open();
-        let status_button = div()
-            .id("status-button")
-            .role(Role::Button)
-            .aria_label(SharedString::from(format!(
-                "{}. Choose a status",
-                status::label(shown)
-            )))
-            .tab_stop(!self.fixture)
+        // Your picture with the status dot on its corner: the dot is its own button.
+        let face = div()
             .flex_none()
-            .p(px(3.0))
-            .rounded_full()
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .when(open, |d| d.bg(c.hover))
-            .when(!self.fixture, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.bg(c.hover))
-                    .focus_visible(|s| s.border_color(c.focus_ring))
-                    .on_click(cx.listener(|this, click, window, cx| {
-                        this.status_menu.clicked(popover::pressed_at(click));
-                        this.presence_error = None;
-                        if this.status_menu.is_open() {
-                            this.status_menu_keys.opened(window, cx);
-                        }
-                        cx.notify();
-                    }))
-            })
-            .child(picture);
-        let name = div()
+            .relative()
+            .size(px(AVATAR.px()))
+            .child(picture)
+            .child(self.render_status_dot(shown, open, cx));
+        let profile = div()
             .id("profile-button")
             .role(Role::Button)
             .aria_label(SharedString::from(format!(
@@ -107,35 +88,44 @@ impl Shell {
             .tab_stop(!self.fixture)
             .flex_1()
             .min_w_0()
-            .px(px(6.0))
-            .py(px(3.0))
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .p(px(3.0))
             .rounded(px(t.radius.sm))
             .border_1()
             .border_color(gpui::transparent_black())
-            .flex()
-            .flex_col()
             .when(!self.fixture, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(c.hover))
                     .focus_visible(|s| s.border_color(c.focus_ring))
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(cx.listener(move |this, click, window, cx| {
                         this.status_menu.close();
-                        this.toggle_settings(window, cx)
+                        let me = this.client.user();
+                        this.toggle_profile_card(me, Opener::ProfileBar, click, window, cx)
                     }))
             })
+            .child(face)
             .child(
                 div()
-                    .truncate()
-                    .text_size(px(t.size.body))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(me.display_name.clone()),
-            )
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(t.size.caption))
-                    .text_color(caption_color)
-                    .child(caption),
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(t.size.body))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(me.display_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(t.size.caption))
+                            .text_color(caption_color)
+                            .child(caption),
+                    ),
             );
         div()
             .relative()
@@ -146,8 +136,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap(Theme::space(1))
-            .child(status_button)
-            .child(name)
+            .child(profile)
             .when(!self.fixture, |d| {
                 d.child(
                     IconButton::new("open-settings", Icon::Settings, "Settings")
@@ -176,6 +165,54 @@ impl Shell {
                         )),
                 )
             })
+            .into_any_element()
+    }
+
+    /// The status dot on your picture's corner: it opens the status menu. Its ring is a
+    /// little wider than the dot so it's easy to hit, and lights under the pointer.
+    fn render_status_dot(&self, shown: Status, open: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let avatar::Badge { dot, ring } = avatar::badge_for(AVATAR.px());
+        let ring_color = if open { c.hover } else { c.sidebar };
+        div()
+            .id("status-button")
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!(
+                "{}. Choose a status",
+                status::label(shown)
+            )))
+            .tab_stop(!self.fixture)
+            .absolute()
+            .right(px(-ring - 1.0 - DOT_SLACK))
+            .bottom(px(-ring - 1.0 - DOT_SLACK))
+            .p(px(DOT_SLACK - 1.0))
+            .rounded_full()
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when(!self.fixture, |d| {
+                d.cursor_pointer()
+                    .focus_visible(|s| s.border_color(c.focus_ring))
+                    .on_click(cx.listener(|this, click, window, cx| {
+                        // The picture under it opens your profile; this press is the dot's.
+                        cx.stop_propagation();
+                        this.status_menu.clicked(popover::pressed_at(click));
+                        this.presence_error = None;
+                        if this.status_menu.is_open() {
+                            this.status_menu_keys.opened(window, cx);
+                        }
+                        cx.notify();
+                    }))
+            })
+            .child(
+                div()
+                    .id("status-dot")
+                    .p(px(ring))
+                    .rounded_full()
+                    .bg(ring_color)
+                    .when(!self.fixture, |d| d.hover(|s| s.bg(c.hover)))
+                    .child(status::badge(shown, dot, ring_color, &t)),
+            )
             .into_any_element()
     }
 
