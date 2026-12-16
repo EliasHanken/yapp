@@ -100,7 +100,7 @@ impl CallNoise {
 
     /// Brings libwebrtc's part in line with what the processor does, and tells the call
     /// what runs if that changed.
-    fn check(&self) {
+    pub(crate) fn check(&self) {
         let running = self.0.control.running();
         let mut state = self.lock();
         let wanted = chain_running(state.preset, running);

@@ -41,7 +41,7 @@ pub(super) fn fixture(name: &str) -> Vec<f32> {
 
 /// Where the fixture has noise alone: its first second (after the suppressors' first
 /// 300 ms, while they settle) and its last 0.4 s.
-fn noise_only(len: usize) -> Vec<std::ops::Range<usize>> {
+pub(super) fn noise_only(len: usize) -> Vec<std::ops::Range<usize>> {
     vec![14_400..48_000, len - 19_200..len]
 }
 
@@ -68,7 +68,7 @@ fn shifted(output: &[f32], lag: usize, len: usize) -> Vec<f32> {
 }
 
 /// The lag (in samples) at which `output` best matches `reference`.
-fn lag_of(output: &[f32], reference: &[f32]) -> usize {
+pub(super) fn lag_of(output: &[f32], reference: &[f32]) -> usize {
     let score = |lag: usize| -> f64 {
         reference
             .iter()
@@ -167,7 +167,7 @@ fn processor(gain: bool) -> (CaptureNoise, NoiseControl, Arc<TestClock>) {
 }
 
 /// DFN3 on its thread, its hand-over going by `clock`.
-fn offloaded_dfn3(clock: SharedClock) -> Offloaded {
+pub(super) fn offloaded_dfn3(clock: SharedClock) -> Offloaded {
     Offloaded::start(clock, || Ok(Box::new(Dfn3::load()?))).unwrap()
 }
 
@@ -507,7 +507,7 @@ fn resuming_strong_sends_nothing_from_before_the_pause() {
 
 /// Counts allocations made on threads that ask it to, and says where the first was.
 #[allow(unsafe_code)]
-mod counting {
+pub(super) mod counting {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::backtrace::Backtrace;
     use std::cell::{Cell, RefCell};
@@ -558,7 +558,7 @@ mod counting {
     static ALLOCATOR: Counting = Counting;
 
     /// Allocations and frees on this thread while `f` runs, and where the first was.
-    pub(super) fn during(f: impl FnOnce()) -> (usize, Option<String>) {
+    pub(in crate::noise) fn during(f: impl FnOnce()) -> (usize, Option<String>) {
         COUNT.with(|c| c.set(Some(0)));
         f();
         let count = COUNT.with(|c| c.replace(None)).unwrap_or(0);

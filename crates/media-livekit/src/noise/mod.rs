@@ -58,6 +58,7 @@ mod clock;
 pub(crate) mod dfn3;
 mod frames;
 mod gain;
+pub(crate) mod monitor;
 mod offload;
 mod processor;
 mod resample;
