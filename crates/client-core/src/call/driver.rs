@@ -23,8 +23,9 @@ use super::announce::{Announcer, Answer, Claim, Outcome};
 use super::speaking::Speaking;
 use super::{
     BoxFuture, Call, CallControls, CallEngine, CallError, CallEvent, CallEvents, CallState,
-    DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, PICK_WAIT, ScreenShare, ShareCommand,
-    ShareError, ShareFrames, ShareStop, ShareTarget, Speaker, devices, noise, share, stats,
+    DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, PICK_WAIT, PreviewSize, ScreenShare,
+    ShareCommand, ShareError, ShareFrames, ShareStarted, ShareStop, ShareTarget, Speaker, devices,
+    noise, share, stats,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -81,6 +82,8 @@ struct Live {
     share: LiveShare,
     /// Whose shares it receives, with each one's watch number ([`share::FrameSlots`]).
     watching: HashMap<UserId, u64>,
+    /// How it draws your own share for you, if it does.
+    previewing: Option<PreviewSize>,
 }
 
 /// Your share in a call that is up.
@@ -88,7 +91,7 @@ enum LiveShare {
     Off,
     Starting {
         target: ShareTarget,
-        done: BoxFuture<'static, Result<(), CallError>>,
+        done: BoxFuture<'static, Result<ShareStarted, CallError>>,
         /// Whoever asked, waiting for the outcome.
         reply: oneshot::Sender<Result<(), ShareError>>,
     },
@@ -109,7 +112,7 @@ enum FromCall {
     /// Someone who stopped speaking has shown long enough.
     HoldOver,
     /// Starting a share ended, either way.
-    ShareStarted(Result<(), CallError>),
+    ShareStarted(Result<ShareStarted, CallError>),
 }
 
 /// Why no call came up this time.
@@ -183,6 +186,7 @@ impl Driver {
         let next = self.follow_seat_call().await;
         if next == Next::Continue {
             self.follow_watching();
+            self.follow_preview();
             self.announce();
         }
         next
@@ -397,7 +401,7 @@ impl Driver {
                 let _ = reply.send(());
             }
             // Followed once this returns.
-            ShareCommand::Watching => {}
+            ShareCommand::Follow => {}
         }
     }
 
@@ -428,7 +432,7 @@ impl Driver {
         set_share(&self.sh, ScreenShare::Starting(target));
     }
 
-    async fn share_started(&mut self, result: Result<(), CallError>) {
+    async fn share_started(&mut self, result: Result<ShareStarted, CallError>) {
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -438,9 +442,11 @@ impl Driver {
             return;
         };
         match result {
-            Ok(()) => {
+            Ok(started) => {
                 live.share = LiveShare::On(target);
-                set_share(&self.sh, ScreenShare::On(target));
+                if self.sh.calls.set_share(ScreenShare::On(target), started) {
+                    let _ = self.sh.events.send(ClientEvent::ShareChanged);
+                }
                 let _ = reply.send(Ok(()));
             }
             // Nothing was picked: you called it off, which isn't a failure.
@@ -527,6 +533,31 @@ impl Driver {
         }
     }
 
+    /// Draw your own share as the app shows it now: its frames, as captured, go to the
+    /// app under your own id.
+    fn follow_preview(&mut self) {
+        let sh = &self.sh;
+        let want = sh.calls.preview();
+        let Some(live) = self.live.as_mut().filter(|live| live.previewing != want) else {
+            return;
+        };
+        let me = sh.user.id;
+        live.previewing = want;
+        let Some(size) = want else {
+            live.call.preview(None);
+            sh.calls.frames.close(me);
+            return;
+        };
+        let watch = sh.calls.frames.open(me);
+        let (slots, events) = (sh.calls.frames.clone(), sh.events.clone());
+        let frames = ShareFrames::new(move |frame| {
+            if slots.put(me, watch, frame) {
+                let _ = events.send(ClientEvent::ShareFrame { user_id: me });
+            }
+        });
+        live.call.preview(Some((size, frames)));
+    }
+
     /// Tell the server about your share if what it shows differs.
     fn announce(&mut self) {
         let sh = &self.sh;
@@ -589,8 +620,9 @@ async fn sleep_until(at: Option<Instant>) {
     }
 }
 
+/// Your share is `share`, which isn't on.
 fn set_share(sh: &Shared, share: ScreenShare) {
-    if sh.calls.set_share(share) {
+    if sh.calls.set_share(share, ShareStarted::default()) {
         let _ = sh.events.send(ClientEvent::ShareChanged);
     }
 }
@@ -646,6 +678,7 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
                 speaking: Speaking::default(),
                 share: LiveShare::Off,
                 watching: HashMap::new(),
+                previewing: None,
             })
         }
         Ok(Err(e @ CallError::Devices(_))) => {
@@ -709,6 +742,9 @@ async fn hang_up(sh: &Shared, live: Option<Live>, why: ShareStop) {
         };
         for user in live.watching.keys() {
             sh.calls.frames.close(*user);
+        }
+        if live.previewing.is_some() {
+            sh.calls.frames.close(sh.user.id);
         }
         if tokio::time::timeout(HANG_UP_TIMEOUT, live.call.hang_up())
             .await

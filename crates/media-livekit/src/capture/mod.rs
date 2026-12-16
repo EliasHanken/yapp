@@ -9,6 +9,9 @@
 //! - [`TestPattern`]: generated frames, for bots and tests; nothing on screen is read.
 //!   Each carries the time it was made ([`stamp`]), to measure delay.
 //!
+//! Each frame sent is also offered to the app, which draws your own share from it
+//! ([`preview`]).
+//!
 //! Capturing never asks the OS for permission. A source that would need a permission
 //! not given fails with [`CaptureError::NotPermitted`]; asking is the app's job, with
 //! the person there (slice 3).
@@ -18,6 +21,7 @@ pub mod desktop;
 #[cfg(target_os = "macos")]
 pub mod mac;
 mod pattern;
+pub(crate) mod preview;
 pub mod stamp;
 
 use std::fmt;
@@ -30,6 +34,7 @@ use livekit::webrtc::video_source::native::NativeVideoSource;
 use yapp_client_core::call::{ShareEnd, ShareSource, ShareSupport, ShareTarget};
 
 pub use pattern::TestPattern;
+pub(crate) use preview::Preview;
 
 /// A picture's size in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +99,11 @@ pub trait OpenSource: Send {
     /// Its size now, in pixels.
     fn size(&self) -> FrameSize;
 
+    /// Whether what it captures includes this app's own windows: a whole screen where
+    /// they can't be left out, or a window of this app. Drawn in the app, such a share
+    /// would show itself, smaller and smaller, so the app doesn't draw it.
+    fn shows_this_app(&self) -> bool;
+
     /// Capture it into `out`, scaled to fit [`FrameOut::size`], until the [`Capture`] is
     /// dropped. If capture stops by itself (the window closed), say so with
     /// [`FrameOut::ended`].
@@ -144,6 +154,7 @@ pub struct FrameOut {
     size: FrameSize,
     ended: Arc<dyn Fn(ShareEnd) + Send + Sync>,
     said_ended: Arc<AtomicBool>,
+    preview: Preview,
 }
 
 impl FrameOut {
@@ -159,7 +170,13 @@ impl FrameOut {
             size,
             ended: Arc::new(ended),
             said_ended: Arc::new(AtomicBool::new(false)),
+            preview: Preview::default(),
         }
+    }
+
+    /// Frames are offered to `preview` too, to draw your own share in the app.
+    pub(crate) fn with_preview(self, preview: Preview) -> Self {
+        FrameOut { preview, ..self }
     }
 
     /// The largest picture to send; a capture scales its frames to fit.
@@ -177,6 +194,8 @@ impl FrameOut {
             buffer,
         };
         self.source.capture_frame(&frame);
+        // After it is on its way to the encoder, so drawing it here never delays that.
+        self.preview.offer(frame.buffer.as_ref());
     }
 
     /// Capture stopped by itself. Said once, however often called.

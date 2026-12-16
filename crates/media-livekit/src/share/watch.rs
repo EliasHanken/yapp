@@ -175,7 +175,7 @@ fn share_frame(frame: &BoxVideoFrame) -> ShareFrame {
 }
 
 /// `buffer`'s pixels as BGRA, rows of `width * 4` bytes, top first.
-fn bgra(buffer: &I420Buffer) -> Vec<u8> {
+pub(crate) fn bgra(buffer: &I420Buffer) -> Vec<u8> {
     let (width, height) = (buffer.width(), buffer.height());
     let stride = width * 4;
     let mut bgra = vec![0u8; stride as usize * height as usize];
@@ -211,7 +211,7 @@ mod pixel {
 
     impl PixelBuffer {
         /// The decoder's own buffer behind `buffer`, if it has one.
-        pub(super) fn of(buffer: &dyn VideoBuffer) -> Option<PixelBuffer> {
+        pub(crate) fn of(buffer: &dyn VideoBuffer) -> Option<PixelBuffer> {
             let raw = buffer.as_native()?.get_cv_pixel_buffer();
             let raw = NonNull::new(raw.cast::<CVPixelBuffer>())?;
             // SAFETY: a live CVPixelBuffer owned by this frame. libwebrtc doesn't add a

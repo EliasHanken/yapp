@@ -236,6 +236,8 @@ pub struct Shell {
     pub(crate) share_videos: crate::share_video::ShareVideos,
     /// Whose share you enlarged to fill the main area (see `watching.rs`).
     pub(crate) enlarged_share: Option<UserId>,
+    /// You hid your own share's tile; kept on this device.
+    pub(crate) your_share_hidden: bool,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -314,6 +316,7 @@ impl Shell {
             }),
         ];
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
+        let your_share_hidden = client.your_share_hidden();
         let mut shell = Shell {
             theme,
             rt,
@@ -385,6 +388,7 @@ impl Shell {
             your_share: Default::default(),
             share_videos: Default::default(),
             enlarged_share: None,
+            your_share_hidden,
             _subs: subs,
             _tasks: Vec::new(),
         };
@@ -2434,6 +2438,7 @@ impl Render for Shell {
                 let header = self.render_header(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
                 self.catch_up_share_videos(cx);
+                self.follow_your_preview(window);
                 // An enlarged share takes the place of the stage, messages and composer.
                 let enlarged =
                     (self.enlarged_share_here()).map(|tile| self.render_enlarged_share(tile, cx));

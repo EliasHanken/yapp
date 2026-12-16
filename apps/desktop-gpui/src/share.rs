@@ -6,7 +6,8 @@
 
 use gpui::{
     AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{ScreenShare, ShareError, SharePicking, ShareStop, ShareTarget};
 
@@ -269,6 +270,26 @@ impl Shell {
                         .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(line),
+                )
+                // Your own share's tile, hidden, comes back from here.
+                .when(
+                    crate::watching::can_show_yours(
+                        &self.client.screen_share(),
+                        self.your_share_hidden,
+                    ),
+                    |row| {
+                        row.child(
+                            icon_button(
+                                "sharing-show-yours",
+                                Icon::ShowYourShare,
+                                "Show your share on the stage",
+                                &t,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.hide_your_share(false, cx)),
+                            ),
+                        )
+                    },
                 )
                 .children(stop.map(|stop| {
                     div()
