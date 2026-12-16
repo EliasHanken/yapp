@@ -1,9 +1,12 @@
-//! "Check my mic" and the input meter, under the microphone dropdown: the meter
+//! "Test my mic" and the input meter, under the microphone dropdown: the meter
 //! ([`MicMeter`]), the button, and what to say about them. It holds the microphone open
-//! (through [`MicTest`]) for as long as it lives.
+//! (through [`MicTest`]) for as long as it lives; dropping it (the page closing, or the
+//! devices changing) stops the test.
 //!
 //! It looks at the microphone about 30 times a second, but redraws only when what it
 //! shows changes: the meter by a visible step, the button and notes when their words do.
+//! While the test runs, the meter shows what you hear, and a preset picked meanwhile is
+//! passed on at the next look, so you hear the difference at once.
 
 use std::time::{Duration, Instant};
 
@@ -13,13 +16,15 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
-use yapp_client_core::call::CallState;
+use yapp_client_core::call::{CallState, NoiseSuppression};
 
 use super::meter::{METER_HEIGHT, MicMeter};
 use super::sensitivity::Sensitivity;
 use crate::form;
 use crate::mic_test::level::{self, FLOOR_DB};
-use crate::mic_test::{CHECK_LENGTH, MicTest, Status};
+use crate::mic_test::session::Event;
+use crate::mic_test::through::Through;
+use crate::mic_test::{MicTest, Status};
 use crate::theme::Theme;
 
 /// How often the microphone's level is looked at.
@@ -28,9 +33,10 @@ const FRAME: Duration = Duration::from_millis(33);
 /// Everything the button and notes show: redrawn only when it changes.
 #[derive(Debug, Clone, PartialEq)]
 struct Shown {
-    label: String,
-    can_check: bool,
-    in_call: bool,
+    label: &'static str,
+    can_press: bool,
+    hint: String,
+    through: Option<&'static str>,
     note: Option<String>,
     manual: bool,
 }
@@ -45,14 +51,16 @@ pub(in crate::settings) struct MicCheck {
     level_db: f32,
     looked_at: Instant,
     opened_at: Instant,
+    /// The preset the running test was last given.
+    preset: NoiseSuppression,
     shown: Shown,
     _frames: Task<()>,
     _observe: Subscription,
 }
 
 impl MicCheck {
-    /// Opens the microphone `input` (by name; `None`: the system default), to play
-    /// checks on `output`. It stays open until this is dropped.
+    /// Opens the microphone `input` (by name; `None`: the system default), to play the
+    /// test on `output`. It stays open until this is dropped.
     pub(in crate::settings) fn new(
         input: Option<String>,
         output: Option<String>,
@@ -72,6 +80,7 @@ impl MicCheck {
         let observe = cx.observe(&sensitivity, |this, _, cx| this.refresh(cx));
         let meter = cx.new(|cx| MicMeter::new(sensitivity.clone(), theme, cx));
         let now = Instant::now();
+        let preset = client.noise_suppression();
         let mut check = MicCheck {
             theme,
             client,
@@ -81,10 +90,12 @@ impl MicCheck {
             level_db: FLOOR_DB,
             looked_at: now,
             opened_at: now,
+            preset,
             shown: Shown {
-                label: String::new(),
-                can_check: false,
-                in_call: false,
+                label: "",
+                can_press: false,
+                hint: String::new(),
+                through: None,
                 note: None,
                 manual: false,
             },
@@ -102,10 +113,32 @@ impl MicCheck {
         self.looked_at = now;
         let db = self.level_db;
         self.meter.update(cx, |m, cx| m.show(db, cx));
-        let in_call = self.client.call_state() != CallState::Idle;
-        if cancel_for_call(&self.test.status(), in_call) {
-            self.test.cancel();
+        let status = self.test.status();
+        if stop_for_call(&status, self.in_call()) {
+            self.test.send(Event::CallStarted);
         }
+        let preset = self.client.noise_suppression();
+        if preset != self.preset {
+            self.preset = preset;
+            self.test.send(Event::Preset(preset));
+        }
+        self.refresh(cx);
+    }
+
+    fn in_call(&self) -> bool {
+        self.client.call_state() != CallState::Idle
+    }
+
+    /// The button: start the test, or stop it.
+    fn press(&mut self, cx: &mut Context<Self>) {
+        let event = match self.test.status() {
+            Status::Monitoring { .. } => Event::Stop,
+            _ => {
+                self.preset = self.client.noise_suppression();
+                Event::Start(self.preset)
+            }
+        };
+        self.test.send(event);
         self.refresh(cx);
     }
 
@@ -120,11 +153,12 @@ impl MicCheck {
 
     fn to_show(&self, cx: &Context<Self>) -> Shown {
         let status = self.test.status();
-        let in_call = self.client.call_state() != CallState::Idle;
+        let in_call = self.in_call();
         Shown {
             label: check_label(&status),
-            can_check: !in_call && matches!(status, Status::Listening | Status::CheckFailed(_)),
-            in_call,
+            can_press: can_press(&status, in_call),
+            hint: hint(&status, in_call),
+            through: through_note(&status),
             note: meter_note(
                 &status,
                 self.test.heard_anything(),
@@ -147,6 +181,12 @@ impl Render for MicCheck {
                 .text_color(c.ink_muted)
                 .child(text)
         };
+        let warning = |text: SharedString| {
+            div()
+                .text_size(px(t.size.caption))
+                .text_color(c.warning)
+                .child(text)
+        };
         let mut meter_style = StyleRefinement::default();
         meter_style = meter_style.w_full().h(METER_HEIGHT);
         div()
@@ -160,32 +200,19 @@ impl Render for MicCheck {
                     .items_center()
                     .gap(Theme::space(3))
                     .child(
-                        form::secondary_button("mic-check", shown.label.clone(), &t)
+                        form::secondary_button("mic-check", shown.label, &t)
                             .flex_none()
                             .py(px(5.0))
-                            .when(!shown.can_check, |b| b.opacity(0.6).cursor_default())
-                            .when(shown.can_check, |b| {
-                                b.on_click(cx.listener(|this, _, _, cx| {
-                                    this.test.check();
-                                    this.refresh(cx);
-                                }))
+                            .when(!shown.can_press, |b| b.opacity(0.6).cursor_default())
+                            .when(shown.can_press, |b| {
+                                b.on_click(cx.listener(|this, _, _, cx| this.press(cx)))
                             }),
                     )
-                    .child(caption(
-                        if shown.in_call {
-                            IN_CALL_NOTE
-                        } else {
-                            RAW_NOTE
-                        }
-                        .into(),
-                    )),
+                    // Takes the rest of the row and wraps there, rather than run off it.
+                    .child(caption(shown.hint.clone().into()).flex_1().min_w_0()),
             )
-            .children(shown.note.clone().map(|n| {
-                div()
-                    .text_size(px(t.size.caption))
-                    .text_color(c.warning)
-                    .child(n)
-            }))
+            .children(shown.through.map(|n| warning(n.into())))
+            .children(shown.note.clone().map(|n| warning(n.into())))
             .when(shown.manual, |d| {
                 d.child(caption(
                     "The line is your input sensitivity: below it, others would hear silence \
@@ -200,15 +227,58 @@ impl Render for MicCheck {
 /// keeps it from us.
 const SILENT_FOR: Duration = Duration::from_secs(3);
 
-/// What the check button says.
-pub(super) fn check_label(status: &Status) -> String {
+/// What the button says.
+pub(super) fn check_label(status: &Status) -> &'static str {
     match status {
-        Status::Recording(done) => {
-            let left = CHECK_LENGTH.as_secs_f32() * (1.0 - done.clamp(0.0, 1.0));
-            format!("Speak now… {} s", left.ceil().max(1.0))
-        }
-        Status::Playing(_) => "Playing it back…".into(),
-        _ => "Check my mic".into(),
+        Status::Monitoring { .. } => "Stop",
+        _ => "Test my mic",
+    }
+}
+
+/// Whether the button does anything now: Stop always does; "Test my mic" once the
+/// microphone is open, outside a call.
+pub(super) fn can_press(status: &Status, in_call: bool) -> bool {
+    match status {
+        Status::Monitoring { .. } => true,
+        Status::Listening | Status::MonitorFailed(_) => !in_call,
+        Status::Starting | Status::Failed(_) => false,
+    }
+}
+
+/// The line beside the button: what you hear, or would.
+pub(super) fn hint(status: &Status, in_call: bool) -> String {
+    match status {
+        Status::Monitoring { hearing, .. } => format!(
+            "You're hearing yourself as others will, {}.",
+            with_suppression(*hearing)
+        ),
+        _ if in_call => "Leave your call to test your mic.".into(),
+        _ => "Hear yourself live, as others will, through your noise suppression.".into(),
+    }
+}
+
+fn with_suppression(level: NoiseSuppression) -> &'static str {
+    match level {
+        NoiseSuppression::Off => "with noise suppression off",
+        NoiseSuppression::Standard => "with Standard noise suppression",
+        NoiseSuppression::Strong => "with Strong noise suppression",
+    }
+}
+
+/// A warning while you hear yourself through what may not be headphones.
+pub(super) fn through_note(status: &Status) -> Option<&'static str> {
+    match status {
+        Status::Monitoring {
+            through: Through::Speakers,
+            ..
+        } => Some(
+            "Use headphones to hear yourself: through speakers it would howl, so nothing plays.",
+        ),
+        Status::Monitoring {
+            through: Through::Unknown,
+            ..
+        } => Some("Use headphones to hear yourself: it plays quietly in case these are speakers."),
+        _ => None,
     }
 }
 
@@ -221,7 +291,7 @@ pub(super) fn meter_note(
 ) -> Option<String> {
     match status {
         Status::Failed(why) => Some(format!("Couldn't open the microphone: {why}.")),
-        Status::CheckFailed(why) => Some(format!("Couldn't play it back: {why}.")),
+        Status::MonitorFailed(why) => Some(format!("Couldn't play you back: {why}.")),
         _ if !heard_anything && listening_for >= SILENT_FOR => Some(
             "Hearing nothing. Check that YAPP may use the microphone in your system's \
              privacy settings, and that it isn't muted."
@@ -236,42 +306,81 @@ pub(super) fn meter_note(
     }
 }
 
-/// Whether a check must stop because a call is on: its playback would go into it.
-pub(super) fn cancel_for_call(status: &Status, in_call: bool) -> bool {
-    in_call && matches!(status, Status::Recording(_) | Status::Playing(_))
+/// Whether the test must stop because a call is on: what plays would go into it.
+pub(super) fn stop_for_call(status: &Status, in_call: bool) -> bool {
+    in_call && matches!(status, Status::Monitoring { .. })
 }
-
-/// What the check plays back, said plainly.
-pub(super) const RAW_NOTE: &str = "You'll hear your raw microphone; calls add noise suppression.";
-
-/// Why the check is off in a call.
-pub(super) const IN_CALL_NOTE: &str =
-    "Leave your call to check your mic: the playback would go into the call.";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use NoiseSuppression::*;
 
-    #[test]
-    fn the_button_counts_down_the_recording_then_plays() {
-        assert_eq!(check_label(&Status::Listening), "Check my mic");
-        assert_eq!(check_label(&Status::Starting), "Check my mic");
-        assert_eq!(check_label(&Status::Recording(0.0)), "Speak now… 5 s");
-        assert_eq!(check_label(&Status::Recording(0.5)), "Speak now… 3 s");
-        assert_eq!(check_label(&Status::Recording(0.99)), "Speak now… 1 s");
-        assert_eq!(check_label(&Status::Playing(0.2)), "Playing it back…");
+    fn monitoring(hearing: NoiseSuppression, through: Through) -> Status {
+        Status::Monitoring { hearing, through }
     }
 
     #[test]
-    fn the_test_says_what_you_hear_honestly() {
+    fn the_button_starts_the_test_and_becomes_stop() {
+        assert_eq!(check_label(&Status::Listening), "Test my mic");
         assert_eq!(
-            RAW_NOTE,
-            "You'll hear your raw microphone; calls add noise suppression."
+            check_label(&monitoring(Strong, Through::Headphones)),
+            "Stop"
+        );
+        assert!(can_press(&Status::Listening, false));
+        assert!(!can_press(&Status::Listening, true), "not in a call");
+        assert!(
+            !can_press(&Status::Starting, false),
+            "the microphone isn't open yet"
+        );
+        assert!(
+            can_press(&monitoring(Off, Through::Headphones), true),
+            "Stop always works"
+        );
+        assert!(
+            can_press(&Status::MonitorFailed("busy".into()), false),
+            "try again"
+        );
+    }
+
+    #[test]
+    fn the_hint_says_what_you_hear() {
+        assert_eq!(
+            hint(&monitoring(Strong, Through::Headphones), false),
+            "You're hearing yourself as others will, with Strong noise suppression."
         );
         assert_eq!(
-            IN_CALL_NOTE,
-            "Leave your call to check your mic: the playback would go into the call."
+            hint(&monitoring(Standard, Through::Headphones), false),
+            "You're hearing yourself as others will, with Standard noise suppression."
         );
+        assert_eq!(
+            hint(&monitoring(Off, Through::Headphones), false),
+            "You're hearing yourself as others will, with noise suppression off."
+        );
+        assert_eq!(
+            hint(&Status::Listening, false),
+            "Hear yourself live, as others will, through your noise suppression."
+        );
+        assert_eq!(
+            hint(&Status::Listening, true),
+            "Leave your call to test your mic."
+        );
+    }
+
+    #[test]
+    fn only_headphones_go_without_a_warning() {
+        assert_eq!(through_note(&monitoring(Strong, Through::Headphones)), None);
+        assert_eq!(
+            through_note(&monitoring(Strong, Through::Speakers)),
+            Some(
+                "Use headphones to hear yourself: through speakers it would howl, so nothing plays."
+            )
+        );
+        assert_eq!(
+            through_note(&monitoring(Strong, Through::Unknown)),
+            Some("Use headphones to hear yourself: it plays quietly in case these are speakers.")
+        );
+        assert_eq!(through_note(&Status::Listening), None);
     }
 
     #[test]
@@ -290,40 +399,31 @@ mod tests {
     }
 
     #[test]
-    fn a_call_starting_stops_a_running_check() {
-        assert!(cancel_for_call(&Status::Recording(0.4), true));
-        assert!(cancel_for_call(&Status::Playing(0.1), true));
-        assert!(
-            !cancel_for_call(&Status::Listening, true),
-            "nothing to stop"
-        );
-        assert!(!cancel_for_call(&Status::Recording(0.4), false), "no call");
+    fn a_call_starting_stops_the_test() {
+        assert!(stop_for_call(
+            &monitoring(Strong, Through::Headphones),
+            true
+        ));
+        assert!(!stop_for_call(&Status::Listening, true), "nothing to stop");
+        assert!(!stop_for_call(
+            &monitoring(Strong, Through::Headphones),
+            false
+        ));
     }
 
     #[test]
     fn problems_are_named() {
+        let note = |status: &Status, as_asked| meter_note(status, true, Duration::ZERO, as_asked);
         assert_eq!(
-            meter_note(
-                &Status::Failed("no permission".into()),
-                false,
-                Duration::ZERO,
-                true
-            )
-            .as_deref(),
+            note(&Status::Failed("no permission".into()), true).as_deref(),
             Some("Couldn't open the microphone: no permission.")
         );
         assert_eq!(
-            meter_note(
-                &Status::CheckFailed("device busy".into()),
-                true,
-                Duration::ZERO,
-                true
-            )
-            .as_deref(),
-            Some("Couldn't play it back: device busy.")
+            note(&Status::MonitorFailed("device busy".into()), true).as_deref(),
+            Some("Couldn't play you back: device busy.")
         );
         assert_eq!(
-            meter_note(&Status::Listening, true, Duration::ZERO, false).as_deref(),
+            note(&Status::Listening, false).as_deref(),
             Some(
                 "Testing your system default microphone: the one you picked wasn't found \
                  under its name."

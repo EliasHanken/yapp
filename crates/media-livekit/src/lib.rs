@@ -27,6 +27,9 @@
 //! none there), the connect fails with [`CallError::Devices`] and the call waits in
 //! `CallState::NoDevices` instead of reopening them every few seconds.
 //!
+//! "Test my mic" ([`monitor`]): the microphone through a call's own noise suppression
+//! chain, played back live, outside a call.
+//!
 //! How a call is doing ([`stats`]) comes from libwebrtc's own stats, read when
 //! client-core asks (about once a second during a call).
 //!
@@ -66,6 +69,7 @@ use yapp_client_core::call::{
 use yapp_protocol::http::MediaEngine;
 
 pub use headless::{Headless, Hear, SAMPLE_RATE, SAMPLES_PER_FRAME, Say};
+pub use noise::monitor::{Monitor, MonitorFeed, MonitorPlayback, monitor};
 #[cfg(target_os = "macos")]
 pub use share::{PixelBuffer, pixel_buffer};
 
