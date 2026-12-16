@@ -11,6 +11,7 @@
 //! - [`menu`]: a list of actions that opens from a button or (later) a right click.
 //! - [`toast`]: "Done. Undo" after a reversible action.
 //! - [`empty_state`]: what a page shows when it has nothing to show.
+//! - [`load_failed`]: what a page shows when it couldn't load, with Try again.
 //! - [`pill`]: a count badge or a small tag.
 //! - [`avatar`]: a picture's sizes, with the status badge on its corner.
 //! - [`shortcut`]: a key combination in words, for hints.
@@ -20,6 +21,7 @@ pub mod avatar;
 pub mod button;
 pub mod empty_state;
 pub mod icon_button;
+pub mod load_failed;
 pub mod menu;
 pub mod pill;
 pub mod property_row;

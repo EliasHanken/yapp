@@ -8,11 +8,12 @@ use gpui::{
 use yapp_domain::UserId;
 use yapp_protocol::http::RateLimitKind;
 
-use super::SettingsPanel;
+use super::{SettingsPanel, SettingsTab};
 use crate::errors;
 use crate::form;
 use crate::remote::Remote;
 use crate::theme::Theme;
+use crate::ui::load_failed::{load_failed, retry_button};
 
 impl SettingsPanel {
     pub(super) fn load_blocked(&mut self, cx: &mut Context<Self>) {
@@ -51,7 +52,15 @@ impl SettingsPanel {
         let list =
             match &self.blocked {
                 Remote::Loading => div().text_color(c.muted).child("Loading…"),
-                Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+                Remote::Failed(e) => {
+                    div().child(load_failed(
+                        e.clone(),
+                        retry_button("blocked-retry", &t).on_click(cx.listener(
+                            |this, _, _, cx| this.retry_if_failed(SettingsTab::Blocked, cx),
+                        )),
+                        &t,
+                    ))
+                }
                 Remote::Loaded(list) if list.is_empty() => div()
                     .text_color(c.muted)
                     .child("You haven't blocked anyone."),
@@ -94,13 +103,19 @@ impl SettingsPanel {
             .child(div().text_size(px(t.size.small)).child(list))
     }
 
-    pub(super) fn render_rate_limits(&self) -> impl IntoElement + use<> {
+    pub(super) fn render_rate_limits(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
         let list =
             match &self.rate_limits {
                 None | Some(Remote::Loading) => div().text_color(c.muted).child("Loading…"),
-                Some(Remote::Failed(e)) => div().text_color(c.danger).child(e.clone()),
+                Some(Remote::Failed(e)) => div().child(load_failed(
+                    e.clone(),
+                    retry_button("rate-limits-retry", &t).on_click(cx.listener(
+                        |this, _, _, cx| this.retry_if_failed(SettingsTab::RateLimits, cx),
+                    )),
+                    &t,
+                )),
                 Some(Remote::Loaded(hits)) if hits.is_empty() => div()
                     .text_color(c.muted)
                     .child("No one has hit a limit since the server started."),

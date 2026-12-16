@@ -25,6 +25,7 @@ use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
+use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::section_label::section_label;
 
 mod appearance;
@@ -277,15 +278,28 @@ impl SettingsPanel {
                     Some(Remote::Loaded(list)),
                     Some(Remote::from_result(Ok(hits))),
                 ),
+                // Both admin pages show why, each with Try again (#117).
                 Ok(Err(e)) => {
                     let failed = errors::user_message(&e, "the server");
-                    (Some(Remote::Failed(failed)), None)
+                    (
+                        Some(Remote::Failed(failed.clone())),
+                        Some(Remote::Failed(failed)),
+                    )
                 }
-                Err(e) => (Some(Remote::Failed(e.to_string())), None),
+                Err(e) => (
+                    Some(Remote::Failed(e.to_string())),
+                    Some(Remote::Failed(e.to_string())),
+                ),
             };
             let _ = this.update(cx, |this, cx| {
                 this.invites = invites;
                 this.rate_limits = hits;
+                // A retry found out this isn't an admin: their pages are gone.
+                if this.invites.is_none()
+                    && matches!(this.tab, SettingsTab::Invites | SettingsTab::RateLimits)
+                {
+                    this.tab = SettingsTab::Profile;
+                }
                 cx.notify();
             });
         }));
@@ -462,7 +476,15 @@ impl SettingsPanel {
         let body =
             match &self.sessions {
                 Remote::Loading => div().text_color(c.muted).child("Loading…"),
-                Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+                Remote::Failed(e) => {
+                    div().child(load_failed(
+                        e.clone(),
+                        retry_button("devices-retry", &t).on_click(cx.listener(
+                            |this, _, _, cx| this.retry_if_failed(SettingsTab::Devices, cx),
+                        )),
+                        &t,
+                    ))
+                }
                 Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
                     list.iter().enumerate().map(|(i, s)| {
                         let session = s.clone();
@@ -533,7 +555,15 @@ impl SettingsPanel {
         let list =
             match invites {
                 Remote::Loading => div().text_color(c.muted).child("Loading…"),
-                Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+                Remote::Failed(e) => {
+                    div().child(load_failed(
+                        e.clone(),
+                        retry_button("invites-retry", &t).on_click(cx.listener(
+                            |this, _, _, cx| this.retry_if_failed(SettingsTab::Invites, cx),
+                        )),
+                        &t,
+                    ))
+                }
                 Remote::Loaded(list) if list.is_empty() => {
                     div().text_color(c.muted).child("No open invites.")
                 }
@@ -686,6 +716,41 @@ impl SettingsPanel {
         if tab == SettingsTab::Voice {
             self.voice_page_opened(cx);
         }
+        // Coming back to a page that couldn't load tries again: the server may be back.
+        self.retry_if_failed(tab, cx);
+        cx.notify();
+    }
+
+    /// Load `tab`'s page again if its last load failed (#117), from its Try again or on
+    /// opening the tab. A page that is loading or loaded is left alone.
+    fn retry_if_failed(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        match tab {
+            SettingsTab::Profile => self.profile.update(cx, |p, cx| p.retry_if_failed(cx)),
+            SettingsTab::Devices => {
+                if self.sessions.retry() {
+                    self.load_sessions(cx);
+                }
+            }
+            SettingsTab::Blocked => {
+                if self.blocked.retry() {
+                    self.load_blocked(cx);
+                }
+            }
+            SettingsTab::Invites | SettingsTab::RateLimits => {
+                // One request loads both pages: retry both (`|`, not `||`).
+                let invites = self.invites.as_mut().is_some_and(Remote::retry);
+                let hits = self.rate_limits.as_mut().is_some_and(Remote::retry);
+                if invites | hits {
+                    self.load_invites_if_admin(cx);
+                }
+            }
+            SettingsTab::Account
+            | SettingsTab::Appearance
+            | SettingsTab::Voice
+            | SettingsTab::Sharing
+            | SettingsTab::Sounds
+            | SettingsTab::Notifications => {}
+        }
         cx.notify();
     }
 
@@ -808,7 +873,7 @@ impl Render for SettingsPanel {
             SettingsTab::Sharing => self.render_sharing().into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
             SettingsTab::Notifications => self.render_notifications(cx).into_any_element(),
-            SettingsTab::RateLimits => self.render_rate_limits().into_any_element(),
+            SettingsTab::RateLimits => self.render_rate_limits(cx).into_any_element(),
             SettingsTab::Invites => match self.render_invites(cx) {
                 Some(invites) => invites.into_any_element(),
                 None => div().into_any_element(),
