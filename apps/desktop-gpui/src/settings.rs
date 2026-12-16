@@ -14,6 +14,7 @@ use yapp_client_core::ClientHandle;
 use yapp_domain::{InviteId, SessionId, WorkspaceId};
 use yapp_protocol::http::{InviteDto, RateLimitHitDto, SessionDto, UserDto};
 
+use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::icons::{Icon, icon, icon_button};
@@ -91,7 +92,7 @@ impl SettingsTab {
             SettingsTab::Profile => Icon::Profile,
             SettingsTab::Account => Icon::Account,
             SettingsTab::Devices => Icon::Devices,
-            SettingsTab::Blocked => Icon::Blocked,
+            SettingsTab::Blocked => Icon::Block,
             SettingsTab::Voice => Icon::Mic,
             SettingsTab::Sharing => Icon::Share,
             SettingsTab::Sounds => Icon::Voice,
@@ -119,8 +120,10 @@ impl SettingsTab {
 
 pub enum SettingsEvent {
     Dismiss,
-    /// Sign this device out (the shell owns the session).
+    /// Sign this device out (the shell owns the session, and asks first).
     SignOut,
+    /// Ask this before doing it (the shell shows the question).
+    Confirm(Confirmation),
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
@@ -293,6 +296,20 @@ impl SettingsPanel {
         }));
     }
 
+    /// Revoke `invite`, once you've said yes.
+    fn ask_to_revoke_invite(&mut self, invite: &InviteDto, cx: &mut Context<Self>) {
+        let ask = asks::revoke_invite(
+            invite.workspace_name.as_deref(),
+            invite.uses,
+            invite.max_uses,
+        );
+        let id = invite.id;
+        let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
+            this.revoke_invite(id, cx)
+        });
+        cx.emit(SettingsEvent::Confirm(confirmation));
+    }
+
     fn revoke_invite(&mut self, id: InviteId, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = self.rt.spawn(async move { client.revoke_invite(id).await });
@@ -335,6 +352,15 @@ impl SettingsPanel {
                 cx.notify();
             });
         }));
+    }
+
+    /// Sign out the device `session`, once you've said yes.
+    fn ask_to_revoke(&mut self, session: &SessionDto, cx: &mut Context<Self>) {
+        let ask = asks::sign_out_device(&session_title(session));
+        let id = session.id;
+        let confirmation =
+            Confirmation::new(ask, cx, move |this: &mut Self, _, cx| this.revoke(id, cx));
+        cx.emit(SettingsEvent::Confirm(confirmation));
     }
 
     fn revoke(&mut self, id: SessionId, cx: &mut Context<Self>) {
@@ -415,7 +441,7 @@ impl SettingsPanel {
                 Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
                 Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
                     list.iter().enumerate().map(|(i, s)| {
-                        let id = s.id;
+                        let session = s.clone();
                         let signed_in = jiff::Timestamp::from_second(s.created_at.unix_timestamp())
                             .map(|ts| {
                                 ts.to_zoned(self.tz.clone())
@@ -458,9 +484,9 @@ impl SettingsPanel {
                                     .text_size(px(t.size.small))
                                     .text_color(c.danger)
                                     .cursor_pointer()
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| this.revoke(id, cx)),
-                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.ask_to_revoke(&session, cx)
+                                    }))
                                     .child("Sign out")
                             })
                     }),
@@ -487,50 +513,48 @@ impl SettingsPanel {
                 Remote::Loaded(list) if list.is_empty() => {
                     div().text_color(c.ink_muted).child("No open invites.")
                 }
-                Remote::Loaded(list) => {
-                    div().flex().flex_col().gap(Theme::space(2)).children(
-                        list.iter().enumerate().map(|(i, inv)| {
-                            let id = inv.id;
-                            let place = inv.workspace_name.clone().unwrap_or("No workspace".into());
-                            let detail = format!(
-                                "{}/{} used · expires {}",
-                                inv.uses,
-                                inv.max_uses,
-                                self.local_time(inv.expires_at.unix_timestamp())
-                            );
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(Theme::space(3))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .child(div().font_weight(FontWeight::MEDIUM).child(place))
-                                        .child(
-                                            div()
-                                                .text_size(px(t.size.caption))
-                                                .text_color(c.ink_muted)
-                                                .child(detail),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id(("revoke-invite", i))
-                                        .role(Role::Button)
-                                        .tab_stop(true)
-                                        .text_size(px(t.size.small))
-                                        .text_color(c.danger)
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.revoke_invite(id, cx)
-                                        }))
-                                        .child("Revoke"),
-                                )
-                        }),
-                    )
-                }
+                Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
+                    list.iter().enumerate().map(|(i, inv)| {
+                        let invite = inv.clone();
+                        let place = inv.workspace_name.clone().unwrap_or("No workspace".into());
+                        let detail = format!(
+                            "{}/{} used · expires {}",
+                            inv.uses,
+                            inv.max_uses,
+                            self.local_time(inv.expires_at.unix_timestamp())
+                        );
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(Theme::space(3))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().font_weight(FontWeight::MEDIUM).child(place))
+                                    .child(
+                                        div()
+                                            .text_size(px(t.size.caption))
+                                            .text_color(c.ink_muted)
+                                            .child(detail),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(("revoke-invite", i))
+                                    .role(Role::Button)
+                                    .tab_stop(true)
+                                    .text_size(px(t.size.small))
+                                    .text_color(c.danger)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.ask_to_revoke_invite(&invite, cx)
+                                    }))
+                                    .child("Revoke"),
+                            )
+                    }),
+                ),
             };
         let result = self.invite_result.clone().map(|r| match r {
             Ok(msg) => div().text_color(c.ink_muted).child(msg),

@@ -14,11 +14,12 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle, Stickers};
-use yapp_domain::{StickerId, WorkspaceId};
+use yapp_domain::WorkspaceId;
 use yapp_protocol::http::StickerDto;
 
+use crate::confirm::{Confirmation, asks};
 use crate::errors;
-use crate::icons::{Icon, icon_button};
+use crate::icons::{Icon, danger_icon_button};
 use crate::remote::Remote;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -27,6 +28,8 @@ const CELL: f32 = 76.0;
 
 pub enum StickerEvent {
     Picked(StickerDto),
+    /// Ask this before doing it (the shell shows the question).
+    Confirm(Confirmation),
 }
 
 /// `name` matches what's typed in the search box (`query`, already trimmed and
@@ -213,12 +216,19 @@ impl StickerShelves {
         }));
     }
 
-    fn remove(&mut self, collection: Stickers, id: StickerId, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        self.change(
-            async move { client.remove_sticker(collection, id).await },
-            cx,
-        );
+    /// Delete `sticker` from `collection`, once you've said yes.
+    fn remove(&mut self, collection: Stickers, sticker: &StickerDto, cx: &mut Context<Self>) {
+        let shared = matches!(collection, Stickers::Workspace(_));
+        let ask = asks::delete_sticker(&sticker.name.to_string(), shared);
+        let id = sticker.id;
+        let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
+            let client = this.client.clone();
+            this.change(
+                async move { client.remove_sticker(collection, id).await },
+                cx,
+            );
+        });
+        cx.emit(StickerEvent::Confirm(confirmation));
     }
 
     /// You may remove stickers from `collection`.
@@ -280,6 +290,7 @@ impl StickerShelves {
                     };
                     let picked = sticker.clone();
                     let id = sticker.id;
+                    let doomed = sticker.clone();
                     div()
                         .id(SharedString::from(format!("sticker-{i}-{j}")))
                         .role(Role::Button)
@@ -303,14 +314,14 @@ impl StickerShelves {
                         .when(removable, |d| {
                             d.child(
                                 div().absolute().top(px(2.0)).right(px(2.0)).child(
-                                    icon_button(
+                                    danger_icon_button(
                                         SharedString::from(format!("sticker-remove-{id}")),
                                         Icon::Delete,
-                                        "Remove",
+                                        "Delete",
                                         &t,
                                     )
                                     .on_click(cx.listener(
-                                        move |this, _, _, cx| this.remove(collection, id, cx),
+                                        move |this, _, _, cx| this.remove(collection, &doomed, cx),
                                     )),
                                 ),
                             )

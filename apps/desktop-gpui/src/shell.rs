@@ -24,9 +24,10 @@ use crate::attachments::{LocalFile, PendingFile};
 use crate::avatar::ProfileImages;
 use crate::bench;
 use crate::composer::ComposeTarget;
+use crate::confirm::Confirmation;
 use crate::editing::Editing;
 use crate::form;
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, danger_icon_button, icon, icon_button};
 use crate::members::{MembersEvent, MembersPanel, MembersTarget};
 use crate::message_actions::{can_delete, can_edit};
 use crate::message_list::{
@@ -196,8 +197,8 @@ pub struct Shell {
     pub(crate) gif_images: Entity<crate::gif_images::GifImages>,
     /// Favorite GIFs, in memory for drawing.
     pub(crate) gif_library: Entity<crate::gif_library::GifLibrary>,
-    /// The message whose Delete was clicked once (a second click deletes it).
-    pub(crate) confirm_delete: Option<i64>,
+    /// The question open in the confirm dialog, over everything else.
+    pub(crate) confirming: Option<crate::confirming::Confirming>,
     /// The row (local id) whose quick reactions are open.
     pub(crate) reacting: Option<i64>,
     /// The row (local id) the pointer is on, and the row whose toolbar it's on (the
@@ -351,7 +352,7 @@ impl Shell {
             saved_ids: Default::default(),
             pinned: None,
             editing: None,
-            confirm_delete: None,
+            confirming: None,
             hovered_row: None,
             over_toolbar: None,
             reacting: None,
@@ -680,7 +681,6 @@ impl Shell {
         self.channel = Some(channel);
         self.highlighted = None;
         self.loading_older = false;
-        self.confirm_delete = None;
         if !self.sending {
             self.pending_files.clear();
         }
@@ -833,7 +833,7 @@ impl Shell {
             Layer::EnlargedShare => self.enlarged_share_here().is_some(),
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.reacting.is_some(),
-            Layer::PendingDelete => self.confirm_delete.is_some(),
+            Layer::Confirm => self.confirming.is_some(),
             Layer::Suggestions => self
                 .composer(self.writing_in)
                 .is_some_and(|c| c.suggesting()),
@@ -899,11 +899,17 @@ impl Shell {
         let sub = cx.subscribe_in(
             &panel,
             window,
-            |this, _, event: &SettingsEvent, window, cx| {
-                this.close_modal(window, cx);
-                if let SettingsEvent::SignOut = event {
-                    this.sign_out(cx);
+            |this, _, event: &SettingsEvent, window, cx| match event {
+                SettingsEvent::Dismiss => this.close_modal(window, cx),
+                SettingsEvent::SignOut => {
+                    let ask = crate::confirm::asks::sign_out();
+                    let confirmation = Confirmation::new(ask, cx, |this: &mut Self, window, cx| {
+                        this.close_modal(window, cx);
+                        this.sign_out(cx);
+                    });
+                    this.ask(confirmation, window, cx);
                 }
+                SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
             },
         );
         self.open_modal(ModalKind::Settings, panel, sub, window, cx);
@@ -1025,9 +1031,11 @@ impl Shell {
         let sub = cx.subscribe_in(
             &panel,
             window,
-            |this, _, event: &MembersEvent, window, cx| {
-                this.close_modal(window, cx);
-                if let MembersEvent::Left = event {
+            |this, _, event: &MembersEvent, window, cx| match event {
+                MembersEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
+                MembersEvent::Dismiss => this.close_modal(window, cx),
+                MembersEvent::Left => {
+                    this.close_modal(window, cx);
                     this.channels_changed(cx);
                 }
             },
@@ -1387,7 +1395,6 @@ impl Shell {
         let author_avatar = layout
             .header
             .then(|| self.render_avatar(&row.author, avatar, cx));
-        let confirming = self.confirm_delete == Some(local_id);
         div()
             .id(("msg", local_id as u64 as usize))
             .w_full()
@@ -1630,9 +1637,8 @@ impl Shell {
                                 local_id,
                                 self.hovered_row,
                                 self.over_toolbar,
-                                self.confirm_delete,
                             ),
-                        |d| d.child(self.row_actions(pane, &row, can, confirming, cx)),
+                        |d| d.child(self.row_actions(pane, &row, can, cx)),
                     ),
             )
             .into_any_element()
@@ -1647,14 +1653,12 @@ impl Shell {
             .map(|w| w.role)
     }
 
-    /// React, Edit and Delete, top right of a row: shown while the pointer is over it
-    /// (and while a delete waits for its second click).
+    /// React, Edit and Delete, top right of a row: shown while the pointer is over it.
     fn row_actions(
         &self,
         pane: ComposeTarget,
         row: &MessageView,
         can: RowActions,
-        confirming: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
@@ -1760,14 +1764,11 @@ impl Shell {
             })
             .when(can.delete, |d| {
                 let row = row.clone();
-                let delete = cx.listener(move |this, _, _, cx| this.delete_row(&row, cx));
-                d.child(if confirming {
-                    form::link(("msg-delete", id), "Delete for everyone?", c.danger, &t)
-                        .px(Theme::space(2))
-                        .on_click(delete)
-                } else {
-                    icon_button(("msg-delete", id), Icon::Delete, "Delete", &t).on_click(delete)
-                })
+                d.child(
+                    danger_icon_button(("msg-delete", id), Icon::Delete, "Delete", &t).on_click(
+                        cx.listener(move |this, _, window, cx| this.delete_row(&row, window, cx)),
+                    ),
+                )
             })
     }
 
@@ -2491,6 +2492,7 @@ impl Render for Shell {
             }
         };
         let root = root.children(self.render_incoming_calls(cx));
+        let confirm = self.render_confirm(cx);
         root.when_some(self.modal.as_ref(), |d, modal| {
             d.child(
                 div()
@@ -2514,6 +2516,7 @@ impl Render for Shell {
                     ),
             )
         })
+        .children(confirm)
     }
 }
 
