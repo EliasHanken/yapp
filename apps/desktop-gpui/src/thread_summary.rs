@@ -196,6 +196,7 @@ mod tests {
             thread_seq: None,
             thread: None,
             components: Vec::new(),
+            poll: None,
         }
     }
 

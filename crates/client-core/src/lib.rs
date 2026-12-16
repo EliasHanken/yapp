@@ -24,6 +24,7 @@ pub mod interactions;
 mod moderation;
 mod notification_prefs;
 pub mod paths;
+pub mod polls;
 mod presence;
 mod profiles;
 mod reads;

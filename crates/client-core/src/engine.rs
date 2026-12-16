@@ -80,6 +80,8 @@ pub(crate) struct Shared {
     pub(crate) typists: crate::typing::Typists,
     /// Interactions waiting for bots' answers, and answers only you see.
     pub(crate) interactions: crate::interactions::Interactions,
+    /// Your votes on their way (#161), shown before the server answers.
+    pub(crate) polls: crate::polls::Pending,
     /// Keeps an older workspace list from replacing a newer one.
     pub(crate) directory_order: crate::directory::FetchOrder,
     pub(crate) backlog: crate::backlog::Backlog,
@@ -532,6 +534,17 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 Ok(false) => {}
                 Err(e) => {
                     tracing::warn!(error = %e, "storing a reaction failed");
+                    return Some(Outcome::Retry);
+                }
+            }
+        }
+        ServerFrame::PollChanged(change) => {
+            let channel = change.channel_id;
+            match sh.cache.apply_poll_change(change, sh.user.id).await {
+                Ok(Some(changed)) => crate::polls::announce(&sh.events, channel, changed),
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "storing a poll change failed");
                     return Some(Outcome::Retry);
                 }
             }

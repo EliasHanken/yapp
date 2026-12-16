@@ -5,6 +5,7 @@
 
 mod codec;
 mod drafts;
+mod polls;
 mod prefs;
 mod read;
 mod read_state;
@@ -30,11 +31,12 @@ use yapp_protocol::interactions::ComponentDto;
 
 use crate::error::{ClientError, Result};
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
+pub use polls::PollChanged;
 pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timeline, TimelineView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 21;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -287,6 +289,17 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        20 => {
+            // v21: polls (#161).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN poll TEXT;
+                 ALTER TABLE messages ADD COLUMN poll_rev INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 21;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         19 => {
@@ -1808,7 +1821,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 )?,
                 None => 0,
             };
-            if changed == 1 || reacted == 1 {
+            let polled = polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
+            if changed == 1 || reacted == 1 || polled {
                 changed_in(&mut revised);
             }
             continue;
@@ -1854,6 +1868,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 ],
             )?;
             tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
+            polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
         } else {
             let n = tx.execute(
                 "INSERT OR IGNORE INTO messages
@@ -1891,6 +1906,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     "conflicting message ignored");
                 continue;
             }
+            polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
             delta.inserted += 1;
         }
         changed_in(&mut revised);
