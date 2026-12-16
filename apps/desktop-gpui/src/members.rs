@@ -1,6 +1,7 @@
 //! The members panel: who is in a workspace (and in the open private channel), with the
 //! actions your role allows: the owner sets roles, the owner and admins remove or ban
-//! people, anyone but the owner may leave, and anyone may block anyone else. Removing,
+//! people, anyone but the owner may leave, and anyone may block anyone else. These live
+//! in each person's menu (right-click the row, or its ⋯ button; `person`). Removing,
 //! banning, blocking, leaving, revoking a link and deleting an emoji ask first, in the
 //! confirm dialog the shell shows (#143). The owner and admins also make invite
 //! links that existing accounts use to join, and see who is banned and the moderation
@@ -10,7 +11,7 @@ use std::future::Future;
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, Role as AriaRole,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Role as AriaRole,
     StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
 use jiff::tz::TimeZone;
@@ -29,12 +30,13 @@ use crate::remote::Remote;
 use crate::status;
 use crate::theme::Theme;
 use crate::ui::button;
-use crate::ui::icon_button::{danger_icon_button, icon_button};
+use crate::ui::icon_button::{IconButton, danger_icon_button, icon_button};
 use crate::ui::section_label::section_label;
 
 /// How many people one join link admits, and for how long.
 mod emoji;
 mod moderation;
+mod person;
 
 const JOIN_LINK_USES: u32 = 25;
 const JOIN_LINK_HOURS: u32 = 7 * 24;
@@ -55,6 +57,8 @@ pub enum MembersEvent {
     Left,
     /// Ask this before doing it (the shell shows the question).
     Confirm(Confirmation),
+    /// Show this one-to-one conversation (Message, from a person's menu).
+    OpenDirect(ChannelId),
 }
 
 impl EventEmitter<MembersEvent> for MembersPanel {}
@@ -91,6 +95,10 @@ pub struct MembersPanel {
     error: Option<String>,
     images: ProfileImages,
     focus: FocusHandle,
+    /// The person menu (#144): whose it is, whether it's open, its highlight and keys.
+    person_menu: Option<person::OpenPersonMenu>,
+    person_toggle: crate::popover::PopoverToggle,
+    person_keys: crate::ui::menu::MenuState,
     _tasks: Vec<Task<()>>,
 }
 
@@ -147,6 +155,9 @@ impl MembersPanel {
             error: None,
             images: ProfileImages::default(),
             focus: cx.focus_handle(),
+            person_menu: None,
+            person_toggle: Default::default(),
+            person_keys: crate::ui::menu::MenuState::new(cx),
             _tasks: Vec::new(),
         };
         panel.load(cx);
@@ -439,10 +450,9 @@ impl MembersPanel {
                     .iter()
                     .enumerate()
                     .map(|(i, m)| {
-                        let acts = actions_for(self.me, self.target.my_role, m);
                         let id = m.user.id;
-                        let blocked = self.client.is_blocked(id);
-                        let user = m.user.clone();
+                        let (for_click, for_button) = (m.clone(), m.clone());
+                        let label = format!("Actions for {}", shown_name(&m.user));
                         person_row(
                             &m.user,
                             role_badge(m.role),
@@ -450,74 +460,29 @@ impl MembersPanel {
                             &self.images,
                             &t,
                         )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, press, window, cx| {
+                                this.person_right_clicked(&for_click, press, window, cx)
+                            }),
+                        )
                         .child(
                             div()
-                                .flex()
+                                .relative()
                                 .flex_none()
-                                .gap(px(2.0))
-                                .when_some(acts.set_role, |d, role| {
-                                    let (glyph, label) = match role {
-                                        Role::Admin => (Icon::MakeAdmin, "Make admin"),
-                                        _ => (Icon::MakeMember, "Make member"),
-                                    };
-                                    d.child(
-                                        icon_button(("member-role", i), glyph, label, &t).on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.set_role(id, role, cx)
-                                            }),
-                                        ),
-                                    )
-                                })
-                                .when(id != self.me, |d| {
-                                    let user = user.clone();
-                                    d.child(if blocked {
-                                        icon_button(
-                                            ("member-block", i),
-                                            Icon::Unblock,
-                                            "Unblock",
-                                            &t,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.toggle_block(&user, cx)
-                                            }),
-                                        )
-                                    } else {
-                                        danger_icon_button(
-                                            ("member-block", i),
-                                            Icon::Block,
-                                            "Block",
-                                            &t,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.toggle_block(&user, cx)
-                                            }),
-                                        )
-                                    })
-                                })
-                                .when(acts.remove, |d| {
-                                    let (for_remove, for_ban) = (user.clone(), user.clone());
-                                    d.child(
-                                        danger_icon_button(
-                                            ("member-remove", i),
-                                            Icon::RemovePerson,
-                                            "Remove from the workspace",
-                                            &t,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.remove(&for_remove, cx)
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        danger_icon_button(("member-ban", i), Icon::Ban, "Ban", &t)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.ban(&for_ban, cx)
-                                            })),
-                                    )
-                                }),
+                                .child(
+                                    IconButton::new(("member-more", i), Icon::More, label)
+                                        .build(&t)
+                                        .on_click(cx.listener(move |this, click, window, cx| {
+                                            this.person_button_clicked(
+                                                &for_button,
+                                                click,
+                                                window,
+                                                cx,
+                                            )
+                                        })),
+                                )
+                                .children(self.render_person_menu(id, cx)),
                         )
                         .into_any_element()
                     })

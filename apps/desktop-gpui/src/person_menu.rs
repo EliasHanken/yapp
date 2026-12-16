@@ -1,0 +1,254 @@
+//! The menu for a person (#144): what you can do with someone from a right-click on their
+//! row, or from its ⋯ button. Everyone gets Message, Copy username and Block (or
+//! Unblock); the owner and admins also get the role, remove and ban actions their role
+//! allows. The menu only offers what the server would allow: the server still checks.
+
+use yapp_domain::{Role, UserId};
+use yapp_protocol::http::{MemberDto, UserDto};
+
+use crate::icons::Icon;
+use crate::members::actions_for;
+use crate::ui::menu::{Menu, MenuItem};
+
+/// Something to do with a person, chosen from their menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PersonAction {
+    /// Open (or start) a one-to-one conversation with them.
+    Message,
+    /// Put their username on the clipboard.
+    CopyUsername,
+    Block,
+    Unblock,
+    /// Give them a workspace role (admin, or back to member).
+    SetRole(Role),
+    /// Remove them from the workspace.
+    Remove,
+    /// Remove them and keep them out.
+    Ban,
+}
+
+/// What `viewer` (with `viewer_role` in the workspace) may do with `member`, in menu
+/// order; `blocked` says whether the viewer has them blocked now. Your own row offers
+/// only Copy username.
+pub fn person_actions(
+    viewer: UserId,
+    viewer_role: Role,
+    member: &MemberDto,
+    blocked: bool,
+) -> Vec<PersonAction> {
+    if member.user.id == viewer {
+        return vec![PersonAction::CopyUsername];
+    }
+    let mut actions = vec![
+        PersonAction::Message,
+        PersonAction::CopyUsername,
+        if blocked {
+            PersonAction::Unblock
+        } else {
+            PersonAction::Block
+        },
+    ];
+    let moderation = actions_for(viewer, viewer_role, member);
+    actions.extend(moderation.set_role.map(PersonAction::SetRole));
+    if moderation.remove {
+        actions.extend([PersonAction::Remove, PersonAction::Ban]);
+    }
+    actions
+}
+
+/// The menu for `user` with `actions`: everyday actions first, then a separator before
+/// the moderation ones. Blocking, removing and banning are in the danger colour, and
+/// each asks first when chosen.
+pub fn person_menu(user: &UserDto, actions: &[PersonAction]) -> Menu<PersonAction> {
+    let name = crate::blocking::shown_name(user).to_owned();
+    let mut menu = Menu::new("person-menu", name);
+    let mut moderating = false;
+    for &action in actions {
+        let is_moderation = matches!(
+            action,
+            PersonAction::SetRole(_) | PersonAction::Remove | PersonAction::Ban
+        );
+        if is_moderation && !moderating {
+            menu = menu.separator();
+            moderating = true;
+        }
+        menu = menu.item(item(action, user));
+    }
+    menu
+}
+
+fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
+    let (glyph, label) = match action {
+        PersonAction::Message => (Icon::Message, "Message"),
+        PersonAction::CopyUsername => (Icon::Copy, "Copy username"),
+        PersonAction::Block => (Icon::Block, "Block"),
+        PersonAction::Unblock => (Icon::Unblock, "Unblock"),
+        PersonAction::SetRole(Role::Admin) => (Icon::MakeAdmin, "Make admin"),
+        PersonAction::SetRole(_) => (Icon::MakeMember, "Make member"),
+        PersonAction::Remove => (Icon::RemovePerson, "Remove from the workspace"),
+        PersonAction::Ban => (Icon::Ban, "Ban"),
+    };
+    let item = MenuItem::new(action, label).icon(glyph);
+    match action {
+        PersonAction::CopyUsername => item.detail(format!("@{}", user.username)),
+        PersonAction::Block | PersonAction::Remove | PersonAction::Ban => item.danger(),
+        _ => item,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{Context, IntoElement, Render, TestAppContext, VisualTestContext, Window};
+
+    use super::*;
+    use crate::a11y_tree;
+    use crate::theme::Theme;
+    use crate::ui::menu::{self, MenuEvent, MenuState};
+
+    fn member(role: Role) -> MemberDto {
+        MemberDto {
+            user: UserDto {
+                id: UserId::new(),
+                username: "markus".into(),
+                display_name: "Markus".into(),
+                avatar: None,
+            },
+            role,
+        }
+    }
+
+    #[test]
+    fn a_member_can_message_copy_and_block_someone_else_but_not_moderate() {
+        let actions = person_actions(UserId::new(), Role::Member, &member(Role::Member), false);
+        assert_eq!(
+            actions,
+            [
+                PersonAction::Message,
+                PersonAction::CopyUsername,
+                PersonAction::Block
+            ]
+        );
+    }
+
+    #[test]
+    fn someone_you_blocked_offers_unblock_instead() {
+        let actions = person_actions(UserId::new(), Role::Member, &member(Role::Member), true);
+        assert!(actions.contains(&PersonAction::Unblock));
+        assert!(!actions.contains(&PersonAction::Block));
+    }
+
+    #[test]
+    fn the_owner_also_gets_the_role_remove_and_ban() {
+        let actions = person_actions(UserId::new(), Role::Owner, &member(Role::Member), false);
+        assert_eq!(
+            &actions[3..],
+            [
+                PersonAction::SetRole(Role::Admin),
+                PersonAction::Remove,
+                PersonAction::Ban
+            ]
+        );
+        let admin = person_actions(UserId::new(), Role::Owner, &member(Role::Admin), false);
+        assert!(admin.contains(&PersonAction::SetRole(Role::Member)));
+    }
+
+    #[test]
+    fn an_admin_can_remove_and_ban_members_but_not_other_admins_or_the_owner() {
+        let me = UserId::new();
+        let on_member = person_actions(me, Role::Admin, &member(Role::Member), false);
+        assert_eq!(&on_member[3..], [PersonAction::Remove, PersonAction::Ban]);
+        for role in [Role::Admin, Role::Owner] {
+            assert_eq!(
+                person_actions(me, Role::Admin, &member(role), false).len(),
+                3
+            );
+        }
+    }
+
+    #[test]
+    fn your_own_row_offers_only_copy_username() {
+        let mut myself = member(Role::Owner);
+        let me = myself.user.id;
+        myself.role = Role::Owner;
+        assert_eq!(
+            person_actions(me, Role::Owner, &myself, false),
+            [PersonAction::CopyUsername]
+        );
+    }
+
+    type Heard = Rc<RefCell<Vec<MenuEvent<PersonAction>>>>;
+
+    struct Person {
+        keys: MenuState,
+        heard: Heard,
+    }
+
+    impl Render for Person {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(false);
+            let markus = member(Role::Member);
+            let actions = person_actions(UserId::new(), Role::Owner, &markus, false);
+            let heard = self.heard.clone();
+            person_menu(&markus.user, &actions).build(
+                &self.keys,
+                |this: &mut Self| &mut this.keys,
+                move |_, event, _, _| heard.borrow_mut().push(event),
+                &t,
+                cx,
+            )
+        }
+    }
+
+    fn open(cx: &mut TestAppContext) -> (&mut VisualTestContext, Heard) {
+        cx.update(menu::bind_keys);
+        let heard = Heard::default();
+        let log = heard.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| Person {
+            keys: MenuState::new(cx),
+            heard: log,
+        });
+        cx.update(|window, cx| view.update(cx, |v, cx| v.keys.opened(window, cx)));
+        cx.run_until_parked();
+        (cx, heard)
+    }
+
+    #[gpui::test]
+    fn the_menu_is_named_for_the_person_and_lists_each_action(cx: &mut TestAppContext) {
+        let (cx, _) = open(cx);
+        let tree = a11y_tree::tree(cx);
+        assert_eq!(tree.one("Menu").label.as_deref(), Some("Markus"));
+        let items: Vec<_> = tree
+            .with_role("MenuItem")
+            .iter()
+            .filter_map(|i| i.label.clone())
+            .collect();
+        assert_eq!(
+            items,
+            [
+                "Message",
+                "Copy username",
+                "Block",
+                "Make admin",
+                "Remove from the workspace",
+                "Ban"
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn the_arrows_and_enter_pick_an_action_and_escape_closes(cx: &mut TestAppContext) {
+        let (cx, heard) = open(cx);
+        cx.simulate_keystrokes("down enter end enter escape");
+        assert_eq!(
+            *heard.borrow(),
+            [
+                MenuEvent::Chose(PersonAction::Message),
+                MenuEvent::Chose(PersonAction::Ban),
+                MenuEvent::Dismissed,
+            ]
+        );
+    }
+}

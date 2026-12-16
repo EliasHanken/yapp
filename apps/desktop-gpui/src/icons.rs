@@ -106,6 +106,9 @@ icons! {
     ShowYourShare => "eye",
     Window => "app-window",
     Screen => "monitor",
+    More => "ellipsis",
+    Copy => "copy",
+    Message => "message-circle",
 }
 
 /// Serves the bundled icons to GPUI (`Application::with_assets`).

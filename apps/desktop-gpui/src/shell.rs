@@ -1109,6 +1109,11 @@ impl Shell {
                     this.close_modal(window, cx);
                     this.channels_changed(cx);
                 }
+                MembersEvent::OpenDirect(channel) => {
+                    this.close_modal(window, cx);
+                    this.reload_workspaces();
+                    this.select_channel(*channel, cx);
+                }
             },
         );
         self.open_modal(ModalKind::Members, panel, sub, window, cx);
