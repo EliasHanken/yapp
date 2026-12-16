@@ -1,9 +1,10 @@
 //! The picker's stickers (M1.5 slice 5), shown in its Stickers tab and, while searching,
 //! under the matching emoji: the open workspace's stickers and your own, each as its
-//! image; click one to send it. The picker's search box narrows them by name. "Add"
-//! makes a sticker of yours from an image file (named after the file); "Edit" shows a
-//! remove button on the ones you may remove (yours, and the workspace's for its owner
-//! and admins). Lists are fetched each time the picker opens.
+//! image; click one to send it. The picker's search box narrows them by name. Each
+//! shelf you may add to has an "Add" that makes a sticker there from an image file
+//! (named after the file): yours always, the workspace's for its owner and admins.
+//! "Edit" shows a remove button on the ones you may remove (the same shelves). Lists
+//! are fetched each time the picker opens.
 
 use std::path::{Path, PathBuf};
 
@@ -61,6 +62,40 @@ pub(crate) fn name_from_file(path: &Path) -> String {
     match name.trim().is_empty() {
         true => "Sticker".to_owned(),
         false => name.trim().to_owned(),
+    }
+}
+
+/// How a shelf shows: its title, what it says while empty, and whether it offers "Add".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Shelf {
+    title: &'static str,
+    empty: &'static str,
+    may_add: bool,
+}
+
+impl Shelf {
+    /// The shelf for `collection`, where `keeps` says whether you keep the workspace's
+    /// stickers (owners and admins do; the server checks it again).
+    fn of(collection: Stickers, keeps: bool) -> Shelf {
+        match collection {
+            Stickers::Workspace(_) if keeps => Shelf {
+                title: "This workspace",
+                empty: "No stickers here yet.",
+                may_add: true,
+            },
+            // Without this, a member sees an empty shelf and no way to fill it, with
+            // nothing saying why (#104).
+            Stickers::Workspace(_) => Shelf {
+                title: "This workspace",
+                empty: "Owners and admins add this workspace's stickers.",
+                may_add: false,
+            },
+            Stickers::Mine => Shelf {
+                title: "Yours",
+                empty: "Add an image to make your first sticker.",
+                may_add: true,
+            },
+        }
     }
 }
 
@@ -186,8 +221,8 @@ impl StickerShelves {
         cx.notify();
     }
 
-    /// Pick an image file and make it a sticker of yours.
-    fn add(&mut self, cx: &mut Context<Self>) {
+    /// Pick an image file and make it a sticker in `collection`.
+    fn add(&mut self, collection: Stickers, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -205,12 +240,7 @@ impl StickerShelves {
                 let client = this.client.clone();
                 let name = name_from_file(&path);
                 this.change(
-                    async move {
-                        client
-                            .add_sticker(Stickers::Mine, &name, &path)
-                            .await
-                            .map(drop)
-                    },
+                    async move { client.add_sticker(collection, &name, &path).await.map(drop) },
                     cx,
                 );
             });
@@ -245,10 +275,7 @@ impl StickerShelves {
         let c = t.colors;
         let (collection, stickers) = &self.shelves[i];
         let collection = *collection;
-        let (title, empty) = match collection {
-            Stickers::Workspace(_) => ("This workspace", "No stickers here yet."),
-            Stickers::Mine => ("Yours", "Add an image to make your first sticker."),
-        };
+        let shelf = Shelf::of(collection, self.keeps(collection));
         let removable = self.editing && self.keeps(collection);
         let body = match stickers {
             Remote::Loading => div()
@@ -259,9 +286,10 @@ impl StickerShelves {
                 .text_color(c.danger)
                 .child(e.clone())
                 .into_any_element(),
-            Remote::Loaded(list) if list.is_empty() => {
-                div().text_color(c.muted).child(empty).into_any_element()
-            }
+            Remote::Loaded(list) if list.is_empty() => div()
+                .text_color(c.muted)
+                .child(shelf.empty)
+                .into_any_element(),
             Remote::Loaded(list)
                 if !list
                     .iter()
@@ -341,10 +369,32 @@ impl StickerShelves {
             .gap(Theme::space(1))
             .child(
                 div()
-                    .text_size(px(t.size.caption))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.muted)
-                    .child(title),
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(3))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(t.size.caption))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c.muted)
+                            .child(shelf.title),
+                    )
+                    .when(shelf.may_add, |row| {
+                        let (id, label) = match collection {
+                            Stickers::Workspace(_) => {
+                                ("sticker-add-workspace", "Add a sticker to this workspace")
+                            }
+                            Stickers::Mine => ("sticker-add-mine", "Add a sticker of yours"),
+                        };
+                        row.child(
+                            crate::form::link(id, "Add", c.accent_text, &t)
+                                .aria_label(label)
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.add(collection, cx)),
+                                ),
+                        )
+                    }),
             )
             .child(body)
             .into_any_element()
@@ -376,10 +426,6 @@ impl Render for StickerShelves {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c.muted)
                             .child("Stickers"),
-                    )
-                    .child(
-                        crate::form::link("sticker-add", "Add", c.accent_text, &t)
-                            .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
                     )
                     .child(
                         crate::form::link("sticker-edit", edit_label, c.accent_text, &t).on_click(
@@ -444,6 +490,34 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owners_and_admins_can_add_to_the_workspace_shelf() {
+        let ws = WorkspaceId::new();
+        let keeper = Shelf::of(Stickers::Workspace(ws), true);
+        assert!(keeper.may_add, "the workspace's keepers add there");
+        assert_eq!(keeper.title, "This workspace");
+        assert_eq!(keeper.empty, "No stickers here yet.");
+    }
+
+    #[test]
+    fn a_member_is_told_who_adds_workspace_stickers() {
+        let member = Shelf::of(Stickers::Workspace(WorkspaceId::new()), false);
+        assert!(!member.may_add, "a member can't add to the workspace");
+        assert_eq!(
+            member.empty, "Owners and admins add this workspace's stickers.",
+            "an empty shelf says why"
+        );
+    }
+
+    #[test]
+    fn anyone_can_add_to_their_own_shelf() {
+        for keeps in [true, false] {
+            let mine = Shelf::of(Stickers::Mine, keeps);
+            assert!(mine.may_add);
+            assert_eq!(mine.title, "Yours");
+        }
+    }
 
     #[test]
     fn the_search_box_narrows_stickers_by_name() {
