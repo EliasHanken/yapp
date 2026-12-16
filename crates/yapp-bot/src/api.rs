@@ -40,12 +40,21 @@ pub const TOKEN_FILE_ENV: &str = "YAPP_BOT_TOKEN_FILE";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A client for the bot API, cheap to clone and share between handlers.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Client {
     inner: Arc<Inner>,
 }
 
-#[derive(Debug)]
+/// The server and a redacted token; nothing else is worth printing.
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("server", &self.inner.base.as_str())
+            .field("token", &self.inner.token)
+            .finish_non_exhaustive()
+    }
+}
+
 struct Inner {
     http: reqwest::Client,
     base: Url,
