@@ -309,6 +309,7 @@ pub async fn page(
         .chain(rows.into_iter().map(MessageRow::into_dto))
         .collect::<Result<_, _>>()?;
     reactions::attach(&mut conn, viewer, &mut messages).await?;
+    crate::polls::attach_mine(&mut conn, viewer, &mut messages).await?;
     attach(&mut conn, &mut messages[..1]).await?;
     let root = messages.remove(0);
     Ok((root, messages, has_more))

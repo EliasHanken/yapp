@@ -96,6 +96,7 @@ fn bot_message() -> MessageDto {
         thread_seq: None,
         thread: None,
         components: Vec::new(),
+        poll: None,
     }
 }
 

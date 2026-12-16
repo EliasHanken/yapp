@@ -464,6 +464,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                     thread_root: None,
                     thread_seq: None,
                     thread: None,
+                    poll: None,
                 });
             }
             channels.push(ChannelDto {
@@ -558,6 +559,7 @@ fn add_threads(
                 thread_root: Some(root_id),
                 thread_seq: Some(Seq::try_from(thread_seq).unwrap_or(Seq::ZERO)),
                 thread: None,
+                poll: None,
             });
             repliers.retain(|u| u.id != author.id);
             repliers.insert(0, author.clone());

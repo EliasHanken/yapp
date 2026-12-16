@@ -6,7 +6,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
+    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, Role, Seq, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::http::{
     AttachmentDto, AuditAction, CallRecordDto, ChannelDto, GifDto, MessageDto, ReplyRef, ThreadDto,
@@ -21,6 +22,7 @@ use crate::blocks;
 use crate::db::is_unique_violation;
 use crate::error::AppError;
 use crate::moderation;
+use crate::polls::{self, CheckedPoll};
 use crate::profiles::user_dto;
 use crate::reactions;
 use crate::threads;
@@ -82,6 +84,7 @@ pub(crate) struct MessageRow {
     thread_root: Option<Uuid>,
     thread_seq: Option<i64>,
     components: Option<sqlx::types::Json<Vec<ComponentDto>>>,
+    poll: Option<sqlx::types::Json<crate::polls::StoredPoll>>,
 }
 
 impl MessageRow {
@@ -121,6 +124,8 @@ impl MessageRow {
             // Put on by `threads::attach` where it's wanted (history, a thread's root).
             thread: None,
             components: self.components.map(|c| c.0).unwrap_or_default(),
+            // Without `mine`: `polls::attach_mine` puts that on for answers to one person.
+            poll: self.poll.map(|p| p.0.into_dto()).transpose()?,
         })
     }
 }
@@ -133,7 +138,7 @@ fn seq_of(stored: i64) -> Result<Seq, AppError> {
 /// `SELECT ... FROM messages m JOIN users u` prefix shared by message queries.
 macro_rules! select_messages {
     () => {
-        "SELECT m.id, m.channel_id, m.seq, m.client_message_id, m.body, m.created_at, \
+        concat!("SELECT m.id, m.channel_id, m.seq, m.client_message_id, m.body, m.created_at, \
          m.edited_at, m.deleted_at, m.rev, m.author_id, u.username, u.display_name, u.avatar_id, \
          coalesce((SELECT json_agg(json_build_object('id', a.id, 'name', a.name, \
              'size', a.size, 'content_type', a.content_type, 'image', CASE WHEN a.width IS NULL \
@@ -141,9 +146,9 @@ macro_rules! select_messages {
              'sticker', a.sticker) \
              ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments, \
          m.reply_to, r.seq AS reply_to_seq, m.gif, m.call, r.thread_seq AS reply_to_thread_seq, \
-         m.thread_root, m.thread_seq, m.components \
+         m.thread_root, m.thread_seq, m.components, ", $crate::polls::poll_column!(), " \
          FROM messages m JOIN users u ON u.id = m.author_id \
-         LEFT JOIN messages r ON r.id = m.reply_to "
+         LEFT JOIN messages r ON r.id = m.reply_to ")
     };
 }
 pub(crate) use select_messages;
@@ -157,6 +162,7 @@ pub struct Content {
     gif: Option<GifDto>,
     thread_root: Option<MessageId>,
     components: Components,
+    poll: Option<CheckedPoll>,
 }
 
 impl Content {
@@ -178,6 +184,7 @@ impl Content {
             gif: None,
             thread_root: None,
             components: Components::default(),
+            poll: None,
         })
     }
 
@@ -206,6 +213,19 @@ impl Content {
         }
     }
 
+    /// A poll (#161): its question as the text, and no files or GIF.
+    pub fn poll(poll: CheckedPoll) -> Self {
+        Content {
+            body: poll.question.as_str().to_owned(),
+            attachments: Vec::new(),
+            reply_to: None,
+            gif: None,
+            thread_root: None,
+            components: Components::default(),
+            poll: Some(poll),
+        }
+    }
+
     /// With a bot's buttons and select (M3 slice 5), checked by the caller's rules.
     pub fn with_components(self, components: Components) -> Self {
         Content { components, ..self }
@@ -225,6 +245,7 @@ impl From<MessageBody> for Content {
             gif: None,
             thread_root: None,
             components: Components::default(),
+            poll: None,
         }
     }
 }
@@ -385,6 +406,11 @@ async fn try_post(
     .execute(&mut *tx)
     .await?;
     attach(&mut tx, id, author, channel, &content.attachments).await?;
+    if let Some(poll) = &content.poll {
+        polls::create(&mut tx, id, poll)
+            .await
+            .map_err(PostError::App)?;
+    }
     if let Some(seq) = seq {
         sqlx::query("UPDATE channels SET last_seq = $1 WHERE id = $2")
             .bind(seq)
@@ -507,6 +533,7 @@ pub async fn history(
         .map(MessageRow::into_dto)
         .collect::<Result<Vec<_>, _>>()?;
     reactions::attach(&mut conn, viewer, &mut messages).await?;
+    polls::attach_mine(&mut conn, viewer, &mut messages).await?;
     threads::attach(&mut conn, &mut messages).await?;
     Ok((messages, has_more))
 }
@@ -627,6 +654,9 @@ pub struct Revision {
     pub gif: GifEdit,
     /// A bot's new components; `None` keeps them.
     pub components: Option<Components>,
+    /// New options for the message's poll (allowed until the first vote); `None` keeps
+    /// them.
+    pub poll: Option<PollOptions>,
 }
 
 impl Revision {
@@ -637,6 +667,7 @@ impl Revision {
             remove: Vec::new(),
             gif: GifEdit::Keep,
             components: None,
+            poll: None,
         }
     }
 }
@@ -654,6 +685,7 @@ pub async fn edit_message(
         remove,
         gif,
         components,
+        poll,
     } = revision;
     let mut tx = pool.begin().await?;
     let found = lock_for_change(&mut tx, actor, channel, message).await?;
@@ -672,6 +704,14 @@ pub async fn edit_message(
     if blocks::blocks_direct(&mut tx, actor, channel).await? {
         return Err(AppError::Forbidden);
     }
+    polls::revise(
+        &mut tx,
+        message,
+        body.as_ref(),
+        matches!(gif, GifEdit::Keep),
+        poll,
+    )
+    .await?;
     let ids: Vec<Uuid> = remove.iter().map(|f| f.as_uuid()).collect();
     let removed: Vec<Uuid> = sqlx::query_scalar(
         "DELETE FROM attachments WHERE message_id = $1 AND id = ANY($2) RETURNING id",
@@ -807,6 +847,11 @@ pub async fn delete_message(
     .bind(found.rev)
     .execute(&mut *tx)
     .await?;
+    // The poll goes with its message: options and votes too (#161).
+    sqlx::query("DELETE FROM polls WHERE message_id = $1")
+        .bind(message.as_uuid())
+        .execute(&mut *tx)
+        .await?;
     let files: Vec<Uuid> =
         sqlx::query_scalar("DELETE FROM attachments WHERE message_id = $1 RETURNING id")
             .bind(message.as_uuid())
@@ -880,6 +925,7 @@ pub async fn changes(
         .collect::<Result<Vec<_>, _>>()?;
     let mut conn = pool.acquire().await?;
     reactions::attach(&mut conn, viewer, &mut messages).await?;
+    polls::attach_mine(&mut conn, viewer, &mut messages).await?;
     Ok((messages, more))
 }
 

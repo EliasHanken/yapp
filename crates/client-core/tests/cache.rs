@@ -56,6 +56,7 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
         thread_root: None,
         thread_seq: None,
         thread: None,
+        poll: None,
     }
 }
 

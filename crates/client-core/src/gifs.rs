@@ -80,6 +80,7 @@ impl GifMessage {
             }),
             // GIFs in threads come with the thread composer's files (a later slice).
             thread_root: None,
+            poll: None,
         })
     }
 }
