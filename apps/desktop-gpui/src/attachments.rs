@@ -2,7 +2,7 @@
 //! see images inline (animated GIF and WebP play), save other files.
 
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, Context, FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement,
@@ -69,6 +69,28 @@ pub fn format_size(bytes: u64) -> String {
         value /= 1024.0;
     }
     format!("{value:.1} TB")
+}
+
+/// Where to save a file the user named `chosen` in the Save dialog, which suggested
+/// `suggested`: a name with no extension gets the suggested name's, so a file saved
+/// as `report` from `report.txt` is still a `.txt`. A name with its own extension
+/// stays as chosen, and so does one where adding the extension would land on a file
+/// that's already there, since the dialog only asked about overwriting the name chosen.
+pub(crate) fn with_suggested_extension(chosen: PathBuf, suggested: &str) -> PathBuf {
+    if chosen.extension().is_some() {
+        return chosen;
+    }
+    let Some(extension) = Path::new(suggested).extension() else {
+        return chosen;
+    };
+    let mut completed = chosen.clone().into_os_string();
+    completed.push(".");
+    completed.push(extension);
+    let completed = PathBuf::from(completed);
+    match completed.exists() {
+        true => chosen,
+        false => completed,
+    }
 }
 
 /// Pasted image data in a format every client shows inline. A bitmap pasted on
@@ -283,11 +305,20 @@ impl Shell {
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
         let target = cx.prompt_for_new_path(&dir, Some(&file.name));
+        let suggested = file.name.to_string();
         let client = self.client.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(dest))) = target.await else {
                 return;
+            };
+            // Windows hides known extensions by default, and GPUI's save dialog sets
+            // no default extension, so an edited name comes back without one (#107).
+            // Elsewhere the extension is visible, so leaving it out is a choice.
+            let dest = if cfg!(windows) {
+                with_suggested_extension(dest, &suggested)
+            } else {
+                dest
             };
             let job = rt.spawn(async move {
                 let src = client.attachment_file(&file).await?;
@@ -584,6 +615,50 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_file_named_without_an_extension_gets_the_suggested_one() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let chosen = dir.path().join("æøå navn med mellomrom");
+        assert_eq!(
+            with_suggested_extension(chosen.clone(), "æøå navn med mellomrom.txt"),
+            dir.path().join("æøå navn med mellomrom.txt")
+        );
+        assert_eq!(
+            with_suggested_extension(dir.path().join("renamed"), "report.tar.gz"),
+            dir.path().join("renamed.gz"),
+            "only the last extension, as the dialog shows it"
+        );
+    }
+
+    #[test]
+    fn a_saved_file_keeps_the_extension_the_user_typed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let chosen = dir.path().join("notes.md");
+        assert_eq!(
+            with_suggested_extension(chosen.clone(), "notes.txt"),
+            chosen
+        );
+    }
+
+    #[test]
+    fn a_saved_file_without_a_suggested_extension_is_left_as_chosen() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let chosen = dir.path().join("renamed");
+        assert_eq!(with_suggested_extension(chosen.clone(), "Makefile"), chosen);
+    }
+
+    #[test]
+    fn adding_the_extension_never_overwrites_a_file_the_dialog_did_not_ask_about() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("report.txt"), b"keep me").expect("write");
+        let chosen = dir.path().join("report");
+        assert_eq!(
+            with_suggested_extension(chosen.clone(), "report.txt"),
+            chosen,
+            "report.txt is already there"
+        );
+    }
 
     #[test]
     fn images_shrink_to_fit_keeping_their_shape() {
