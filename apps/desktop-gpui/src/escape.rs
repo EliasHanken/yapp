@@ -69,7 +69,7 @@ impl Shell {
             Layer::Suggestions => {
                 let writing_in = self.writing_in();
                 if let Some(composer) = self.composer_mut(writing_in) {
-                    composer.stop_suggesting();
+                    composer.stop_suggesting(cx);
                 }
             }
             Layer::DraftGif => self.remove_draft_gif(cx),

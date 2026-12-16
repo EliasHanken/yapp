@@ -11,6 +11,7 @@ pub mod cache;
 pub mod call;
 mod client;
 pub mod commands;
+pub mod composer;
 mod custom_emoji;
 mod declines;
 mod directory;

@@ -45,7 +45,7 @@ use crate::selection::{TextPoint, TextSelection};
 use crate::settings::{SettingsEvent, SettingsPanel};
 use crate::status;
 use crate::text_input::{
-    Cancel, CaretMoved, Changed, EmptyUp, InputColors, PastedFiles, Submit, TabPressed, TextInput,
+    Cancel, CaretMoved, Changed, EmptyUp, InputColors, Navigate, PastedFiles, Submit, TextInput,
 };
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
@@ -227,6 +227,8 @@ pub struct Shell {
     pub(crate) channel_people: HashMap<ChannelId, Vec<yapp_protocol::http::UserDto>>,
     /// Apps' commands in each channel opened, for `/` suggestions (see `app_commands.rs`).
     pub(crate) channel_commands: HashMap<ChannelId, Vec<yapp_protocol::interactions::CommandDto>>,
+    /// What you picked lately from the composer's suggestions: ranked higher next time.
+    pub(crate) suggestion_recents: yapp_client_core::composer::Recents,
     /// The pointer is on the answer cards above the composer: they don't fade meanwhile.
     pub(crate) answer_cards_held: bool,
     /// Redraws when the next answer card fades (see `app_components.rs`).
@@ -318,8 +320,8 @@ impl Shell {
             cx.subscribe(&composer, |this, _, _: &CaretMoved, cx| {
                 this.refresh_suggestions(ComposeTarget::Channel, cx)
             }),
-            cx.subscribe(&composer, |this, _, _: &TabPressed, cx| {
-                this.accept_first_match(ComposeTarget::Channel, cx)
+            cx.subscribe_in(&composer, window, |this, _, key: &Navigate, window, cx| {
+                this.list_key(ComposeTarget::Channel, key.0, window, cx)
             }),
             cx.subscribe_in(&composer, window, |this, _, _: &Cancel, window, cx| {
                 this.escape(window, cx);
@@ -375,6 +377,7 @@ impl Shell {
             reacting: None,
             channel_people: HashMap::new(),
             channel_commands: HashMap::new(),
+            suggestion_recents: Default::default(),
             channel_widgets: HashMap::new(),
             open_select: None,
             answer_cards_held: false,
