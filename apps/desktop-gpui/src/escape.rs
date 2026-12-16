@@ -24,10 +24,12 @@ pub(crate) enum Layer {
     Thread,
     Selection,
     Highlight,
+    /// An answer only you see, above an empty composer: the newest goes.
+    AnswerCard,
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 13] = [
+    const TOP_FIRST: [Layer; 14] = [
         Layer::Confirm,
         Layer::Panel,
         Layer::StatusMenu,
@@ -41,6 +43,7 @@ impl Layer {
         Layer::Thread,
         Layer::Selection,
         Layer::Highlight,
+        Layer::AnswerCard,
     ];
 }
 
@@ -52,7 +55,7 @@ pub(crate) fn topmost(open: impl Fn(Layer) -> bool) -> Option<Layer> {
 impl Shell {
     /// Close the topmost open thing. Returns whether there was one.
     pub(crate) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(layer) = topmost(|l| self.is_open(l)) else {
+        let Some(layer) = topmost(|l| self.is_open(l, cx)) else {
             return false;
         };
         match layer {
@@ -76,6 +79,9 @@ impl Shell {
             Layer::Thread => self.close_thread(window, cx),
             Layer::Selection => self.clear_text_selection(),
             Layer::Highlight => self.clear_highlight(),
+            Layer::AnswerCard => {
+                self.dismiss_newest_card();
+            }
         }
         cx.notify();
         true

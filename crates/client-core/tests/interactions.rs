@@ -121,15 +121,16 @@ async fn a_command_waits_for_its_bot_whose_answer_only_you_see(pool: PgPool) {
         json!({ "body": "Only you", "ephemeral": true }),
     )
     .await;
-    assert!(eventually(T, || async { bob.ephemeral_in(ch).len() == 1 }).await);
+    assert!(eventually(T, || async { bob.answer_cards(ch, false).len() == 1 }).await);
     assert!(
         eventually(T, || async { bob.interaction(&target).is_none() }).await,
         "answered: no longer waiting"
     );
-    let shown = bob.ephemeral_in(ch).remove(0);
+    let shown = bob.answer_cards(ch, false).remove(0);
     assert_eq!(shown.message.body, "Only you");
+    assert_eq!(shown.cause.as_deref(), Some("You used /poll Lunch?"));
     bob.dismiss_ephemeral(shown.interaction_id);
-    assert!(bob.ephemeral_in(ch).is_empty());
+    assert!(bob.answer_cards(ch, false).is_empty());
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -157,7 +158,9 @@ async fn a_bots_buttons_are_kept_and_a_click_waits_for_it(pool: PgPool) {
 
     let message = row.id.unwrap();
     assert_eq!(posted["id"], json!(message));
-    bob.click(ch, message, "Poll", "vote:pizza").await.unwrap();
+    bob.click(ch, message, "Poll", "vote:pizza", "Pizza")
+        .await
+        .unwrap();
     let target = InteractionTarget::Component {
         message,
         custom_id: "vote:pizza".into(),
@@ -167,7 +170,11 @@ async fn a_bots_buttons_are_kept_and_a_click_waits_for_it(pool: PgPool) {
         Some(InteractionState::Waiting)
     );
     // A button that isn't there fails at once.
-    assert!(bob.click(ch, message, "Poll", "vote:tacos").await.is_err());
+    assert!(
+        bob.click(ch, message, "Poll", "vote:tacos", "Tacos")
+            .await
+            .is_err()
+    );
     let gone = InteractionTarget::Component {
         message,
         custom_id: "vote:tacos".into(),
@@ -252,7 +259,9 @@ async fn a_widget_is_fetched_when_it_changes_and_its_button_waits_for_the_bot(po
     assert_eq!(widgets.len(), 1);
     assert_eq!(widgets[0].title, "Current poll");
 
-    bob.press_widget(ch, &widgets[0], "vote").await.unwrap();
+    bob.press_widget(ch, &widgets[0], "vote", "Vote")
+        .await
+        .unwrap();
     let target = InteractionTarget::WidgetButton {
         channel: ch,
         installation: widgets[0].installation_id,

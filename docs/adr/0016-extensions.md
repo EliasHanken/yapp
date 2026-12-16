@@ -352,6 +352,10 @@ and answers it once, within 3 seconds.
   expired. It is tried once: a failed attempt (or an unacked one on the gateway) deletes
   it, and one not sent by its expiry is deleted. Stored interactions are deleted 10
   minutes after they expire.
+- **In the composer**: Enter on an unfinished `/name` takes the first suggestion, as Tab
+  does, unless another app has its name: then neither key picks one, the apps sharing
+  it are offered, and nothing runs until the person picks one. A `/name` no app in the channel has is not posted (the app says so); `//text`
+  posts `/text`.
 - **Answering**: `POST /v1/bot/interactions/{id}/answer` with the bot's token, within 3 s
   of the use. Only the installation the interaction was for can answer (anything else is
   `404`), it needs the scope the interaction came under, and it counts against the
@@ -366,6 +370,9 @@ and answers it once, within 3 seconds.
   - `{"body": "…", "ephemeral": true}` is only for the person: sent over the person's own
     connections as `message.ephemeral`, never stored and never sent to anyone else, and
     only while the person can still read the channel. It is text alone (no components).
+    It comes before `interaction.answered`, so the app can say what it answers ("You
+    used /poll Dinner?"); the desktop shows the newest 3 above the composer, each for a
+    minute (longer while the pointer is on them), until dismissed or Escape.
   - The person's connections get `interaction.answered` either way, so the app stops
     waiting. A client that hasn't heard back in about 4 s shows the use failed.
 - **Components**: a bot's message (posted, edited, or an answer) may carry at most 5
