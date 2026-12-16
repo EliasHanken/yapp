@@ -167,6 +167,8 @@ pub struct Shell {
     /// The call stage's height once you've dragged its edge (`None`: a share of the
     /// window).
     pub(crate) stage_height: Option<f32>,
+    /// When you started a call, for who it's still ringing.
+    pub(crate) ring_clock: crate::stage::RingClock,
     pub(crate) ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
@@ -370,6 +372,7 @@ impl Shell {
             directs: Vec::new(),
             stage_folded: None,
             stage_height: None,
+            ring_clock: Default::default(),
             ws_ix: 0,
             channel: None,
             list: None,
@@ -1237,7 +1240,6 @@ impl Shell {
 
     /// Run an action picked in the ⌘K palette.
     fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
-        let client = self.client.clone();
         match command {
             Command::Settings => self.toggle_settings(window, cx),
             Command::NewChannel => self.new_channel(window, cx),
@@ -1251,15 +1253,9 @@ impl Shell {
             Command::EditChannel => self.open_channel_editor(false, window, cx),
             Command::ToggleMuted => self.toggle_muted(cx),
             Command::MarkWorkspaceRead => self.mark_workspace_read(cx),
-            Command::ToggleMute => {
-                let mute = !client.voice_choice().self_mute;
-                self.voice_job(async move { client.set_self_mute(mute).await }, cx)
-            }
-            Command::ToggleDeafen => {
-                let deaf = !client.voice_choice().self_deaf;
-                self.voice_job(async move { client.set_self_deaf(deaf).await }, cx)
-            }
-            Command::LeaveVoice => self.voice_job(async move { client.leave_voice().await }, cx),
+            Command::ToggleMute => self.toggle_microphone(cx),
+            Command::ToggleDeafen => self.toggle_deafen(cx),
+            Command::LeaveVoice => self.leave_call(cx),
         }
     }
 
@@ -2509,6 +2505,16 @@ impl Render for Shell {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &UndoToast, window, cx| this.undo_toast(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &crate::call_controls::ToggleMicrophone, _, cx| {
+                    this.toggle_microphone(cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::call_controls::ToggleDeafen, _, cx| {
+                    this.toggle_deafen(cx)
+                }),
+            )
             // Any input in the window means someone's here (for going idle on its own).
             .on_mouse_move(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
             .capture_key_down(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
