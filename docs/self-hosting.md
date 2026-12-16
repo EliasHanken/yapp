@@ -127,12 +127,18 @@ the login limit for all, and a network one person signed in from would count as 
   fd7a:115c:a1e0::/48` (or `YAPP_PER_ADDRESS_IPV6`) to count each tailnet address on its
   own. Only list ranges where the network hands out the addresses; on a LAN where
   devices choose their own, each new address would get fresh attempts.
+- Set `YAPP_PUBLIC_ORIGIN` (or `--public-origin`) to the address people use, such as
+  `https://chat.example.org`. The app puts it in the invite links it makes. Without it, a
+  link names the address the inviter's app is connected to, and an app on the server's
+  own machine reaches it on `127.0.0.1`: a link nobody else can use.
 
-For `tailscale serve` in front of a server on 127.0.0.1:7171:
+For `tailscale serve` in front of a server on 127.0.0.1:7171 (the address is the one
+`tailscale serve status` shows):
 
 ```sh
 yapp-server serve --bind 127.0.0.1:7171 \
-  --trusted-proxy 127.0.0.1 --per-address-ipv6 fd7a:115c:a1e0::/48
+  --trusted-proxy 127.0.0.1 --per-address-ipv6 fd7a:115c:a1e0::/48 \
+  --public-origin https://<machine>.<tailnet>.ts.net
 ```
 
 ### Voice audio (optional, early)

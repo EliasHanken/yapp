@@ -277,12 +277,12 @@ impl SettingsPanel {
             let _ = this.update(cx, |this, cx| {
                 this.invite_result = Some(match created {
                     Ok(Ok(created)) => {
+                        let local = local_link_note(&created.link);
                         cx.write_to_clipboard(ClipboardItem::new_string(created.link));
-                        Ok(
+                        Ok(format!(
                             "Invite link copied. Send it to the person you're inviting: it \
-                            works once, for 7 days, and isn't shown again."
-                                .into(),
-                        )
+                            works once, for 7 days, and isn't shown again.{local}"
+                        ))
                     }
                     Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
                     Err(e) => Err(e.to_string()),
@@ -809,6 +809,21 @@ impl Render for SettingsPanel {
                     ))
                     .child(content),
             )
+    }
+}
+
+/// What to add to "link copied" when `link` names this computer (`127.0.0.1`), which
+/// happens when the app runs on the server's machine and the server wasn't told its
+/// public address (#91); empty otherwise.
+pub(crate) fn local_link_note(link: &str) -> &'static str {
+    let local = yapp_protocol::invite::parse(link)
+        .and_then(|l| l.server)
+        .is_some_and(|s| yapp_protocol::invite::is_loopback(&s));
+    if local {
+        " It names this computer, so others can only use the code at the end. To fix the \
+         link, start the server with --public-origin set to the address others use."
+    } else {
+        ""
     }
 }
 

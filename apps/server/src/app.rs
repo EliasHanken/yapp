@@ -62,6 +62,10 @@ pub struct Config {
     pub objects_dir: std::path::PathBuf,
     /// Largest file one upload may be.
     pub max_attachment_bytes: u64,
+    /// The address people outside reach this server at (`--public-origin`), sent in
+    /// `ready` so clients put it in invite links. A bare origin: `config::public_origin`
+    /// checks it.
+    pub public_origin: Option<String>,
     /// How long a voice seat outlives its device's dropped connection.
     pub voice_grace: Duration,
     /// The media server carrying voice audio (M2a slice 2); without one, voice seats
@@ -107,6 +111,7 @@ impl Default for Config {
             replay_reset_threshold: 500,
             objects_dir: std::env::temp_dir().join("yapp-objects"),
             max_attachment_bytes: 25 * 1024 * 1024,
+            public_origin: None,
             voice_grace: crate::voice::DEFAULT_GRACE,
             media: None,
             media_reconcile: crate::media::RECONCILE_EVERY,

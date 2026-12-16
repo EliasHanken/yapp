@@ -71,6 +71,9 @@ pub(crate) struct Shared {
     pub(crate) upload_limit: std::sync::atomic::AtomicU64,
     /// The server has threads (`threads.v1` in `ready`); false until known.
     pub(crate) server_threads: std::sync::atomic::AtomicBool,
+    /// Where people outside reach the server, from `ready`, for invite links; `None`
+    /// until known, or when the server wasn't told.
+    pub(crate) public_origin: std::sync::Mutex<Option<String>>,
     /// Threads to catch up unopened: the one shown and those you're in.
     pub(crate) thread_catch_up: std::sync::Mutex<crate::threads::CatchUp>,
     /// Who is typing where, and when you last said you were.
@@ -339,6 +342,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 sh.upload_limit
                     .store(limit, std::sync::atomic::Ordering::Relaxed);
             }
+            *sh.public_origin
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                ready.public_origin.as_deref().and_then(web_origin);
             sh.presence.set_mine(ready.presence);
             sh.presence_changed();
             // The server registered this connection before Ready, so changes from now on
@@ -787,5 +794,27 @@ async fn fill_hole(sh: &Arc<Shared>, channel: ChannelId, hole: RangeInclusive<Se
         if !has_more {
             return;
         }
+    }
+}
+
+/// `origin` as a bare http(s) origin, the way [`Url::origin`](url::Url::origin) writes
+/// it; `None` if it isn't one.
+pub(crate) fn web_origin(origin: &str) -> Option<String> {
+    let url = url::Url::parse(origin).ok()?;
+    matches!(url.scheme(), "https" | "http").then(|| url.origin().ascii_serialization())
+}
+
+#[cfg(test)]
+mod web_origin_tests {
+    use super::web_origin;
+
+    #[test]
+    fn only_http_origins_are_kept() {
+        assert_eq!(
+            web_origin("https://Chat.Example.org/").as_deref(),
+            Some("https://chat.example.org")
+        );
+        assert_eq!(web_origin("ftp://chat.example.org"), None);
+        assert_eq!(web_origin("not an address"), None);
     }
 }

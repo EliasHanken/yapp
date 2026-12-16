@@ -208,6 +208,7 @@ fn golden_gateway_frames() {
             session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
             presence: Presence::Online,
             max_attachment_bytes: None,
+            public_origin: None,
         }),
     );
     check(
@@ -219,6 +220,19 @@ fn golden_gateway_frames() {
             session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
             presence: Presence::Online,
             max_attachment_bytes: Some(25 * 1024 * 1024),
+            public_origin: None,
+        }),
+    );
+    check(
+        "frame_ready_with_public_origin",
+        &ServerFrame::Ready(Ready {
+            protocol: 1,
+            features: vec!["resume.v1".into()],
+            user: user(),
+            session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
+            presence: Presence::Online,
+            max_attachment_bytes: Some(25 * 1024 * 1024),
+            public_origin: Some("https://chat.example.org".into()),
         }),
     );
     check(
@@ -693,6 +707,7 @@ fn presence_types() {
             session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
             presence: Presence::Invisible,
             max_attachment_bytes: None,
+            public_origin: None,
         }),
     );
     check(

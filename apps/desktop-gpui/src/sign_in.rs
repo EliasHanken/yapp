@@ -84,10 +84,14 @@ impl SignIn {
                 }
                 cx.notify();
             }),
-            // A pasted link names its server: fill it in.
+            // A pasted link names its server: fill it in. Not when the link names the
+            // inviter's own computer and a server that isn't this one is already given:
+            // that link was made on the server's machine, and the code is what counts (#91).
             cx.subscribe(&invite, |this, invite, _: &Changed, cx| {
                 let pasted = invite.read(cx).text().to_owned();
-                if let Some(server) = yapp_protocol::invite::parse(&pasted).and_then(|l| l.server) {
+                if let Some(server) = yapp_protocol::invite::parse(&pasted).and_then(|l| l.server)
+                    && keeps_link_server(&server, this.server.read(cx).text())
+                {
                     this.server.update(cx, |s, cx| s.set_text(server, cx));
                 }
             }),
@@ -371,5 +375,32 @@ impl Render for SignIn {
                             .child(switch),
                     ),
             )
+    }
+}
+
+/// Whether a pasted invite link's `server` should replace the server field's `current`
+/// text: always, unless the link names its maker's own computer while the field names
+/// another server.
+fn keeps_link_server(server: &str, current: &str) -> bool {
+    use yapp_protocol::invite::is_loopback;
+    let current = current.trim();
+    !is_loopback(server) || current.is_empty() || is_loopback(current)
+}
+
+#[cfg(test)]
+mod link_server_tests {
+    use super::keeps_link_server;
+
+    #[test]
+    fn a_link_to_its_makers_computer_doesnt_replace_a_real_server() {
+        let tailnet = "https://host.tail1.ts.net";
+        assert!(!keeps_link_server("http://127.0.0.1:7292", tailnet));
+        assert!(keeps_link_server(tailnet, "http://127.0.0.1:7171"));
+        assert!(keeps_link_server("https://chat.example.org", tailnet));
+        assert!(keeps_link_server(
+            "http://127.0.0.1:7292",
+            "http://127.0.0.1:7171"
+        ));
+        assert!(keeps_link_server("http://127.0.0.1:7292", "  "));
     }
 }
