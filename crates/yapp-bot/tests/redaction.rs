@@ -10,9 +10,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::StreamExt;
 use tokio::net::TcpListener;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use yapp_bot::gateway::{Options, run};
 use yapp_bot::{Bot, BotToken, Client, WebhookSecret, WebhookVerifier};
@@ -49,15 +47,13 @@ async fn no_token_or_secret_reaches_a_log_or_a_debug_print() {
     let token = BotToken::new(format!("yapp_b_{SECRET_PART}")).unwrap();
     let secret = WebhookSecret::new(format!("yapp_whsec_{SECRET_PART}")).unwrap();
 
-    // A server that drops the first connection after hello, then revokes the token.
+    // A server that drops the first connection, then revokes the token.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = format!("http://{}", listener.local_addr().unwrap());
     let serving = tokio::spawn(async move {
         for code in [close::SERVER_RESTART, close::REVOKED] {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-            let hello = ws.next().await.unwrap().unwrap();
-            assert!(matches!(hello, Message::Text(t) if t.contains(SECRET_PART)));
             ws.close(Some(CloseFrame {
                 code: code.into(),
                 reason: "".into(),

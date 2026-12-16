@@ -1,7 +1,9 @@
 //! The bot gateway client (ADR-0016 section 6): a WebSocket the bot opens to the server,
 //! so a bot on a laptop gets its events without a public address.
 //!
-//! - **In.** Connect to `/v1/bot/gateway`, send `hello` with the token, wait for `ready`.
+//! - **In.** Open `/v1/bot/gateway` with the token in the `Authorization: Bearer` header
+//!   (never in a frame), and wait for the server's `ready`. A token the server refuses
+//!   (`401`, or `403` once it stopped working) ends [`run`].
 //! - **Events.** Each `event` is dispatched on its own task (the server sends the next
 //!   in the same lane only after the ack, so lanes stay in order while an interaction
 //!   never waits behind a slow message handler), and acked once its handler succeeded.
@@ -24,7 +26,11 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::Message as Frame;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use yapp_domain::DeliveryId;
 use yapp_protocol::bot_gateway::{BotClientFrame, BotServerFrame, close};
@@ -40,7 +46,7 @@ pub struct Options {
     pub min_backoff: Duration,
     /// The longest wait before reconnecting.
     pub max_backoff: Duration,
-    /// How long to wait for `ready` after `hello`.
+    /// How long to wait for `ready` once connected.
     pub ready_timeout: Duration,
 }
 
@@ -88,26 +94,20 @@ pub async fn run(bot: Arc<Bot>, options: Options) -> Result<()> {
 
 /// One connection, from connecting until it ends.
 async fn connection(bot: &Arc<Bot>, options: &Options) -> End {
-    let url = bot.client().gateway_url();
+    let request = match opening_request(bot) {
+        Ok(r) => r,
+        Err(e) => return End::Fatal(e),
+    };
     let connector = tokio_tungstenite::Connector::Rustls(bot.client().tls());
-    let connected = tokio_tungstenite::connect_async_tls_with_config(
-        url.as_str(),
-        None,
-        false,
-        Some(connector),
-    )
-    .await;
+    let connected =
+        tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector))
+            .await;
     let (mut sink, mut stream) = match connected {
         Ok((ws, _)) => ws.split(),
+        Err(WsError::Http(answer)) => return refused(answer.status().as_u16()),
+        // Never the request itself: it holds the token.
         Err(e) => return retry(false, format!("can't connect: {e}")),
     };
-
-    let hello = BotClientFrame::Hello {
-        token: bot.client().token().expose().to_owned(),
-    };
-    if let Err(e) = sink.send(Frame::text(to_json(&hello))).await {
-        return retry(false, format!("can't say hello: {e}"));
-    }
     match tokio::time::timeout(options.ready_timeout, ready(&mut stream)).await {
         Ok(Ok(())) => {}
         Ok(Err(end)) => return end,
@@ -142,6 +142,36 @@ async fn connection(bot: &Arc<Bot>, options: &Options) -> End {
         }
     }
 }
+
+/// The request that opens the gateway, the token in its `Authorization` header.
+fn opening_request(
+    bot: &Bot,
+) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request> {
+    let mut request = bot
+        .client()
+        .gateway_url()
+        .as_str()
+        .into_client_request()
+        .map_err(|e| Error::Config(format!("the gateway address can't be used: {e}")))?;
+    let mut bearer = HeaderValue::from_str(&format!("Bearer {}", bot.client().token().expose()))
+        .map_err(|_| Error::Config("the token can't go in a header".into()))?;
+    bearer.set_sensitive(true);
+    request.headers_mut().insert(AUTHORIZATION, bearer);
+    Ok(request)
+}
+
+/// What the server's refusal to open the gateway means for us.
+fn refused(status: u16) -> End {
+    match status {
+        401 => End::Fatal(Error::TokenRefused("unknown token")),
+        403 => End::Fatal(Error::TokenRefused(REVOKED)),
+        other => retry(false, format!("the server answered {other}")),
+    }
+}
+
+/// Why a token stopped working.
+const REVOKED: &str =
+    "the installation was disabled or removed, its token rotated, or the app switched off";
 
 /// Read until `ready`.
 async fn ready<S>(stream: &mut S) -> std::result::Result<(), End>
@@ -183,10 +213,7 @@ async fn handle(bot: Arc<Bot>, event: EventEnvelope, acks: mpsc::UnboundedSender
 fn closed(frame: Option<CloseFrame>, ready: bool) -> End {
     let code = frame.as_ref().map(|f| u16::from(f.code));
     match code {
-        Some(close::AUTH_FAILED) => End::Fatal(Error::TokenRefused("unknown token")),
-        Some(close::REVOKED) => End::Fatal(Error::TokenRefused(
-            "the installation was disabled or removed, its token rotated, or the app switched off",
-        )),
+        Some(close::REVOKED) => End::Fatal(Error::TokenRefused(REVOKED)),
         Some(close::REPLACED) => End::Fatal(Error::Replaced),
         Some(close::BAD_FRAME) => End::Fatal(Error::Decode(
             "the server refused a frame this SDK sent".into(),
