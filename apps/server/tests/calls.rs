@@ -594,9 +594,11 @@ async fn starting_calls_is_rate_limited_but_joining_one_is_not(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_call_someone_answered_doesnt_count_toward_the_limit_on_starting_calls(pool: PgPool) {
+async fn a_call_someone_rung_picked_up_doesnt_count_toward_the_limit_on_starting_calls(
+    pool: PgPool,
+) {
     let config = Config {
-        calls_per_user: (1, Duration::from_secs(60)),
+        calls_per_user: (2, Duration::from_secs(60)),
         ..Config::default()
     };
     let c = Ctx::with_config(pool, config).await;
@@ -604,7 +606,8 @@ async fn a_call_someone_answered_doesnt_count_toward_the_limit_on_starting_calls
     let dm = c.conversation(&alice, &[c.s.bob]).await;
     let (mut alice_ws, _) = c.device(&alice).await;
     let (_bob_ws, _) = c.device(&bob).await;
-    for _ in 0..3 {
+    let starts = || c.srv.state().counted(RateLimitKind::Calls, c.s.alice);
+    let answered_call = || async {
         assert_eq!(c.join(&alice, dm).await.status(), StatusCode::OK);
         assert_eq!(
             c.join(&bob, dm).await.status(),
@@ -613,17 +616,99 @@ async fn a_call_someone_answered_doesnt_count_toward_the_limit_on_starting_calls
         );
         c.leave(&bob).await;
         c.leave(&alice).await;
-        // The call's record comes once the call has been counted.
-        assert!(next_message(&mut alice_ws, WAIT).await.is_some());
-    }
+    };
 
+    // An unanswered start stays counted; each answered call takes back its own.
     assert_eq!(c.join(&alice, dm).await.status(), StatusCode::OK);
     c.leave(&alice).await;
+    assert!(
+        next_message(&mut alice_ws, WAIT).await.is_some(),
+        "the record"
+    );
+    answered_call().await;
+    // The call's record comes once its start has been taken back.
     assert!(next_message(&mut alice_ws, WAIT).await.is_some());
+    assert_eq!(starts(), 1, "only the answered call's start went");
+    answered_call().await;
+    assert!(next_message(&mut alice_ws, WAIT).await.is_some());
+    assert_eq!(starts(), 1);
+
+    // No more are taken back in a window than the limit: a second account answering
+    // can't lift it for good.
+    assert_eq!(
+        c.join(&alice, dm).await.status(),
+        StatusCode::OK,
+        "one start left"
+    );
+    assert_eq!(c.join(&bob, dm).await.status(), StatusCode::OK);
+    c.leave(&bob).await;
+    c.leave(&alice).await;
+    assert!(next_message(&mut alice_ws, WAIT).await.is_some());
+    assert_eq!(starts(), 2, "the third answered call isn't taken back");
+    assert_eq!(
+        c.join(&alice, dm).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn joining_your_own_call_from_another_device_isnt_an_answer(pool: PgPool) {
+    let config = Config {
+        calls_per_user: (1, Duration::from_secs(60)),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, alice_laptop, bob) = (
+        c.login("alice").await,
+        c.login("alice").await,
+        c.login("bob").await,
+    );
+    let dm = c.conversation(&alice, &[c.s.bob]).await;
+    let (mut alice_ws, _) = c.device(&alice).await;
+    let (_laptop_ws, _) = c.device(&alice_laptop).await;
+    let (_bob_ws, _) = c.device(&bob).await;
+    assert_eq!(c.join(&alice, dm).await.status(), StatusCode::OK);
+    assert_eq!(c.join(&alice_laptop, dm).await.status(), StatusCode::OK);
+    c.leave(&alice_laptop).await;
+    assert!(
+        next_message(&mut alice_ws, WAIT).await.is_some(),
+        "the record"
+    );
     assert_eq!(
         c.join(&alice, dm).await.status(),
         StatusCode::TOO_MANY_REQUESTS,
-        "ringing without an answer still counts"
+        "nobody rung picked up, so the start still counts"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn joining_after_the_ring_gave_up_isnt_picking_up(pool: PgPool) {
+    let config = Config {
+        calls_per_user: (1, Duration::from_secs(60)),
+        ..quick_rings()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let dm = c.conversation(&alice, &[c.s.bob]).await;
+    let (mut alice_ws, _) = c.device(&alice).await;
+    let (mut bob_ws, _) = c.device(&bob).await;
+    assert_eq!(c.join(&alice, dm).await.status(), StatusCode::OK);
+    assert!(matches!(
+        next_call_frame(&mut bob_ws, WAIT).await,
+        Some(ServerFrame::CallRinging(_))
+    ));
+    expect_ring_end(&mut bob_ws, dm, RingEnd::TimedOut).await;
+    assert_eq!(c.join(&bob, dm).await.status(), StatusCode::OK);
+    c.leave(&bob).await;
+    c.leave(&alice).await;
+    assert!(
+        next_message(&mut alice_ws, WAIT).await.is_some(),
+        "the record"
+    );
+    assert_eq!(
+        c.join(&alice, dm).await.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "only someone rung picking up takes the start back"
     );
 }
 
@@ -913,7 +998,7 @@ async fn a_decline_before_the_ring_sounds_tells_nobody(pool: PgPool) {
             group,
             (false, false),
             &[c.s.bob, c.s.carol],
-            || Ok(()),
+            || Ok(std::time::Instant::now()),
         )
         .unwrap();
     assert!(started.is_some());

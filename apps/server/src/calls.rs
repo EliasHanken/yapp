@@ -70,8 +70,8 @@ pub(crate) async fn join(
         pause.hold().await;
     }
     // Asked under the hub's lock, only when this join really starts the call.
-    let may_start = || match state.limit(RateLimitKind::Calls, user) {
-        Ok(()) => Ok(()),
+    let may_start = || match state.limit_at(RateLimitKind::Calls, user) {
+        Ok(at) => Ok(at),
         Err(AppError::RateLimited { retry_after_s, .. }) => {
             Err(JoinRefused::Limited { retry_after_s })
         }
@@ -249,12 +249,14 @@ pub fn spawn_recorder(
     })
 }
 
-/// Record `call` and announce the record; a failure is logged. A call someone answered
-/// was wanted, so it doesn't count toward its caller's limit on starting calls: the
+/// Record `call` and announce the record; a failure is logged. A call someone it rang
+/// picked up was wanted, so its start no longer counts toward the caller's limit: the
 /// limit is there to stop ringing people over and over who don't pick up.
 async fn write(state: &AppState, call: &CallEnded) {
-    if call.answered {
-        state.forgive(RateLimitKind::Calls, call.caller);
+    if call.picked_up
+        && let Some(at) = call.counted_at
+    {
+        state.forgive(RateLimitKind::Calls, call.caller, at);
     }
     match record(state, call).await {
         Ok(None) => {}

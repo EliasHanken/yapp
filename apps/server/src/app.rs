@@ -243,8 +243,17 @@ impl AppState {
         kind: yapp_protocol::http::RateLimitKind,
         user: yapp_domain::UserId,
     ) -> Result<(), crate::error::AppError> {
+        self.limit_at(kind, user).map(drop)
+    }
+
+    /// [`Self::limit`], returning when the action was counted, for [`Self::forgive`].
+    pub fn limit_at(
+        &self,
+        kind: yapp_protocol::http::RateLimitKind,
+        user: yapp_domain::UserId,
+    ) -> Result<std::time::Instant, crate::error::AppError> {
         let (limiter, key) = self.limiter_for(kind, user);
-        limiter.check(&key).map_err(|r| {
+        limiter.check_at(&key).map_err(|r| {
             self.rate_limit_hits
                 .record(user, kind, time::OffsetDateTime::now_utc());
             crate::error::AppError::RateLimited {
@@ -254,11 +263,16 @@ impl AppState {
         })
     }
 
-    /// Take back the last `kind` of action `user` was counted for, when it turned out to
-    /// be no abuse (a call someone answered).
-    pub fn forgive(&self, kind: yapp_protocol::http::RateLimitKind, user: yapp_domain::UserId) {
+    /// Take back the `kind` of action `user` was counted for `at` ([`Self::limit_at`]),
+    /// when it turned out to be no abuse (a call someone it rang picked up).
+    pub fn forgive(
+        &self,
+        kind: yapp_protocol::http::RateLimitKind,
+        user: yapp_domain::UserId,
+        at: std::time::Instant,
+    ) {
         let (limiter, key) = self.limiter_for(kind, user);
-        limiter.forgive(&key);
+        limiter.forgive(&key, at);
     }
 
     /// How many `kind` of action `user` is counted for in its window now (tests and

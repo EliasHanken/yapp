@@ -9,6 +9,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, div, px,
 };
 use yapp_client_core::ClientError;
+use yapp_client_core::error::MAX_RETRY_AFTER_S;
 use yapp_protocol::http::RateLimitKind;
 
 use crate::errors;
@@ -37,9 +38,11 @@ impl ComposerNotice {
             limit,
         } = e
         {
+            // Held to a day here too: the error may not have come from a server reply.
+            let wait = Duration::from_secs((*retry_after_s).min(MAX_RETRY_AFTER_S));
             return ComposerNotice::Wait {
                 limit: *limit,
-                until: now + Duration::from_secs(*retry_after_s),
+                until: now.checked_add(wait).unwrap_or(now),
             };
         }
         let why = errors::user_message(e, "the server");
@@ -231,6 +234,16 @@ mod tests {
         );
         assert_eq!(wait.line(t0 + s(231)), None);
         assert_eq!(wait.line(t0 + s(500)), None);
+    }
+
+    #[test]
+    fn a_wait_too_long_to_count_is_held_to_a_day() {
+        let t0 = Instant::now();
+        let wait = calls_wait(t0, u64::MAX);
+        assert_eq!(
+            wait.line(t0).as_deref(),
+            Some("Too many calls started. Try again in 1440:00.")
+        );
     }
 
     #[test]

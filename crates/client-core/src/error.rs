@@ -109,13 +109,17 @@ impl From<crate::api::ApiError> for ClientError {
                 limit,
                 ..
             } => ClientError::RateLimited {
-                retry_after_s: retry_after_s.unwrap_or(60),
+                retry_after_s: retry_after_s.unwrap_or(60).min(MAX_RETRY_AFTER_S),
                 limit,
             },
             other => ClientError::Server(other.to_string()),
         }
     }
 }
+
+/// The longest wait a server may ask for: a day. A larger `Retry-After` is a bug or
+/// hostile, and must not overflow a clock.
+pub const MAX_RETRY_AFTER_S: u64 = 24 * 60 * 60;
 
 pub type Result<T, E = ClientError> = std::result::Result<T, E>;
 
@@ -143,6 +147,18 @@ mod tests {
             ClientError::RateLimited {
                 retry_after_s: 231,
                 limit: Some(RateLimitKind::Calls)
+            }
+        ));
+    }
+
+    #[test]
+    fn a_servers_wait_is_held_to_a_day() {
+        let e = ClientError::from(limited(Some(u64::MAX), None));
+        assert!(matches!(
+            e,
+            ClientError::RateLimited {
+                retry_after_s: 86_400,
+                ..
             }
         ));
     }
