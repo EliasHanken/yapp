@@ -19,6 +19,7 @@ use yapp_protocol::interactions::{ButtonDto, ButtonStyle, ComponentDto, SelectDt
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::{Theme, ThemeColors};
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 
 /// What you did with a component, and what it said (for the answer's card).
@@ -422,7 +423,7 @@ pub(crate) fn chip(
         .id(id)
         .role(Role::Button)
         .aria_label(SharedString::from(said))
-        .tab_stop(true)
+        .map(reachable)
         .flex()
         .items_center()
         .gap(px(4.0))

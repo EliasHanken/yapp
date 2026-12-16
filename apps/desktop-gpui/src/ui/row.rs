@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 
 /// A row, set up by its methods and made by [`Row::build`].
 pub struct Row {
@@ -77,7 +78,7 @@ impl Row {
         let lit = self.selected || self.strong;
         div()
             .id(self.id)
-            .tab_stop(true)
+            .map(reachable)
             .flex()
             .items_center()
             .gap(Theme::space(2))

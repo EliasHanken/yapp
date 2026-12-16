@@ -10,6 +10,7 @@ use gpui::{
 
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 use crate::ui::tooltip::Tooltip;
 
 /// An SVG takes its own colour, not its parent's: the button brightens it on hover
@@ -72,7 +73,7 @@ impl IconButton {
             .when_some(self.toggled, |d, on| {
                 d.aria_toggled(if on { Toggled::True } else { Toggled::False })
             })
-            .tab_stop(true)
+            .map(reachable)
             .size(px(t.layout.icon_button))
             .flex_none()
             .flex()

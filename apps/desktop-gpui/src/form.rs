@@ -15,6 +15,7 @@ use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::text_input::{Navigate, TextInput};
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 
 actions!(yapp_form, [FocusNextField, FocusPrevField]);
 
@@ -82,8 +83,8 @@ const MAX_TAB_STOPS: usize = 512;
 /// opens so the keys reach it.
 ///
 /// Only controls with a focus handle are tab stops: a [`TextInput`], an element with
-/// `track_focus`, or one with an id and `.focusable()`. `.tab_stop(true)` alone gives an
-/// element no handle, so Tab passes it by (#118).
+/// `track_focus`, or one with an id made [`reachable`] (or `.focusable()`).
+/// `.tab_stop(true)` alone gives an element no handle, so Tab passes it by (#118, #177).
 pub fn trap_focus(dialog: Stateful<Div>, scope: &FocusHandle) -> Stateful<Div> {
     let (next, prev) = (scope.clone(), scope.clone());
     dialog
@@ -177,7 +178,7 @@ pub fn link(
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
-        .tab_stop(true)
+        .map(reachable)
         .text_size(px(t.size.small))
         .text_color(color)
         .cursor_pointer()
@@ -203,7 +204,7 @@ pub fn choice_card(
         .role(Role::RadioButton)
         .aria_label(title)
         .aria_selected(chosen)
-        .tab_stop(true)
+        .map(reachable)
         .flex_1()
         .min_w_0()
         .flex()
