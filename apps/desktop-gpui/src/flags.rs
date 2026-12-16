@@ -26,10 +26,11 @@ use gpui::{
 /// The bundled font's family name, from its `name` table.
 const FAMILY: &str = "Twemoji Mozilla";
 
-/// The bundled font where the system's emoji font has no flags. Twemoji Mozilla 0.7.0,
-/// unchanged; source, checksum and licence in `assets/fonts/README.md`.
+/// The bundled font where the system's emoji font has no flags: the flags of Twemoji
+/// Mozilla 0.7.0, cut out with fontTools; source, checksums, the exact command and the
+/// licence in `assets/fonts/README.md`.
 #[cfg(target_os = "windows")]
-const BUNDLED: Option<&[u8]> = Some(include_bytes!("../assets/fonts/Twemoji.Mozilla.ttf"));
+const BUNDLED: Option<&[u8]> = Some(include_bytes!("../assets/fonts/TwemojiFlags.ttf"));
 #[cfg(not(target_os = "windows"))]
 const BUNDLED: Option<&[u8]> = None;
 
