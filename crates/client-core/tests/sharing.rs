@@ -23,7 +23,8 @@ use url::Url;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallEngine, CallError, CallEvent,
     CallEvents, CallState, Connected, DeviceKind, DeviceSelection, MeasuredStats, MediaPass,
-    Picture, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames, ShareStop, ShareTarget,
+    Picture, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames, SharePicking, ShareSource,
+    ShareStop, ShareSupport, ShareTarget,
 };
 use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
@@ -75,11 +76,27 @@ struct Placed {
 }
 
 /// Connects every call at once and records what each is asked; while `refuse_shares` is
-/// set, a share fails to start as when the window is already gone.
+/// set, a share fails to start as when the window is already gone, and while
+/// `cancel_shares` is, as when the person closes the system's picker without a choice.
+/// It lists one window and one screen to share.
 #[derive(Debug, Default)]
 struct FakeEngine {
     calls: Arc<Mutex<Vec<Placed>>>,
     refuse_shares: Arc<AtomicBool>,
+    cancel_shares: Arc<AtomicBool>,
+}
+
+fn fake_sources() -> Vec<ShareSource> {
+    vec![
+        ShareSource {
+            target: ShareTarget::Window(7),
+            title: "Notes".into(),
+        },
+        ShareSource {
+            target: ShareTarget::Screen(1),
+            title: "Screen 1".into(),
+        },
+    ]
 }
 
 impl CallEngine for FakeEngine {
@@ -89,6 +106,18 @@ impl CallEngine for FakeEngine {
 
     fn audio_devices(&self) -> BoxFuture<'_, Result<AudioDeviceLists, CallError>> {
         Box::pin(async { Ok(AudioDeviceLists::default()) })
+    }
+
+    fn share_support(&self) -> ShareSupport {
+        ShareSupport {
+            picking: SharePicking::List,
+            system_audio: false,
+            picker_closes: true,
+        }
+    }
+
+    fn share_sources(&self) -> BoxFuture<'_, Result<Vec<ShareSource>, CallError>> {
+        Box::pin(async { Ok(fake_sources()) })
     }
 
     fn connect(
@@ -109,6 +138,7 @@ impl CallEngine for FakeEngine {
                     calls: self.calls.clone(),
                     index: calls.len() - 1,
                     refuse_shares: self.refuse_shares.clone(),
+                    cancel_shares: self.cancel_shares.clone(),
                 }),
                 input: Ok(()),
                 output: Ok(()),
@@ -121,6 +151,7 @@ struct FakeCall {
     calls: Arc<Mutex<Vec<Placed>>>,
     index: usize,
     refuse_shares: Arc<AtomicBool>,
+    cancel_shares: Arc<AtomicBool>,
 }
 
 impl FakeCall {
@@ -151,12 +182,16 @@ impl Call for FakeCall {
 
     fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<(), CallError>> {
         let refused = self.refuse_shares.load(Ordering::SeqCst);
-        if !refused {
+        let cancelled = self.cancel_shares.load(Ordering::SeqCst);
+        if !refused && !cancelled {
             self.with(|c| c.shared.push(target));
         }
         Box::pin(async move {
             if refused {
                 return Err(CallError::Share("that window is gone".into()));
+            }
+            if cancelled {
+                return Err(CallError::ShareCancelled);
             }
             Ok(())
         })
@@ -327,6 +362,54 @@ async fn a_share_that_cant_start_says_why_and_shows_nothing(pool: PgPool) {
     ));
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(shown(&alice, lounge, env.s.alice), None, "never shown");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_picker_closed_without_a_choice_is_called_off_not_failed(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    engine.cancel_shares.store(true, Ordering::SeqCst);
+
+    assert_eq!(
+        alice.share_screen(ShareTarget::SystemPicker).await,
+        Err(ShareError::Cancelled)
+    );
+    assert_eq!(
+        alice.screen_share(),
+        ScreenShare::Stopped(ShareStop::You),
+        "you called it off: nothing went wrong"
+    );
+    assert_eq!(shown(&alice, lounge, env.s.alice), None, "never shown");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_app_learns_what_this_device_can_share_from_its_engine(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    assert_eq!(alice.share_support().picking, SharePicking::List);
+    assert!(
+        !alice.share_support().system_audio,
+        "not yet (M2b decision 4)"
+    );
+    assert_eq!(
+        alice.share_sources().await,
+        Ok(fake_sources()),
+        "listed outside a call too, for the picker"
+    );
+
+    let config = env.config(env.origin(), "bob");
+    let bob = ClientHandle::login(config, "bob", support::PW)
+        .await
+        .unwrap();
+    assert!(
+        matches!(bob.share_support().picking, SharePicking::Unavailable(_)),
+        "an app without a call engine can't share"
+    );
+    assert_eq!(bob.share_sources().await, Ok(Vec::new()));
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

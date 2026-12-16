@@ -23,8 +23,8 @@ use super::announce::{Announcer, Answer, Claim, Outcome};
 use super::speaking::Speaking;
 use super::{
     BoxFuture, Call, CallControls, CallEngine, CallError, CallEvent, CallEvents, CallState,
-    DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, ScreenShare, ShareCommand, ShareError,
-    ShareFrames, ShareStop, ShareTarget, Speaker, devices, noise, share, stats,
+    DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, PICK_WAIT, ScreenShare, ShareCommand,
+    ShareError, ShareFrames, ShareStop, ShareTarget, Speaker, devices, noise, share, stats,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -50,15 +50,14 @@ const SWITCH_TIMEOUT: Duration = Duration::from_secs(2);
 /// Starting a share finds the window, publishes the track and starts capture; past
 /// this something is stuck, and the share is given up.
 const SHARE_START_TIMEOUT: Duration = Duration::from_secs(15);
-/// With the system picker open, a person is choosing; past this they walked away.
-const PICK_TIMEOUT: Duration = Duration::from_secs(180);
 /// Stopping one stops capture and takes the track out of the call.
 const SHARE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How long starting a share of `target` may take.
 fn start_timeout(target: ShareTarget) -> Duration {
     match target {
-        ShareTarget::SystemPicker => PICK_TIMEOUT,
+        // The engine waits this long for the person in the system's picker, then starts.
+        ShareTarget::SystemPicker => PICK_WAIT + SHARE_START_TIMEOUT,
         ShareTarget::Window(_) | ShareTarget::Screen(_) => SHARE_START_TIMEOUT,
     }
 }
@@ -444,6 +443,11 @@ impl Driver {
                 set_share(&self.sh, ScreenShare::On(target));
                 let _ = reply.send(Ok(()));
             }
+            // Nothing was picked: you called it off, which isn't a failure.
+            Err(CallError::ShareCancelled) => {
+                set_share(&self.sh, ScreenShare::Stopped(ShareStop::You));
+                let _ = reply.send(Err(ShareError::Cancelled));
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "couldn't start sharing");
                 // Whatever it got as far as goes.
@@ -483,16 +487,16 @@ impl Driver {
     /// watch, and bring the call in line.
     fn follow_watching(&mut self) {
         let sh = &self.sh;
-        let wanted = sh.calls.watching();
         if !sh.voice.seats_known() {
             // Offline: who shares is unknown; leave things as they are.
             return;
         }
         let room = sh.voice.here().map(|room| sh.voice.in_channel(room));
-        let watchable = share::still_watchable(&wanted, room.as_deref().unwrap_or(&[]), sh.user.id);
-        if watchable != wanted {
-            sh.calls.set_watching(watchable.clone());
-        }
+        let room = room.as_deref().unwrap_or(&[]);
+        let watchable = sh.calls.update_watching(|watching| {
+            *watching = share::still_watchable(watching, room, sh.user.id);
+            watching.clone()
+        });
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -930,6 +934,11 @@ mod tests {
     fn the_system_picker_gets_time_for_the_person_to_choose() {
         assert_eq!(start_timeout(ShareTarget::Window(1)), SHARE_START_TIMEOUT);
         assert_eq!(start_timeout(ShareTarget::Screen(1)), SHARE_START_TIMEOUT);
-        assert_eq!(start_timeout(ShareTarget::SystemPicker), PICK_TIMEOUT);
+        let picker = start_timeout(ShareTarget::SystemPicker);
+        assert_eq!(picker, PICK_WAIT + SHARE_START_TIMEOUT);
+        assert!(
+            picker > PICK_WAIT,
+            "a choice made late still has time to start"
+        );
     }
 }

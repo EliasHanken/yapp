@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use yapp_domain::{ChannelId, Seq, UserId};
 
 use super::codec::blob;
+use super::view::{self, MessageView};
 use super::{Cache, seq};
 use crate::error::Result;
 
@@ -93,6 +94,36 @@ impl Cache {
                 &blob(me.as_uuid()),
                 mark.unwrap_or(0),
             )?)
+        })
+    }
+}
+
+impl Cache {
+    /// Others' messages in `channel` after `after`, newest first, at most `limit`;
+    /// not deleted ones. For telling what is new since a point (notifications).
+    pub fn others_messages_after(
+        &self,
+        channel: ChannelId,
+        me: UserId,
+        after: Seq,
+        limit: usize,
+    ) -> Result<Vec<MessageView>> {
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(&format!(
+                "{} WHERE m.channel_id = ?1 AND m.seq > ?2 AND m.author_id <> ?3 \
+                 AND NOT m.deleted ORDER BY m.seq DESC LIMIT ?4",
+                view::SELECT_ROWS
+            ))?;
+            let rows = stmt.query_map(
+                params![
+                    blob(channel.as_uuid()),
+                    after.get(),
+                    blob(me.as_uuid()),
+                    i64::try_from(limit).unwrap_or(i64::MAX)
+                ],
+                view::map_row,
+            )?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 }

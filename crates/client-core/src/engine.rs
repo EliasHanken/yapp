@@ -19,7 +19,7 @@ use yapp_protocol::http::{
 use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION, THREADS};
 
 use crate::api::{Api, ApiError, Page, code_name};
-use crate::cache::{AppliedDelta, Cache, OutboxItem};
+use crate::cache::{AppliedDelta, Cache, OutboxItem, Timeline};
 use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
 use crate::error::ClientError;
@@ -74,13 +74,22 @@ pub(crate) struct Shared {
     /// Where people outside reach the server, from `ready`, for invite links; `None`
     /// until known, or when the server wasn't told.
     pub(crate) public_origin: std::sync::Mutex<Option<String>>,
+    /// Threads to catch up unopened: the one shown and those you're in.
+    pub(crate) thread_catch_up: std::sync::Mutex<crate::threads::CatchUp>,
     /// Who is typing where, and when you last said you were.
     pub(crate) typists: crate::typing::Typists,
     /// Keeps an older workspace list from replacing a newer one.
     pub(crate) directory_order: crate::directory::FetchOrder,
+    pub(crate) backlog: crate::backlog::Backlog,
 }
 
 impl Shared {
+    pub(crate) fn lock_catch_up(&self) -> std::sync::MutexGuard<'_, crate::threads::CatchUp> {
+        self.thread_catch_up
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
     fn set_state(&self, s: ConnectionState) {
         let old = self.state.send_replace(s.clone());
         if old != s {
@@ -352,6 +361,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                     return Some(Outcome::Retry);
                 }
             }
+            // The directory just fetched knows the server's newest messages: what the
+            // server replays next is up to there (see `backlog.rs`).
+            match sh.cache.latest_seqs() {
+                Ok(mark) => sh.backlog.set(mark),
+                Err(e) => tracing::warn!(error = %e, "reading the backlog mark failed"),
+            }
             sh.set_state(ConnectionState::Online);
             // Every device starts out active on the server: say so if this one isn't.
             if sh.presence.idle() {
@@ -401,9 +416,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
         }
         ServerFrame::ThreadUpdated { thread } => {
-            let channel = thread.channel_id;
+            let (channel, root) = (thread.channel_id, thread.root_id);
             match sh.cache.apply_thread(thread).await {
-                Ok(true) => sh.messages_changed(channel),
+                Ok(true) => {
+                    sh.messages_changed(channel);
+                    crate::threads::summary_arrived(sh, channel, root);
+                }
                 Ok(false) => {}
                 Err(e) => {
                     tracing::warn!(error = %e, "storing a thread summary failed");
@@ -566,7 +584,9 @@ async fn reset_channel(
         sh.cache.purge_channel_history(channel).await?;
     }
     let page = sh.api.history(channel, Page::Latest).await?;
-    sh.cache.adopt_latest_page(channel, page.messages).await?;
+    sh.cache
+        .adopt_latest_page(Timeline::Channel(channel), page.messages)
+        .await?;
     sh.messages_changed(channel);
     Ok(())
 }
@@ -700,6 +720,8 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
 
 pub(crate) async fn hole_filler(sh: Arc<Shared>) {
     let mut first_seen: HashMap<(ChannelId, i64), Instant> = HashMap::new();
+    // Threads are queued for catching up when a connection starts.
+    let mut was_online = false;
     let mut tick = tokio::time::interval(HOLE_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -708,7 +730,12 @@ pub(crate) async fn hole_filler(sh: Arc<Shared>) {
             () = sh.cancel.cancelled() => return,
         }
         if *sh.state.borrow() != ConnectionState::Online {
+            was_online = false;
             continue;
+        }
+        if !was_online {
+            was_online = true;
+            crate::threads::on_connect(&sh);
         }
         let Ok(channels) = sh.cache.resume_map() else {
             continue;
@@ -729,6 +756,8 @@ pub(crate) async fn hole_filler(sh: Arc<Shared>) {
             }
         }
         first_seen.retain(|k, _| present.contains(k));
+        // Threads (ADR-0015): the one shown and those you're in; others wait to be opened.
+        crate::threads::catch_up_due(&sh).await;
     }
 }
 

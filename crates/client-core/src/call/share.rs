@@ -22,10 +22,15 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
+
+/// How long an engine waits for the person in the system's picker before giving up.
+/// client-core waits this and the time a start takes, so a late choice still starts.
+pub const PICK_WAIT: Duration = Duration::from_secs(175);
 
 /// What to share: one window, or a whole screen, by the platform's own id for it (the
 /// `CGWindowID` or `CGDirectDisplayID` on macOS; the engine's source list on Windows and
@@ -47,6 +52,54 @@ impl ShareTarget {
             ShareTarget::Window(_) => Some(ShareKind::Window),
             ShareTarget::Screen(_) => Some(ShareKind::Screen),
             ShareTarget::SystemPicker => None,
+        }
+    }
+}
+
+/// A window or screen this device can share, as its engine lists them for the app's
+/// own picker (where there is no system picker: Windows, and Linux without Wayland).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareSource {
+    /// [`ShareTarget::Window`] or [`ShareTarget::Screen`].
+    pub target: ShareTarget,
+    /// The window's title, or the screen's name.
+    pub title: String,
+}
+
+/// How a person picks what to share on this device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SharePicking {
+    /// In the system's own picker ([`ShareTarget::SystemPicker`]): macOS, and Linux
+    /// under Wayland. It offers windows and whole screens, and needs no permission to
+    /// list them.
+    System,
+    /// In the app's own list of windows and screens
+    /// ([`crate::ClientHandle::share_sources`]).
+    List,
+    /// This device can't share, and why, in words for the person.
+    Unavailable(String),
+}
+
+/// What this device can share, from its engine (Settings shows it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareSupport {
+    pub picking: SharePicking,
+    /// Whether the sound of what is shared can go with it. Not yet on any platform
+    /// (M2b decision 4).
+    pub system_audio: bool,
+    /// Whether the app can close the system's picker ([`SharePicking::System`]) when a
+    /// share is called off while it is open. macOS's can't be: the person picks or
+    /// cancels there.
+    pub picker_closes: bool,
+}
+
+impl ShareSupport {
+    /// No sharing here, because `why`.
+    pub fn unavailable(why: impl Into<String>) -> Self {
+        ShareSupport {
+            picking: SharePicking::Unavailable(why.into()),
+            system_audio: false,
+            picker_closes: true,
         }
     }
 }
@@ -101,6 +154,9 @@ pub enum ShareError {
     /// Another share is still starting.
     #[error("a share is already starting")]
     Busy,
+    /// Nothing was picked: the person closed the system's picker. Not a failure.
+    #[error("nothing was picked to share")]
+    Cancelled,
     /// The share stopped before it started (the call ended, or you stopped it).
     #[error("the share stopped before it started")]
     Stopped,
@@ -158,11 +214,11 @@ impl fmt::Debug for ShareFrame {
 #[derive(Clone)]
 pub enum Picture {
     /// 8 bits each of blue, green, red and alpha; rows of `width * 4` bytes, top first.
-    Bgra(Arc<[u8]>),
-    /// The engine's own image, converted only if drawn: what it is depends on the
-    /// engine (LiveKit hands the decoder's `CVPixelBuffer` on macOS, see
-    /// `yapp_media_livekit::pixel_buffer`, and decoded I420 elsewhere, see
-    /// `yapp_media_livekit::bgra`).
+    /// Converted by the engine, off the UI thread; whoever holds the only reference can
+    /// take the bytes without a copy (`Arc::try_unwrap`).
+    Bgra(Arc<Vec<u8>>),
+    /// The engine's own image: what it is depends on the engine (LiveKit hands the
+    /// decoder's `CVPixelBuffer` on macOS, see `yapp_media_livekit::pixel_buffer`).
     Native(Arc<dyn Any + Send + Sync>),
 }
 

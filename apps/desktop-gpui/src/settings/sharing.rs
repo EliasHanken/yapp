@@ -1,0 +1,172 @@
+//! Screen sharing on this device (M2b slice 3): what it can share, how you choose, and
+//! what doesn't go out yet (the sound of what you share, M2b decision 4). Nothing to
+//! set: it reports the platform's abilities as the call engine gives them.
+
+use gpui::{
+    AnyElement, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, div, px,
+};
+use yapp_client_core::call::{SharePicking, ShareSupport};
+
+use super::SettingsPanel;
+use crate::form;
+use crate::theme::Theme;
+
+/// The page's lines: a heading and what it says, for `support` on `os`
+/// (`std::env::consts::OS`).
+pub(super) fn support_lines(support: &ShareSupport, os: &str) -> Vec<(&'static str, String)> {
+    let how = match (&support.picking, os) {
+        (SharePicking::Unavailable(why), _) => {
+            return vec![("What you can share", why.clone())];
+        }
+        (SharePicking::System, "macos") => "In macOS's own picker. YAPP needs no Screen \
+            Recording permission for it: only what you pick there is shared."
+            .to_owned(),
+        (SharePicking::System, "linux") => {
+            "In your desktop's own picker (the screen sharing portal).".to_owned()
+        }
+        (SharePicking::System, _) => "In the system's own picker.".to_owned(),
+        (SharePicking::List, _) => "From YAPP's list of your screens and windows.".to_owned(),
+    };
+    let sound = match support.system_audio {
+        true => "Sent with what you share.".to_owned(),
+        false => "Not yet. The sound of what you share isn't sent; others hear your \
+            microphone as usual."
+            .to_owned(),
+    };
+    vec![
+        (
+            "What you can share",
+            "One window, or a whole screen.".to_owned(),
+        ),
+        ("How you choose", how),
+        (
+            "Picture",
+            // As the engine sends it (media-livekit's share/encoding.rs).
+            "Up to 1080p at 60 frames a second. On a slow connection the frame rate drops \
+             first, so text stays sharp."
+                .to_owned(),
+        ),
+        ("Sound", sound),
+        (
+            "A whole screen",
+            "Everything on it is shared, YAPP's own windows too.".to_owned(),
+        ),
+    ]
+}
+
+impl SettingsPanel {
+    pub(super) fn render_sharing(&self) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let lines = support_lines(&self.client.share_support(), std::env::consts::OS);
+        let sections: Vec<AnyElement> = lines
+            .into_iter()
+            .map(|(heading, text)| {
+                div()
+                    .id(heading)
+                    .role(Role::Group)
+                    .aria_label(heading)
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(form::section_heading(heading, &t))
+                    .child(div().text_color(c.ink).child(text))
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(4))
+            .children(form::with_dividers(sections, &t))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn support(picking: SharePicking) -> ShareSupport {
+        ShareSupport {
+            picking,
+            system_audio: false,
+            picker_closes: true,
+        }
+    }
+
+    fn headings(lines: &[(&'static str, String)]) -> Vec<&'static str> {
+        lines.iter().map(|(h, _)| *h).collect()
+    }
+
+    fn said<'a>(lines: &'a [(&'static str, String)], heading: &str) -> &'a str {
+        let found = lines.iter().find(|(h, _)| *h == heading);
+        found.map(|(_, text)| text.as_str()).unwrap_or_default()
+    }
+
+    #[test]
+    fn macos_shares_through_its_own_picker_without_a_permission() {
+        let lines = support_lines(&support(SharePicking::System), "macos");
+        assert_eq!(
+            headings(&lines),
+            [
+                "What you can share",
+                "How you choose",
+                "Picture",
+                "Sound",
+                "A whole screen"
+            ]
+        );
+        assert_eq!(
+            said(&lines, "What you can share"),
+            "One window, or a whole screen."
+        );
+        assert!(said(&lines, "How you choose").starts_with("In macOS's own picker."));
+        assert!(said(&lines, "How you choose").contains("no Screen Recording permission"));
+    }
+
+    #[test]
+    fn the_sound_of_a_share_is_reported_as_not_there_yet() {
+        let lines = support_lines(&support(SharePicking::List), "windows");
+        assert!(said(&lines, "Sound").starts_with("Not yet."), "{lines:?}");
+        let later = ShareSupport {
+            system_audio: true,
+            ..support(SharePicking::List)
+        };
+        assert_eq!(
+            said(&support_lines(&later, "windows"), "Sound"),
+            "Sent with what you share."
+        );
+    }
+
+    #[test]
+    fn each_platform_says_how_you_choose() {
+        let how =
+            |picking, os| said(&support_lines(&support(picking), os), "How you choose").to_owned();
+        assert_eq!(
+            how(SharePicking::List, "windows"),
+            "From YAPP's list of your screens and windows."
+        );
+        assert_eq!(
+            how(SharePicking::System, "linux"),
+            "In your desktop's own picker (the screen sharing portal)."
+        );
+    }
+
+    #[test]
+    fn a_device_that_cant_share_says_why_and_nothing_else() {
+        let lines = support_lines(
+            &support(SharePicking::Unavailable(
+                "Sharing needs macOS 14.4 or later.".into(),
+            )),
+            "macos",
+        );
+        assert_eq!(
+            lines,
+            [(
+                "What you can share",
+                "Sharing needs macOS 14.4 or later.".to_owned()
+            )]
+        );
+    }
+}

@@ -1,6 +1,7 @@
 //! The public client API that UIs and the CLI use.
 
 use std::net::IpAddr;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -436,8 +437,10 @@ impl ClientHandle {
             upload_limit: Default::default(),
             server_threads: Default::default(),
             public_origin: Default::default(),
+            thread_catch_up: Default::default(),
             typists: Default::default(),
             directory_order: Default::default(),
+            backlog: Default::default(),
         })
     }
 
@@ -528,39 +531,30 @@ impl ClientHandle {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Fetch the newest replies in the thread under `root` and its root's summary: on
-    /// opening it, since replies sent while this app was away aren't replayed. Returns
-    /// how many replies arrived. Needs a connection.
+    /// Catch the thread under `root` up, with its root's summary: on opening it, since
+    /// replies sent while this app was away aren't replayed (only their summary is).
+    /// Show the thread from the cache first: this needs a connection. Returns how many
+    /// replies arrived.
     pub async fn refresh_thread(&self, channel: ChannelId, root: MessageId) -> Result<usize> {
-        self.fetch_thread_page(channel, root, Page::Latest).await
+        crate::threads::catch_up(&self.shared, channel, root).await
     }
 
-    /// Fetch the page of replies before the oldest held in the thread under `root`.
+    /// Fetch the page of replies before the newest run held in the thread under `root`.
     /// Returns how many arrived (0 once the thread's start is held). Needs a connection.
     pub async fn load_older_in_thread(&self, channel: ChannelId, root: MessageId) -> Result<usize> {
-        let view = self.open_thread(channel, root)?;
-        let oldest = view.rows(0..1)?.first().and_then(|m| m.thread_seq);
-        match oldest {
-            Some(s) if s.get() <= 1 => Ok(0),
-            Some(s) => self.fetch_thread_page(channel, root, Page::Before(s)).await,
-            None => self.fetch_thread_page(channel, root, Page::Latest).await,
-        }
+        crate::threads::load_older(&self.shared, channel, root).await
     }
 
-    async fn fetch_thread_page(
-        &self,
-        channel: ChannelId,
-        root: MessageId,
-        page: Page,
-    ) -> Result<usize> {
-        let sh = &self.shared;
-        let page = sh.api.thread_page(channel, root, page).await?;
-        let n = page.messages.len();
-        let mut messages = page.messages;
-        messages.push(page.root);
-        let delta = sh.cache.apply_messages(messages).await?;
-        sh.applied(&delta);
-        Ok(n)
+    /// The replies the cache lacks at the end of the thread under `root`, as far as its
+    /// summary says; `None` when caught up or not known.
+    pub fn thread_hole(&self, root: MessageId) -> Result<Option<RangeInclusive<Seq>>> {
+        self.shared.cache.thread_hole(root)
+    }
+
+    /// The thread the app shows (`None` once closed): while connected, it is kept caught
+    /// up, as threads you're in are, also after a reconnect.
+    pub fn show_thread(&self, thread: Option<(ChannelId, MessageId)>) {
+        self.shared.lock_catch_up().show(thread);
     }
 
     /// Queue a message. Returns once it is durably in the outbox (shown as pending),
@@ -753,14 +747,15 @@ impl ClientHandle {
         Ok(())
     }
 
-    /// What you typed in `channel`'s composer and haven't sent, on this device.
-    pub fn draft(&self, channel: ChannelId) -> Result<String> {
-        self.shared.cache.draft(channel)
+    /// What you typed in the composer of `timeline` (a channel, or a thread) and haven't
+    /// sent, on this device.
+    pub fn draft(&self, timeline: Timeline) -> Result<String> {
+        self.shared.cache.draft(timeline)
     }
 
-    /// Keep `text` as `channel`'s unsent draft on this device ('' drops it).
-    pub async fn save_draft(&self, channel: ChannelId, text: &str) -> Result<()> {
-        self.shared.cache.save_draft(channel, text).await
+    /// Keep `text` as `timeline`'s unsent draft on this device ('' drops it).
+    pub async fn save_draft(&self, timeline: Timeline, text: &str) -> Result<()> {
+        self.shared.cache.save_draft(timeline, text).await
     }
 
     /// Others' messages in `channel` you haven't read (as in the sidebar lists).
@@ -771,6 +766,17 @@ impl ClientHandle {
     /// Where you have read `channel` up to: later messages from others are new.
     pub fn read_up_to(&self, channel: ChannelId) -> Result<Seq> {
         self.shared.cache.read_up_to(channel, self.shared.user.id)
+    }
+
+    /// Others' messages in `channel` after `after` that this device holds, newest
+    /// first, at most `limit` (to tell what arrived since then).
+    pub fn others_messages_after(
+        &self,
+        channel: ChannelId,
+        after: Seq,
+        limit: usize,
+    ) -> Result<Vec<MessageView>> {
+        (self.shared.cache).others_messages_after(channel, self.shared.user.id, after, limit)
     }
 
     /// Delete a message: your own, or any in a workspace channel you own or administer.
@@ -937,7 +943,9 @@ impl ClientHandle {
         let n = if !sh.cache.has_sent_messages(channel)? {
             let page = sh.api.history(channel, Page::Latest).await?;
             let n = page.messages.len();
-            sh.cache.adopt_latest_page(channel, page.messages).await?;
+            sh.cache
+                .adopt_latest_page(Timeline::Channel(channel), page.messages)
+                .await?;
             n
         } else if let Some(before) = sh.cache.older_cursor(channel)? {
             let page = sh.api.history(channel, Page::Before(before)).await?;

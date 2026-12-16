@@ -1,6 +1,7 @@
 //! Account panel (⌘, or click your name): change your password, see and sign out the
-//! devices signed in to your account, see who you blocked (`safety`), this device's voice
-//! and sounds, and, for instance admins, invite people and see who hit rate limits.
+//! devices signed in to your account, see who you blocked (`safety`), this device's voice,
+//! screen sharing, sounds and notifications, and, for instance admins, invite people and
+//! see who hit rate limits.
 
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
@@ -22,7 +23,10 @@ use crate::shell::input_colors;
 use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
 
+mod check;
+mod notifications;
 mod safety;
+mod sharing;
 mod sounds;
 mod voice;
 
@@ -34,7 +38,9 @@ pub enum SettingsTab {
     Devices,
     Blocked,
     Voice,
+    Sharing,
     Sounds,
+    Notifications,
     Invites,
     RateLimits,
 }
@@ -61,7 +67,12 @@ impl SettingsTab {
             },
             TabGroup {
                 title: "This device",
-                tabs: vec![SettingsTab::Voice, SettingsTab::Sounds],
+                tabs: vec![
+                    SettingsTab::Voice,
+                    SettingsTab::Sharing,
+                    SettingsTab::Sounds,
+                    SettingsTab::Notifications,
+                ],
             },
             TabGroup {
                 title: "This server",
@@ -82,7 +93,9 @@ impl SettingsTab {
             SettingsTab::Devices => Icon::Devices,
             SettingsTab::Blocked => Icon::Blocked,
             SettingsTab::Voice => Icon::Mic,
-            SettingsTab::Sounds => Icon::ChannelUnmuted,
+            SettingsTab::Sharing => Icon::Share,
+            SettingsTab::Sounds => Icon::Voice,
+            SettingsTab::Notifications => Icon::ChannelUnmuted,
             SettingsTab::Invites => Icon::Invites,
             SettingsTab::RateLimits => Icon::RateLimits,
         }
@@ -95,7 +108,9 @@ impl SettingsTab {
             SettingsTab::Devices => "Devices",
             SettingsTab::Blocked => "Blocked",
             SettingsTab::Voice => "Voice",
+            SettingsTab::Sharing => "Sharing",
             SettingsTab::Sounds => "Sounds",
+            SettingsTab::Notifications => "Notifications",
             SettingsTab::Invites => "Invites",
             SettingsTab::RateLimits => "Rate limits",
         }
@@ -139,6 +154,8 @@ pub struct SettingsPanel {
     voice: voice::VoicePage,
     /// Why the last sound setting didn't save.
     sounds_result: Option<String>,
+    /// Why the last notification setting didn't save.
+    notifications_result: Option<String>,
     tab: SettingsTab,
     profile: Entity<ProfileEditor>,
     focus: FocusHandle,
@@ -193,6 +210,7 @@ impl SettingsPanel {
             changing: false,
             voice,
             sounds_result: None,
+            notifications_result: None,
             tab: SettingsTab::Profile,
             profile,
             focus: cx.focus_handle(),
@@ -738,7 +756,9 @@ impl Render for SettingsPanel {
             SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
             SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),
             SettingsTab::Voice => self.render_voice(cx).into_any_element(),
+            SettingsTab::Sharing => self.render_sharing().into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
+            SettingsTab::Notifications => self.render_notifications(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits().into_any_element(),
             SettingsTab::Invites => match self.render_invites(cx) {
                 Some(invites) => invites.into_any_element(),
@@ -820,7 +840,7 @@ mod tests {
         };
         let device = TabGroup {
             title: "This device",
-            tabs: vec![Voice, Sounds],
+            tabs: vec![Voice, Sharing, Sounds, Notifications],
         };
         assert_eq!(
             SettingsTab::groups(false),

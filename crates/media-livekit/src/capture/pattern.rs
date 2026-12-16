@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use livekit::webrtc::prelude::I420Buffer;
-use yapp_client_core::call::{ShareEnd, ShareTarget};
+use yapp_client_core::call::{ShareEnd, SharePicking, ShareSource, ShareSupport, ShareTarget};
 
 use super::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource};
 
@@ -63,7 +63,27 @@ impl Default for TestPattern {
 }
 
 impl ScreenSource for TestPattern {
-    fn open(&self, _: ShareTarget) -> Result<Box<dyn OpenSource>, CaptureError> {
+    /// Picked from the app's own list, like a capture on Windows.
+    fn support(&self) -> ShareSupport {
+        ShareSupport {
+            picking: SharePicking::List,
+            system_audio: false,
+            picker_closes: true,
+        }
+    }
+
+    fn sources(&self) -> Result<Vec<ShareSource>, CaptureError> {
+        Ok(vec![ShareSource {
+            target: ShareTarget::Screen(1),
+            title: "Test pattern".into(),
+        }])
+    }
+
+    fn open(
+        &self,
+        _: ShareTarget,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenSource>, CaptureError> {
         Ok(Box::new(self.clone()))
     }
 }
@@ -129,5 +149,21 @@ fn paint(out: &FrameOut, every: Duration, stop: &AtomicBool) {
             Some(wait) => std::thread::sleep(wait),
             None => next = Instant::now(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_test_pattern_is_offered_as_one_screen_in_the_apps_own_picker() {
+        let pattern = TestPattern::default();
+        assert_eq!(pattern.support().picking, SharePicking::List);
+        assert!(!pattern.support().system_audio);
+        let sources = pattern.sources().unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].target, ShareTarget::Screen(1));
+        assert_eq!(sources[0].title, "Test pattern");
     }
 }

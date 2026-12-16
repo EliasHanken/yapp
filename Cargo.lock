@@ -5168,6 +5168,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "74b7c5390f477482f001bc354d6571a70db7e4f8d5288e860c45521fbce11394"
 dependencies = [
+ "bitflags",
  "block2 0.6.2",
  "dispatch2",
  "libc",
@@ -9892,6 +9893,7 @@ dependencies = [
  "dirs 7.0.0",
  "gpui",
  "gpui_platform",
+ "image",
  "jiff",
  "log",
  "objc2-core-graphics",

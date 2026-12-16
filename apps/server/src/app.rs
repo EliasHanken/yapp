@@ -54,7 +54,8 @@ pub struct Config {
     /// Longest a single gateway write may block before the connection is dropped (a
     /// client that stops reading must not hold a task and socket forever).
     pub send_timeout: Duration,
-    /// Resume gap beyond which the server sends `channel.reset` instead of replaying.
+    /// Resume gap beyond which the server sends `channel.reset` instead of replaying:
+    /// messages behind in a channel, or, to a client with threads, summaries changed.
     pub replay_reset_threshold: i64,
     /// Where uploaded files are stored (ADR-0011, local disk). `serve` puts it under
     /// `--data-dir`; the default, for tests, is in the system temp directory.

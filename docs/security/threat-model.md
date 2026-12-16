@@ -15,6 +15,8 @@ AI, games). Nothing in M0 is suitable for public exposure.
 | Session tokens | Server (SHA-256 hash only); desktop: OS keychain; CLI: user-only file | Bearer credentials |
 | Load-test tokens | `yapp-server seed --profile load --emit-tokens FILE` (0600), throwaway database | Valid only against the throwaway load database; `scripts/bench-server.sh` keeps them in a 0700 temp directory and deletes it on exit |
 | Availability of chat | Server process | A misbehaving client must not degrade others |
+| Bot tokens (M3) | Server (SHA-256 hash only); the bot's operator | Bearer credentials for one installation, valid only on the bot API |
+| Webhook secrets (M3) | Server (stored as is, to sign); the app's developer | Let a bot trust that an event came from us |
 
 ## Trust boundaries
 
@@ -23,6 +25,10 @@ AI, games). Nothing in M0 is suitable for public exposure.
 2. Server ↔ PostgreSQL (local network / container).
 3. Client process ↔ local disk (SQLite cache readable by the OS user).
 4. *(Retired 2026-12-13 with the Tauri prototype.)* Rust shell ↔ webview JavaScript.
+5. Bot ↔ server (M3): a bot is a remote program run by someone else, **untrusted** like a
+   client, calling the bot API and the bot WebSocket with its token.
+6. Server → webhook address (M3): the server makes outbound requests to an address an
+   app's developer chose, from inside the server's network.
 
 ## Threats and M0 mitigations
 
@@ -62,6 +68,21 @@ AI, games). Nothing in M0 is suitable for public exposure.
 | T12 | Tauri IPC abuse from a compromised webview | Capabilities grant only the app's own commands and event listening (no fs, shell, http, opener); every argument parsed and bounded (UUIDs, ≤ 512 rows, `MessageBody::parse`, allowlisted mark names, sanitised bench reports); the token never crosses IPC | `yapp-tauri` unit tests (bench report sanitising); CSP and capability check by probe build |
 | T13 | Personal data in committed evidence | `yapp-bench` reports record repo-relative or `~/` paths; the xplat scripts scrub logs of home path, user name and host name; the desktop bench environment file drops the home path; raw load results contain no tokens | `report_paths_never_carry_the_home_directory`; grep of raw files before commit (manual) |
 
+## Extensions (M3, ADR-0016)
+
+Bots are remote programs: none of their code runs in YAPP. The model is in
+[ADR-0016](../adr/0016-extensions.md); the tests come with the slices named.
+
+| # | Threat | Mitigation | Test |
+|---|---|---|---|
+| T32 | A bot reading or acting beyond what it was given: a channel it wasn't added to, another workspace, a conversation, admin actions, or more scopes after an upgrade | A bot is a user of kind `bot` with an ordinary `member` row in one workspace, so `authz.rs`'s rule applies to it unchanged; scopes are checked **in addition** (enabled, not killed, scope, authz rule, the action's own rule), never instead. A bot can't hold a role, be in a conversation, sign in, or use a session endpoint, and a session can't use the bot API (separate token tables). An upgrade asking for more scopes keeps running on the approved ones until an admin approves; approval names the exact version and scopes the admin saw. Every event is re-checked when sent | Slice 2 (installs, roles, conversations, upgrades); slice 3 permission matrix (every endpoint × missing scope × private channel not joined × disabled × uninstalled); slice 4 (an event for a channel the bot lost is not sent) |
+| T33 | SSRF from webhooks: an app's address pointing at the server's own network, the cloud metadata address, or a name that resolves somewhere else at send time | `https://` only; the address is resolved at connect time and refused if any answer is loopback, private, link-local (metadata included), carrier-grade NAT, unspecified, multicast, broadcast, reserved or documentation space (IPv4-mapped IPv6 too); the connection goes to the checked address (no second lookup), redirects aren't followed, proxies are ignored, no cookies, 10 s limit, the response body isn't read. A development switch allows loopback and private addresses, off by default | Slice 4 guard unit tests; slice 9 (127.0.0.1, 169.254.169.254, a rebinding name, a redirect) |
+| T34 | Token and secret theft: a bot token or webhook secret leaking, or used after the app is removed | Bot tokens are 256 random bits with a recognizable prefix, shown once, stored as SHA-256, revoked by rotation, disabling (refused while disabled), uninstalling (deleted) or the kill switch; a token works in one workspace only. Webhook secrets are 256 bits, shown once, never logged or returned again, rotated with a 24-hour overlap. Neither appears in the audit log, logs or events. **Residual:** webhook secrets are stored unencrypted, since the server signs with them; a database leak exposes them | Slice 2 (token shown once, hash stored, refused after disable and uninstall); slice 4 (signatures, rotation) |
+| T35 | Forged or replayed webhooks: someone posting fake events to a bot, or replaying real ones | HMAC-SHA256 over `v1:`, the timestamp and the raw body; a 300-second window; delivery ids for deduplication; the SDK verifies all of it in constant time | Slice 7 SDK tests; slice 9 (replayed and forged webhooks refused) |
+| T36 | Event and API flooding: a bot hammering the API, or a dead bot's queue growing without end, slowing chat | Per-installation rate limits and daily quotas (`429` with `Retry-After`), a manifest may only lower them; at most 10,000 queued events per installation, then new ones are dead-lettered; dead letters expire after 7 days; bounded in-flight deliveries per installation and per instance; delivery runs after commit on its own tasks, so a slow bot never slows a post | Slice 3 (limits); slice 9 (a bot hammering the API, 10,000 events for a dead bot) |
+| T37 | A bot posing as a person: a bot named like a member, or its messages taken for theirs | Every API that returns a user says `bot: true` for a bot, and the app shows a Bot badge wherever its name appears; a bot's username is generated from the manifest id with a `-bot` suffix; a bot can't set a role, start a conversation or change anyone else's messages. **Residual:** a bot's display name can match a person's; the badge is what tells them apart | Slice 2 (`bot` flag on users, generated names); slice 8 (badge on screen) |
+| T38 | A hostile manifest: huge or malformed files, control characters, unknown fields smuggling meaning | Parsed by `crates/app-manifest`: at most 64 KiB, every string and list bounded, unknown fields and scopes refused, one-line text with no invisible characters (Unicode Cc, Cf, Zl, Zp; the display-name rule), stored as canonical JSON | Slice 1 property tests; slice 9 fuzzing |
+
 ## Known M0 limitations (accepted)
 
 - TLS arrived in M1 slice 10 (T17). The client core still refuses plain `http://` to any
@@ -90,6 +111,6 @@ AI, games). Nothing in M0 is suitable for public exposure.
 
 ## Out of scope until their milestone
 
-Attachments and malware (M1), media and TURN abuse (M2), extensions and webhooks (M3),
-connectors and SSRF (M8), AI and MCP prompt injection and tool poisoning (M9), game
-runtime isolation (M6), E2EE and federation (separate specs).
+Attachments and malware (M1), media and TURN abuse (M2), WASM extensions and a public
+app marketplace (after M3), connectors (M8), AI and MCP prompt injection and tool
+poisoning (M9), game runtime isolation (M6), E2EE and federation (separate specs).
