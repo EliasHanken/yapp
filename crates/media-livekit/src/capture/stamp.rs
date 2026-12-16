@@ -94,7 +94,6 @@ pub fn read(width: u32, luma: impl Fn(u32, u32) -> u8) -> Option<u64> {
 
 /// The time painted into a frame received, if it reads back.
 pub fn read_frame(frame: &ShareFrame) -> Option<u64> {
-    let rows = rows(frame.width, frame.height) as usize;
     match &frame.picture {
         // Grey squares: green is as good as luma (black 0, white 255 once converted).
         Picture::Bgra(pixels) => {
@@ -109,7 +108,7 @@ pub fn read_frame(frame: &ShareFrame) -> Option<u64> {
         #[cfg(target_os = "macos")]
         Picture::Native(native) => {
             let pixels = native.downcast_ref::<crate::share::watch::PixelBuffer>()?;
-            let (luma, stride) = pixels.top_luma(rows)?;
+            let (luma, stride) = pixels.top_luma(rows(frame.width, frame.height) as usize)?;
             read(frame.width, |x, y| {
                 luma.get(y as usize * stride + x as usize)
                     .copied()
