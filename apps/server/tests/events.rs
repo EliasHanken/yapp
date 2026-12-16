@@ -26,6 +26,10 @@ use yapp_server::app::Config;
 use yapp_server::apps::delivery::DeliveryConfig;
 use yapp_server::apps::signing;
 
+/// How long a test waits for something that must happen. Generous because a shared CI
+/// runner (Windows above all) can stall for seconds; a passing test never waits this long.
+const PATIENCE: Duration = Duration::from_secs(20);
+
 /// What a test webhook received.
 #[derive(Debug, Clone)]
 struct Received {
@@ -197,7 +201,7 @@ impl Ctx {
     /// Wait until no live event is queued. The sender removes a row only after the
     /// webhook has answered, so a test that saw the answer can still see the row.
     async fn drained(&self, what: &str) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + PATIENCE;
         while self.queued().await > 0 {
             assert!(Instant::now() < deadline, "{what}");
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -434,7 +438,7 @@ async fn a_dead_webhook_never_slows_a_post(pool: PgPool) {
     .await;
 
     c.says(&alice, c.s.a_general, "wake it").await;
-    tokio::time::timeout(Duration::from_secs(5), connected.recv())
+    tokio::time::timeout(PATIENCE, connected.recv())
         .await
         .expect("a delivery is under way");
     let started = Instant::now();
@@ -495,7 +499,7 @@ async fn an_event_failing_too_long_is_a_dead_letter_and_its_lane_moves_on(pool: 
         .execute(&c.pool)
         .await
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     loop {
         let left: i64 = sqlx::query_scalar("SELECT count(*) FROM app_events")
             .fetch_one(&c.pool)
@@ -855,7 +859,7 @@ async fn a_dead_letter_keeps_no_message_text(pool: PgPool) {
     )
     .await;
     let m = c.says(&alice, c.s.a_general, "poison and a secret").await;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     loop {
         let dead: i64 =
             sqlx::query_scalar("SELECT count(*) FROM app_events WHERE dead_at IS NOT NULL")
@@ -895,7 +899,7 @@ async fn events_waiting_for_the_gateway_expire_like_webhooks(pool: PgPool) {
     )
     .await;
     c.says(&alice, c.s.a_general, "nobody is listening").await;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     loop {
         let reason: Option<String> =
             sqlx::query_scalar("SELECT last_error FROM app_events WHERE dead_at IS NOT NULL")
@@ -958,7 +962,7 @@ async fn one_slow_app_in_many_workspaces_doesnt_starve_the_others(pool: PgPool) 
         let r = c.install(&alice, ws, slow.app.id, "1.0.0", &[]).await;
         assert_eq!(r.status(), StatusCode::OK);
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     while *connections.lock().unwrap() < 2 {
         assert!(Instant::now() < deadline, "the slow app's attempts started");
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -996,7 +1000,7 @@ async fn a_webhook_that_keeps_timing_out_is_paused(pool: PgPool) {
     let (silent, connections) = silent_hook().await;
     c.hooked_app(&alice, "com.example.slow", &[], INSTALLED, Some(silent))
         .await;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     while *connections.lock().unwrap() < 3 {
         assert!(Instant::now() < deadline, "three attempts timed out");
         tokio::time::sleep(Duration::from_millis(20)).await;
