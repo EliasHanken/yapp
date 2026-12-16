@@ -243,6 +243,12 @@ pub async fn answer(
         return Err(AppError::MissingScope(scope));
     }
     let reply = Reply::parse(bot, req)?;
+    // Posting is posting: an answer in the channel needs `messages:write`, whatever the
+    // interaction came under. Only to the person, or a bare acknowledgement, needs only
+    // the interaction's scope.
+    if matches!(reply, Reply::InChannel { .. }) && !bot.scopes.contains(&Scope::MessagesWrite) {
+        return Err(AppError::MissingScope(Scope::MessagesWrite));
+    }
     let channel = ChannelId::from_uuid(pending.channel_id);
     let person = UserId::from_uuid(pending.user_id);
     {

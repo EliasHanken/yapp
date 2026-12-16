@@ -359,8 +359,9 @@ and answers it once, within 3 seconds.
   claim back, so the bot may try again before expiry (the interaction's id is the post's
   idempotency key, so a post that did land is not doubled).
   - `{}` acknowledges without a word.
-  - `{"body": "…", "components": [...]}` posts a message in the channel as the bot (the
-    bot must be able to post there).
+  - `{"body": "…", "components": [...]}` posts a message in the channel as the bot.
+    Posting is posting: it needs `messages:write` (and components `commands`) whatever
+    the interaction came under, and the bot must be able to post there.
   - `{"body": "…", "ephemeral": true}` is only for the person: sent over the person's own
     connections as `message.ephemeral`, never stored and never sent to anyone else, and
     only while the person can still read the channel. It is text alone (no components).
@@ -378,8 +379,9 @@ and answers it once, within 3 seconds.
 - **Widget buttons** (M3 slice 6, section 8) are interactions too:
   `{"type":"widget_button","installation_id","widget_id","custom_id"}`, under the
   `widgets` scope; the event's action is `kind` `widget_button` (`widget_id`,
-  `custom_id`). The button must be in that widget's content as set in that channel. An
-  answer's components still need `commands`, whatever the interaction's scope.
+  `custom_id`). The button must be in that widget's content as set in that channel. A
+  widgets-only app answers only to the person or with a bare acknowledgement: an
+  answer in the channel needs `messages:write`, and its components `commands`.
 
 ### 8. Widgets (M3 slice 6)
 

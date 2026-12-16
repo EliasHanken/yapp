@@ -337,7 +337,33 @@ async fn a_widget_button_reaches_its_bot_and_only_one_that_is_there(pool: PgPool
         )
         .await;
     assert_eq!(r.status(), StatusCode::OK);
-    // But components in the channel need `commands`.
+    // A widgets-only app may not post in the channel: that needs `messages:write`.
+    let id = c
+        .press(&bob, c.s.a_general, &poll, "poll", "vote:pizza")
+        .await
+        .json::<InteractResponse>()
+        .await
+        .unwrap()
+        .interaction_id;
+    let r = c
+        .post_json(
+            &poll.token,
+            &format!("/v1/bot/interactions/{id}/answer"),
+            &json!({ "body": "Counted, everyone" }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(r).await, "missing_scope");
+    // A bare acknowledgement is fine.
+    let r = c
+        .post_json(
+            &poll.token,
+            &format!("/v1/bot/interactions/{id}/answer"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    // And components in the channel need `commands`.
     let id = c
         .press(&bob, c.s.a_general, &poll, "poll", "vote:pizza")
         .await
@@ -395,4 +421,67 @@ async fn a_widget_button_reaches_its_bot_and_only_one_that_is_there(pool: PgPool
         ),
         StatusCode::NOT_FOUND
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_widget_the_approved_manifest_no_longer_declares_is_gone(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let poll = c.widget_app(&alice, "com.example.poll", &["widgets"]).await;
+    let r = c
+        .set_widget(&poll.token, c.s.a_general, "poll", content())
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(c.widget_list(&bob, c.s.a_general).await.len(), 1);
+
+    // 1.1.0 renames the widget; within the approved scopes, so it applies at once.
+    let chart = "[[widgets]]\nid = \"chart\"\nslot = \"channel.details\"\ntitle = \"Chart\"\n";
+    let r = c
+        .upload(
+            &alice,
+            poll.installation.app_id,
+            &app_support::manifest_for("com.example.poll", "1.1.0", &["widgets"], chart),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(
+        c.widget_list(&bob, c.s.a_general).await.is_empty(),
+        "not shown"
+    );
+    assert_eq!(
+        c.press(&bob, c.s.a_general, &poll, "poll", "vote:pizza")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND,
+        "not pressable"
+    );
+    assert_eq!(
+        c.set_widget(&poll.token, c.s.a_general, "poll", content())
+            .await
+            .status(),
+        StatusCode::NOT_FOUND,
+        "nor settable"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn widgets_go_with_their_channel(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let poll = c.widget_app(&alice, "com.example.poll", &["widgets"]).await;
+    // No API deletes a channel yet: the database's rule is what's tested.
+    let lunch = yapp_server::testing::insert_channel(&c.pool, c.s.ws_a, "lunch", "public").await;
+    let r = c.set_widget(&poll.token, lunch, "poll", content()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    sqlx::query("DELETE FROM channels WHERE id = $1")
+        .bind(lunch.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM app_widgets")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
 }
