@@ -8,9 +8,9 @@ use yapp_client_core::Appearance;
 use super::SettingsPanel;
 use crate::appearance;
 use crate::errors;
-use crate::form;
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
+use crate::ui::section_label::section_label;
 
 /// What each choice is called here, and what it does.
 fn choice_text(choice: Appearance) -> (&'static str, &'static str) {
@@ -64,7 +64,7 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(Theme::space(3))
-            .child(form::section_heading("Theme", &t))
+            .child(section_label("Theme", &t))
             .child(
                 div()
                     .max_w(px(360.0))
@@ -73,7 +73,7 @@ impl SettingsPanel {
             .child(
                 div()
                     .text_size(px(t.size.small))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child(format!(
                         "{} Kept on this device only.",
                         choice_text(current).1

@@ -1,0 +1,178 @@
+//! WCAG contrast for the palettes: which tokens are drawn on which, and the ratio each
+//! pairing must reach (4.5:1 for text, 3:1 for marks without words). A see-through
+//! token is measured as it's painted: over the surface it sits on.
+
+use gpui::{Hsla, Rgba};
+
+use super::{Theme, Token};
+
+/// How much contrast a pairing needs.
+#[derive(Clone, Copy, Debug)]
+enum Need {
+    /// Words at body size: 4.5:1.
+    Words,
+    /// Marks without words (dots, rings, badges' shapes): 3:1.
+    Mark,
+}
+
+impl Need {
+    fn ratio(self) -> f32 {
+        match self {
+            Need::Words => 4.5,
+            Need::Mark => 3.0,
+        }
+    }
+}
+
+/// Every surface that holds text.
+const SURFACES: [Token; 5] = [
+    Token::Bg,
+    Token::Sidebar,
+    Token::Panel,
+    Token::Hover,
+    Token::Selected,
+];
+
+/// Every pairing the views draw: (foreground, background, need).
+fn pairings() -> Vec<(Token, Token, Need)> {
+    use Token::*;
+    let mut pairs = Vec::new();
+    for surface in SURFACES {
+        for text in [Text, Soft, Muted] {
+            pairs.push((text, surface, Need::Words));
+        }
+        pairs.push((FocusRing, surface, Need::Mark));
+    }
+    for surface in [Bg, Sidebar, Panel, Hover] {
+        for words in [AccentText, Danger, Success, Warning] {
+            pairs.push((words, surface, Need::Words));
+        }
+    }
+    for surface in [Bg, Sidebar, Panel] {
+        for mark in [Accent, Success, DangerStrong, Warning, Muted] {
+            pairs.push((mark, surface, Need::Mark));
+        }
+    }
+    pairs.extend([
+        (Text, Rail, Need::Words),
+        (Text, AccentPill, Need::Words),
+        (AccentText, AccentPill, Need::Words),
+        (Text, MentionMe, Need::Words),
+        (Muted, MentionMe, Need::Words),
+        (AccentText, MentionMe, Need::Words),
+        (Text, Selection, Need::Words),
+        (OnStrong, AccentStrong, Need::Words),
+        (OnStrong, DangerStrong, Need::Words),
+        (ToastText, Toast, Need::Words),
+        (ToastMuted, Toast, Need::Words),
+        (ToastAction, Toast, Need::Words),
+    ]);
+    pairs
+}
+
+/// `color` as painted over the opaque `under`.
+fn over(color: Hsla, under: Hsla) -> Rgba {
+    let (c, u) = (Rgba::from(color), Rgba::from(under));
+    let mix = |a: f32, b: f32| a * c.a + b * (1.0 - c.a);
+    Rgba {
+        r: mix(c.r, u.r),
+        g: mix(c.g, u.g),
+        b: mix(c.b, u.b),
+        a: 1.0,
+    }
+}
+
+/// WCAG relative luminance of an opaque sRGB colour.
+fn luminance(c: Rgba) -> f32 {
+    let linear = |v: f32| {
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+}
+
+/// WCAG contrast ratio of two opaque colours, 1 to 21.
+fn ratio(a: Rgba, b: Rgba) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// The contrast of `fg` on `bg` in `theme`, see-through ones laid over the page.
+fn contrast(theme: &Theme, fg: Token, bg: Token) -> f32 {
+    let c = theme.colors;
+    let page = c.bg;
+    let bg = over(c.get(bg), page);
+    let fg = over(c.get(fg), bg.into());
+    ratio(fg, bg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ratio_matches_wcag() {
+        let white = Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        };
+        let black = Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
+        assert!((ratio(white, black) - 21.0).abs() < 0.01);
+        assert!((ratio(white, white) - 1.0).abs() < 0.01);
+        // #767676 is the classic lightest grey that passes 4.5:1 on white.
+        let grey = gpui::rgb(0x767676);
+        assert!((ratio(grey, white) - 4.54).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_see_through_colour_is_measured_over_what_it_sits_on() {
+        let half_black: Hsla = gpui::rgba(0x00000080).into();
+        let white: Hsla = gpui::rgb(0xffffff).into();
+        let mixed = over(half_black, white);
+        assert!((mixed.r - 0.498).abs() < 0.01 && mixed.a == 1.0);
+    }
+
+    #[test]
+    fn every_pairing_meets_wcag_aa_in_both_themes() {
+        let mut failures = Vec::new();
+        for dark in [false, true] {
+            let theme = Theme::load(dark);
+            for (fg, bg, need) in pairings() {
+                let got = contrast(&theme, fg, bg);
+                if got < need.ratio() {
+                    let theme = if dark { "dark" } else { "light" };
+                    failures.push(format!(
+                        "{theme}: {fg:?} on {bg:?} is {got:.2}, needs {need:?}"
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    #[test]
+    fn every_token_is_held_to_some_pairing() {
+        let paired: Vec<Token> = pairings()
+            .into_iter()
+            .flat_map(|(fg, bg, _)| [fg, bg])
+            .collect();
+        // Hairlines and the scrim are decoration; the toast's hint frame too.
+        let decorative = [Token::Line, Token::Scrim, Token::ToastLine];
+        for token in Token::ALL {
+            assert!(
+                paired.contains(token) || decorative.contains(token),
+                "{token:?} is never checked"
+            );
+        }
+    }
+}

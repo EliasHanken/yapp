@@ -16,9 +16,10 @@ use yapp_client_core::interactions::{InteractionState, InteractionTarget};
 use yapp_domain::{ChannelId, MessageId};
 use yapp_protocol::interactions::{ButtonDto, ButtonStyle, ComponentDto, SelectDto};
 
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::{Theme, ThemeColors};
+use crate::ui::icon_button::icon_button;
 
 /// What you did with a component, and what it said (for the answer's card).
 enum Pick {
@@ -152,7 +153,7 @@ impl Shell {
             &t,
         )
         .aria_expanded(open)
-        .child(icon(Icon::Disclose, 12.0, c.ink_muted))
+        .child(icon(Icon::Disclose, 12.0, c.muted))
         .when(state != Some(InteractionState::Waiting), |d| {
             d.on_click(cx.listener(move |this, _, _, cx| {
                 this.open_select = match this.open_select.take() {
@@ -288,7 +289,7 @@ impl Shell {
                 .rounded(px(t.radius.md))
                 .border_1()
                 .border_color(c.line)
-                .bg(c.surface_side)
+                .bg(c.sidebar)
                 .child(
                     div()
                         .flex_1()
@@ -299,7 +300,7 @@ impl Shell {
                         .child(
                             div()
                                 .text_size(px(t.size.caption))
-                                .text_color(c.ink_muted)
+                                .text_color(c.muted)
                                 .truncate()
                                 .child(line),
                         )
@@ -399,15 +400,15 @@ pub(crate) fn chip(
 ) -> gpui::Stateful<gpui::Div> {
     let c: ThemeColors = t.colors;
     let (fill, ink, edge) = match style {
-        ButtonStyle::Primary => (c.accent, c.surface_base, c.accent),
-        ButtonStyle::Danger => (c.surface_base, c.danger, c.danger),
-        ButtonStyle::Secondary | ButtonStyle::Unknown => (c.surface_base, c.ink, c.line),
+        ButtonStyle::Primary => (c.accent_strong, c.on_strong, c.accent_strong),
+        ButtonStyle::Danger => (c.bg, c.danger, c.danger),
+        ButtonStyle::Secondary | ButtonStyle::Unknown => (c.bg, c.text, c.line),
     };
     let (edge, glyph, said) = match state {
         None => (edge, None, label.to_owned()),
         Some(InteractionState::Waiting) => (
-            c.pending,
-            Some((Icon::Pending, c.pending)),
+            c.muted,
+            Some((Icon::Pending, c.muted)),
             format!("{label}, waiting for {bot}"),
         ),
         Some(InteractionState::Failed) => (
@@ -440,8 +441,8 @@ pub(crate) fn chip(
             d.hover(|s| s.opacity(0.9)).active(|s| s.opacity(0.75))
         })
         .when(!primary, |d| {
-            d.hover(|s| s.bg(c.surface_hover))
-                .active(|s| s.bg(c.surface_hover).border_color(c.ink_muted))
+            d.hover(|s| s.bg(c.hover))
+                .active(|s| s.bg(c.hover).border_color(c.muted))
         })
         .focus_visible(|s| s.border_color(c.focus_ring))
         .children(glyph.map(|(g, color)| icon(g, 12.0, color)))

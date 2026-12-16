@@ -15,10 +15,11 @@ use yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE;
 use yapp_protocol::http::AttachmentDto;
 
 use crate::form;
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::text_input::PastedFile;
 use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
 
 /// The largest an inline image is drawn; smaller images keep their size.
 pub const IMAGE_MAX_W: f32 = 360.0;
@@ -355,7 +356,7 @@ impl Shell {
                     .child(
                         div().absolute().top(px(6.0)).left(px(6.0)).child(
                             icon_button(("remove-file", i), Icon::Delete, "Remove file", &t)
-                                .bg(c.surface_base)
+                                .bg(c.bg)
                                 .border_color(c.line)
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.toggle_removed(id, cx)),
@@ -385,14 +386,14 @@ impl Shell {
                         .flex()
                         .gap(px(3.0))
                         .text_size(px(t.size.caption))
-                        .text_color(c.ink_muted)
+                        .text_color(c.muted)
                         .child(format!("{what} will be removed when you save ·"))
                         .child(
                             div()
                                 .id("undo-remove")
                                 .role(Role::Button)
                                 .tab_stop(true)
-                                .text_color(c.accent)
+                                .text_color(c.accent_text)
                                 .cursor_pointer()
                                 .hover(|s| s.underline())
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -445,9 +446,7 @@ impl Shell {
             .w(px(w))
             .h(px(h))
             .when(framed, |d| {
-                d.rounded(px(t.radius.md))
-                    .overflow_hidden()
-                    .bg(c.surface_hover)
+                d.rounded(px(t.radius.md)).overflow_hidden().bg(c.hover)
             })
             .cursor_pointer();
         match (self.local_file(file, cx), self.local_files.get(&id)) {
@@ -473,7 +472,7 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .text_size(px(t.size.caption))
-                .text_color(c.ink_muted)
+                .text_color(c.muted)
                 .child("Couldn't load · click to retry")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.local_files.remove(&id);
@@ -497,7 +496,7 @@ impl Shell {
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
-            .child(icon(Icon::File, 24.0, c.ink_muted))
+            .child(icon(Icon::File, 24.0, c.muted))
             .child(
                 div()
                     .flex_1()
@@ -513,7 +512,7 @@ impl Shell {
                     .child(
                         div()
                             .text_size(px(t.size.caption))
-                            .text_color(c.ink_muted)
+                            .text_color(c.muted)
                             .child(format_size(file.size)),
                     ),
             )
@@ -554,13 +553,13 @@ impl Shell {
                     .px(Theme::space(2))
                     .py(px(2.0))
                     .rounded(px(t.radius.sm))
-                    .bg(c.surface_hover)
+                    .bg(c.hover)
                     .text_size(px(t.size.small))
                     .children(thumbnail)
                     .child(div().max_w(px(220.0)).truncate().child(name))
                     .when(!sending, |d| {
                         d.child(
-                            form::link(("pending-remove", i), "×", c.ink_muted, &t)
+                            form::link(("pending-remove", i), "×", c.muted, &t)
                                 .aria_label("Remove file")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if i < this.pending_files.len() {
@@ -575,7 +574,7 @@ impl Shell {
                 d.child(
                     div()
                         .text_size(px(t.size.small))
-                        .text_color(c.ink_muted)
+                        .text_color(c.muted)
                         .child("Sending…"),
                 )
             })

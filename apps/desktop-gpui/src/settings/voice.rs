@@ -29,6 +29,7 @@ use crate::form;
 use crate::push_to_talk::key_label;
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
+use crate::ui::section_label::section_label;
 use devices::device_rows;
 use mic_check::MicCheck;
 use sensitivity::Sensitivity;
@@ -124,7 +125,7 @@ fn labelled(label: &'static str, control: impl IntoElement, t: &Theme) -> Div {
             div()
                 .w(LABEL_WIDTH)
                 .flex_none()
-                .text_color(t.colors.ink_muted)
+                .text_color(t.colors.muted)
                 .child(label),
         )
         .child(div().flex_1().min_w_0().child(control))
@@ -136,7 +137,7 @@ const LABEL_WIDTH: gpui::Pixels = px(88.0);
 fn caption(text: impl Into<SharedString>, t: &Theme) -> Div {
     div()
         .text_size(px(t.size.caption))
-        .text_color(t.colors.ink_muted)
+        .text_color(t.colors.muted)
         .child(text.into())
 }
 
@@ -338,7 +339,7 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(Theme::space(3))
-            .child(form::section_heading("Input", &t))
+            .child(section_label("Input", &t))
             .when(listed, |d| {
                 d.child(self.render_device("Microphone", &mic, &devices.inputs, &devices.input, cx))
             })
@@ -359,7 +360,7 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(Theme::space(3))
-            .child(form::section_heading("Output", &t))
+            .child(section_label("Output", &t))
             .child(self.render_device("Speakers", &speakers, &devices.outputs, &devices.output, cx))
             .into_any_element()
     }
@@ -402,27 +403,28 @@ impl SettingsPanel {
             (false, Some(key)) => key_label(&key),
             (false, None) => "Not set".to_owned(),
         };
-        let key_row =
-            labelled(
-                "Key",
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(3))
-                    .child(div().child(key))
-                    .child(form::link("talk-key-set", "Change", c.accent, &t).on_click(
-                        cx.listener(|this, _, _, cx| {
+        let key_row = labelled(
+            "Key",
+            div()
+                .flex()
+                .items_center()
+                .gap(Theme::space(3))
+                .child(div().child(key))
+                .child(
+                    form::link("talk-key-set", "Change", c.accent_text, &t).on_click(cx.listener(
+                        |this, _, _, cx| {
                             this.voice.capturing_talk_key = true;
                             cx.notify();
-                        }),
+                        },
                     )),
-                &t,
-            );
+                ),
+            &t,
+        );
         div()
             .flex()
             .flex_col()
             .gap(Theme::space(3))
-            .child(form::section_heading("Mode", &t))
+            .child(section_label("Mode", &t))
             .child(modes)
             .child(caption(hint, &t))
             .when(input == VoiceInput::PushToTalk, |d| d.child(key_row))

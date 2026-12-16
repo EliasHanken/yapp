@@ -110,7 +110,7 @@ impl SettingsPanel {
             .child(
                 div()
                     .text_size(px(t.size.small))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child(system_note()),
             )
             .children(self.notifications_result.clone().map(|e| {

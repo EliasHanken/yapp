@@ -153,8 +153,8 @@ impl Render for Root {
         };
         div()
             .size_full()
-            .bg(t.colors.surface_base)
-            .text_color(t.colors.ink)
+            .bg(t.colors.bg)
+            .text_color(t.colors.text)
             .font_family(".SystemUIFont")
             .text_size(px(t.size.body))
             .child(content)

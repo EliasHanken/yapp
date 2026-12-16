@@ -1,5 +1,5 @@
-//! What form views share: labelled fields, Tab / Shift+Tab between them, and the
-//! primary button.
+//! What form views share: labelled fields and Tab / Shift+Tab between them. Buttons
+//! are in `ui::button`.
 
 use gpui::{
     AnyElement, App, Div, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
@@ -105,90 +105,9 @@ pub fn field(
                 .rounded(px(t.radius.md))
                 .border_1()
                 .border_color(if focused { c.focus_ring } else { c.line })
-                .bg(c.surface_base)
+                .bg(c.bg)
                 .child(input.clone()),
         )
-}
-
-/// The form's main action. Add `.on_click`; a disabled button is dimmed (the handler
-/// should ignore clicks while busy).
-pub fn primary_button(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    enabled: bool,
-    t: &Theme,
-) -> Stateful<Div> {
-    let c = t.colors;
-    let label = label.into();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .tab_stop(true)
-        .px(Theme::space(4))
-        .py(Theme::space(2))
-        .rounded(px(t.radius.md))
-        .bg(c.accent)
-        .text_color(c.surface_base)
-        .font_weight(FontWeight::SEMIBOLD)
-        .flex()
-        .justify_center()
-        .when(!enabled, |d| d.opacity(0.6))
-        .when(enabled, |d| d.cursor_pointer())
-        .child(label)
-}
-
-/// A quiet button beside a primary one (Cancel, Close).
-pub fn secondary_button(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    t: &Theme,
-) -> Stateful<Div> {
-    let c = t.colors;
-    let label = label.into();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .tab_stop(true)
-        .px(Theme::space(4))
-        .py(Theme::space(2))
-        .rounded(px(t.radius.md))
-        .border_1()
-        .border_color(c.line)
-        .text_color(c.ink)
-        .flex()
-        .justify_center()
-        .cursor_pointer()
-        .hover(|s| s.bg(c.surface_hover))
-        .focus_visible(|s| s.border_color(c.focus_ring))
-        .child(label)
-}
-
-/// The button that does something that can't be undone (Delete, Ban, Sign out), in
-/// the danger colour.
-pub fn danger_button(id: &'static str, label: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
-    let c = t.colors;
-    let label = label.into();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .tab_stop(true)
-        .px(Theme::space(4))
-        .py(Theme::space(2))
-        .rounded(px(t.radius.md))
-        .border_1()
-        .border_color(c.danger)
-        .bg(c.danger)
-        .text_color(c.surface_base)
-        .font_weight(FontWeight::SEMIBOLD)
-        .flex()
-        .justify_center()
-        .cursor_pointer()
-        .hover(|s| s.opacity(0.9))
-        .focus_visible(|s| s.border_color(c.focus_ring))
-        .child(label)
 }
 
 /// Why `password` can't be chosen as a password (`confirm` is the second entry), checked
@@ -242,7 +161,7 @@ pub fn choice_card(
     t: &Theme,
 ) -> Stateful<Div> {
     let c = t.colors;
-    let tint = if chosen { c.accent } else { c.ink_muted };
+    let tint = if chosen { c.accent } else { c.muted };
     div()
         .id(id)
         .role(Role::RadioButton)
@@ -258,9 +177,9 @@ pub fn choice_card(
         .rounded(px(t.radius.md))
         .border_1()
         .border_color(if chosen { c.accent } else { c.line })
-        .when(chosen, |d| d.bg(c.surface_hover))
+        .when(chosen, |d| d.bg(c.selected))
         .cursor_pointer()
-        .hover(|s| s.bg(c.surface_hover))
+        .hover(|s| s.bg(c.hover))
         .focus_visible(|s| s.border_color(c.focus_ring))
         .child(div().pt(px(1.0)).child(icon(glyph, 16.0, tint)))
         .child(
@@ -272,21 +191,20 @@ pub fn choice_card(
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if chosen { c.ink } else { c.ink_muted })
+                        .text_color(if chosen { c.text } else { c.muted })
                         .child(title),
                 )
                 .child(
                     div()
                         .text_size(px(t.size.caption))
-                        .text_color(c.ink_muted)
+                        .text_color(c.muted)
                         .child(hint),
                 ),
         )
 }
 
-/// The heading of a section in a panel or menu: small capitals, muted.
-/// How far an icon button's glyph sits inside its box (a 16 px icon in 28 px).
-const ICON_INSET: f32 = 6.0;
+/// How far an icon button's glyph sits inside its box.
+const ICON_INSET: f32 = (crate::theme::LAYOUT.icon_button - crate::theme::LAYOUT.icon) / 2.0;
 
 /// A dialog's top: its title with its close button (made by the caller, with its click
 /// handler) on the right, and an optional line under them across the full width. The
@@ -317,17 +235,8 @@ pub fn dialog_header(
                 .child(close.flex_none().mr(px(-ICON_INSET))),
         )
         .when_some(subtitle, |d, line| {
-            d.child(div().text_color(t.colors.ink_muted).child(line))
+            d.child(div().text_color(t.colors.muted).child(line))
         })
-}
-
-pub fn section_heading(title: impl Into<SharedString>, t: &Theme) -> Div {
-    let title: SharedString = title.into();
-    div()
-        .text_size(px(t.size.caption))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(t.colors.ink_muted)
-        .child(SharedString::from(title.to_uppercase()))
 }
 
 /// `sections` with a thin line between each.
@@ -345,7 +254,7 @@ pub fn with_dividers(sections: impl IntoIterator<Item = AnyElement>, t: &Theme) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::icons::icon_button;
+    use crate::ui::icon_button::icon_button;
     use gpui::{AppContext as _, Context, Render, TestAppContext, point, size};
 
     struct Header;
@@ -378,9 +287,9 @@ mod tests {
             let t = Theme::load(true);
             div()
                 .child(field("Username", &self.username, &t, window, cx))
-                .child(primary_button("save", "Save", true, &t))
-                .child(secondary_button("cancel", "Cancel", &t))
-                .child(link("forgot", "Forgot it?", t.colors.accent, &t))
+                .child(crate::ui::button::primary_button("save", "Save", true, &t))
+                .child(crate::ui::button::secondary_button("cancel", "Cancel", &t))
+                .child(link("forgot", "Forgot it?", t.colors.accent_text, &t))
         }
     }
 

@@ -23,7 +23,7 @@ pub fn segmented(
         .p(px(2.0))
         .gap(px(2.0))
         .rounded(px(t.radius.md))
-        .bg(t.colors.surface_side)
+        .bg(t.colors.sidebar)
         .border_1()
         .border_color(t.colors.line)
 }
@@ -55,15 +55,15 @@ pub fn segment(
         .border_1()
         .map(|d| match chosen {
             true => d
-                .bg(c.surface_base)
+                .bg(c.bg)
                 .border_color(c.line)
-                .text_color(c.ink)
+                .text_color(c.text)
                 .font_weight(FontWeight::SEMIBOLD)
                 .shadow_sm(),
             false => d
                 .border_color(gpui::transparent_black())
-                .text_color(c.ink_muted)
-                .hover(|s| s.bg(c.surface_hover).text_color(c.ink)),
+                .text_color(c.muted)
+                .hover(|s| s.bg(c.hover).text_color(c.text)),
         })
         .focus_visible(|s| s.border_color(c.focus_ring))
         .child(div().truncate().child(label))

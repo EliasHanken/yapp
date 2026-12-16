@@ -89,13 +89,13 @@ impl Shell {
                         div()
                             .text_size(px(t.size.caption))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c.ink_muted)
+                            .text_color(c.muted)
                             .child(widget.title.clone()),
                     )
                     .child(
                         div()
                             .text_size(px(t.size.caption))
-                            .text_color(c.ink_muted)
+                            .text_color(c.muted)
                             .child(format!("from {}", widget.bot.display_name)),
                     ),
             )
@@ -108,7 +108,7 @@ impl Shell {
                     .rounded(px(t.radius.md))
                     .border_1()
                     .border_color(c.line)
-                    .bg(c.surface_base)
+                    .bg(c.bg)
                     .children(nodes),
             )
             .into_any_element()
@@ -149,7 +149,7 @@ impl Shell {
                             div()
                                 .flex()
                                 .gap(Theme::space(1))
-                                .child(div().text_color(c.ink_muted).child("•"))
+                                .child(div().text_color(c.muted).child("•"))
                                 .child(div().flex_1().min_w_0().child(item))
                         }))
                         .into_any_element()
@@ -163,7 +163,7 @@ impl Shell {
                             .flex()
                             .justify_between()
                             .gap(Theme::space(2))
-                            .child(div().text_color(c.ink_muted).child(row.key.clone()))
+                            .child(div().text_color(c.muted).child(row.key.clone()))
                             .child(div().min_w_0().child(row.value.clone()))
                     }))
                     .into_any_element(),
@@ -181,7 +181,7 @@ impl Shell {
                             div()
                                 .flex()
                                 .justify_between()
-                                .text_color(c.ink_muted)
+                                .text_color(c.muted)
                                 .child(label.clone().unwrap_or_default())
                                 .child(format!("{value} / {max}")),
                         )
@@ -190,7 +190,7 @@ impl Shell {
                                 .h(px(6.0))
                                 .w_full()
                                 .rounded(px(3.0))
-                                .bg(c.surface_hover)
+                                .bg(c.hover)
                                 .child(
                                     div()
                                         .h_full()

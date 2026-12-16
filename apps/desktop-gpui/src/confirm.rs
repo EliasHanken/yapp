@@ -13,8 +13,8 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, actions, div, px,
 };
 
-use crate::form;
 use crate::theme::Theme;
+use crate::ui::button;
 
 pub mod asks;
 
@@ -119,8 +119,8 @@ impl Render for ConfirmDialog {
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
-            .bg(c.surface_base)
-            .text_color(c.ink)
+            .bg(c.panel)
+            .text_color(c.text)
             .text_size(px(t.size.small))
             .shadow_lg()
             .child(
@@ -129,7 +129,7 @@ impl Render for ConfirmDialog {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
-            .child(div().text_color(c.ink_muted).child(self.ask.detail.clone()))
+            .child(div().text_color(c.muted).child(self.ask.detail.clone()))
             .child(
                 div()
                     .pt(Theme::space(2))
@@ -137,11 +137,11 @@ impl Render for ConfirmDialog {
                     .justify_end()
                     .gap(Theme::space(2))
                     .child(
-                        form::secondary_button("confirm-no", "Cancel", &t)
+                        button::secondary_button("confirm-no", "Cancel", &t)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer::No))),
                     )
                     .child(
-                        form::danger_button("confirm-yes", self.ask.action, &t)
+                        button::danger_button("confirm-yes", self.ask.action, &t)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer::Yes))),
                     ),
             )

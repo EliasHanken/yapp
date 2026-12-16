@@ -23,11 +23,14 @@ use crate::blocking::shown_name;
 use crate::confirm::{Ask, Confirmation, asks};
 use crate::errors;
 use crate::form;
-use crate::icons::{Icon, danger_icon_button, icon_button};
+use crate::icons::Icon;
 use crate::message_list::now_ms;
 use crate::remote::Remote;
 use crate::status;
 use crate::theme::Theme;
+use crate::ui::button;
+use crate::ui::icon_button::{danger_icon_button, icon_button};
+use crate::ui::section_label::section_label;
 
 /// How many people one join link admits, and for how long.
 mod emoji;
@@ -92,7 +95,7 @@ pub struct MembersPanel {
 }
 
 /// A person's picture in a row, in points.
-const ROW_AVATAR: f32 = 28.0;
+const ROW_AVATAR: f32 = crate::ui::avatar::AvatarSize::Message.px();
 
 impl MembersPanel {
     /// Start fetching the pictures of everyone listed, so rows can show them.
@@ -354,10 +357,10 @@ impl MembersPanel {
         let c = t.colors;
         let now_s = now_ms() / 1000;
         let list = match invites {
-            Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+            Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
             Remote::Loaded(list) if list.is_empty() => {
-                div().text_color(c.ink_muted).child("No open links.")
+                div().text_color(c.muted).child("No open links.")
             }
             Remote::Loaded(list) => {
                 let rows: Vec<_> = list
@@ -391,7 +394,7 @@ impl MembersPanel {
                                     .flex()
                                     .gap(Theme::space(2))
                                     .child(div().font_weight(FontWeight::MEDIUM).child(kind))
-                                    .child(div().text_color(c.ink_muted).child(detail)),
+                                    .child(div().text_color(c.muted).child(detail)),
                             )
                             .child(
                                 danger_icon_button(("revoke-link", i), Icon::Delete, "Revoke", &t)
@@ -406,7 +409,7 @@ impl MembersPanel {
             }
         };
         let note = self.invite_note.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.ink_muted).child(msg),
+            Ok(msg) => div().text_color(c.muted).child(msg),
             Err(e) => div()
                 .text_color(c.danger)
                 .font_weight(FontWeight::MEDIUM)
@@ -416,7 +419,7 @@ impl MembersPanel {
             section("Invite people".into(), &t)
                 .child(
                     div().flex().child(
-                        form::primary_button("copy-join-link", "Copy invite link", true, &t)
+                        button::primary_button("copy-join-link", "Copy invite link", true, &t)
                             .on_click(cx.listener(|this, _, _, cx| this.copy_join_link(cx))),
                     ),
                 )
@@ -429,7 +432,7 @@ impl MembersPanel {
         let t = self.theme;
         let c = t.colors;
         let body = match &self.members {
-            Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+            Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
             Remote::Loaded(list) => {
                 let rows: Vec<_> = list
@@ -539,7 +542,7 @@ impl MembersPanel {
         let c = t.colors;
         let manages = self.target.my_role.manages_channels();
         let body = match in_channel {
-            Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+            Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
             Remote::Loaded(list) => {
                 let rows: Vec<_> = list
@@ -584,7 +587,7 @@ impl MembersPanel {
                 let id = u.id;
                 person_row(u, None, self.client.status_of(u.id), &self.images, &t)
                     .child(
-                        form::link(("channel-add", i), "Add", c.accent, &t).on_click(
+                        form::link(("channel-add", i), "Add", c.accent_text, &t).on_click(
                             cx.listener(move |this, _, _, cx| this.add_to_channel(channel, id, cx)),
                         ),
                     )
@@ -599,7 +602,7 @@ impl MembersPanel {
                         .pt(Theme::space(2))
                         .text_size(px(t.size.caption))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c.ink_muted)
+                        .text_color(c.muted)
                         .child("ADD FROM THE WORKSPACE"),
                 )
                 .child(
@@ -673,7 +676,7 @@ fn section(title: String, t: &Theme) -> gpui::Div {
         .flex()
         .flex_col()
         .gap(Theme::space(3))
-        .child(form::section_heading(title, t))
+        .child(section_label(title, t))
 }
 
 /// A person, with an optional badge; actions are added as further children.
@@ -695,13 +698,7 @@ fn person_row(
             .flex()
             .items_center()
             .gap(Theme::space(2))
-            .child(status::with_status(
-                picture,
-                ROW_AVATAR,
-                shown,
-                c.surface_base,
-                t,
-            ))
+            .child(status::with_status(picture, ROW_AVATAR, shown, c.bg, t))
             .child(
                 div()
                     .font_weight(FontWeight::MEDIUM)
@@ -709,7 +706,7 @@ fn person_row(
             )
             .child(
                 div()
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child(format!("@{}", user.username)),
             )
             .when_some(badge, |d, b| {
@@ -720,7 +717,7 @@ fn person_row(
                         .border_1()
                         .border_color(c.line)
                         .text_size(px(t.size.caption))
-                        .text_color(c.ink_muted)
+                        .text_color(c.muted)
                         .child(b),
                 )
             }),
@@ -754,8 +751,8 @@ impl Render for MembersPanel {
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
-            .bg(c.surface_base)
-            .text_color(c.ink)
+            .bg(c.bg)
+            .text_color(c.text)
             .text_size(px(t.size.small))
             .child(crate::form::dialog_header(
                 "Members",

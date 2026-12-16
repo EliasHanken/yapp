@@ -88,7 +88,9 @@ mod text_model;
 mod theme;
 mod thread_panel;
 mod thread_summary;
+mod toasting;
 mod typing;
+mod ui;
 mod unread;
 mod user_card;
 mod views;
@@ -101,7 +103,7 @@ use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, si
 use crate::root::Root;
 use crate::shell::{
     CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings, PrevChannel, PrevUnread,
-    Quit, SwitchWorkspace, ToggleInspector, ToggleSearch,
+    Quit, SwitchWorkspace, ToggleInspector, ToggleSearch, UndoToast,
 };
 
 fn main() {
@@ -149,6 +151,7 @@ fn main() {
         form::bind_keys(cx);
         dropdown::bind_keys(cx);
         confirm::bind_keys(cx);
+        ui::menu::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         cx.open_window(
@@ -182,6 +185,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-,", OpenSettings, shell),
         KeyBinding::new("cmd-i", ToggleInspector, shell),
         KeyBinding::new("ctrl-i", ToggleInspector, shell),
+        KeyBinding::new("cmd-z", UndoToast, shell),
+        KeyBinding::new("ctrl-z", UndoToast, shell),
         KeyBinding::new("cmd-c", CopyMessage, Some("MessageList")),
         KeyBinding::new("ctrl-c", CopyMessage, Some("MessageList")),
         KeyBinding::new("up", search::SelectPrev, Some("Search")),

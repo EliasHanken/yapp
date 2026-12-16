@@ -1,0 +1,68 @@
+//! The two palettes, light and dark, as equals: quiet neutral greys, hairlines and one
+//! accent. Where the Workbench mockup's colour failed WCAG AA for how it's used, a
+//! second token carries the accessible shade (`accent_strong`, `accent_text`); the
+//! contrast tests (`contrast.rs`) hold every pairing to it.
+
+use super::Hexes;
+
+pub const LIGHT: Hexes = Hexes {
+    bg: 0xffffffff,
+    sidebar: 0xf7f7f8ff,
+    rail: 0xf0f0f2ff,
+    panel: 0xfbfbfcff,
+    line: 0xe6e6e9ff,
+    hover: 0xefeff1ff,
+    selected: 0xe9e9ecff,
+    text: 0x1b1c1fff,
+    soft: 0x3f4249ff,
+    muted: 0x61656dff,
+    accent: 0x6d83f2ff,
+    accent_strong: 0x5266dcff,
+    accent_text: 0x4a5ed4ff,
+    on_strong: 0xffffffff,
+    accent_pill: 0x6d83f21f,
+    mention_me: 0x6d83f212,
+    selection: 0x6d83f240,
+    focus_ring: 0x5266dcff,
+    danger: 0xc03530ff,
+    danger_strong: 0xc03530ff,
+    success: 0x1a7a50ff,
+    warning: 0x8f5d00ff,
+    toast: 0x1b1c1fff,
+    toast_text: 0xf3f3f5ff,
+    toast_muted: 0xa4a7aeff,
+    toast_line: 0x3a3c42ff,
+    toast_action: 0x9aa8f8ff,
+    scrim: 0x10131740,
+};
+
+pub const DARK: Hexes = Hexes {
+    bg: 0x111214ff,
+    sidebar: 0x0d0e10ff,
+    rail: 0x0a0b0cff,
+    panel: 0x16171aff,
+    line: 0x24262bff,
+    hover: 0x1e2024ff,
+    selected: 0x23252bff,
+    text: 0xe7e8eaff,
+    soft: 0xb9bcc3ff,
+    muted: 0x8b9099ff,
+    accent: 0x6d83f2ff,
+    accent_strong: 0x5266dcff,
+    accent_text: 0x8d9ef7ff,
+    on_strong: 0xffffffff,
+    accent_pill: 0x6d83f229,
+    mention_me: 0x6d83f214,
+    selection: 0x6d83f259,
+    focus_ring: 0x6d83f2ff,
+    danger: 0xf07a72ff,
+    danger_strong: 0xc03530ff,
+    success: 0x3fb27fff,
+    warning: 0xe0a84aff,
+    toast: 0xe7e8eaff,
+    toast_text: 0x111214ff,
+    toast_muted: 0x55585fff,
+    toast_line: 0xc9cbd0ff,
+    toast_action: 0x4357c9ff,
+    scrim: 0x00000080,
+};

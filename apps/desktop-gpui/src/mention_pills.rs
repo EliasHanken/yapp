@@ -1,5 +1,5 @@
 //! Mentions drawn as pills in a message (#141): `@name`, `@here` and `@channel` on a
-//! tint of the accent, stronger when it's you. Which spans are mentions is
+//! tint of the accent, solid when it's you. Which spans are mentions is
 //! `yapp_domain::mention_spans`; this says how each one looks.
 
 use std::ops::Range;
@@ -57,18 +57,18 @@ pub struct PillColors {
 }
 
 impl PillColors {
-    /// The accent, faint for others and everyone, stronger for you.
+    /// A faint tint of the accent for others and everyone; the strong accent, solid,
+    /// for you.
     pub fn of(named: Named, t: &Theme) -> PillColors {
-        let accent = t.colors.accent;
-        let fill = match named {
-            Named::You => 0.32,
-            Named::Someone | Named::Everyone => 0.14,
-        };
-        PillColors {
-            fill: Hsla { a: fill, ..accent },
-            text: match named {
-                Named::You => t.colors.ink,
-                Named::Someone | Named::Everyone => accent,
+        let c = t.colors;
+        match named {
+            Named::You => PillColors {
+                fill: c.accent_strong,
+                text: c.on_strong,
+            },
+            Named::Someone | Named::Everyone => PillColors {
+                fill: c.accent_pill,
+                text: c.accent_text,
             },
         }
     }
@@ -88,7 +88,7 @@ pub fn pill_bounds(row: Bounds<Pixels>) -> Bounds<Pixels> {
 }
 
 /// How round a pill's corners are.
-pub const RADIUS: f32 = 4.0;
+pub const RADIUS: f32 = crate::theme::RADIUS.xs;
 
 /// A short piece of text (a word, where a message is laid out word by word) as an
 /// element, its mentions as pills.
@@ -165,9 +165,12 @@ mod tests {
             let t = Theme::load(dark);
             let you = PillColors::of(Named::You, &t);
             let someone = PillColors::of(Named::Someone, &t);
-            assert!(you.fill.a > someone.fill.a);
+            assert!(you.fill.a > someone.fill.a, "solid against a tint");
             assert_eq!(someone, PillColors::of(Named::Everyone, &t));
-            assert_eq!(you.fill.h, t.colors.accent.h, "the accent's own hue");
+            assert!(
+                (you.fill.h - t.colors.accent.h).abs() < 0.01,
+                "the accent's own hue"
+            );
         }
     }
 }

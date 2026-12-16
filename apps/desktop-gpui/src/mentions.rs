@@ -153,7 +153,7 @@ impl Shell {
                 .py(px(2.0))
                 .rounded(px(t.radius.sm))
                 .cursor_pointer()
-                .hover(|s| s.bg(c.surface_hover))
+                .hover(|s| s.bg(c.hover))
                 .focus_visible(|s| s.border_1().border_color(c.focus_ring))
                 .child(
                     div()
@@ -163,7 +163,7 @@ impl Shell {
                 .child(
                     div()
                         .text_size(px(t.size.caption))
-                        .text_color(c.ink_muted)
+                        .text_color(c.muted)
                         .child(format!("@{}", person.username)),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -184,7 +184,7 @@ impl Shell {
                 .rounded(px(t.radius.md))
                 .border_1()
                 .border_color(c.line)
-                .bg(c.surface_base)
+                .bg(c.bg)
                 .children(choices)
                 .into_any_element(),
         )

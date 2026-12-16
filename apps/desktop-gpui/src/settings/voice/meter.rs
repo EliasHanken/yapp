@@ -89,7 +89,7 @@ impl Render for MicMeter {
         let manual = !sensitivity.automatic;
         let threshold = sensitivity.threshold_db;
         let loud_enough = !manual || self.shown.heard >= f32::from(threshold);
-        let color = if loud_enough { c.accent } else { c.ink_muted };
+        let color = if loud_enough { c.accent } else { c.muted };
         let fill = |db: f32, color| {
             div()
                 .absolute()
@@ -125,7 +125,7 @@ impl Render for MicMeter {
         let line = if self.focus.is_focused(window) {
             c.focus_ring
         } else {
-            c.ink
+            c.text
         };
         meter
             .role(Role::Slider)

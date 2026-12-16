@@ -13,10 +13,11 @@ use yapp_protocol::http::CustomEmojiDto;
 
 use super::{After, MembersPanel, section};
 use crate::confirm::asks;
-use crate::form;
-use crate::icons::{Icon, danger_icon_button};
+use crate::icons::Icon;
 use crate::remote::Remote;
 use crate::theme::Theme;
+use crate::ui::button;
+use crate::ui::icon_button::danger_icon_button;
 
 /// A custom emoji in the list, with its image if here.
 pub(super) type Listed = (CustomEmojiDto, Option<PathBuf>);
@@ -88,10 +89,10 @@ impl MembersPanel {
         let t = self.theme;
         let c = t.colors;
         let body = match emoji {
-            Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+            Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
             Remote::Loaded(list) if list.is_empty() => {
-                div().text_color(c.ink_muted).child("No custom emoji yet.")
+                div().text_color(c.muted).child("No custom emoji yet.")
             }
             Remote::Loaded(list) => {
                 let rows: Vec<_> = list
@@ -147,14 +148,14 @@ impl MembersPanel {
                                     .child(self.emoji_name.clone()),
                             )
                             .child(
-                                form::secondary_button("emoji-add", "Add image…", &t)
+                                button::secondary_button("emoji-add", "Add image…", &t)
                                     .on_click(cx.listener(|this, _, _, cx| this.add_emoji(cx))),
                             ),
                     )
                     .child(
                         div()
                             .text_size(px(t.size.caption))
-                            .text_color(c.ink_muted)
+                            .text_color(c.muted)
                             .child(
                                 "PNG, JPEG, GIF or WebP, up to 256 KB. Leave the name empty to \
                                  use the file's.",

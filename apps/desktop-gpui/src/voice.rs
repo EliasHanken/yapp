@@ -20,10 +20,12 @@ use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::share::ShareKind;
 
 use crate::form;
-use crate::icons::{Icon, Tooltip, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::popover;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
+use crate::ui::tooltip::Tooltip;
 
 const ROSTER_AVATAR: f32 = 18.0;
 
@@ -126,8 +128,8 @@ pub(crate) fn signal(quality: CallQuality) -> Signal {
 
 fn tone_color(tone: Tone, c: &crate::theme::ThemeColors) -> gpui::Hsla {
     match tone {
-        Tone::Good => c.accent,
-        Tone::Quiet => c.ink_muted,
+        Tone::Good => c.success,
+        Tone::Quiet => c.muted,
         Tone::Warn => c.warning,
         Tone::Bad => c.danger,
     }
@@ -277,7 +279,7 @@ impl Shell {
             .gap(Theme::space(2))
             .py(px(2.0))
             .text_size(px(t.size.small))
-            .text_color(c.ink_muted)
+            .text_color(c.muted)
             .child(picture)
             .child(
                 div()
@@ -286,7 +288,7 @@ impl Shell {
                     .truncate()
                     .child(person.display_name),
             )
-            .children(marker.map(|m| icon(m, 13.0, c.ink_muted)))
+            .children(marker.map(|m| icon(m, 13.0, c.muted)))
             .into_any_element()
     }
 
@@ -388,7 +390,7 @@ impl Shell {
                         .child(
                             div()
                                 .text_size(px(t.size.caption))
-                                .text_color(c.ink_muted)
+                                .text_color(c.muted)
                                 .when(!explain, |d| d.truncate())
                                 .child(detail),
                         )
@@ -456,9 +458,9 @@ impl Shell {
                     .pb(px(8.0))
                     .rounded(px(t.radius.sm))
                     .cursor_pointer()
-                    .when(open, |d| d.bg(c.surface_hover))
-                    .hover(|st| st.bg(c.surface_hover))
-                    .focus_visible(|st| st.bg(c.surface_hover))
+                    .when(open, |d| d.bg(c.hover))
+                    .hover(|st| st.bg(c.hover))
+                    .focus_visible(|st| st.bg(c.hover))
                     .on_click(cx.listener(|this, click, _, cx| {
                         this.call_details.clicked(popover::pressed_at(click));
                         this.call_report_copied = false;
@@ -502,7 +504,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(Theme::space(2))
-            .bg(c.surface_base)
+            .bg(c.panel)
             .border_1()
             .border_color(c.line)
             .rounded(px(t.radius.md))
@@ -522,17 +524,17 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .text_size(px(t.size.caption))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .children(report.lines().map(|l| div().child(l.to_owned()))),
             )
             .child(
-                form::link("call-report-copy", copy_label, c.accent, &t).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                form::link("call-report-copy", copy_label, c.accent_text, &t).on_click(
+                    cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(report.clone()));
                         this.call_report_copied = true;
                         cx.notify();
-                    },
-                )),
+                    }),
+                ),
             )
             .into_any_element()
     }
@@ -547,7 +549,7 @@ impl Shell {
             .pt(px(2.0))
             .text_size(px(t.size.caption))
             .child(
-                form::link("voice-retry", "Try again", c.accent, &t).on_click(cx.listener(
+                form::link("voice-retry", "Try again", c.accent_text, &t).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.client.retry_call();
                         cx.notify();
@@ -556,7 +558,7 @@ impl Shell {
             )
             .when(cfg!(target_os = "macos"), |d| {
                 d.child(
-                    form::link("voice-privacy", "Microphone settings", c.accent, &t).on_click(
+                    form::link("voice-privacy", "Microphone settings", c.accent_text, &t).on_click(
                         |_, _, cx| {
                             cx.open_url(
                                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",

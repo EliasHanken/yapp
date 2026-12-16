@@ -10,9 +10,10 @@ use yapp_client_core::cache::{MessageView, Quote};
 use yapp_domain::MessageId;
 
 use crate::composer::ComposeTarget;
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
 
 /// How much of the original a quote shows.
 const EXCERPT_CHARS: usize = 90;
@@ -100,10 +101,10 @@ impl Shell {
                 .py(Theme::space(1))
                 .mb(Theme::space(1))
                 .rounded(px(t.radius.sm))
-                .bg(c.surface_hover)
+                .bg(c.hover)
                 .text_size(px(t.size.small))
-                .child(icon(Icon::Reply, 14.0, c.ink_muted))
-                .child(div().text_color(c.ink_muted).child("Replying to"))
+                .child(icon(Icon::Reply, 14.0, c.muted))
+                .child(div().text_color(c.muted).child("Replying to"))
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
@@ -115,7 +116,7 @@ impl Shell {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_color(c.ink_muted)
+                        .text_color(c.muted)
                         .child(target.text.clone()),
                 )
                 .child(
@@ -150,10 +151,10 @@ impl Shell {
             .max_w_full()
             .overflow_hidden()
             .text_size(px(t.size.small))
-            .text_color(c.ink_muted)
+            .text_color(c.muted)
             .cursor_pointer()
-            .hover(|s| s.text_color(c.ink))
-            .child(icon(Icon::Reply, 12.0, c.ink_muted))
+            .hover(|s| s.text_color(c.text))
+            .child(icon(Icon::Reply, 12.0, c.muted))
             .when_some(author, |d, name| {
                 d.child(div().font_weight(FontWeight::SEMIBOLD).child(name))
             })

@@ -17,13 +17,14 @@ use yapp_domain::{ChannelId, MessageBody, MessageId};
 
 use crate::composer::{ComposeTarget, ComposerState};
 use crate::errors;
-use crate::icons::{Icon, icon_button};
+use crate::icons::Icon;
 use crate::mention_pills;
 use crate::message_list::{MessageList, PENDING_GRACE_MS, time_label};
 use crate::selectable_text::SelectableText;
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{Cancel, CaretMoved, Changed, MESSAGE_ROW, Submit, TabPressed, TextInput};
 use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
 
 /// How wide the panel is: wider than the details panel, as it holds a conversation.
 const PANEL_WIDTH: f32 = 400.0;
@@ -256,7 +257,7 @@ impl Shell {
             .items_center()
             .gap(Theme::space(2))
             .px(Theme::space(4))
-            .py(Theme::space(3))
+            .h(px(t.layout.header_height))
             .border_b_1()
             .border_color(c.line)
             .child(
@@ -273,7 +274,7 @@ impl Shell {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_size(px(t.size.small))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child(place),
             )
             .child(
@@ -296,7 +297,7 @@ impl Shell {
             .child(
                 div()
                     .text_size(px(t.size.caption))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child(count),
             )
             .child(div().flex_1().h(px(1.0)).bg(c.line));
@@ -313,7 +314,7 @@ impl Shell {
                 .flex_col()
                 .border_l_1()
                 .border_color(c.line)
-                .bg(c.surface_base)
+                .bg(c.bg)
                 .child(header)
                 .children(root)
                 .child(divider)
@@ -368,13 +369,13 @@ impl Shell {
         // What the message holds, as in the channel: its text (custom emoji as images),
         // then its files and GIF.
         let text = (!row.body.trim().is_empty()).then(|| {
-            let rich = self.render_body_with_emoji(&row.body, c.ink);
+            let rich = self.render_body_with_emoji(&row.body, c.text);
             div()
                 .text_size(px(t.size.body))
                 .line_height(px(MESSAGE_ROW))
                 .child(rich.unwrap_or_else(|| {
                     let pills = mention_pills::pills(&row.body, self.client.username());
-                    SelectableText::read_only(row.body.clone(), c.ink)
+                    SelectableText::read_only(row.body.clone(), c.text)
                         .mentions(pills, &t)
                         .into_any_element()
                 }))
@@ -418,7 +419,7 @@ impl Shell {
                             .child(
                                 div()
                                     .text_size(px(t.size.caption))
-                                    .text_color(c.ink_muted)
+                                    .text_color(c.muted)
                                     .child(time),
                             ),
                     )
@@ -449,7 +450,7 @@ impl Shell {
                 .text_color(c.danger)
                 .font_weight(FontWeight::MEDIUM)
                 .child(e.clone()),
-            None => div().text_color(c.ink_muted).child(HINT),
+            None => div().text_color(c.muted).child(HINT),
         };
         div()
             .flex_none()
@@ -468,7 +469,7 @@ impl Shell {
                     .rounded(px(t.radius.md))
                     .border_1()
                     .border_color(if focused { c.focus_ring } else { c.line })
-                    .bg(c.surface_base)
+                    .bg(c.bg)
                     .text_size(px(t.size.body))
                     .line_height(px(MESSAGE_ROW))
                     .flex()

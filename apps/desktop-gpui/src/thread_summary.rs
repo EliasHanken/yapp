@@ -102,7 +102,7 @@ impl Shell {
                 .rounded(px(t.radius.sm))
                 .cursor_pointer()
                 .text_size(px(t.size.small))
-                .hover(|s| s.bg(c.surface_base))
+                .hover(|s| s.bg(c.bg))
                 .focus_visible(|s| s.border_1().border_color(c.focus_ring))
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.open_thread(&opened, window, cx)),
@@ -112,10 +112,10 @@ impl Shell {
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c.accent)
+                        .text_color(c.accent_text)
                         .child(count.to_owned()),
                 )
-                .child(div().text_color(c.ink_muted).child(if rest.is_empty() {
+                .child(div().text_color(c.muted).child(if rest.is_empty() {
                     String::new()
                 } else {
                     format!("· {rest}")

@@ -104,10 +104,10 @@ impl MembersPanel {
         let t = self.theme;
         let c = t.colors;
         let body = match bans {
-            Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+            Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
             Remote::Loaded(list) if list.is_empty() => {
-                div().text_color(c.ink_muted).child("No one is banned.")
+                div().text_color(c.muted).child("No one is banned.")
             }
             Remote::Loaded(list) => {
                 let rows: Vec<_> = list
@@ -134,15 +134,13 @@ impl MembersPanel {
                                     &t,
                                 )
                                 .child(
-                                    form::link(("unban", i), "Unban", c.accent, &t).on_click(
+                                    form::link(("unban", i), "Unban", c.accent_text, &t).on_click(
                                         cx.listener(move |this, _, _, cx| this.unban(id, cx)),
                                     ),
                                 ),
                             )
                             .when(!why.is_empty(), |d| {
-                                d.child(
-                                    div().pl(Theme::space(8)).text_color(c.ink_muted).child(why),
-                                )
+                                d.child(div().pl(Theme::space(8)).text_color(c.muted).child(why))
                             })
                             .into_any_element()
                     })
@@ -158,10 +156,10 @@ impl MembersPanel {
         let t = self.theme;
         let c = t.colors;
         let body = match log {
-            Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+            Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
             Remote::Loaded(log) if log.entries.is_empty() => div()
-                .text_color(c.ink_muted)
+                .text_color(c.muted)
                 .child("Nothing yet. Removals, bans, role changes, deleted messages and join links show up here."),
             Remote::Loaded(log) => {
                 let rows: Vec<_> = log
@@ -174,7 +172,7 @@ impl MembersPanel {
                             .justify_between()
                             .gap(Theme::space(3))
                             .child(div().flex_1().child(describe(e)))
-                            .child(div().flex_none().text_color(c.ink_muted).child(when))
+                            .child(div().flex_none().text_color(c.muted).child(when))
                             .into_any_element()
                     })
                     .collect();
@@ -185,7 +183,7 @@ impl MembersPanel {
                     .children(rows)
                     .when(log.has_more, |d| {
                         d.child(
-                            form::link("log-older", "Show older", c.accent, &t)
+                            form::link("log-older", "Show older", c.accent_text, &t)
                                 .on_click(cx.listener(|this, _, _, cx| this.show_older(cx))),
                         )
                     })
