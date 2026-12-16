@@ -8,14 +8,14 @@ use yapp_domain::{Presence, Status};
 
 use crate::theme::Theme;
 
-/// The colour of `status`: online takes YAPP's accent.
+/// The colour of `status`: online is the success green.
 pub fn color(status: Status, t: &Theme) -> Hsla {
     let c = t.colors;
     match status {
-        Status::Online => c.accent,
+        Status::Online => c.success,
         Status::Idle => c.warning,
         Status::DoNotDisturb => c.danger,
-        Status::Offline => c.ink_muted,
+        Status::Offline => c.muted,
     }
 }
 
@@ -95,8 +95,7 @@ pub fn with_status(
     ring: Hsla,
     t: &Theme,
 ) -> AnyElement {
-    let dot = (size * 0.36).max(8.0);
-    let border = (size * 0.08).max(2.0);
+    let crate::ui::avatar::Badge { dot, ring: border } = crate::ui::avatar::badge_for(size);
     div()
         .flex_none()
         .relative()

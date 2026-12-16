@@ -13,9 +13,10 @@ use yapp_client_core::error::MAX_RETRY_AFTER_S;
 use yapp_protocol::http::RateLimitKind;
 
 use crate::errors;
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
 
 /// The line under the composer when something didn't work.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,7 +164,7 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let (glyph, tone, text) = match notice.is_wait() {
-            true => (Icon::Limited, c.warning, c.ink),
+            true => (Icon::Limited, c.warning, c.text),
             false => (Icon::Failed, c.danger, c.danger),
         };
         let element = div()

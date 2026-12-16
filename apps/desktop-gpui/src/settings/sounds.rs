@@ -11,8 +11,8 @@ use yapp_client_core::{SoundGroup, SoundPrefs};
 use super::SettingsPanel;
 use super::check::Check;
 use crate::errors;
-use crate::form;
 use crate::theme::Theme;
+use crate::ui::section_label::section_label;
 
 /// The volume steps offered, as the setting's 0–100.
 const VOLUMES: [(u8, &str); 4] = [(25, "Quiet"), (50, "Low"), (75, "Medium"), (100, "Full")];
@@ -97,11 +97,11 @@ impl SettingsPanel {
                 .border_1()
                 .text_size(px(t.size.small))
                 .border_color(if selected { c.accent } else { c.line })
-                .when(selected, |d| d.text_color(c.accent))
+                .when(selected, |d| d.text_color(c.accent_text))
                 .when(prefs.on, |d| {
                     d.cursor_pointer()
-                        .hover(|s| s.bg(c.surface_hover))
-                        .focus_visible(|s| s.bg(c.surface_hover))
+                        .hover(|s| s.bg(c.hover))
+                        .focus_visible(|s| s.bg(c.hover))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let prefs = SoundPrefs {
                                 volume,
@@ -120,7 +120,7 @@ impl SettingsPanel {
             .flex_col()
             .gap(Theme::space(2))
             .when(!prefs.on, |d| d.opacity(0.5))
-            .child(form::section_heading("Volume", &t))
+            .child(section_label("Volume", &t))
             .child(div().flex().gap(Theme::space(2)).children(steps))
             .into_any_element()
     }
@@ -172,17 +172,13 @@ impl SettingsPanel {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(
-                        div()
-                            .pb(px(2.0))
-                            .child(form::section_heading("Sounds for", &t)),
-                    )
+                    .child(div().pb(px(2.0)).child(section_label("Sounds for", &t)))
                     .children(groups),
             )
             .child(
                 div()
                     .text_size(px(t.size.small))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child("Sounds play through the speakers you chose for calls."),
             )
             .children(self.sounds_result.clone().map(|e| {

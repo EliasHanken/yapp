@@ -50,10 +50,10 @@ impl SettingsPanel {
         let c = t.colors;
         let list =
             match &self.blocked {
-                Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+                Remote::Loading => div().text_color(c.muted).child("Loading…"),
                 Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
                 Remote::Loaded(list) if list.is_empty() => div()
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child("You haven't blocked anyone."),
                 Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
                     list.iter().enumerate().map(|(i, u)| {
@@ -72,13 +72,11 @@ impl SettingsPanel {
                                             .child(u.display_name.clone()),
                                     )
                                     .child(
-                                        div()
-                                            .text_color(c.ink_muted)
-                                            .child(format!("@{}", u.username)),
+                                        div().text_color(c.muted).child(format!("@{}", u.username)),
                                     ),
                             )
                             .child(
-                                form::link(("unblock", i), "Unblock", c.accent, &t).on_click(
+                                form::link(("unblock", i), "Unblock", c.accent_text, &t).on_click(
                                     cx.listener(move |this, _, _, cx| this.unblock(id, cx)),
                                 ),
                             )
@@ -89,15 +87,10 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(Theme::space(4))
-            .child(
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.ink_muted)
-                    .child(
-                        "People you block can't message you one-to-one, and their messages in \
+            .child(div().text_size(px(t.size.small)).text_color(c.muted).child(
+                "People you block can't message you one-to-one, and their messages in \
                  channels stay collapsed. They aren't told.",
-                    ),
-            )
+            ))
             .child(div().text_size(px(t.size.small)).child(list))
     }
 
@@ -106,10 +99,10 @@ impl SettingsPanel {
         let c = t.colors;
         let list =
             match &self.rate_limits {
-                None | Some(Remote::Loading) => div().text_color(c.ink_muted).child("Loading…"),
+                None | Some(Remote::Loading) => div().text_color(c.muted).child("Loading…"),
                 Some(Remote::Failed(e)) => div().text_color(c.danger).child(e.clone()),
                 Some(Remote::Loaded(hits)) if hits.is_empty() => div()
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child("No one has hit a limit since the server started."),
                 Some(Remote::Loaded(hits)) => div()
                     .flex()
@@ -130,22 +123,17 @@ impl SettingsPanel {
                                 h.user.display_name,
                                 limit_name(h.limit)
                             )))
-                            .child(div().flex_none().text_color(c.ink_muted).child(when))
+                            .child(div().flex_none().text_color(c.muted).child(when))
                     })),
             };
         div()
             .flex()
             .flex_col()
             .gap(Theme::space(4))
-            .child(
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.ink_muted)
-                    .child(
-                        "Who was slowed down lately, newest first. Kept in memory until the server \
+            .child(div().text_size(px(t.size.small)).text_color(c.muted).child(
+                "Who was slowed down lately, newest first. Kept in memory until the server \
                  restarts.",
-                    ),
-            )
+            ))
             .child(div().text_size(px(t.size.small)).child(list))
     }
 }

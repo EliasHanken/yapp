@@ -1,0 +1,100 @@
+//! A key combination in words, for tooltips and hints: "⌘K" on macOS, "Ctrl+K"
+//! elsewhere. Combinations are written as GPUI writes key bindings, with `mod` for the
+//! platform's command key: `"mod-k"`, `"mod-shift-z"`, `"alt-up"`, `"escape"`.
+
+/// `keys` in words for this platform.
+pub fn label(keys: &str) -> String {
+    label_for(keys, cfg!(target_os = "macos"))
+}
+
+/// `keys` in words for macOS (`mac`) or for Windows and Linux.
+fn label_for(keys: &str, mac: bool) -> String {
+    let mut parts: Vec<&str> = keys.split('-').collect();
+    // "mod--" is the minus key: splitting leaves two empty parts at the end.
+    if keys.ends_with("--") {
+        parts.truncate(parts.len() - 2);
+        parts.push("-");
+    }
+    let Some((key, modifiers)) = parts.split_last() else {
+        return String::new();
+    };
+    // macOS lists its modifiers in a fixed order, as its menus do.
+    let order = ["ctrl", "alt", "shift", "mod"];
+    let mut held: Vec<&str> = modifiers
+        .iter()
+        .map(|m| if *m == "cmd" { "mod" } else { *m })
+        .collect();
+    if mac {
+        held.sort_by_key(|m| order.iter().position(|o| o == m));
+    }
+    let mut words: Vec<String> = held.iter().map(|m| modifier(m, mac).to_owned()).collect();
+    words.push(key_name(key, mac));
+    words.join(if mac { "" } else { "+" })
+}
+
+fn modifier(name: &str, mac: bool) -> &str {
+    match (name, mac) {
+        ("mod", true) => "⌘",
+        ("mod", false) => "Ctrl",
+        ("ctrl", true) => "⌃",
+        ("ctrl", false) => "Ctrl",
+        ("alt", true) => "⌥",
+        ("alt", false) => "Alt",
+        ("shift", true) => "⇧",
+        ("shift", false) => "Shift",
+        (other, _) => other,
+    }
+}
+
+fn key_name(key: &str, mac: bool) -> String {
+    let named = match (key, mac) {
+        ("up", _) => "↑",
+        ("down", _) => "↓",
+        ("left", _) => "←",
+        ("right", _) => "→",
+        ("enter", true) => "↵",
+        ("enter", false) => "Enter",
+        ("escape", _) => "Esc",
+        ("space", _) => "Space",
+        ("tab", _) => "Tab",
+        ("backspace", true) => "⌫",
+        ("backspace", false) => "Backspace",
+        (other, _) => return other.to_uppercase(),
+    };
+    named.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_key_is_a_symbol_on_macos_and_ctrl_elsewhere() {
+        assert_eq!(label_for("mod-k", true), "⌘K");
+        assert_eq!(label_for("mod-k", false), "Ctrl+K");
+        assert_eq!(label_for("cmd-,", true), "⌘,");
+        assert_eq!(label_for("mod-,", false), "Ctrl+,");
+    }
+
+    #[test]
+    fn macos_orders_its_modifiers_as_its_menus_do() {
+        assert_eq!(label_for("mod-shift-z", true), "⇧⌘Z");
+        assert_eq!(label_for("shift-alt-ctrl-mod-x", true), "⌃⌥⇧⌘X");
+        assert_eq!(label_for("mod-shift-z", false), "Ctrl+Shift+Z");
+        assert_eq!(label_for("alt-shift-down", false), "Alt+Shift+↓");
+    }
+
+    #[test]
+    fn named_keys_are_spelled_out() {
+        assert_eq!(label_for("escape", true), "Esc");
+        assert_eq!(label_for("enter", true), "↵");
+        assert_eq!(label_for("enter", false), "Enter");
+        assert_eq!(label_for("alt-up", true), "⌥↑");
+        assert_eq!(label_for("mod--", false), "Ctrl+-");
+    }
+
+    #[test]
+    fn nothing_spells_nothing() {
+        assert_eq!(label_for("", true), "");
+    }
+}

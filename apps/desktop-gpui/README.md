@@ -29,10 +29,11 @@ commands to. Start reading at:
 | `members`, `settings`, `profile_editor`, `user_card`, `status` | People, settings, presence |
 | `voice`, `push_to_talk` | Voice channels |
 | `theme`, `icons`, `form` | Design tokens, icons, shared form pieces |
+| `ui` | The component kit: buttons, rows, menus, toasts, pills, empty states |
 
-Colors, spacing and sizes come from `theme`, which reads
-[`docs/design/tokens.json`](../../docs/design/tokens.json); icons are Lucide, see
-[`assets/icons/README.md`](assets/icons/README.md).
+Colours, spacing and sizes come from `theme` (see
+[`docs/design/README.md`](../../docs/design/README.md)); pages are built from the `ui`
+kit; icons are Lucide, see [`assets/icons/README.md`](assets/icons/README.md).
 
 ## Tests
 

@@ -20,12 +20,12 @@ use yapp_client_core::call::{CallState, NoiseSuppression};
 
 use super::meter::{METER_HEIGHT, MicMeter};
 use super::sensitivity::Sensitivity;
-use crate::form;
 use crate::mic_test::level::{self, FLOOR_DB};
 use crate::mic_test::session::Event;
 use crate::mic_test::through::Through;
 use crate::mic_test::{MicTest, Status};
 use crate::theme::Theme;
+use crate::ui::button;
 
 /// How often the microphone's level is looked at.
 const FRAME: Duration = Duration::from_millis(33);
@@ -178,7 +178,7 @@ impl Render for MicCheck {
         let caption = |text: SharedString| {
             div()
                 .text_size(px(t.size.caption))
-                .text_color(c.ink_muted)
+                .text_color(c.muted)
                 .child(text)
         };
         let warning = |text: SharedString| {
@@ -200,7 +200,7 @@ impl Render for MicCheck {
                     .items_center()
                     .gap(Theme::space(3))
                     .child(
-                        form::secondary_button("mic-check", shown.label, &t)
+                        button::secondary_button("mic-check", shown.label, &t)
                             .flex_none()
                             .py(px(5.0))
                             .when(!shown.can_press, |b| b.opacity(0.6).cursor_default())

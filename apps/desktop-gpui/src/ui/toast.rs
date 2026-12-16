@@ -1,0 +1,235 @@
+//! "Done. Undo": the short note after an action that can be taken back (muting a
+//! channel, and later removing a pin or a reaction). It floats over the bottom of the
+//! page, goes away on its own, and Undo (or ⌘Z) reverses the action. Actions that
+//! can't be undone ask first instead (`confirm`).
+//!
+//! [`Toasts`] keeps the one showing and decides when it goes; [`toast`] draws it. A
+//! new toast replaces the one showing.
+
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+
+use crate::theme::Theme;
+use crate::ui::{shortcut, tooltip};
+
+/// How long a toast stays: long enough to read it and reach Undo.
+const SHOWN_FOR: Duration = Duration::from_secs(4);
+/// With an Undo, a little longer.
+const UNDO_SHOWN_FOR: Duration = Duration::from_secs(7);
+
+/// The shortcut for Undo.
+pub const UNDO_KEYS: &str = "mod-z";
+
+/// What Undo does, on the view `V` that showed the toast.
+pub type OnUndo<V> = Rc<dyn Fn(&mut V, &mut Window, &mut Context<V>)>;
+
+/// The toast showing.
+pub struct Toast<V> {
+    id: u64,
+    text: SharedString,
+    undo: Option<OnUndo<V>>,
+    shown_at: Instant,
+}
+
+impl<V> Toast<V> {
+    /// How long this one stays.
+    fn lifetime(&self) -> Duration {
+        if self.undo.is_some() {
+            UNDO_SHOWN_FOR
+        } else {
+            SHOWN_FOR
+        }
+    }
+}
+
+/// The toast a view is showing, if any.
+pub struct Toasts<V> {
+    current: Option<Toast<V>>,
+    next_id: u64,
+}
+
+impl<V> Default for Toasts<V> {
+    fn default() -> Self {
+        Toasts {
+            current: None,
+            next_id: 0,
+        }
+    }
+}
+
+/// A toast just shown: wait `after`, then call [`Toasts::expire`] with `id`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub id: u64,
+    pub after: Duration,
+}
+
+impl<V> Toasts<V> {
+    /// Show `text` from `now`, replacing any toast showing.
+    pub fn show(
+        &mut self,
+        text: impl Into<SharedString>,
+        undo: Option<OnUndo<V>>,
+        now: Instant,
+    ) -> Shown {
+        self.next_id += 1;
+        let toast = Toast {
+            id: self.next_id,
+            text: text.into(),
+            undo,
+            shown_at: now,
+        };
+        let shown = Shown {
+            id: toast.id,
+            after: toast.lifetime(),
+        };
+        self.current = Some(toast);
+        shown
+    }
+
+    /// The toast `id`'s time may be up at `now`: it goes if it's still showing and its
+    /// time is up. Returns whether it went.
+    pub fn expire(&mut self, id: u64, now: Instant) -> bool {
+        let due = self.current.as_ref().is_some_and(|t| {
+            t.id == id && now.saturating_duration_since(t.shown_at) >= t.lifetime()
+        });
+        if due {
+            self.current = None;
+        }
+        due
+    }
+
+    /// Undo (the button or ⌘Z): the showing toast's undo, closing it. `None` when
+    /// there's nothing to undo, and the toast stays.
+    pub fn take_undo(&mut self) -> Option<OnUndo<V>> {
+        let undo = self.current.as_ref()?.undo.clone()?;
+        self.current = None;
+        Some(undo)
+    }
+
+    /// The toast showing, as words and whether it offers Undo.
+    pub fn showing(&self) -> Option<(SharedString, bool)> {
+        let t = self.current.as_ref()?;
+        Some((t.text.clone(), t.undo.is_some()))
+    }
+}
+
+/// The toast: `text`, then Undo and its shortcut when `on_undo` is given. An inverted
+/// chip, announced politely to screen readers.
+pub fn toast(
+    text: SharedString,
+    on_undo: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+    t: &Theme,
+) -> impl IntoElement {
+    let c = t.colors;
+    div()
+        .id("toast")
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .flex()
+        .items_center()
+        .gap(Theme::space(3))
+        .px(Theme::space(3))
+        .py(px(8.0))
+        .rounded(px(t.radius.md))
+        .bg(c.toast)
+        .text_color(c.toast_text)
+        .text_size(px(t.size.body))
+        .shadow_lg()
+        .occlude()
+        .child(text)
+        .when_some(on_undo, |d, on_undo| {
+            d.child(
+                div()
+                    .id("toast-undo")
+                    .role(Role::Button)
+                    .aria_label("Undo")
+                    .tab_stop(true)
+                    .px(px(2.0))
+                    .rounded(px(t.radius.xs))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.toast_action)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .focus_visible(|s| s.underline())
+                    .on_click(on_undo)
+                    .child("Undo"),
+            )
+            .child(tooltip::keys_hint(shortcut::label(UNDO_KEYS).into(), t))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    struct View;
+
+    fn undo(ran: Rc<Cell<bool>>) -> OnUndo<View> {
+        Rc::new(move |_, _, _| ran.set(true))
+    }
+
+    #[test]
+    fn a_toast_goes_once_its_time_is_up_and_not_before() {
+        let mut toasts = Toasts::<View>::default();
+        let t0 = Instant::now();
+        let shown = toasts.show("Muted #general", None, t0);
+        assert_eq!(shown.after, SHOWN_FOR);
+        assert!(!toasts.expire(shown.id, t0 + SHOWN_FOR - Duration::from_millis(1)));
+        assert!(toasts.showing().is_some());
+        assert!(toasts.expire(shown.id, t0 + SHOWN_FOR));
+        assert!(toasts.showing().is_none());
+    }
+
+    #[test]
+    fn one_with_undo_stays_longer() {
+        let mut toasts = Toasts::<View>::default();
+        let t0 = Instant::now();
+        let shown = toasts.show("Muted #general", Some(undo(Rc::default())), t0);
+        assert_eq!(shown.after, UNDO_SHOWN_FOR);
+        assert!(UNDO_SHOWN_FOR > SHOWN_FOR);
+        assert!(!toasts.expire(shown.id, t0 + SHOWN_FOR));
+        assert!(toasts.expire(shown.id, t0 + UNDO_SHOWN_FOR));
+    }
+
+    #[test]
+    fn a_newer_toast_is_not_closed_by_the_older_ones_timer() {
+        let mut toasts = Toasts::<View>::default();
+        let t0 = Instant::now();
+        let old = toasts.show("Muted #general", None, t0);
+        let new = toasts.show("Unmuted #general", None, t0 + Duration::from_secs(3));
+        assert!(!toasts.expire(old.id, t0 + SHOWN_FOR));
+        assert_eq!(
+            toasts.showing().map(|s| s.0),
+            Some("Unmuted #general".into())
+        );
+        assert!(toasts.expire(new.id, t0 + Duration::from_secs(3) + SHOWN_FOR));
+    }
+
+    #[test]
+    fn undo_hands_over_the_action_once_and_closes_the_toast() {
+        let mut toasts = Toasts::<View>::default();
+        let ran = Rc::new(Cell::new(false));
+        toasts.show("Muted #general", Some(undo(ran.clone())), Instant::now());
+        assert_eq!(toasts.showing(), Some(("Muted #general".into(), true)));
+        assert!(toasts.take_undo().is_some());
+        assert!(toasts.showing().is_none());
+        assert!(toasts.take_undo().is_none(), "only once");
+    }
+
+    #[test]
+    fn a_toast_without_undo_ignores_undo() {
+        let mut toasts = Toasts::<View>::default();
+        toasts.show("Copied", None, Instant::now());
+        assert!(toasts.take_undo().is_none());
+        assert!(toasts.showing().is_some(), "it stays until its time is up");
+    }
+}

@@ -27,7 +27,7 @@ use crate::composer::ComposeTarget;
 use crate::confirm::Confirmation;
 use crate::editing::Editing;
 use crate::form;
-use crate::icons::{Icon, danger_icon_button, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::members::{MembersEvent, MembersPanel, MembersTarget};
 use crate::mention_pills;
 use crate::message_actions::{can_delete, can_edit};
@@ -48,6 +48,13 @@ use crate::text_input::{
     Cancel, CaretMoved, Changed, EmptyUp, InputColors, PastedFiles, Submit, TabPressed, TextInput,
 };
 use crate::theme::Theme;
+use crate::ui::avatar::{self, AvatarSize};
+use crate::ui::empty_state::empty_state;
+use crate::ui::icon_button::{IconButton, danger_icon_button, icon_button};
+use crate::ui::pill;
+use crate::ui::row::Row;
+use crate::ui::section_label::section_label;
+use crate::ui::shortcut;
 use crate::unread;
 use crate::voice;
 
@@ -62,6 +69,8 @@ actions!(
         ToggleInspector,
         CopyMessage,
         OpenSettings,
+        /// Undo what the toast showing offers to undo.
+        UndoToast,
         /// Escape: close the topmost open thing (see `escape.rs`).
         CloseTopmost,
         Quit
@@ -112,13 +121,11 @@ pub struct SignedOut {
 impl EventEmitter<SignedOut> for Shell {}
 
 pub fn input_colors(t: &Theme) -> InputColors {
-    let mut selection = t.colors.accent;
-    selection.a = 0.25;
     InputColors {
-        text: t.colors.ink,
-        placeholder: t.colors.ink_muted,
+        text: t.colors.text,
+        placeholder: t.colors.muted,
         cursor: t.colors.accent,
-        selection,
+        selection: t.colors.selection,
     }
 }
 
@@ -132,6 +139,10 @@ pub struct Shell {
     signing_out: bool,
     /// The status menu above the user card is open.
     pub(crate) status_menu: crate::popover::PopoverToggle,
+    /// The status menu's highlight and keys.
+    pub(crate) status_menu_keys: crate::ui::menu::MenuState,
+    /// The toast over the page ("Muted #general. Undo").
+    pub(crate) toasts: crate::ui::toast::Toasts<Shell>,
     /// The call's details over the voice bar's connection bars.
     pub(crate) call_details: crate::popover::PopoverToggle,
     /// The call's report was just copied (cleared when the details open again).
@@ -321,6 +332,8 @@ impl Shell {
             fixture,
             signing_out: false,
             status_menu: Default::default(),
+            status_menu_keys: crate::ui::menu::MenuState::new(cx),
+            toasts: Default::default(),
             call_details: Default::default(),
             call_report_copied: false,
             presence_error: None,
@@ -1397,8 +1410,8 @@ impl Shell {
             other => other.clone(),
         };
         let body_color = match state {
-            DeliveryState::Sent => c.ink,
-            DeliveryState::Pending => c.pending,
+            DeliveryState::Sent => c.text,
+            DeliveryState::Pending => c.muted,
             DeliveryState::Failed { .. } => c.danger,
         };
         // With custom emoji in it, the text shows them as images (and isn't selectable).
@@ -1450,7 +1463,7 @@ impl Shell {
                             div()
                                 .text_size(px(t.size.caption))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c.ink_muted)
+                                .text_color(c.muted)
                                 .child(day),
                         )
                         .child(div().flex_1().h(px(1.0)).bg(c.line)),
@@ -1486,11 +1499,11 @@ impl Shell {
                     // row's own hover beneath it).
                     .when(
                         highlighted || being_edited || self.over_toolbar == Some(row.local_id),
-                        |d| d.bg(c.surface_hover),
+                        |d| d.bg(c.hover),
                     )
                     // A message mentioning you: tinted, with a bar at its edge.
                     .when(mentions_me && !collapsed, |d| {
-                        d.bg(c.accent.opacity(0.10)).child(
+                        d.bg(c.mention_me).child(
                             div()
                                 .absolute()
                                 .left_0()
@@ -1500,7 +1513,7 @@ impl Shell {
                                 .bg(c.accent),
                         )
                     })
-                    .hover(|s| s.bg(c.surface_hover))
+                    .hover(|s| s.bg(c.hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.highlighted = None;
                         window.focus(&this.list_focus, cx);
@@ -1531,7 +1544,7 @@ impl Shell {
                                         .child(
                                             div()
                                                 .text_size(px(t.size.caption))
-                                                .text_color(c.ink_muted)
+                                                .text_color(c.muted)
                                                 .child(time.clone()),
                                         ),
                                 )
@@ -1542,13 +1555,13 @@ impl Shell {
                                         .flex()
                                         .gap(Theme::space(2))
                                         .text_size(px(t.size.small))
-                                        .text_color(c.ink_muted)
+                                        .text_color(c.muted)
                                         .child("Message from someone you blocked.")
                                         .child(
                                             form::link(
                                                 ("show-blocked", local_id as u64 as usize),
                                                 "Show",
-                                                c.accent,
+                                                c.accent_text,
                                                 &t,
                                             )
                                             .on_click(
@@ -1599,7 +1612,7 @@ impl Shell {
                                         d.child(
                                             div()
                                                 .text_size(px(t.size.caption))
-                                                .text_color(c.ink_muted)
+                                                .text_color(c.muted)
                                                 .child("(edited)"),
                                         )
                                     }),
@@ -1618,8 +1631,8 @@ impl Shell {
                                         .items_center()
                                         .gap(Theme::space(1))
                                         .text_size(px(t.size.caption))
-                                        .text_color(c.pending)
-                                        .child(icon(Icon::Pending, 12.0, c.pending))
+                                        .text_color(c.muted)
+                                        .child(icon(Icon::Pending, 12.0, c.muted))
                                         .child("Sending…"),
                                 ),
                                 DeliveryState::Failed { reason } => d.child(
@@ -1717,7 +1730,7 @@ impl Shell {
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
-            .bg(c.surface_base)
+            .bg(c.bg)
             .text_size(px(t.size.caption))
             .when(can.react, |d| {
                 let local_id = row.local_id;
@@ -1807,14 +1820,14 @@ impl Shell {
             .flex_none()
             .w(px(t.layout.rail_width))
             .h_full()
-            .bg(c.surface_rail)
+            .bg(c.rail)
             .border_r_1()
             .border_color(c.line)
             .flex()
             .flex_col()
             .items_center()
             .gap(Theme::space(2))
-            .pt(Theme::space(4))
+            .pt(Theme::space(2))
             .children(self.workspaces.iter().enumerate().map(|(i, w)| {
                 let active = i == self.ws_ix;
                 let initials: String = w
@@ -1840,20 +1853,16 @@ impl Shell {
                     .role(Role::Button)
                     .aria_label(SharedString::from(aria))
                     .tab_stop(true)
-                    .size(px(40.0))
+                    .size(px(t.layout.rail_tile))
                     .rounded(px(t.radius.md))
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_size(px(t.size.small))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .bg(if active {
-                        c.surface_base
-                    } else {
-                        c.surface_hover
-                    })
+                    .bg(if active { c.bg } else { c.hover })
                     .border_2()
-                    .border_color(if active { c.accent } else { c.surface_rail })
+                    .border_color(if active { c.accent } else { c.rail })
                     .focus_visible(|s| s.border_color(c.focus_ring))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.switch_workspace(i, cx)))
@@ -1866,20 +1875,13 @@ impl Shell {
                             .size(px(10.0))
                             .rounded_full()
                             .border_2()
-                            .border_color(c.surface_rail)
-                            .bg(c.ink),
+                            .border_color(c.rail)
+                            .bg(c.text),
                     ),
                     unread::Attention::Mentions(m) => Some(
-                        div()
-                            .px(px(4.0))
-                            .rounded(px(t.radius.md))
+                        pill::count(m, pill::Count::Mentions, &t)
                             .border_2()
-                            .border_color(c.surface_rail)
-                            .bg(c.danger)
-                            .text_color(c.surface_base)
-                            .text_size(px(t.size.caption))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(m),
+                            .border_color(c.rail),
                     ),
                 };
                 div().relative().child(tile).children(
@@ -1889,7 +1891,7 @@ impl Shell {
             .when(!self.fixture, |d| {
                 d.child(
                     icon_button("new-workspace", Icon::Add, "New workspace", &t)
-                        .size(px(40.0))
+                        .size(px(t.layout.rail_tile))
                         .rounded(px(t.radius.md))
                         .border_color(c.line)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1907,11 +1909,75 @@ impl Shell {
         let mut rosters = self.voice_rosters(cx);
         let direct_leads = self.direct_leads(cx);
         let ws = self.workspaces.get(self.ws_ix);
+        let group = || div().flex().flex_col().gap(px(1.0));
+        let label = |text: &'static str| section_label(text, &t).px(Theme::space(2)).py(px(4.0));
+        let channels = ws
+            .into_iter()
+            .flat_map(|w| w.channels.iter())
+            .enumerate()
+            .map(|(i, ch)| {
+                let row = self.sidebar_item(
+                    SidebarItem {
+                        id: ("channel", i),
+                        channel: ch.id,
+                        lead: Lead::Icon(voice::channel_icon(ch)),
+                        aria: match ch.medium {
+                            ChannelMedium::Voice => format!("Voice channel {}", ch.name),
+                            ChannelMedium::Text => format!("Channel {}", ch.name),
+                        },
+                        label: ch.name.clone(),
+                        unread: ch.unread,
+                        mentions: ch.mentions,
+                        muted: ch.muted,
+                        // A voice room lists who's in it instead.
+                        in_call: false,
+                    },
+                    cx,
+                );
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(row)
+                    .children(rosters.remove(&ch.id))
+            })
+            .collect::<Vec<_>>();
+        let directs = self
+            .directs
+            .iter()
+            .zip(direct_leads)
+            .enumerate()
+            .map(|(i, (d, lead))| {
+                let name = conversation_name(&d.others);
+                let aria = match d.others.as_slice() {
+                    [one] => format!(
+                        "Conversation with {name}, {}",
+                        status::label(self.client.status_of(one.id))
+                    ),
+                    _ => format!("Conversation with {name}"),
+                };
+                self.sidebar_item(
+                    SidebarItem {
+                        id: ("direct", i),
+                        channel: d.id,
+                        lead,
+                        aria,
+                        label: name,
+                        unread: d.unread,
+                        // Everything in a conversation is to you already.
+                        mentions: 0,
+                        muted: d.muted,
+                        in_call: !self.client.voice_in(d.id).is_empty(),
+                    },
+                    cx,
+                )
+            })
+            .collect::<Vec<_>>();
         div()
             .flex_none()
             .w(px(t.layout.sidebar_width))
             .h_full()
-            .bg(c.surface_side)
+            .bg(c.sidebar)
             .border_r_1()
             .border_color(c.line)
             .flex()
@@ -1919,12 +1985,12 @@ impl Shell {
             .child(
                 div()
                     .h(px(t.layout.header_height))
+                    .flex_none()
                     .flex()
                     .items_center()
                     .px(Theme::space(4))
                     .border_b_1()
                     .border_color(c.line)
-                    .text_size(px(t.size.title))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(
                         div()
@@ -1933,43 +1999,6 @@ impl Shell {
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .child(ws.map(|w| w.name.clone()).unwrap_or_default()),
-                    )
-                    .when(!self.fixture, |d| {
-                        d.child(
-                            icon_button("open-mentions", Icon::AtSign, "Your mentions", &t)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_mentions(window, cx)
-                                })),
-                        )
-                        .child(
-                            icon_button("open-saved", Icon::Save, "Saved messages", &t).on_click(
-                                cx.listener(|this, _, window, cx| this.open_saved(window, cx)),
-                            ),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(Theme::space(4))
-                    .pt(Theme::space(3))
-                    .text_size(px(t.size.caption))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.ink_muted)
-                    .child("CHANNELS")
-                    .when(
-                        !self.fixture && ws.is_some_and(|w| w.role.manages_channels()),
-                        |d| {
-                            d.child(
-                                icon_button("new-channel", Icon::Add, "New channel", &t)
-                                    .size(px(20.0))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.new_channel(window, cx)
-                                    })),
-                            )
-                        },
                     ),
             )
             .child(
@@ -1979,56 +2008,31 @@ impl Shell {
                     .aria_label("Channels")
                     .flex_1()
                     .overflow_y_scroll()
-                    .p(Theme::space(2))
+                    .px(Theme::space(2))
+                    .py(Theme::space(3))
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
-                    .children(
-                        ws.into_iter()
-                            .flat_map(|w| w.channels.iter())
-                            .enumerate()
-                            .map(|(i, ch)| {
-                                let row = self.sidebar_item(
-                                    SidebarItem {
-                                        id: ("channel", i),
-                                        channel: ch.id,
-                                        lead: Lead::Icon(voice::channel_icon(ch)),
-                                        aria: match ch.medium {
-                                            ChannelMedium::Voice => {
-                                                format!("Voice channel {}", ch.name)
-                                            }
-                                            ChannelMedium::Text => format!("Channel {}", ch.name),
-                                        },
-                                        label: ch.name.clone(),
-                                        unread: ch.unread,
-                                        mentions: ch.mentions,
-                                        muted: ch.muted,
-                                        // A voice room lists who's in it instead.
-                                        in_call: false,
-                                    },
-                                    cx,
-                                );
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(row)
-                                    .children(rosters.remove(&ch.id))
-                            }),
+                    .gap(px(14.0))
+                    .when(!self.fixture, |d| d.child(self.render_places(cx)))
+                    .child(
+                        group()
+                            .child(label("Channels").when(
+                                !self.fixture && ws.is_some_and(|w| w.role.manages_channels()),
+                                |d| {
+                                    d.child(
+                                        icon_button("new-channel", Icon::Add, "New channel", &t)
+                                            .size(px(20.0))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.new_channel(window, cx)
+                                            })),
+                                    )
+                                },
+                            ))
+                            .children(channels),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px(Theme::space(2))
-                            .pt(Theme::space(4))
-                            .pb(Theme::space(1))
-                            .text_size(px(t.size.caption))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c.ink_muted)
-                            .child("DIRECT MESSAGES")
-                            .when(!self.fixture, |d| {
+                        group()
+                            .child(label("Direct messages").when(!self.fixture, |d| {
                                 d.child(
                                     icon_button("new-direct", Icon::NewMessage, "New message", &t)
                                         .size(px(20.0))
@@ -2036,53 +2040,64 @@ impl Shell {
                                             this.new_direct(window, cx)
                                         })),
                                 )
-                            }),
-                    )
-                    .children(self.directs.iter().zip(direct_leads).enumerate().map(
-                        |(i, (d, lead))| {
-                            let name = conversation_name(&d.others);
-                            let aria = match d.others.as_slice() {
-                                [one] => format!(
-                                    "Conversation with {name}, {}",
-                                    status::label(self.client.status_of(one.id))
-                                ),
-                                _ => format!("Conversation with {name}"),
-                            };
-                            self.sidebar_item(
-                                SidebarItem {
-                                    id: ("direct", i),
-                                    channel: d.id,
-                                    lead,
-                                    aria,
-                                    label: name,
-                                    unread: d.unread,
-                                    // Everything in a conversation is to you already.
-                                    mentions: 0,
-                                    muted: d.muted,
-                                    in_call: !self.client.voice_in(d.id).is_empty(),
-                                },
-                                cx,
-                            )
-                        },
-                    )),
+                            }))
+                            .children(directs),
+                    ),
             )
             .children(voice_bar)
             .child(card)
+    }
+
+    /// The top of the sidebar: search, your mentions and your saved messages, each a
+    /// row that opens its panel.
+    fn render_places(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let place = |id: &'static str, glyph: Icon, label: &'static str| {
+            Row::new(id, label)
+                .lead(icon(glyph, t.layout.icon, c.muted))
+                .build(&t)
+                .role(Role::Button)
+                .aria_label(label)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .child(
+                place("open-search", Icon::Search, "Search")
+                    .child(
+                        div()
+                            .text_size(px(t.size.caption))
+                            .text_color(c.muted)
+                            .child(shortcut::label("mod-k")),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))),
+            )
+            .child(
+                place("open-mentions", Icon::AtSign, "Your mentions")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_mentions(window, cx))),
+            )
+            .child(
+                place("open-saved", Icon::Save, "Saved messages")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_saved(window, cx))),
+            )
     }
 
     /// One channel or conversation in the sidebar list.
     /// The start of each conversation's row: the other person and their status, or a
     /// group icon.
     fn direct_leads(&mut self, cx: &mut Context<Self>) -> Vec<Lead> {
-        let ring = self.theme.colors.surface_side;
+        let ring = self.theme.colors.sidebar;
         let directs = self.directs.clone();
         directs
             .iter()
             .map(|d| match d.others.as_slice() {
                 [one] => {
-                    let picture = self.render_avatar(one, 20.0, cx);
+                    let size = AvatarSize::Row;
+                    let picture = self.render_avatar(one, size.px(), cx);
                     let shown = self.client.status_of(one.id);
-                    Lead::Avatar(status::with_status(picture, 20.0, shown, ring, &self.theme))
+                    Lead::Avatar(avatar::with_status(picture, size, shown, ring, &self.theme))
                 }
                 _ => Lead::Icon(Icon::Members),
             })
@@ -2118,79 +2133,41 @@ impl Shell {
         } else {
             aria
         };
-        // Mentions of you show instead of the plain count, in the warning colour.
-        let (badge, badge_bg) = match unread::row_badge(unread, mentions, muted) {
-            Some(unread::RowBadge::Mentions(m)) => (Some(m), c.danger),
-            Some(unread::RowBadge::Unread(n)) => (Some(n), c.accent),
-            None => (None, c.accent),
+        // Mentions of you show instead of the plain count, in the danger colour.
+        let badge = match unread::row_badge(unread, mentions, muted) {
+            Some(unread::RowBadge::Mentions(m)) => Some(pill::count(m, pill::Count::Mentions, &t)),
+            Some(unread::RowBadge::Unread(n)) => Some(pill::count(n, pill::Count::Unread, &t)),
+            None => None,
         };
-        div()
-            .id(id)
+        let lead = match lead {
+            Lead::Icon(glyph) => {
+                icon(glyph, t.layout.icon, if active { c.text } else { c.muted }).into_any_element()
+            }
+            Lead::Avatar(avatar) => avatar,
+        };
+        let mut row = Row::new(id, label)
+            .lead(lead)
+            .selected(active)
+            .strong(badge.is_some())
+            .faded(muted);
+        if in_call {
+            row = row.after_label(icon(Icon::Call, 12.0, c.accent));
+        }
+        if muted {
+            row = row.after_label(icon(Icon::ChannelMuted, 12.0, c.muted));
+        }
+        if let Some(badge) = badge {
+            row = row.end(badge);
+        }
+        row.build(&t)
             .role(Role::ListItem)
             .aria_label(SharedString::from(aria))
-            .tab_stop(true)
-            .px(Theme::space(3))
-            .py(px(6.0))
-            .rounded(px(t.radius.sm))
-            .text_size(px(t.size.body))
-            .border_1()
-            .border_color(c.surface_side)
-            .text_color(if active { c.ink } else { c.ink_muted })
-            .when(active, |d| {
-                d.bg(c.surface_hover).font_weight(FontWeight::SEMIBOLD)
-            })
-            .hover(|s| s.bg(c.surface_hover))
-            .focus_visible(|s| s.border_color(c.focus_ring))
-            .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.select_channel(channel, cx)))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(Theme::space(2))
-            .when(badge.is_some(), |d| {
-                d.text_color(c.ink).font_weight(FontWeight::SEMIBOLD)
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(2))
-                    .child(match lead {
-                        Lead::Icon(glyph) => {
-                            icon(glyph, 15.0, if active { c.ink } else { c.ink_muted })
-                                .into_any_element()
-                        }
-                        Lead::Avatar(avatar) => avatar,
-                    })
-                    .child(div().min_w_0().truncate().child(label))
-                    .when(in_call, |d| {
-                        d.child(icon(Icon::Call, 12.0, c.accent).flex_none())
-                    })
-                    .when(muted, |d| {
-                        d.child(icon(Icon::ChannelMuted, 12.0, c.ink_muted).flex_none())
-                    }),
-            )
-            .when(muted && !active, |d| d.opacity(0.6))
-            .when_some(badge, |d, n| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .px(Theme::space(2))
-                        .rounded(px(t.radius.md))
-                        .bg(badge_bg)
-                        .text_color(c.surface_base)
-                        .text_size(px(t.size.caption))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(n),
-                )
-            })
     }
 
     /// The open channel's name, or a conversation's people. A channel's heading puts
     /// its sidebar icon in front.
-    fn current_title(&self) -> String {
+    pub(crate) fn current_title(&self) -> String {
         if let Some(ch) = self.current_channel() {
             return ch.name.clone();
         }
@@ -2231,15 +2208,15 @@ impl Shell {
             .whitespace_nowrap()
             .text_ellipsis()
             .text_size(px(t.size.small))
-            .text_color(c.ink_muted)
+            .text_color(c.muted)
             .children(text)
             .when(editable, |d| {
                 d.role(Role::Button)
                     .aria_label("Edit the channel topic")
                     .tab_stop(true)
                     .cursor_pointer()
-                    .hover(|s| s.text_color(c.ink))
-                    .focus_visible(|s| s.text_color(c.ink))
+                    .hover(|s| s.text_color(c.text))
+                    .focus_visible(|s| s.text_color(c.text))
                     .on_click(
                         cx.listener(|this, _, window, cx| {
                             this.open_channel_editor(true, window, cx)
@@ -2248,115 +2225,122 @@ impl Shell {
             })
     }
 
+    /// Across the top of the page: where you are (`Workspace / # channel`), the topic,
+    /// and the page's actions as icon buttons.
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
         let title = self.current_title();
         let glyph = self.current_channel().map(voice::channel_icon);
+        // A channel sits in its workspace; a conversation among your direct messages.
+        let place = match self.current_channel() {
+            Some(_) => self.workspaces.get(self.ws_ix).map(|w| w.name.clone()),
+            None => self.channel.map(|_| "Direct messages".to_owned()),
+        };
         div()
             .flex_none()
             .h(px(t.layout.header_height))
             .px(Theme::space(4))
             .flex()
             .items_center()
-            .gap(Theme::space(3))
+            .gap(Theme::space(2))
             .border_b_1()
             .border_color(c.line)
+            .children(place.map(|place| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .text_color(c.muted)
+                    .child(div().max_w(px(160.0)).truncate().child(place))
+                    .child("/")
+            }))
             .child(
                 div()
                     .id("channel-title")
                     .role(Role::Heading)
                     .aria_label(title.clone())
+                    .flex_none()
+                    .max_w(px(240.0))
                     .flex()
                     .items_center()
                     .gap(Theme::space(1))
-                    .text_size(px(t.size.title))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .children(glyph.map(|g| icon(g, 16.0, c.ink_muted)))
-                    .child(title),
+                    .font_weight(FontWeight::MEDIUM)
+                    .children(glyph.map(|g| icon(g, 14.0, c.muted)))
+                    .child(div().truncate().child(title)),
             )
             .child(self.render_topic(cx))
-            .children(self.render_call_button(cx))
-            .children(self.render_block_toggle(cx))
-            .when_some(self.channel.filter(|_| !self.fixture), |d, channel| {
-                let (glyph, label) = if self.is_muted(channel) {
-                    (Icon::ChannelMuted, "Unmute notifications")
-                } else {
-                    (Icon::ChannelUnmuted, "Mute notifications")
-                };
-                d.child(
-                    icon_button("toggle-muted", glyph, label, &t)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_muted(cx))),
-                )
-            })
-            .when(!self.fixture && self.channel.is_some(), |d| {
-                d.child(
-                    icon_button("open-pins", Icon::Pin, "Pinned messages", &t)
-                        .on_click(cx.listener(|this, _, window, cx| this.open_pins(window, cx))),
-                )
-            })
-            .when(!self.fixture && self.current_channel().is_some(), |d| {
-                d.child(
-                    icon_button("open-members", Icon::Members, "Members", &t)
-                        .on_click(cx.listener(|this, _, window, cx| this.open_members(window, cx))),
-                )
-            })
             .child(
                 div()
-                    .id("open-search")
-                    .role(Role::Button)
-                    .aria_label("Search (Command K)")
-                    .tab_stop(true)
-                    .px(Theme::space(3))
-                    .py(px(6.0))
-                    .rounded(px(t.radius.sm))
-                    .border_1()
-                    .border_color(c.line)
-                    .text_size(px(t.size.small))
-                    .text_color(c.ink_muted)
-                    .hover(|s| s.bg(c.surface_hover))
-                    .focus_visible(|s| s.border_color(c.focus_ring))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)))
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .gap(Theme::space(2))
-                    .child(icon(Icon::Search, 14.0, c.ink_muted))
-                    .child(if cfg!(target_os = "macos") {
-                        "Search  ⌘K"
-                    } else {
-                        "Search  Ctrl+K"
+                    .gap(Theme::space(1))
+                    .children(self.render_call_button(cx))
+                    .children(self.render_block_toggle(cx))
+                    .when_some(self.channel.filter(|_| !self.fixture), |d, channel| {
+                        let (glyph, label) = if self.is_muted(channel) {
+                            (Icon::ChannelMuted, "Unmute notifications")
+                        } else {
+                            (Icon::ChannelUnmuted, "Mute notifications")
+                        };
+                        d.child(
+                            icon_button("toggle-muted", glyph, label, &t)
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_muted(cx))),
+                        )
+                    })
+                    .when(!self.fixture && self.channel.is_some(), |d| {
+                        d.child(
+                            icon_button("open-pins", Icon::Pin, "Pinned messages", &t).on_click(
+                                cx.listener(|this, _, window, cx| this.open_pins(window, cx)),
+                            ),
+                        )
+                    })
+                    .when(!self.fixture && self.current_channel().is_some(), |d| {
+                        d.child(
+                            icon_button("open-members", Icon::Members, "Members", &t).on_click(
+                                cx.listener(|this, _, window, cx| this.open_members(window, cx)),
+                            ),
+                        )
+                    })
+                    .when(self.channel.is_some(), |d| {
+                        d.child(
+                            IconButton::new("toggle-details", Icon::Details, "Details panel")
+                                .shortcut("mod-i")
+                                .toggled(self.inspector)
+                                .build(&t)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.inspector = !this.inspector;
+                                    cx.notify();
+                                })),
+                        )
                     }),
             )
     }
 
     fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let c = t.colors;
-        let notice = |text: String| {
-            div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(Theme::space(6))
-                .text_size(px(t.size.body))
-                .text_color(c.ink_muted)
-                .child(text)
-                .into_any_element()
-        };
+        let notice =
+            |glyph: Icon, text: String| empty_state(glyph, text, None, &t).into_any_element();
         if let Some(e) = &self.list_error {
-            return notice(e.clone());
+            return notice(Icon::Failed, e.clone());
         }
         match &self.list {
-            None => notice("No channel selected".into()),
-            Some(l) if l.len() == 0 => notice(match self.current_channel() {
-                Some(ch) => format!("No messages in {} yet", voice::prose_name(ch)),
-                None => format!(
-                    "This is the start of your conversation with {}",
-                    self.current_title()
+            None => notice(Icon::Channel, "No channel selected".into()),
+            Some(l) if l.len() == 0 => match self.current_channel() {
+                Some(ch) => notice(
+                    voice::channel_icon(ch),
+                    format!("No messages in {} yet", voice::prose_name(ch)),
                 ),
-            }),
+                None => notice(
+                    Icon::NewMessage,
+                    format!(
+                        "This is the start of your conversation with {}",
+                        self.current_title()
+                    ),
+                ),
+            },
             Some(l) => {
                 let state = l.state.clone();
                 div()
@@ -2406,11 +2390,11 @@ impl Shell {
                 .role(Role::Status)
                 .px(Theme::space(4))
                 .py(Theme::space(2))
-                .bg(c.surface_side)
+                .bg(c.sidebar)
                 .border_b_1()
                 .border_color(c.line)
                 .text_size(px(t.size.small))
-                .text_color(c.ink_muted)
+                .text_color(c.muted)
                 .child(text),
         )
     }
@@ -2446,14 +2430,15 @@ impl Render for Shell {
                 this.inspector = !this.inspector;
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &UndoToast, window, cx| this.undo_toast(window, cx)))
             // Any input in the window means someone's here (for going idle on its own).
             .on_mouse_move(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
             .capture_key_down(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
             .size_full()
             .relative()
             .flex()
-            .bg(c.surface_base)
-            .text_color(c.ink)
+            .bg(c.bg)
+            .text_color(c.text)
             .font_family(".SystemUIFont")
             .text_size(px(t.size.body));
 
@@ -2516,7 +2501,9 @@ impl Render for Shell {
                     })
             }
         };
-        let root = root.children(self.render_incoming_calls(cx));
+        let root = root
+            .children(self.render_incoming_calls(cx))
+            .children(self.render_toast(cx));
         let confirm = self.render_confirm(cx);
         root.when_some(self.modal.as_ref(), |d, modal| {
             d.child(
@@ -2553,7 +2540,7 @@ pub fn centered(t: &Theme, text: String) -> impl IntoElement {
         .justify_center()
         .p(Theme::space(6))
         .text_size(px(t.size.body))
-        .text_color(t.colors.ink_muted)
+        .text_color(t.colors.muted)
         .child(text)
 }
 

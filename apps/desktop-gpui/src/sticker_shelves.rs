@@ -19,10 +19,11 @@ use yapp_protocol::http::StickerDto;
 
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
-use crate::icons::{Icon, danger_icon_button};
+use crate::icons::Icon;
 use crate::remote::Remote;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::icon_button::danger_icon_button;
 
 const CELL: f32 = 76.0;
 
@@ -251,24 +252,23 @@ impl StickerShelves {
         let removable = self.editing && self.keeps(collection);
         let body = match stickers {
             Remote::Loading => div()
-                .text_color(c.ink_muted)
+                .text_color(c.muted)
                 .child("Loading…")
                 .into_any_element(),
             Remote::Failed(e) => div()
                 .text_color(c.danger)
                 .child(e.clone())
                 .into_any_element(),
-            Remote::Loaded(list) if list.is_empty() => div()
-                .text_color(c.ink_muted)
-                .child(empty)
-                .into_any_element(),
+            Remote::Loaded(list) if list.is_empty() => {
+                div().text_color(c.muted).child(empty).into_any_element()
+            }
             Remote::Loaded(list)
                 if !list
                     .iter()
                     .any(|(st, _)| matches(st.name.as_str(), &self.query)) =>
             {
                 div()
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child("No matching stickers.")
                     .into_any_element()
             }
@@ -303,7 +303,7 @@ impl StickerShelves {
                         .justify_center()
                         .rounded(px(t.radius.sm))
                         .cursor_pointer()
-                        .hover(|s| s.bg(c.surface_hover))
+                        .hover(|s| s.bg(c.hover))
                         .focus_visible(|s| s.border_1().border_color(c.focus_ring))
                         .child(face)
                         .when(!removable, |d| {
@@ -343,7 +343,7 @@ impl StickerShelves {
                 div()
                     .text_size(px(t.size.caption))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child(title),
             )
             .child(body)
@@ -374,15 +374,15 @@ impl Render for StickerShelves {
                             .flex_1()
                             .text_size(px(t.size.caption))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c.ink_muted)
+                            .text_color(c.muted)
                             .child("Stickers"),
                     )
                     .child(
-                        crate::form::link("sticker-add", "Add", c.accent, &t)
+                        crate::form::link("sticker-add", "Add", c.accent_text, &t)
                             .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
                     )
                     .child(
-                        crate::form::link("sticker-edit", edit_label, c.accent, &t).on_click(
+                        crate::form::link("sticker-edit", edit_label, c.accent_text, &t).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.editing = !this.editing;
                                 cx.notify();

@@ -55,8 +55,8 @@ impl SettingsPanel {
             .when(!enabled, |d| d.opacity(0.5))
             .when(enabled, |d| {
                 d.cursor_pointer()
-                    .hover(|s| s.bg(c.surface_hover))
-                    .focus_visible(|s| s.bg(c.surface_hover))
+                    .hover(|s| s.bg(c.hover))
+                    .focus_visible(|s| s.bg(c.hover))
                     .on_click(cx.listener(move |this, _, _, cx| toggle(this, !checked, cx)))
             })
             .child(
@@ -66,7 +66,7 @@ impl SettingsPanel {
                     .size(px(14.0))
                     .rounded(px(3.0))
                     .border_1()
-                    .border_color(if checked { c.accent } else { c.ink_muted })
+                    .border_color(if checked { c.accent } else { c.muted })
                     .when(checked, |d| d.bg(c.accent)),
             )
             .child(
@@ -77,7 +77,7 @@ impl SettingsPanel {
                     .child(
                         div()
                             .text_size(px(t.size.caption))
-                            .text_color(c.ink_muted)
+                            .text_color(c.muted)
                             .child(detail),
                     ),
             )

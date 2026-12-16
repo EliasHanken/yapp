@@ -71,7 +71,7 @@ mod tests {
     }
 
     fn is_dark(theme: &Theme) -> bool {
-        theme.colors.surface_base == Theme::load(true).colors.surface_base
+        theme.colors.bg == Theme::load(true).colors.bg
     }
 
     #[gpui::test]

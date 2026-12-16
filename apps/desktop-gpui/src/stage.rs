@@ -17,11 +17,12 @@ use yapp_domain::{ChannelId, ChannelMedium};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::calls::declined_line;
-use crate::form;
-use crate::icons::{Icon, Tooltip, icon};
+use crate::icons::{Icon, icon};
 use crate::share::share_button;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::button;
+use crate::ui::tooltip::Tooltip;
 use crate::voice::{describe, speaking_ring};
 use crate::watching::ShareTile;
 
@@ -112,9 +113,9 @@ fn stage_button(
 ) -> Stateful<Div> {
     let c = t.colors;
     let (fill, ink) = match look {
-        Look::Danger => (c.danger, gpui::white()),
-        Look::On => (c.accent, c.surface_base),
-        Look::Plain => (c.surface_hover, c.ink),
+        Look::Danger => (c.danger_strong, c.on_strong),
+        Look::On => (c.accent_strong, c.on_strong),
+        Look::Plain => (c.hover, c.text),
     };
     div()
         .id(id)
@@ -178,7 +179,7 @@ impl Shell {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(c.surface_side)
+            .bg(c.sidebar)
             .border_b_1()
             .border_color(c.line);
         // Only those in a call hear who declined it, and a voice room rings nobody.
@@ -280,7 +281,7 @@ impl Shell {
         let t = self.theme;
         let element = div()
             .text_size(px(t.size.small))
-            .text_color(t.colors.ink_muted)
+            .text_color(t.colors.muted)
             .child(line);
         Some(element.into_any_element())
     }
@@ -300,7 +301,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(c.ink_muted)
+                .text_color(c.muted)
                 .child("Nobody's here yet")
                 .into_any_element();
         }
@@ -360,7 +361,7 @@ impl Shell {
             .items_center()
             .gap(Theme::space(3))
             .rounded(px(t.radius.md))
-            .bg(c.surface_base)
+            .bg(c.bg)
             .child(speaking_ring(picture, face, level, &t))
             .child(
                 div()
@@ -376,7 +377,7 @@ impl Shell {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(person.display_name),
                     )
-                    .children(marker.map(|m| icon(m, 13.0, c.ink_muted))),
+                    .children(marker.map(|m| icon(m, 13.0, c.muted))),
             )
             .into_any_element()
     }
@@ -414,7 +415,7 @@ impl Shell {
             .child(
                 div()
                     .text_size(px(t.size.small))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child(count),
             )
             .into_any_element()
@@ -503,11 +504,11 @@ impl Shell {
                 let elsewhere = (mine == Some(channel)).then(|| {
                     div()
                         .text_size(px(t.size.small))
-                        .text_color(t.colors.ink_muted)
+                        .text_color(t.colors.muted)
                         .child("You're in this call on another device")
                 });
                 row.children(elsewhere).child(
-                    form::primary_button("stage-join", label, true, &t)
+                    button::primary_button("stage-join", label, true, &t)
                         .on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx))),
                 )
             }

@@ -184,7 +184,7 @@ impl Shell {
                 .justify_center()
                 .rounded(px(t.radius.sm))
                 .cursor_pointer()
-                .hover(|s| s.bg(c.surface_hover))
+                .hover(|s| s.bg(c.hover))
                 .focus_visible(|s| s.border_1().border_color(c.focus_ring))
                 .child(face)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -205,7 +205,7 @@ impl Shell {
                 .rounded(px(t.radius.md))
                 .border_1()
                 .border_color(c.line)
-                .bg(c.surface_base)
+                .bg(c.bg)
                 .children(choices)
                 .into_any_element(),
         )

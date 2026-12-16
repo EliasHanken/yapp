@@ -11,9 +11,10 @@ use yapp_domain::UserId;
 use yapp_protocol::http::UserDto;
 
 use crate::confirm::{Confirmation, asks};
-use crate::icons::{Icon, danger_icon_button, icon_button};
+use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::icon_button::{danger_icon_button, icon_button};
 
 /// How someone is named in a question: their display name, or their username.
 pub(crate) fn shown_name(user: &UserDto) -> &str {
@@ -77,7 +78,7 @@ impl Shell {
                 .border_t_1()
                 .border_color(t.colors.line)
                 .text_size(px(t.size.small))
-                .text_color(t.colors.ink_muted)
+                .text_color(t.colors.muted)
                 .child(format!(
                     "You blocked {}. Unblock them to send messages here.",
                     other.display_name

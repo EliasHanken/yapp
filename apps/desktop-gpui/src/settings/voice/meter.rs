@@ -92,7 +92,7 @@ impl Render for MicMeter {
                     .h_full()
                     .w(relative(level::fraction(self.shown_db)))
                     .rounded_full()
-                    .bg(if loud_enough { c.accent } else { c.ink_muted }),
+                    .bg(if loud_enough { c.accent } else { c.muted }),
             );
         let meter = div()
             .id("mic-meter")
@@ -111,7 +111,7 @@ impl Render for MicMeter {
         let line = if self.focus.is_focused(window) {
             c.focus_ring
         } else {
-            c.ink
+            c.text
         };
         meter
             .role(Role::Slider)

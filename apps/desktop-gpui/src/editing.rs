@@ -15,11 +15,12 @@ use yapp_domain::{AttachmentId, ChannelId, MessageBody, MessageId};
 use crate::confirm::Confirmation;
 use crate::emoji_picker::EmojiTarget;
 use crate::errors;
-use crate::icons::{Icon, icon_button};
+use crate::icons::Icon;
 use crate::message_actions::last_editable;
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{Cancel, MESSAGE_ROW, Submit, TextInput};
 use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
 
 /// A message being edited in place.
 pub struct Editing {
@@ -199,7 +200,7 @@ impl Shell {
                 .id(id)
                 .role(Role::Button)
                 .tab_stop(true)
-                .text_color(c.accent)
+                .text_color(c.accent_text)
                 .cursor_pointer()
                 .hover(|s| s.underline())
                 .focus_visible(|s| s.underline())
@@ -237,7 +238,7 @@ impl Shell {
                     .rounded(px(t.radius.md))
                     .border_1()
                     .border_color(c.accent)
-                    .bg(c.surface_base)
+                    .bg(c.bg)
                     .text_size(px(t.size.body))
                     .line_height(px(MESSAGE_ROW))
                     .flex()
@@ -262,7 +263,7 @@ impl Shell {
             .child(
                 div()
                     .text_size(px(t.size.caption))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child(help),
             )
             .when_some(editing.error.clone(), |d, e| {

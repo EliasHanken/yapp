@@ -17,12 +17,15 @@ use yapp_protocol::http::{InviteDto, RateLimitHitDto, SessionDto, UserDto};
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::profile_editor::{Dismiss, ProfileEditor};
 use crate::remote::Remote;
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
+use crate::ui::button;
+use crate::ui::icon_button::icon_button;
+use crate::ui::section_label::section_label;
 
 mod appearance;
 mod check;
@@ -458,7 +461,7 @@ impl SettingsPanel {
         let c = t.colors;
         let body =
             match &self.sessions {
-                Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+                Remote::Loading => div().text_color(c.muted).child("Loading…"),
                 Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
                 Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
                     list.iter().enumerate().map(|(i, s)| {
@@ -487,7 +490,7 @@ impl SettingsPanel {
                                     .child(
                                         div()
                                             .text_size(px(t.size.caption))
-                                            .text_color(c.ink_muted)
+                                            .text_color(c.muted)
                                             .child(format!("Signed in {signed_in}")),
                                     ),
                             )
@@ -495,7 +498,7 @@ impl SettingsPanel {
                                 div()
                                     .id(("session", i))
                                     .text_size(px(t.size.caption))
-                                    .text_color(c.ink_muted)
+                                    .text_color(c.muted)
                                     .child("This device")
                             } else {
                                 div()
@@ -529,10 +532,10 @@ impl SettingsPanel {
         };
         let list =
             match invites {
-                Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+                Remote::Loading => div().text_color(c.muted).child("Loading…"),
                 Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
                 Remote::Loaded(list) if list.is_empty() => {
-                    div().text_color(c.ink_muted).child("No open invites.")
+                    div().text_color(c.muted).child("No open invites.")
                 }
                 Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
                     list.iter().enumerate().map(|(i, inv)| {
@@ -557,7 +560,7 @@ impl SettingsPanel {
                                     .child(
                                         div()
                                             .text_size(px(t.size.caption))
-                                            .text_color(c.ink_muted)
+                                            .text_color(c.muted)
                                             .child(detail),
                                     ),
                             )
@@ -578,7 +581,7 @@ impl SettingsPanel {
                 ),
             };
         let result = self.invite_result.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.ink_muted).child(msg),
+            Ok(msg) => div().text_color(c.muted).child(msg),
             Err(e) => div()
                 .text_color(c.danger)
                 .font_weight(FontWeight::MEDIUM)
@@ -592,12 +595,12 @@ impl SettingsPanel {
                 .gap(Theme::space(3))
                 .child(
                     div()
-                        .text_color(c.ink_muted)
+                        .text_color(c.muted)
                         .child(format!("People can only join with an invite link.{joins}")),
                 )
                 .child(
                     div().flex().child(
-                        form::primary_button("create-invite", "Copy a new invite link", true, &t)
+                        button::primary_button("create-invite", "Copy a new invite link", true, &t)
                             .on_click(cx.listener(|this, _, _, cx| this.create_invite(cx))),
                     ),
                 )
@@ -640,7 +643,7 @@ impl SettingsPanel {
             "Change password".into()
         };
         let result = self.password_result.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.ink_muted).child(msg),
+            Ok(msg) => div().text_color(c.muted).child(msg),
             Err(e) => div()
                 .text_color(c.danger)
                 .font_weight(FontWeight::MEDIUM)
@@ -665,7 +668,7 @@ impl SettingsPanel {
             .children(result)
             .child(
                 div().flex().child(
-                    form::primary_button("change-password", button, !self.changing, &t).on_click(
+                    button::primary_button("change-password", button, !self.changing, &t).on_click(
                         cx.listener(|this, _, window, cx| this.change_password(window, cx)),
                     ),
                 ),
@@ -706,10 +709,10 @@ impl SettingsPanel {
                 gpui::transparent_black()
             })
             .when(selected, |d| {
-                d.bg(c.surface_hover).font_weight(FontWeight::SEMIBOLD)
+                d.bg(c.selected).font_weight(FontWeight::SEMIBOLD)
             })
-            .hover(|s| s.bg(c.surface_hover))
-            .focus_visible(|s| s.bg(c.surface_hover))
+            .hover(|s| s.bg(c.hover))
+            .focus_visible(|s| s.bg(c.hover))
             .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
             .flex()
             .items_center()
@@ -717,7 +720,7 @@ impl SettingsPanel {
             .child(icon(
                 tab.icon(),
                 15.0,
-                if selected { c.ink } else { c.ink_muted },
+                if selected { c.text } else { c.muted },
             ))
             .child(tab.label())
     }
@@ -734,7 +737,7 @@ impl SettingsPanel {
             // GPUI clips children to a rectangle, not to the panel's rounded corners:
             // follow them (concentric, inside the 1 px border).
             .rounded_l(px(t.radius.md - 1.0))
-            .bg(c.surface_side)
+            .bg(c.sidebar)
             .border_r_1()
             .border_color(c.line)
             .p(Theme::space(3))
@@ -753,7 +756,7 @@ impl SettingsPanel {
                             .border_color(c.line)
                     })
                     .child(
-                        form::section_heading(group.title, &t)
+                        section_label(group.title, &t)
                             .px(Theme::space(2))
                             .pb(px(4.0)),
                     )
@@ -765,7 +768,7 @@ impl SettingsPanel {
                     .px(Theme::space(2))
                     .pb(Theme::space(2))
                     .text_size(px(t.size.caption))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .truncate()
                     .child(format!("@{}", self.client.user().username)),
             )
@@ -782,8 +785,8 @@ impl SettingsPanel {
                     .gap(Theme::space(2))
                     .text_color(c.danger)
                     .cursor_pointer()
-                    .hover(|s| s.bg(c.surface_hover))
-                    .focus_visible(|s| s.bg(c.surface_hover))
+                    .hover(|s| s.bg(c.hover))
+                    .focus_visible(|s| s.bg(c.hover))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::SignOut)))
                     .child(icon(Icon::SignOut, 15.0, c.danger))
                     .child("Sign out"),
@@ -831,8 +834,8 @@ impl Render for SettingsPanel {
             .border_1()
             .border_color(c.line)
             .overflow_hidden()
-            .bg(c.surface_base)
-            .text_color(c.ink)
+            .bg(c.bg)
+            .text_color(c.text)
             .text_size(px(t.size.small))
             .child(self.render_tabs(cx))
             .child(

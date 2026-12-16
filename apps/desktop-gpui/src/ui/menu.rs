@@ -1,0 +1,507 @@
+//! A menu: a short list of actions that floats over the page, opened by a button (the
+//! status menu) or, as a context menu, at the pointer (right-click menus, #144). Items
+//! have an icon, words, an optional second line, a tick or a shortcut hint; separators
+//! group them; danger items are red. ↑ ↓ move, Home and End jump, Enter chooses, Esc
+//! closes.
+//!
+//! The owner keeps a [`MenuState`] (the highlight and focus) and builds the menu with
+//! each draw, so its items always show the current state. Focus the state when the menu
+//! opens. A press outside is the owner's to handle (`.on_mouse_down_out`), since only it
+//! knows what the press closed.
+
+mod model;
+
+use std::rc::Rc;
+
+use gpui::{
+    Anchor, AnyElement, App, Context, Div, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
+    KeyBinding, ParentElement as _, Pixels, Point, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Toggled, Window, actions, anchored, deferred,
+    div, prelude::FluentBuilder as _, px,
+};
+
+pub use model::MenuModel;
+
+use crate::icons::{Icon, icon};
+use crate::theme::Theme;
+use crate::ui::shortcut;
+
+actions!(yapp_menu, [Up, Down, First, Last, Choose, Dismiss]);
+
+const KEY_CONTEXT: &str = "Menu";
+
+/// The narrowest a menu gets.
+const MIN_WIDTH: f32 = 200.0;
+
+pub fn bind_keys(cx: &mut App) {
+    let context = Some(KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("up", Up, context),
+        KeyBinding::new("down", Down, context),
+        KeyBinding::new("home", First, context),
+        KeyBinding::new("end", Last, context),
+        KeyBinding::new("enter", Choose, context),
+        KeyBinding::new("space", Choose, context),
+        KeyBinding::new("escape", Dismiss, context),
+    ]);
+}
+
+/// What an open menu keeps between draws: the highlight, and focus for its keys.
+pub struct MenuState {
+    model: MenuModel,
+    focus: FocusHandle,
+}
+
+impl MenuState {
+    pub fn new(cx: &mut App) -> Self {
+        MenuState {
+            model: MenuModel::default(),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    /// The menu opened: its keys work from now on, starting with nothing highlighted.
+    pub fn opened(&mut self, window: &mut Window, cx: &mut App) {
+        self.model.reset();
+        window.focus(&self.focus, cx);
+    }
+
+    /// Whether the menu's keys have focus.
+    pub fn has_focus(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+}
+
+/// What the menu tells its owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuEvent<A> {
+    /// An item was chosen: its action.
+    Chose(A),
+    /// Escape: close without choosing.
+    Dismissed,
+}
+
+/// One action in a menu; `action` is what the owner hears when it's chosen.
+pub struct MenuItem<A> {
+    action: A,
+    label: SharedString,
+    detail: Option<SharedString>,
+    glyph: Option<Icon>,
+    lead: Option<AnyElement>,
+    keys: Option<&'static str>,
+    checked: Option<bool>,
+    danger: bool,
+    enabled: bool,
+}
+
+impl<A> MenuItem<A> {
+    pub fn new(action: A, label: impl Into<SharedString>) -> Self {
+        MenuItem {
+            action,
+            label: label.into(),
+            detail: None,
+            glyph: None,
+            lead: None,
+            keys: None,
+            checked: None,
+            danger: false,
+            enabled: true,
+        }
+    }
+
+    /// An icon in front of the words.
+    pub fn icon(mut self, glyph: Icon) -> Self {
+        self.glyph = Some(glyph);
+        self
+    }
+
+    /// Anything in front of the words (a status badge).
+    pub fn lead(mut self, lead: impl IntoElement) -> Self {
+        self.lead = Some(lead.into_any_element());
+        self
+    }
+
+    /// A second, quieter line under the words.
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    /// The shortcut that does the same, as GPUI writes key bindings (`"mod-z"`).
+    #[allow(dead_code)] // First used by the right-click menus (#144).
+    pub fn shortcut(mut self, keys: &'static str) -> Self {
+        self.keys = Some(keys);
+        self
+    }
+
+    /// One choice of several (a status): ticked when it's the current one.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = Some(checked);
+        self
+    }
+
+    /// Something that removes or ends: in the danger colour.
+    #[allow(dead_code)] // First used by the right-click menus (#144).
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    /// Shown but can't be chosen now (and the keys skip it).
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
+enum Entry<A> {
+    Item(MenuItem<A>),
+    Separator,
+    Note(SharedString, Hsla),
+}
+
+/// A menu, set up by its methods and made by [`Menu::build`].
+pub struct Menu<A> {
+    id: SharedString,
+    name: SharedString,
+    entries: Vec<Entry<A>>,
+    width: f32,
+}
+
+impl<A: Clone + 'static> Menu<A> {
+    /// `name` is what assistive technology calls it ("Status").
+    pub fn new(id: impl Into<SharedString>, name: impl Into<SharedString>) -> Self {
+        Menu {
+            id: id.into(),
+            name: name.into(),
+            entries: Vec::new(),
+            width: MIN_WIDTH,
+        }
+    }
+
+    pub fn item(mut self, item: MenuItem<A>) -> Self {
+        self.entries.push(Entry::Item(item));
+        self
+    }
+
+    /// A hairline between groups of items.
+    pub fn separator(mut self) -> Self {
+        self.entries.push(Entry::Separator);
+        self
+    }
+
+    /// A line of words that isn't an action (why the items can't be chosen now).
+    pub fn note(mut self, text: impl Into<SharedString>, color: Hsla) -> Self {
+        self.entries.push(Entry::Note(text.into(), color));
+        self
+    }
+
+    /// Wider than the narrowest, so long words stay on one line.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width.max(MIN_WIDTH);
+        self
+    }
+
+    /// The menu, drawn with `state` (which the owner keeps where `slot` finds it); `on`
+    /// hears what was chosen.
+    pub fn build<V: 'static>(
+        self,
+        state: &MenuState,
+        slot: fn(&mut V) -> &mut MenuState,
+        on: impl Fn(&mut V, MenuEvent<A>, &mut Window, &mut Context<V>) + 'static,
+        t: &Theme,
+        cx: &mut Context<V>,
+    ) -> Stateful<Div> {
+        let c = t.colors;
+        let on = Rc::new(on);
+        let choosable: Rc<[bool]> = self
+            .entries
+            .iter()
+            .map(|e| matches!(e, Entry::Item(item) if item.enabled))
+            .collect();
+        let actions: Rc<[Option<A>]> = self
+            .entries
+            .iter()
+            .map(|e| match e {
+                Entry::Item(item) => Some(item.action.clone()),
+                _ => None,
+            })
+            .collect();
+        let highlighted = state.model.highlighted();
+        let step = |by: isize| {
+            let choosable = choosable.clone();
+            move |this: &mut V, cx: &mut Context<V>| {
+                slot(this).model.step(by, &choosable);
+                cx.notify();
+            }
+        };
+        let (down, up) = (step(1), step(-1));
+        let ends = |last: bool| {
+            let choosable = choosable.clone();
+            move |this: &mut V, cx: &mut Context<V>| {
+                let model = &mut slot(this).model;
+                if last {
+                    model.last(&choosable)
+                } else {
+                    model.first(&choosable)
+                }
+                cx.notify();
+            }
+        };
+        let (first, last) = (ends(false), ends(true));
+        let rows: Vec<AnyElement> = self
+            .entries
+            .into_iter()
+            .enumerate()
+            .map(|(i, entry)| match entry {
+                Entry::Separator => div().my(px(3.0)).h(px(1.0)).bg(c.line).into_any_element(),
+                Entry::Note(text, color) => div()
+                    .px(Theme::space(2))
+                    .py(px(4.0))
+                    .text_size(px(t.size.caption))
+                    .text_color(color)
+                    .child(text)
+                    .into_any_element(),
+                Entry::Item(item) => {
+                    let lit = highlighted == Some(i);
+                    let on_click = {
+                        let (on, actions) = (on.clone(), actions.clone());
+                        cx.listener(move |this, _, window, cx| {
+                            if let Some(Some(action)) = actions.get(i) {
+                                on(this, MenuEvent::Chose(action.clone()), window, cx);
+                            }
+                        })
+                    };
+                    let on_hover = {
+                        let choosable = choosable.clone();
+                        cx.listener(move |this, over: &bool, _, cx| {
+                            let model = &mut slot(this).model;
+                            if *over && model.highlighted() != Some(i) {
+                                model.hover(i, &choosable);
+                                cx.notify();
+                            }
+                        })
+                    };
+                    let id = SharedString::from(format!("{}-{i}", self.id));
+                    item_row(item, id, lit, t)
+                        .when(choosable[i], |d| d.on_click(on_click).on_hover(on_hover))
+                        .into_any_element()
+                }
+            })
+            .collect();
+        let choose = {
+            let (on, choosable) = (on.clone(), choosable.clone());
+            cx.listener(move |this, _: &Choose, window, cx| {
+                let chosen = slot(this).model.choose(&choosable);
+                if let Some(Some(action)) = chosen.and_then(|i| actions.get(i)) {
+                    on(this, MenuEvent::Chose(action.clone()), window, cx);
+                }
+            })
+        };
+        div()
+            .id(self.id)
+            .key_context(KEY_CONTEXT)
+            .track_focus(&state.focus)
+            .role(Role::Menu)
+            .aria_label(self.name)
+            .on_action(cx.listener(move |this, _: &Down, _, cx| down(this, cx)))
+            .on_action(cx.listener(move |this, _: &Up, _, cx| up(this, cx)))
+            .on_action(cx.listener(move |this, _: &First, _, cx| first(this, cx)))
+            .on_action(cx.listener(move |this, _: &Last, _, cx| last(this, cx)))
+            .on_action(choose)
+            .on_action(cx.listener(move |this, _: &Dismiss, window, cx| {
+                on(this, MenuEvent::Dismissed, window, cx)
+            }))
+            .w(px(self.width))
+            .p(Theme::space(1))
+            .rounded(px(t.radius.md))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.panel)
+            .text_color(c.text)
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .children(rows)
+    }
+}
+
+/// One item's row.
+fn item_row<A>(item: MenuItem<A>, id: SharedString, lit: bool, t: &Theme) -> Stateful<Div> {
+    let c = t.colors;
+    let words = if item.danger { c.danger } else { c.text };
+    let glyph = if item.danger { c.danger } else { c.muted };
+    let label = item.label.clone();
+    div()
+        .id(id)
+        .role(match item.checked {
+            Some(_) => Role::MenuItemRadio,
+            None => Role::MenuItem,
+        })
+        .aria_label(label.clone())
+        .when_some(item.checked, |d, checked| {
+            d.aria_toggled(if checked {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+        })
+        .when(lit, |d| d.aria_active_descendant().bg(c.hover))
+        .flex()
+        .items_center()
+        .gap(Theme::space(2))
+        .px(Theme::space(2))
+        .py(px(5.0))
+        .rounded(px(t.radius.sm))
+        .text_size(px(t.size.body))
+        .text_color(words)
+        .map(|d| match item.enabled {
+            true => d.cursor_pointer().hover(|s| s.bg(c.hover)),
+            // GPUI has no disabled state for an element; AccessKit's lets screen readers
+            // say the item can't be chosen now rather than skip it.
+            false => d
+                .opacity(0.5)
+                .a11y_synthetic_children(|b| b.parent_node().set_disabled()),
+        })
+        .child(
+            div()
+                .w(px(16.0))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .children(item.glyph.map(|g| icon(g, 14.0, glyph).into_any_element()))
+                .children(item.lead),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().truncate().child(label))
+                .children(item.detail.map(|detail| {
+                    div()
+                        .text_size(px(t.size.caption))
+                        .text_color(c.muted)
+                        .child(detail)
+                })),
+        )
+        .children(item.keys.map(|keys| {
+            div()
+                .flex_none()
+                .text_size(px(t.size.caption))
+                .text_color(c.muted)
+                .child(shortcut::label(keys))
+        }))
+        .when(item.checked == Some(true), |d| {
+            d.child(icon(Icon::Check, 14.0, c.accent))
+        })
+}
+
+/// `menu` floating over the window, kept inside it: from its owner's corner (`anchor`)
+/// when `at` is `None` (a menu from a button; put it in the owner's tree where it opens
+/// from), or with that corner at the point `at` in the window (a context menu, at the
+/// pointer). `offset` moves it from there.
+pub fn floating(
+    menu: impl IntoElement,
+    anchor: Anchor,
+    offset: Point<Pixels>,
+    at: Option<Point<Pixels>>,
+) -> impl IntoElement {
+    deferred(
+        anchored()
+            .anchor(anchor)
+            .when_some(at, |a, at| a.position(at))
+            .offset(offset)
+            .snap_to_window_with_margin(px(8.0))
+            .child(menu),
+    )
+    .with_priority(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{Render, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::a11y_tree;
+
+    type Heard = Rc<RefCell<Vec<MenuEvent<&'static str>>>>;
+
+    struct Actions {
+        keys: MenuState,
+        heard: Heard,
+    }
+
+    impl Render for Actions {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(false);
+            let heard = self.heard.clone();
+            Menu::new("actions", "Message")
+                .item(MenuItem::new("copy", "Copy text").shortcut("mod-c"))
+                .item(MenuItem::new("pin", "Pin").enabled(false))
+                .separator()
+                .item(
+                    MenuItem::new("delete", "Delete")
+                        .icon(Icon::Delete)
+                        .danger(),
+                )
+                .build(
+                    &self.keys,
+                    |this: &mut Self| &mut this.keys,
+                    move |_, event, _, _| heard.borrow_mut().push(event),
+                    &t,
+                    cx,
+                )
+        }
+    }
+
+    fn open(cx: &mut TestAppContext) -> (&mut VisualTestContext, Heard) {
+        cx.update(bind_keys);
+        let heard = Heard::default();
+        let log = heard.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| Actions {
+            keys: MenuState::new(cx),
+            heard: log,
+        });
+        cx.update(|window, cx| view.update(cx, |v, cx| v.keys.opened(window, cx)));
+        cx.run_until_parked();
+        (cx, heard)
+    }
+
+    #[gpui::test]
+    fn it_is_a_named_menu_of_its_items(cx: &mut TestAppContext) {
+        let (cx, _) = open(cx);
+        let tree = a11y_tree::tree(cx);
+        assert_eq!(tree.one("Menu").label.as_deref(), Some("Message"));
+        let items: Vec<_> = tree
+            .with_role("MenuItem")
+            .iter()
+            .map(|i| i.label.clone())
+            .collect();
+        assert_eq!(
+            items,
+            ["Copy text", "Pin", "Delete"].map(|n| Some(n.to_owned()))
+        );
+    }
+
+    #[gpui::test]
+    fn the_keys_skip_a_disabled_item_and_escape_closes(cx: &mut TestAppContext) {
+        let (cx, heard) = open(cx);
+        cx.simulate_keystrokes("down down enter");
+        cx.simulate_keystrokes("end enter home enter escape");
+        assert_eq!(
+            *heard.borrow(),
+            [
+                MenuEvent::Chose("delete"),
+                MenuEvent::Chose("delete"),
+                MenuEvent::Chose("copy"),
+                MenuEvent::Dismissed,
+            ]
+        );
+    }
+}

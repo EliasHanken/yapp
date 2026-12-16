@@ -14,13 +14,14 @@ use std::time::Duration;
 
 use crate::draft_gif::DraftGif;
 use crate::emoji_picker::ShortcodeMatches;
-use crate::icons::{Icon, icon_button};
+use crate::icons::Icon;
 use crate::mentions::MentionMatches;
 use crate::message_list::PENDING_GRACE_MS;
 use crate::replies::ReplyTarget;
 use crate::shell::Shell;
 use crate::text_input::{MESSAGE_ROW, TextInput};
 use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
 
 /// How to use the composer, shown under it. Pasting covers images copied from
 /// anywhere, including a browser, which can't drag them in yet.
@@ -315,8 +316,8 @@ impl Shell {
         let focused = self.composer.input.focus_handle(cx).is_focused(window);
         let hint = match (self.render_composer_notice(cx), self.typing_line()) {
             (Some(notice), _) => notice,
-            (None, Some(typing)) => div().text_color(c.ink).child(typing).into_any_element(),
-            (None, None) => div().text_color(c.ink_muted).child(HINT).into_any_element(),
+            (None, Some(typing)) => div().text_color(c.text).child(typing).into_any_element(),
+            (None, None) => div().text_color(c.muted).child(HINT).into_any_element(),
         };
         div()
             .flex_none()
@@ -342,7 +343,7 @@ impl Shell {
                     .rounded(px(t.radius.md))
                     .border_1()
                     .border_color(if focused { c.focus_ring } else { c.line })
-                    .bg(c.surface_base)
+                    .bg(c.bg)
                     .text_size(px(t.size.body))
                     .line_height(px(MESSAGE_ROW))
                     .flex()
