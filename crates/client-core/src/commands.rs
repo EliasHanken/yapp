@@ -86,6 +86,54 @@ pub fn draft_command<'a>(
     }
 }
 
+/// What Enter does with a draft in the channel's composer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Enter<'a> {
+    /// Commands are suggested: take the first, as Tab does (the name is unfinished).
+    Complete,
+    /// Send this as a message: not a command (`//text` is the literal `/text`).
+    Message(&'a str),
+    /// Send this command, with what follows its name.
+    Use(&'a CommandDto, &'a str),
+    /// Several apps have this name and none was picked: let the person choose.
+    Choose(Vec<&'a CommandDto>),
+    /// A `/name` no app here has: neither sent nor posted.
+    NoSuchCommand(&'a str),
+}
+
+/// What Enter does with `text`, given the channel's `commands`, the one `picked` from
+/// the suggestions, and whether suggestions are showing.
+pub fn on_enter<'a>(
+    text: &'a str,
+    commands: &'a [CommandDto],
+    picked: Option<&PickedCommand>,
+    suggesting: bool,
+) -> Enter<'a> {
+    if suggesting {
+        return Enter::Complete;
+    }
+    let start = text.trim_start();
+    if start.starts_with("//") {
+        // Drop the first slash: the second is what was meant.
+        return Enter::Message(&start[1..]);
+    }
+    match draft_command(text, commands, picked) {
+        DraftCommand::Uses(command, args) => Enter::Use(command, args),
+        DraftCommand::Ambiguous(found) => Enter::Choose(found),
+        DraftCommand::NotOne => match start.strip_prefix('/') {
+            Some(rest) => {
+                let name = rest.split(char::is_whitespace).next().unwrap_or_default();
+                if name.is_empty() {
+                    Enter::Message(text)
+                } else {
+                    Enter::NoSuchCommand(name)
+                }
+            }
+            None => Enter::Message(text),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,6 +249,54 @@ mod tests {
         assert_eq!(
             uses(draft_command("/poll", &only_poll, Some(&other))),
             Some(("Poll".into(), String::new()))
+        );
+    }
+
+    #[test]
+    fn enter_completes_an_unfinished_name_and_never_posts_an_unknown_one() {
+        let all = [
+            command("poll", "Poll"),
+            command("poll", "Other"),
+            command("roll", "Dice"),
+        ];
+        assert_eq!(on_enter("/po", &all, None, true), Enter::Complete, "as Tab");
+        assert_eq!(on_enter("/roll", &all, None, true), Enter::Complete);
+        assert!(matches!(
+            on_enter("/roll 2d6", &all, None, false),
+            Enter::Use(c, "2d6") if c.name == "roll"
+        ));
+        assert!(
+            matches!(on_enter("/poll Lunch?", &all, None, false), Enter::Choose(c) if c.len() == 2)
+        );
+        let picked = PickedCommand::of(&all[1]);
+        assert!(matches!(
+            on_enter("/poll Lunch?", &all, Some(&picked), false),
+            Enter::Use(c, "Lunch?") if c.bot.display_name == "Other"
+        ));
+        assert_eq!(
+            on_enter("/po", &all, None, false),
+            Enter::NoSuchCommand("po")
+        );
+        assert_eq!(
+            on_enter("/shrug ok", &all, None, false),
+            Enter::NoSuchCommand("shrug"),
+            "not posted"
+        );
+        assert_eq!(
+            on_enter("/shrug", &[], None, false),
+            Enter::NoSuchCommand("shrug")
+        );
+        assert_eq!(
+            on_enter("//shrug ok", &all, None, false),
+            Enter::Message("/shrug ok")
+        );
+        assert_eq!(
+            on_enter("hello /po", &all, None, false),
+            Enter::Message("hello /po")
+        );
+        assert_eq!(
+            on_enter("/ spaced", &all, None, false),
+            Enter::Message("/ spaced")
         );
     }
 }

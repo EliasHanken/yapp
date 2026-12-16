@@ -12,7 +12,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use yapp_client_core::commands::{
-    DraftCommand, PickedCommand, command_being_typed, draft_command, matching_commands,
+    Enter, PickedCommand, command_being_typed, matching_commands, on_enter,
 };
 use yapp_client_core::interactions::{
     FAILED_SHOWN, InteractionState, InteractionTarget, WAIT_FOR_ANSWER,
@@ -180,33 +180,58 @@ impl Shell {
         )
     }
 
-    /// Enter with `text` in the channel's composer: if it uses one of the channel's
-    /// commands, send it to its bot and say so. A name several apps have, none picked,
-    /// isn't sent anywhere: their commands are offered to pick from. Returns whether the
-    /// draft was a command (sent or not).
-    pub(crate) fn send_command(
+    /// Enter with `text` in the channel's composer, for apps' commands: complete a name
+    /// being typed (as Tab), send a command to its bot, offer the apps that share a name,
+    /// or refuse a `/name` no app here has. The text to post as a message if it's none
+    /// of those (`//text` posts `/text`); `None` when it was handled here.
+    pub(crate) fn command_or_message(
         &mut self,
         channel: ChannelId,
         text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<String> {
         let commands = self.commands_here().unwrap_or_default();
-        let (command, args) =
-            match draft_command(text, commands, self.composer.picked_command.as_ref()) {
-                DraftCommand::NotOne => return false,
-                DraftCommand::Uses(command, args) => (command.clone(), args.to_owned()),
-                DraftCommand::Ambiguous(found) => {
-                    let name = found.first().map(|c| c.name.clone()).unwrap_or_default();
-                    let found = found.into_iter().cloned().collect();
-                    self.composer.command = Some(CommandMatches { found });
-                    self.show_problem(format!(
-                        "More than one app has /{name}: pick the one you mean."
-                    ));
-                    cx.notify();
-                    return true;
-                }
-            };
+        let picked = self.composer.picked_command.as_ref();
+        let suggesting = self.composer.command.is_some();
+        let (command, args) = match on_enter(text, commands, picked, suggesting) {
+            Enter::Message(text) => return Some(text.to_owned()),
+            Enter::Use(command, args) => (command.clone(), args.to_owned()),
+            Enter::Complete => {
+                self.accept_first_command(ComposeTarget::Channel, cx);
+                return None;
+            }
+            Enter::NoSuchCommand(name) => {
+                let line = format!("No app here has /{name}. Start with // to post a slash.");
+                self.show_problem(line);
+                cx.notify();
+                return None;
+            }
+            Enter::Choose(found) => {
+                let name = found.first().map(|c| c.name.clone()).unwrap_or_default();
+                let found = found.into_iter().cloned().collect();
+                self.composer.command = Some(CommandMatches { found });
+                self.show_problem(format!(
+                    "More than one app has /{name}: pick the one you mean."
+                ));
+                cx.notify();
+                return None;
+            }
+        };
+        self.send_to_app(channel, text, command, args, window, cx);
+        None
+    }
+
+    /// Send `command` with `args` (the draft was `text`) to its bot, and say so.
+    fn send_to_app(
+        &mut self,
+        channel: ChannelId,
+        text: &str,
+        command: CommandDto,
+        args: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.drop_problem();
         self.composer.command = None;
         let sent = text.to_owned();
@@ -237,7 +262,6 @@ impl Shell {
             });
         })
         .detach();
-        true
     }
 
     /// After using an app: redraw when its answer would be late (it then shows it

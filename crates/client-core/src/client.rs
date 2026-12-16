@@ -181,7 +181,7 @@ pub enum ClientEvent {
     },
     /// An interaction in a channel was answered or failed, or an answer only you see
     /// came or went (see [`ClientHandle::interaction`] and
-    /// [`ClientHandle::ephemeral_in`]).
+    /// [`ClientHandle::answer_cards`]).
     InteractionsChanged {
         channel_id: ChannelId,
     },

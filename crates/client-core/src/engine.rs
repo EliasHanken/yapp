@@ -505,7 +505,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
         }
         ServerFrame::EphemeralMessage(answer) => {
-            let channel = sh.interactions.ephemeral(answer);
+            let channel = sh.interactions.ephemeral(answer, std::time::Instant::now());
             crate::interactions::changed(&sh.events, channel);
         }
         ServerFrame::TypingStarted {
