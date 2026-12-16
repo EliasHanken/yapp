@@ -18,7 +18,9 @@ use yapp_domain::{ChannelId, MessageBody, MessageId};
 use crate::composer::{ComposeTarget, ComposerState};
 use crate::errors;
 use crate::icons::{Icon, icon_button};
+use crate::mention_pills;
 use crate::message_list::{MessageList, PENDING_GRACE_MS, time_label};
+use crate::selectable_text::SelectableText;
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{Cancel, CaretMoved, Changed, MESSAGE_ROW, Submit, TabPressed, TextInput};
 use crate::theme::Theme;
@@ -370,7 +372,12 @@ impl Shell {
             div()
                 .text_size(px(t.size.body))
                 .line_height(px(MESSAGE_ROW))
-                .child(rich.unwrap_or_else(|| row.body.clone().into_any_element()))
+                .child(rich.unwrap_or_else(|| {
+                    let pills = mention_pills::pills(&row.body, self.client.username());
+                    SelectableText::read_only(row.body.clone(), c.ink)
+                        .mentions(pills, &t)
+                        .into_any_element()
+                }))
         });
         let files = (!row.attachments.is_empty()).then(|| {
             self.render_attachments(&row.attachments, cx)
