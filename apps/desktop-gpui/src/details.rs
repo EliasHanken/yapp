@@ -1,9 +1,11 @@
 //! The details panel beside a channel: its facts as key and value (type, topic,
-//! members, notifications), then who can read it, with their status.
+//! members, notifications), then who can read it, with their status; pressing a person
+//! opens their profile card.
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Status};
@@ -11,8 +13,10 @@ use yapp_protocol::http::UserDto;
 
 use crate::icons::icon;
 use crate::people::conversation_name;
+use crate::profile_card::Opener;
 use crate::remote::Remote;
 use crate::shell::Shell;
+use crate::status;
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
 use crate::ui::property_row::{property_list, property_row};
@@ -288,7 +292,8 @@ impl Shell {
             && self.current_channel().map(|ch| ch.id) == self.client.my_voice_channel();
         let rows: Vec<AnyElement> = list
             .iter()
-            .map(|u| {
+            .enumerate()
+            .map(|(ix, u)| {
                 let level = my_call_here.then(|| self.speaking_level(u.id)).flatten();
                 let picture = crate::voice::speaking_ring(
                     self.render_avatar(u, size.px(), cx).into_any_element(),
@@ -297,12 +302,33 @@ impl Shell {
                     &t,
                 );
                 let shown = self.client.status_of(u.id);
+                let person = u.clone();
                 div()
+                    .id(("details-person", ix))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!(
+                        "{}, {}. View profile",
+                        u.display_name,
+                        status::label(shown)
+                    )))
+                    .tab_stop(true)
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))
                     .py(px(2.0))
+                    .px(Theme::space(1))
+                    .mx(-Theme::space(1))
+                    .rounded(px(t.radius.sm))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
                     .text_color(c.soft)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c.hover).text_color(c.text))
+                    .focus_visible(|s| s.border_color(c.focus_ring))
+                    .on_click(cx.listener(move |this, click, window, cx| {
+                        let opener = Opener::DetailsPanel;
+                        this.toggle_profile_card(person.clone(), opener, click, window, cx)
+                    }))
                     .when(shown == Status::Offline, |d| d.opacity(0.6))
                     .child(avatar::with_status(picture, size, shown, c.bg, &t))
                     .child(div().min_w_0().truncate().child(u.display_name.clone()))

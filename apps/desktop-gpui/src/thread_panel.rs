@@ -375,6 +375,7 @@ impl Shell {
                     let pills = mention_pills::pills(&row.body, self.client.username());
                     SelectableText::read_only(row.body.clone(), c.text)
                         .mentions(pills, &t)
+                        .on_mention(self.mention_opens_card(cx))
                         .into_any_element()
                 }))
         });
