@@ -332,6 +332,7 @@ impl Shell {
                     .when(shown == Status::Offline, |d| d.opacity(0.6))
                     .child(avatar::with_status(picture, size, shown, c.bg, &t))
                     .child(div().min_w_0().truncate().child(u.display_name.clone()))
+                    .when(u.bot, |d| d.child(crate::ui::pill::bot_tag(&t)))
                     .into_any_element()
             })
             .collect();

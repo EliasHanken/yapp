@@ -331,8 +331,8 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The group's head: the author's name (it opens their profile card) and the time,
-    /// both quiet.
+    /// The group's head: the author's name (it opens their profile card), a Bot badge
+    /// for an app's bot, and the time, quiet.
     fn render_row_header(
         &self,
         row: &MessageView,
@@ -364,6 +364,9 @@ impl Shell {
                     }))
                     .child(name),
             )
+            .when(row.author.bot, |head| {
+                head.child(crate::ui::pill::bot_tag(&t))
+            })
             .child(
                 div()
                     .text_size(px(t.size.caption))
@@ -455,8 +458,11 @@ fn shown_name(user: &yapp_protocol::http::UserDto) -> &str {
     }
 }
 
-/// What a screen reader says for a row: who, when, what (and its files or GIF).
+/// What a screen reader says for a row: who (and that it's a bot: "Poll (bot), 14:02:
+/// …"), when, what (and its files or GIF).
 fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool) -> String {
+    let bot = if row.author.bot { " (bot)" } else { "" };
+    let name = format!("{name}{bot}");
     if collapsed {
         return format!("{name}, {time}: message from someone you blocked");
     }

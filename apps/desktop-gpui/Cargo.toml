@@ -17,6 +17,8 @@ path = "src/main.rs"
 # docs/benchmarks/notes/gpui.md for the provenance check; gpui-pre was rejected).
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["font-kit"] }
+# Reads a manifest an admin picks or pastes on the Apps settings page, to review it.
+yapp-app-manifest = { path = "../../crates/app-manifest" }
 yapp-client-core = { path = "../../crates/client-core" }
 yapp-domain = { path = "../../crates/domain" }
 yapp-marks = { path = "../../crates/marks" }

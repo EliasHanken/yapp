@@ -9970,6 +9970,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "uuid",
+ "yapp-app-manifest",
  "yapp-client-core",
  "yapp-domain",
  "yapp-marks",

@@ -48,6 +48,7 @@ icons! {
     Info => "info",
     Attach => "paperclip",
     Appearance => "sun-moon",
+    Apps => "blocks",
     Ban => "ban",
     Block => "user-x",
     Unblock => "user-check",
