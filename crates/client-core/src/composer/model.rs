@@ -1,11 +1,12 @@
 //! The composer's state as one model (#165): its text and caret, the chip over it
-//! (replying or editing), the files attached, the open suggestion list, and a draft per
-//! channel and thread. In memory: the desktop app keeps the text across restarts too.
+//! (replying or editing), the files attached, the open suggestion list, a command's
+//! argument form when one is being filled in, and a draft per channel and thread. In memory: the desktop app keeps the text across restarts too.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::action::{ActionKey, Effect};
+use super::args::ArgForm;
 use super::context::{ActionContext, Chip};
 use super::list::{ListKey, ListOutcome};
 use super::recents::Recents;
@@ -66,6 +67,9 @@ pub struct Composer {
     draft: Draft,
     cursor: usize,
     list: Option<Suggesting>,
+    /// A command's arguments being filled in (`/poll`): while it's open, the input edits
+    /// its fields instead of the text.
+    form: Option<ArgForm>,
 }
 
 impl Composer {
@@ -98,6 +102,27 @@ impl Composer {
 
     pub fn suggesting_mut(&mut self) -> Option<&mut Suggesting> {
         self.list.as_mut()
+    }
+
+    /// The argument form being filled in, if any.
+    pub fn form(&self) -> Option<&ArgForm> {
+        self.form.as_ref()
+    }
+
+    pub fn form_mut(&mut self) -> Option<&mut ArgForm> {
+        self.form.as_mut()
+    }
+
+    /// Fill in a command's arguments as a form: the list closes, and the text is kept
+    /// for when the form closes.
+    pub fn open_form(&mut self, form: ArgForm) {
+        self.list = None;
+        self.form = Some(form);
+    }
+
+    /// The form, closed (sent, or Esc back to text).
+    pub fn close_form(&mut self) -> Option<ArgForm> {
+        self.form.take()
     }
 
     /// The text is now `text` with the caret at `cursor`: the list follows what's being
@@ -204,6 +229,8 @@ impl Composer {
         drafts.put(from, draft);
         self.cursor = self.draft.text.len();
         self.list = None;
+        // A half-filled form stays behind with the place it was for.
+        self.form = None;
     }
 }
 
@@ -459,5 +486,36 @@ mod tests {
             Some("in the thread")
         );
         assert_eq!(drafts.get(b), None, "an empty draft isn't kept");
+    }
+
+    #[test]
+    fn a_form_replaces_the_list_and_stays_with_its_place() {
+        use crate::composer::args::{ArgKind, ArgSpec, FormSpec};
+        const ONE: FormSpec = FormSpec {
+            command: "one",
+            args: &[ArgSpec {
+                name: "What",
+                placeholder: "",
+                kind: ArgKind::Text,
+            }],
+            submit: "go",
+        };
+        let people = people();
+        let mut composer = Composer::default();
+        typed(&mut composer, &people, "@a");
+        composer.open_form(ArgForm::new(&ONE));
+        assert!(composer.suggesting().is_none());
+        composer.form_mut().map(|f| f.type_text("hi"));
+        assert_eq!(composer.form().map(|f| f.text(0)), Some("hi"));
+        assert_eq!(composer.text(), "@a", "the text waits");
+        let (a, b) = (
+            Timeline::Channel(ChannelId::new()),
+            Timeline::Channel(ChannelId::new()),
+        );
+        composer.switch(&mut Drafts::default(), a, b);
+        assert!(composer.form().is_none());
+        composer.open_form(ArgForm::new(&ONE));
+        assert!(composer.close_form().is_some());
+        assert!(composer.form().is_none());
     }
 }

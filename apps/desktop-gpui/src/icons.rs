@@ -108,6 +108,8 @@ icons! {
     ShowYourShare => "eye",
     Window => "app-window",
     Screen => "monitor",
+    Poll => "chart-no-axes-column",
+    More => "ellipsis",
 }
 
 /// Serves the bundled icons to GPUI (`Application::with_assets`).

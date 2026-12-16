@@ -4,7 +4,9 @@
 //! by the engine) and are kept in the cache with the message.
 
 mod api;
+pub mod form;
 mod pending;
+pub mod present;
 
 pub(crate) use pending::Pending;
 pub use pending::shown;

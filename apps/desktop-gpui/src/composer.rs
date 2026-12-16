@@ -46,6 +46,13 @@ pub(crate) struct ComposerState {
     pub(crate) restored_draft: Option<String>,
     /// Saves its draft after a pause in typing.
     pub(crate) draft_save: Option<Task<()>>,
+    /// The poll its open argument form edits, if it edits one rather than posting.
+    pub(crate) form_edits: Option<yapp_client_core::polls::PollAt>,
+    /// Its form was sent and the server hasn't answered yet.
+    pub(crate) form_busy: bool,
+    /// What was typed before an edit form opened over it: it comes back when the form
+    /// closes.
+    pub(crate) form_stash: Option<String>,
 }
 
 impl ComposerState {
@@ -56,6 +63,9 @@ impl ComposerState {
             picked_command: None,
             restored_draft: None,
             draft_save: None,
+            form_edits: None,
+            form_busy: false,
+            form_stash: None,
         }
     }
 
@@ -219,8 +229,11 @@ impl Shell {
         let Some(channel) = self.channel else {
             return;
         };
+        if self.composer.model().form().is_some() {
+            return self.submit_form(ComposeTarget::Channel, window, cx);
+        }
         let draft = self.composer.input.read(cx).text().to_string();
-        let Some(text) = self.command_or_message(channel, &draft, window, cx) else {
+        let Some(text) = self.command_or_message(ComposeTarget::Channel, &draft, window, cx) else {
             return;
         };
         let gif = self.draft_gifs.get(channel).cloned();
@@ -421,6 +434,7 @@ impl Shell {
             || self.actions.is_some()
             || !self.composer.input.read(cx).text().is_empty()
             || model.chip().is_some()
+            || model.form().is_some()
             || !model.attachments().is_empty();
         let status = match (self.render_composer_notice(cx), self.typing_line()) {
             (Some(notice), _) => Some(notice),
@@ -439,17 +453,21 @@ impl Shell {
         let frame = if writing {
             frame
                 .children(self.render_reply_bar(ComposeTarget::Channel, cx))
-                .child(
-                    div()
+                .child(match self.render_form(ComposeTarget::Channel, cx) {
+                    Some(form) => form,
+                    None => div()
                         .px(Theme::space(3))
                         .py(px(10.0))
                         .line_height(px(MESSAGE_ROW))
-                        .child(self.composer.input.clone()),
-                )
+                        .child(self.composer.input.clone())
+                        .into_any_element(),
+                })
                 .when(!model.attachments().is_empty(), |d| {
                     d.child(self.render_pending_files(cx))
                 })
-                .child(self.render_composer_footer(cx))
+                .when(model.form().is_none(), |d| {
+                    d.child(self.render_composer_footer(cx))
+                })
         } else {
             frame
                 .h(px(44.0))

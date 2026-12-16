@@ -148,6 +148,12 @@ pub struct Shell {
     pub(crate) status_menu_keys: crate::ui::menu::MenuState,
     /// A person's profile card, when one is open (#145).
     pub(crate) profile_card: crate::profile_card::ProfileCards,
+    /// The poll whose author menu is open (#161).
+    pub(crate) poll_menu: Option<MessageId>,
+    /// The poll menu's highlight and keys.
+    pub(crate) poll_menu_keys: crate::ui::menu::MenuState,
+    /// The polls whose voters are shown ("See who voted").
+    pub(crate) poll_voters: crate::poll_card::ShownVoters,
     /// The toast over the page ("Muted #general. Undo").
     pub(crate) toasts: crate::ui::toast::Toasts<Shell>,
     /// The call's details over the voice bar's connection bars.
@@ -324,7 +330,10 @@ impl Shell {
                 this.mark_seen_if_watching(cx);
             }),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
-                this.edit_last(window, cx)
+                // In a command's form, ↑ in an empty field isn't "edit your last".
+                if !this.has_form(ComposeTarget::Channel) {
+                    this.edit_last(window, cx)
+                }
             }),
             cx.subscribe(&composer, |this, _, pasted: &PastedFiles, cx| {
                 this.add_pasted(pasted.0.clone(), cx)
@@ -361,6 +370,9 @@ impl Shell {
             status_menu: Default::default(),
             status_menu_keys: crate::ui::menu::MenuState::new(cx),
             profile_card: Default::default(),
+            poll_menu: None,
+            poll_menu_keys: crate::ui::menu::MenuState::new(cx),
+            poll_voters: Default::default(),
             toasts: Default::default(),
             call_details: Default::default(),
             call_report_copied: false,
@@ -900,6 +912,7 @@ impl Shell {
             Layer::Suggestions => self
                 .composer(self.writing_in)
                 .is_some_and(|c| c.suggesting()),
+            Layer::CommandForm => self.has_form(self.writing_in),
             // Not while it's being sent: it can't be taken back then.
             Layer::DraftGif => {
                 !self.sending
@@ -1449,6 +1462,11 @@ impl Shell {
         let components = (!collapsed && !being_edited)
             .then(|| self.render_components(&row, cx))
             .flatten();
+        let poll = (!collapsed && !being_edited)
+            .then(|| self.render_poll(&row, pane, cx))
+            .flatten();
+        // A poll's question is its card's heading.
+        let has_poll = poll.is_some();
         let thread_summary = (in_channel && !collapsed)
             .then(|| self.render_thread_summary(&row, cx))
             .flatten();
@@ -1642,9 +1660,13 @@ impl Shell {
                                 div()
                                     .text_size(px(t.size.body))
                                     .line_height(relative(1.45))
-                                    .when(row.body.is_empty() || being_edited || collapsed, |d| {
-                                        d.hidden()
-                                    })
+                                    .when(
+                                        row.body.is_empty()
+                                            || being_edited
+                                            || collapsed
+                                            || has_poll,
+                                        |d| d.hidden(),
+                                    )
                                     .children(rich_body)
                                     .when(!has_rich, |d| {
                                         d.child(
@@ -1684,6 +1706,7 @@ impl Shell {
                             .children(gif)
                             .children(attachments)
                             .children(components)
+                            .children(poll)
                             .children(reactions)
                             .children(quick_reactions)
                             .children(thread_summary)
