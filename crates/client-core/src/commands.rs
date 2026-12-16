@@ -28,9 +28,11 @@ pub fn name_range(text: &str) -> Option<Range<usize>> {
 /// `text` naming `name` instead of the `/name` it starts with (after any leading
 /// space), keeping what follows; a space after the name when nothing does, so typing
 /// goes on with its arguments. `/po` becomes `/poll `, `/poll Lunch?` stays itself.
+/// Text that names no command gets it in front: `Lunch?` becomes `/poll Lunch?`.
 pub fn with_name(text: &str, name: &str) -> String {
     let Some(range) = name_range(text) else {
-        return format!("/{name} ");
+        // No command yet: what's typed becomes its arguments.
+        return format!("/{name} {}", text.trim_start());
     };
     let rest = &text[range.end..];
     let rest = if rest.is_empty() { " " } else { rest };
@@ -262,7 +264,10 @@ mod tests {
             "/poll Lunch? | Pizza"
         );
         assert_eq!(with_name("  /pol x", "poll"), "  /poll x");
-        assert_eq!(with_name("not one", "poll"), "/poll ");
+        // Picked from the palette over what's typed: that becomes its arguments.
+        assert_eq!(with_name("not one", "poll"), "/poll not one");
+        assert_eq!(with_name("  lunch?\n", "poll"), "/poll lunch?\n");
+        assert_eq!(with_name("", "poll"), "/poll ");
     }
 
     #[test]

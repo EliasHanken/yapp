@@ -8,12 +8,30 @@ use yapp_domain::{ChannelId, MessageId, Status};
 use crate::cache::Timeline;
 
 /// What the draft is, beyond a new message: shown as a chip above its text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Chip {
     /// It answers this message.
-    Reply(MessageId),
+    Reply(ChipMessage),
     /// It replaces this message's text.
-    Edit(MessageId),
+    Edit(ChipMessage),
+}
+
+/// The message a chip is about, as the chip shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChipMessage {
+    pub id: MessageId,
+    /// Who wrote it.
+    pub author: String,
+    /// A short line of what it says.
+    pub snippet: String,
+}
+
+impl Chip {
+    pub fn message(&self) -> &ChipMessage {
+        match self {
+            Chip::Reply(m) | Chip::Edit(m) => m,
+        }
+    }
 }
 
 /// A person as you can already see them: their name and the status shown beside it.

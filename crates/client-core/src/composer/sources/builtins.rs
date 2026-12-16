@@ -1,13 +1,17 @@
-//! The app's own commands, for the palette (#165): send later and send silently, from
-//! the Send ▾ menu. Listed here as data with their previews; running them is step (c),
-//! so no list offers them until then.
+//! The app's own actions, for the ⌘J palette (#165): attach a file, insert an emoji, a
+//! GIF or a sticker, mention someone, edit your last message, reply to the last one;
+//! and, once they run (step c), send later and send silently. Each is data: a name,
+//! what it does, its picture and its shortcut. The desktop app says which it offers
+//! where (only what works there), and runs the one picked.
+
+use std::borrow::Cow;
 
 use crate::composer::{
-    Action, ActionContext, ActionKey, ActionSource, Effect, Hint, Preview, Query, Section, Trigger,
-    Visual,
+    Action, ActionContext, ActionKey, ActionSource, Effect, Hint, Preview, Query, Section, Symbol,
+    Trigger, Visual,
 };
 
-/// One of the app's own commands.
+/// One of the app's own actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Builtin {
     /// Its stable name, in its [`ActionKey`] (`builtin:<id>`).
@@ -15,15 +19,92 @@ pub struct Builtin {
     pub name: &'static str,
     /// What it does, for the preview pane.
     pub description: &'static str,
+    pub symbol: Symbol,
+    /// The shortcut that does the same, as GPUI writes key bindings.
+    pub keys: Option<&'static str>,
     /// Whether the preview may carry a hint from how the person it goes to is shown
     /// (their presence), as for sending later.
     pub hints_presence: bool,
 }
 
+const SOURCE: &str = "builtin";
+
+impl Builtin {
+    /// Its action's key.
+    pub fn key(&self) -> ActionKey {
+        ActionKey::new(SOURCE, self.id)
+    }
+}
+
+pub const ATTACH: Builtin = Builtin {
+    id: "attach",
+    name: "Attach a file",
+    description: "Pick files to send with this message.",
+    symbol: Symbol::Attach,
+    keys: Some("mod-u"),
+    hints_presence: false,
+};
+
+pub const INSERT_EMOJI: Builtin = Builtin {
+    id: "emoji",
+    name: "Insert emoji",
+    description: "Open the emoji picker. The one you pick goes in at the caret.",
+    symbol: Symbol::Emoji,
+    keys: None,
+    hints_presence: false,
+};
+
+pub const GIF: Builtin = Builtin {
+    id: "gif",
+    name: "Add a GIF",
+    description: "Search GIFs and add one to this message.",
+    symbol: Symbol::Gif,
+    keys: None,
+    hints_presence: false,
+};
+
+pub const STICKER: Builtin = Builtin {
+    id: "sticker",
+    name: "Send a sticker",
+    description: "Pick one of the workspace's stickers. It's sent at once.",
+    symbol: Symbol::Sticker,
+    keys: None,
+    hints_presence: false,
+};
+
+pub const MENTION: Builtin = Builtin {
+    id: "mention",
+    name: "Mention someone",
+    description: "Start an @mention, then pick who from the list.",
+    symbol: Symbol::Mention,
+    keys: None,
+    hints_presence: false,
+};
+
+pub const EDIT_LAST: Builtin = Builtin {
+    id: "edit-last",
+    name: "Edit your last message",
+    description: "Open your newest message here for editing (↑ in an empty composer too).",
+    symbol: Symbol::Edit,
+    keys: None,
+    hints_presence: false,
+};
+
+pub const REPLY_LAST: Builtin = Builtin {
+    id: "reply-last",
+    name: "Reply to the last message",
+    description: "Answer the newest message here. It's quoted above yours.",
+    symbol: Symbol::Reply,
+    keys: None,
+    hints_presence: false,
+};
+
 pub const SEND_LATER: Builtin = Builtin {
     id: "send-later",
     name: "Send later",
     description: "Send this message at a time you pick.",
+    symbol: Symbol::Clock,
+    keys: None,
     hints_presence: true,
 };
 
@@ -31,14 +112,22 @@ pub const SEND_SILENTLY: Builtin = Builtin {
     id: "send-silently",
     name: "Send silently",
     description: "Send this message without notifying anyone.",
+    symbol: Symbol::Silent,
+    keys: None,
     hints_presence: false,
 };
 
-const SOURCE: &str = "builtin";
-
 /// The built-ins a list offers.
 pub struct Builtins<'a> {
-    pub offered: &'a [Builtin],
+    pub offered: Cow<'a, [Builtin]>,
+}
+
+impl<'a> Builtins<'a> {
+    pub fn new(offered: impl Into<Cow<'a, [Builtin]>>) -> Self {
+        Builtins {
+            offered: offered.into(),
+        }
+    }
 }
 
 impl ActionSource for Builtins<'_> {
@@ -50,10 +139,7 @@ impl ActionSource for Builtins<'_> {
     }
 
     fn preview(&self, action: &Action, cx: &ActionContext) -> Option<Preview> {
-        let builtin = self
-            .offered
-            .iter()
-            .find(|b| action.key == ActionKey::new(SOURCE, b.id))?;
+        let builtin = self.offered.iter().find(|b| action.key == b.key())?;
         let hint = match (&cx.audience, builtin.hints_presence) {
             (Some(person), true) => Hint::from_presence(person),
             _ => None,
@@ -61,6 +147,7 @@ impl ActionSource for Builtins<'_> {
         Some(Preview {
             title: builtin.name.to_owned(),
             body: builtin.description.to_owned(),
+            facts: Vec::new(),
             hint,
         })
     }
@@ -68,13 +155,14 @@ impl ActionSource for Builtins<'_> {
 
 fn action(builtin: &Builtin) -> Action {
     Action {
-        key: ActionKey::new(SOURCE, builtin.id),
+        key: builtin.key(),
         section: Section::Commands,
         label: builtin.name.to_owned(),
-        detail: Some(builtin.description.to_owned()),
+        detail: None,
         trailing: None,
-        visual: Visual::None,
+        visual: Visual::Symbol(builtin.symbol),
         spoken: format!("{}, {}", builtin.name, builtin.description),
+        keys: builtin.keys,
         terms: vec![builtin.name.to_owned()],
         effect: Effect::Run,
     }
@@ -91,7 +179,7 @@ mod tests {
 
     #[test]
     fn built_ins_are_offered_in_the_palette() {
-        let registry = Registry::new().with(Builtins { offered: &BOTH });
+        let registry = Registry::new().with(Builtins::new(&BOTH[..]));
         assert_eq!(
             labels(&ask(&registry, Trigger::Palette, "send")),
             ["Send later", "Send silently"]
@@ -104,8 +192,19 @@ mod tests {
     }
 
     #[test]
+    fn a_built_in_shows_its_picture_and_shortcut() {
+        let registry = Registry::new().with(Builtins::new(vec![ATTACH, INSERT_EMOJI]));
+        let found = ask(&registry, Trigger::Palette, "attach");
+        let attach = found.get(0).expect("offered");
+        assert_eq!(attach.visual, Visual::Symbol(Symbol::Attach));
+        assert_eq!(attach.keys, Some("mod-u"));
+        assert_eq!(attach.key, ATTACH.key());
+        assert_eq!(attach.effect, Effect::Run);
+    }
+
+    #[test]
     fn send_later_hints_from_presence_you_can_already_see() {
-        let registry = Registry::new().with(Builtins { offered: &BOTH });
+        let registry = Registry::new().with(Builtins::new(&BOTH[..]));
         let later = ask(&registry, Trigger::Palette, "later")
             .get(0)
             .cloned()
@@ -134,19 +233,17 @@ mod tests {
     }
 
     #[test]
-    fn send_silently_has_no_hint() {
-        let registry = Registry::new().with(Builtins { offered: &BOTH });
-        let silently = ask(&registry, Trigger::Palette, "silently")
-            .get(0)
-            .cloned()
-            .expect("offered");
+    fn only_actions_that_hint_get_a_hint() {
+        let registry = Registry::new().with(Builtins::new(vec![SEND_SILENTLY, REPLY_LAST]));
         let mut cx = in_channel();
         cx.audience = Some(SeenPresence {
             name: "Ann".into(),
             status: Status::DoNotDisturb,
             back_at: None,
         });
-        let preview = registry.preview(&silently, &cx).expect("a preview");
-        assert_eq!(preview.hint, None);
+        for action in ask(&registry, Trigger::Palette, "").iter() {
+            let preview = registry.preview(action, &cx).expect("a preview");
+            assert_eq!(preview.hint, None, "{}", action.label);
+        }
     }
 }

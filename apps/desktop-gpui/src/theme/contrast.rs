@@ -166,8 +166,14 @@ mod tests {
             .into_iter()
             .flat_map(|(fg, bg, _)| [fg, bg])
             .collect();
-        // Hairlines and the scrim are decoration; the toast's hint frame too.
-        let decorative = [Token::Line, Token::Scrim, Token::ToastLine];
+        // Hairlines, the scrim and the focus glow are decoration; the toast's hint frame
+        // too.
+        let decorative = [
+            Token::Line,
+            Token::Scrim,
+            Token::ToastLine,
+            Token::FocusGlow,
+        ];
         for token in Token::ALL {
             assert!(
                 paired.contains(token) || decorative.contains(token),
