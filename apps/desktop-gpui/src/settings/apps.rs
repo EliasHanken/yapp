@@ -54,26 +54,16 @@ pub struct AppsPage {
     handover: Option<Handover>,
     /// The outcome of the last action: a confirmation or what went wrong.
     notice: Option<Result<String, String>>,
+    /// An action is under way: others wait for it.
     busy: bool,
+    /// Counts fetches, so an older answer never replaces a newer one.
+    reloads: u64,
     _tasks: Vec<Task<()>>,
 }
 
 impl AppsPage {
-    /// The page for `workspace`, loading its installations.
+    /// The page for `workspace`. Nothing is fetched until it's shown ([`Self::reload`]).
     pub fn new(
-        rt: tokio::runtime::Handle,
-        client: ClientHandle,
-        theme: Theme,
-        workspace: (WorkspaceId, String),
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut page = Self::unloaded(rt, client, theme, workspace);
-        page.reload(cx);
-        page
-    }
-
-    /// The page before anything is fetched.
-    fn unloaded(
         rt: tokio::runtime::Handle,
         client: ClientHandle,
         theme: Theme,
@@ -92,6 +82,7 @@ impl AppsPage {
             handover: None,
             notice: None,
             busy: false,
+            reloads: 0,
             _tasks: Vec::new(),
         }
     }
@@ -105,6 +96,8 @@ impl AppsPage {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let workspace = self.workspace;
+        self.reloads += 1;
+        let this_reload = self.reloads;
         let job = self.rt.spawn(async move {
             let admin = client.account().await.is_ok_and(|a| a.instance_admin);
             (admin, client.installations(workspace).await)
@@ -115,6 +108,9 @@ impl AppsPage {
                 Err(e) => (false, Remote::Failed(e.to_string())),
             };
             let _ = this.update(cx, |this, cx| {
+                if this_reload != this.reloads {
+                    return;
+                }
                 this.instance_admin = admin;
                 this.installations = list;
                 cx.notify();
@@ -160,6 +156,9 @@ impl AppsPage {
 
     /// Read `text` as a manifest and find its app on the server, to review it.
     fn bring(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let manifest = match review::read_manifest(&text) {
             Ok(m) => m,
             Err(why) => return self.fail(why, cx),
@@ -226,14 +225,19 @@ impl AppsPage {
                 }
                 Target::Register { manifest } => {
                     let registered = client.register_app(&manifest).await?;
-                    let done = client
+                    let secret = registered.webhook_secret;
+                    // Registered either way: its secret is shown now or never.
+                    match client
                         .install_app(workspace, registered.app.id, approval)
-                        .await?;
-                    Ok(Approved::Installed(
-                        done.installation,
-                        done.token,
-                        Some(registered.webhook_secret),
-                    ))
+                        .await
+                    {
+                        Ok(done) => Ok(Approved::Installed(
+                            done.installation,
+                            done.token,
+                            Some(secret),
+                        )),
+                        Err(e) => Ok(Approved::OnlyRegistered(review.name, secret, e)),
+                    }
                 }
                 Target::Upgrade(id) => client
                     .approve_app_upgrade(id, approval)
@@ -254,7 +258,17 @@ impl AppsPage {
                             "{} is installed. Copy its token below for whoever runs it.",
                             i.bot.display_name
                         )));
-                        this.handover = Some(Handover::new(i.bot.display_name, token, secret));
+                        this.handover =
+                            Some(Handover::new(i.bot.display_name, Some(token), secret));
+                    }
+                    Ok(Ok(Approved::OnlyRegistered(name, secret, e))) => {
+                        this.review = None;
+                        this.notice = Some(Err(format!(
+                            "{name} is registered but not installed: {} Copy its webhook \
+                             secret below, then install it again.",
+                            errors::user_message(&e, "the server")
+                        )));
+                        this.handover = Some(Handover::new(name, None, Some(secret)));
                     }
                     Ok(Ok(Approved::Upgraded(i))) => {
                         this.review = None;
@@ -275,6 +289,9 @@ impl AppsPage {
     // ---- managing ------------------------------------------------------------------
 
     fn set_enabled(&mut self, id: InstallationId, on: bool, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let client = self.client.clone();
         let job = self.rt.spawn(async move {
             match on {
@@ -303,11 +320,16 @@ impl AppsPage {
     }
 
     fn uninstall(&mut self, id: InstallationId, name: String, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
         let client = self.client.clone();
         let job = self.rt.spawn(async move { client.uninstall_app(id).await });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
+                this.busy = false;
                 this.notice = Some(match done {
                     Ok(Ok(())) => Ok(format!("{name} is uninstalled.")),
                     Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
@@ -330,6 +352,10 @@ impl AppsPage {
     }
 
     fn new_token(&mut self, id: InstallationId, name: String, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
         let client = self.client.clone();
         let job = self
             .rt
@@ -337,12 +363,13 @@ impl AppsPage {
         self._tasks.push(cx.spawn(async move |this, cx| {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
+                this.busy = false;
                 match done {
                     Ok(Ok(t)) => {
                         this.notice = Some(Ok(format!(
                             "{name} has a new token; the old one no longer works."
                         )));
-                        this.handover = Some(Handover::new(name, t.token, None));
+                        this.handover = Some(Handover::new(name, Some(t.token), None));
                     }
                     Ok(Err(e)) => this.notice = Some(Err(errors::user_message(&e, "the server"))),
                     Err(e) => this.notice = Some(Err(e.to_string())),
@@ -355,8 +382,9 @@ impl AppsPage {
     // ---- the secrets -----------------------------------------------------------------
 
     fn copy_token(&mut self, cx: &mut Context<Self>) {
-        if let Some(h) = &self.handover {
-            cx.write_to_clipboard(ClipboardItem::new_string(h.token().to_owned()));
+        let held = self.handover.as_ref();
+        if let Some((h, token)) = held.and_then(|h| Some((h, h.token()?))) {
+            cx.write_to_clipboard(ClipboardItem::new_string(token.to_owned()));
             self.notice = Some(Ok(format!("{}'s token copied.", h.bot)));
             cx.notify();
         }
@@ -387,9 +415,11 @@ impl AppsPage {
         done: impl FnOnce(&InstallationDto) -> String + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.busy = true;
         self._tasks.push(cx.spawn(async move |this, cx| {
             let changed = job.await;
             let _ = this.update(cx, |this, cx| {
+                this.busy = false;
                 this.notice = Some(match changed {
                     Ok(Ok(i)) => Ok(done(&i)),
                     Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
@@ -421,6 +451,8 @@ impl AppsPage {
 enum Approved {
     /// Installed, with its bot's token and, if just registered, its webhook secret.
     Installed(InstallationDto, String, Option<String>),
+    /// Registered (its name and webhook secret), but installing it then failed.
+    OnlyRegistered(String, String, ClientError),
     Upgraded(InstallationDto),
 }
 

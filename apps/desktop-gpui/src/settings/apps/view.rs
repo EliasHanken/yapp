@@ -163,17 +163,21 @@ impl AppsPage {
         let t = self.theme;
         let c = t.colors;
         let secret = h.webhook_secret().is_some();
+        let token = h.token().is_some();
+        let title = match token {
+            true => format!("Token for {}", h.bot),
+            false => format!("Webhook secret for {}", h.bot),
+        };
         Some(
             card(&t)
                 .id("apps-handover")
                 .role(Role::Group)
-                .aria_label(SharedString::from(format!("Token for {}", h.bot)))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("Token for {}", h.bot)),
-                )
-                .child(div().text_color(c.muted).child(if secret {
+                .aria_label(SharedString::from(title.clone()))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text_color(c.muted).child(if !token {
+                    "Give it to whoever runs the bot, for checking webhooks. It's shown only \
+                     now."
+                } else if secret {
                     "Give these to whoever runs the bot: the token as YAPP_BOT_TOKEN, and the \
                      webhook secret if it takes events by webhook. They're shown only now."
                 } else {
@@ -184,10 +188,12 @@ impl AppsPage {
                     div()
                         .flex()
                         .gap(Theme::space(2))
-                        .child(
-                            primary_button("apps-copy-token", "Copy token", true, &t)
-                                .on_click(cx.listener(|this, _, _, cx| this.copy_token(cx))),
-                        )
+                        .when(token, |d| {
+                            d.child(
+                                primary_button("apps-copy-token", "Copy token", true, &t)
+                                    .on_click(cx.listener(|this, _, _, cx| this.copy_token(cx))),
+                            )
+                        })
                         .when(secret, |d| {
                             d.child(
                                 secondary_button("apps-copy-secret", "Copy webhook secret", &t)

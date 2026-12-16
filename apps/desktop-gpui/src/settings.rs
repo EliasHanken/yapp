@@ -224,7 +224,7 @@ impl SettingsPanel {
         let apps = workspace
             .clone()
             .filter(|_| role.is_some_and(WorkspaceRole::manages_channels))
-            .map(|ws| cx.new(|cx| apps::AppsPage::new(rt.clone(), client.clone(), theme, ws, cx)));
+            .map(|ws| cx.new(|_| apps::AppsPage::new(rt.clone(), client.clone(), theme, ws)));
         if let Some(apps) = &apps {
             subs.push(
                 cx.subscribe(apps, |_, _, event: &apps::AppsEvent, cx| match event {

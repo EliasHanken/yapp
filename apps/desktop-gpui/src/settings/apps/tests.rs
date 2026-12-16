@@ -61,7 +61,7 @@ fn an_installed_app_shows_its_state_and_actions_and_its_upgrade_review(cx: &mut 
     let page = {
         let (rt, installed) = (rt.handle().clone(), installed.clone());
         move |_: &mut gpui::Window, _: &mut gpui::Context<AppsPage>| {
-            let mut p = AppsPage::unloaded(
+            let mut p = AppsPage::new(
                 rt,
                 client,
                 Theme::load(false),
