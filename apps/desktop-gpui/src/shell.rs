@@ -2082,19 +2082,20 @@ impl Shell {
     fn render_places(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let place = |id: &'static str, glyph: Icon, label: &'static str| {
+        // `name` is what a screen reader says: the words, plus the shortcut if any.
+        let place = |id: &'static str, glyph: Icon, label: &'static str, name: &'static str| {
             Row::new(id, label)
                 .lead(icon(glyph, t.layout.icon, c.muted))
                 .build(&t)
                 .role(Role::Button)
-                .aria_label(label)
+                .aria_label(name)
         };
         div()
             .flex()
             .flex_col()
             .gap(px(1.0))
             .child(
-                place("open-search", Icon::Search, "Search")
+                place("open-search", Icon::Search, "Search", "Search (Command K)")
                     .child(
                         div()
                             .text_size(px(t.size.caption))
@@ -2107,12 +2108,16 @@ impl Shell {
             // has neither.
             .when(!self.fixture, |d| {
                 d.child(
-                    place("open-mentions", Icon::AtSign, "Your mentions").on_click(
-                        cx.listener(|this, _, window, cx| this.open_mentions(window, cx)),
-                    ),
+                    place(
+                        "open-mentions",
+                        Icon::AtSign,
+                        "Your mentions",
+                        "Your mentions",
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.open_mentions(window, cx))),
                 )
                 .child(
-                    place("open-saved", Icon::Save, "Saved messages")
+                    place("open-saved", Icon::Save, "Saved messages", "Saved messages")
                         .on_click(cx.listener(|this, _, window, cx| this.open_saved(window, cx))),
                 )
             })

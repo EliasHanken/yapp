@@ -8,6 +8,7 @@ use gpui::{
     div, px,
 };
 
+use crate::escape::Layer;
 use crate::shell::Shell;
 use crate::ui::toast::{self, OnUndo};
 
@@ -37,11 +38,17 @@ impl Shell {
         cx.notify();
     }
 
-    /// Undo what the toast showing offers to undo (its button, or ⌘Z).
+    /// Undo what the toast showing offers to undo (its button, or ⌘Z). Not while a
+    /// panel or a question covers the toast: ⌘Z there must not undo something you
+    /// can't see. When nothing is undone the key goes on to whoever else wants it.
     pub(crate) fn undo_toast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(undo) = self.toasts.take_undo() {
-            undo(self, window, cx);
-            cx.notify();
+        let covered = self.is_open(Layer::Panel) || self.is_open(Layer::Confirm);
+        match self.toasts.take_undo(covered) {
+            Some(undo) => {
+                undo(self, window, cx);
+                cx.notify();
+            }
+            None => cx.propagate(),
         }
     }
 

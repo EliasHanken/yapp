@@ -1,8 +1,8 @@
 //! A menu: a short list of actions that floats over the page, opened by a button (the
 //! status menu) or, as a context menu, at the pointer (right-click menus, #144). Items
 //! have an icon, words, an optional second line, a tick or a shortcut hint; separators
-//! group them; danger items are red. ↑ ↓ move, Home and End jump, Enter chooses, Esc
-//! closes.
+//! group them; danger items are red. ↑ ↓ (or Tab, Shift-Tab) move, Home and End jump,
+//! Enter chooses, Esc closes.
 //!
 //! The owner keeps a [`MenuState`] (the highlight and focus) and builds the menu with
 //! each draw, so its items always show the current state. Focus the state when the menu
@@ -38,6 +38,9 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("up", Up, context),
         KeyBinding::new("down", Down, context),
+        // Tab moves through the items too, so focus can't wander off an open menu.
+        KeyBinding::new("tab", Down, context),
+        KeyBinding::new("shift-tab", Up, context),
         KeyBinding::new("home", First, context),
         KeyBinding::new("end", Last, context),
         KeyBinding::new("enter", Choose, context),
@@ -502,6 +505,18 @@ mod tests {
                 MenuEvent::Chose("copy"),
                 MenuEvent::Dismissed,
             ]
+        );
+    }
+
+    #[gpui::test]
+    fn tab_moves_through_the_items_like_the_arrows(cx: &mut TestAppContext) {
+        let (cx, heard) = open(cx);
+        cx.simulate_keystrokes("tab tab enter");
+        cx.simulate_keystrokes("shift-tab enter");
+        assert_eq!(
+            *heard.borrow(),
+            [MenuEvent::Chose("delete"), MenuEvent::Chose("copy")],
+            "the disabled item is skipped, as with the arrows"
         );
     }
 }

@@ -106,8 +106,12 @@ impl<V> Toasts<V> {
     }
 
     /// Undo (the button or ⌘Z): the showing toast's undo, closing it. `None` when
-    /// there's nothing to undo, and the toast stays.
-    pub fn take_undo(&mut self) -> Option<OnUndo<V>> {
+    /// there's nothing to undo, or when the toast is `covered` (by a panel or a
+    /// question) so you can't see what you'd undo; the toast stays then.
+    pub fn take_undo(&mut self, covered: bool) -> Option<OnUndo<V>> {
+        if covered {
+            return None;
+        }
         let undo = self.current.as_ref()?.undo.clone()?;
         self.current = None;
         Some(undo)
@@ -220,16 +224,28 @@ mod tests {
         let ran = Rc::new(Cell::new(false));
         toasts.show("Muted #general", Some(undo(ran.clone())), Instant::now());
         assert_eq!(toasts.showing(), Some(("Muted #general".into(), true)));
-        assert!(toasts.take_undo().is_some());
+        assert!(toasts.take_undo(false).is_some());
         assert!(toasts.showing().is_none());
-        assert!(toasts.take_undo().is_none(), "only once");
+        assert!(toasts.take_undo(false).is_none(), "only once");
+    }
+
+    #[test]
+    fn a_covered_toast_is_not_undone() {
+        let mut toasts = Toasts::<View>::default();
+        toasts.show("Muted #general", Some(undo(Rc::default())), Instant::now());
+        assert!(toasts.take_undo(true).is_none(), "a panel covers it");
+        assert_eq!(toasts.showing(), Some(("Muted #general".into(), true)));
+        assert!(
+            toasts.take_undo(false).is_some(),
+            "once it's in sight again"
+        );
     }
 
     #[test]
     fn a_toast_without_undo_ignores_undo() {
         let mut toasts = Toasts::<View>::default();
         toasts.show("Copied", None, Instant::now());
-        assert!(toasts.take_undo().is_none());
+        assert!(toasts.take_undo(false).is_none());
         assert!(toasts.showing().is_some(), "it stays until its time is up");
     }
 }
