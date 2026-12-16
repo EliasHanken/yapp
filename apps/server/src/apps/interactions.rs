@@ -253,8 +253,15 @@ pub async fn answer(
             let content = Content::from(body).with_components(components);
             // The interaction's id makes a retried answer post once.
             let key = ClientMessageId::from_uuid(id.as_uuid());
-            let sent = chat::post(state, bot.user.id, channel, key, content).await?;
-            Some(sent.message)
+            match chat::post(state, bot.user.id, channel, key, content).await {
+                Ok(sent) => Some(sent.message),
+                Err(e) => {
+                    // Not posted: give the claim back, so the bot may try again while
+                    // the interaction lasts (a post that did land is found by its key).
+                    release(state, bot, id).await;
+                    return Err(e);
+                }
+            }
         }
         Reply::OnlyTo(body) => {
             let frame = ServerFrame::EphemeralMessage(EphemeralMessage {
@@ -272,6 +279,20 @@ pub async fn answer(
     );
     let message: Option<BotMessageDto> = posted.map(|m| crate::apps::api::bot_message(&m, true));
     Ok(BotAnswerResponse { message })
+}
+
+/// Undo the claim on interaction `id` after its answer failed to post.
+async fn release(state: &AppState, bot: &BotPrincipal, id: InteractionId) {
+    let released = sqlx::query(
+        "UPDATE app_interactions SET answered_at = NULL WHERE id = $1 AND installation_id = $2",
+    )
+    .bind(id.as_uuid())
+    .bind(bot.installation.as_uuid())
+    .execute(&state.pool)
+    .await;
+    if let Err(e) = released {
+        tracing::warn!(error = %e, "releasing an interaction whose answer failed");
+    }
 }
 
 /// How a bot answers.

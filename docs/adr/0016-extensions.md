@@ -355,7 +355,9 @@ and answers it once, within 3 seconds.
   of the use. Only the installation the interaction was for can answer (anything else is
   `404`), it needs the scope the interaction came under, and it counts against the
   installation's writes a minute and a day. An answer is once: a second, or one after
-  expiry, is `410 interaction_expired`.
+  expiry, is `410 interaction_expired`. An answer whose message fails to post gives its
+  claim back, so the bot may try again before expiry (the interaction's id is the post's
+  idempotency key, so a post that did land is not doubled).
   - `{}` acknowledges without a word.
   - `{"body": "…", "components": [...]}` posts a message in the channel as the bot (the
     bot must be able to post there).
