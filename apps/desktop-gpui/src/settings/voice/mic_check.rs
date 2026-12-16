@@ -20,13 +20,13 @@ use yapp_client_core::call::{CallState, NoiseSuppression};
 
 use super::meter::{METER_HEIGHT, MicMeter};
 use super::sensitivity::Sensitivity;
-use crate::ui::button;
 use crate::mic_test::Levels;
 use crate::mic_test::level::{self, FLOOR_DB};
 use crate::mic_test::session::Event;
 use crate::mic_test::through::Through;
 use crate::mic_test::{MicTest, Status};
 use crate::theme::Theme;
+use crate::ui::button;
 
 /// How often the microphone's level is looked at.
 const FRAME: Duration = Duration::from_millis(33);

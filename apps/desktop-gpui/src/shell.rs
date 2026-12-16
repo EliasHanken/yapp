@@ -2013,7 +2013,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap(px(14.0))
-                    .when(!self.fixture, |d| d.child(self.render_places(cx)))
+                    .child(self.render_places(cx))
                     .child(
                         group()
                             .child(label("Channels").when(
@@ -2048,8 +2048,8 @@ impl Shell {
             .child(card)
     }
 
-    /// The top of the sidebar: search, your mentions and your saved messages, each a
-    /// row that opens its panel.
+    /// The top of the sidebar: search (⌘K), your mentions and your saved messages, each
+    /// a row that opens its panel.
     fn render_places(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
@@ -2074,14 +2074,19 @@ impl Shell {
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))),
             )
-            .child(
-                place("open-mentions", Icon::AtSign, "Your mentions")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_mentions(window, cx))),
-            )
-            .child(
-                place("open-saved", Icon::Save, "Saved messages")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_saved(window, cx))),
-            )
+            // Mentions and saved messages come from the server; the offline fixture
+            // has neither.
+            .when(!self.fixture, |d| {
+                d.child(
+                    place("open-mentions", Icon::AtSign, "Your mentions").on_click(
+                        cx.listener(|this, _, window, cx| this.open_mentions(window, cx)),
+                    ),
+                )
+                .child(
+                    place("open-saved", Icon::Save, "Saved messages")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_saved(window, cx))),
+                )
+            })
     }
 
     /// One channel or conversation in the sidebar list.
