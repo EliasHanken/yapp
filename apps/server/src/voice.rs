@@ -64,7 +64,11 @@ pub(crate) fn refused(refused: JoinRefused) -> AppError {
             AppError::InvalidRequest("connect to the gateway before joining voice".into())
         }
         JoinRefused::Full => AppError::InvalidRequest("that voice channel is full".into()),
-        JoinRefused::Limited { retry_after_s } => AppError::RateLimited { retry_after_s },
+        // Only starting a call is limited when joining.
+        JoinRefused::Limited { retry_after_s } => AppError::RateLimited {
+            retry_after_s,
+            limit: Some(RateLimitKind::Calls),
+        },
     }
 }
 

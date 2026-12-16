@@ -13,7 +13,6 @@ use yapp_client_core::error::ClientError;
 use yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE;
 use yapp_protocol::http::AttachmentDto;
 
-use crate::errors;
 use crate::form;
 use crate::icons::{Icon, icon, icon_button};
 use crate::shell::Shell;
@@ -191,7 +190,7 @@ impl Shell {
     ) {
         for file in files {
             if self.pending_files.len() >= MAX_ATTACHMENTS_PER_MESSAGE {
-                self.composer_error = Some(format!(
+                self.show_problem(format!(
                     "A message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
                 ));
                 break;
@@ -204,7 +203,7 @@ impl Shell {
     }
 
     fn show_composer_error(&mut self, message: String, cx: &mut Context<Self>) {
-        self.composer_error = Some(message);
+        self.show_problem(message);
         cx.notify();
     }
 
@@ -261,13 +260,13 @@ impl Shell {
                 tokio::fs::copy(&src, &dest).await?;
                 Ok::<_, ClientError>(())
             });
-            let err = match job.await {
-                Ok(Ok(())) => return,
-                Ok(Err(e)) => errors::user_message(&e, "the server"),
-                Err(e) => e.to_string(),
-            };
+            let result = job.await;
             let _ = this.update(cx, |s, cx| {
-                s.composer_error = Some(format!("Not saved: {err}"));
+                match result {
+                    Ok(Ok(())) => return,
+                    Ok(Err(e)) => s.show_failure(Some("Not saved"), &e, cx),
+                    Err(e) => s.show_problem(format!("Not saved: {e}")),
+                }
                 cx.notify();
             });
         })

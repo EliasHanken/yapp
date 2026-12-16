@@ -25,7 +25,6 @@ use crate::avatar::ProfileImages;
 use crate::bench;
 use crate::composer::ComposeTarget;
 use crate::editing::Editing;
-use crate::errors;
 use crate::form;
 use crate::icons::{Icon, icon, icon_button};
 use crate::members::{MembersEvent, MembersPanel, MembersTarget};
@@ -165,7 +164,10 @@ pub struct Shell {
     /// The composer focused last, which Escape and the emoji button act on.
     pub(crate) writing_in: crate::composer::ComposeTarget,
     pub(crate) drafts: crate::drafts::DraftStore,
-    pub(crate) composer_error: Option<String>,
+    /// The line under the composer when something didn't work.
+    pub(crate) composer_notice: Option<crate::composer_notice::ComposerNotice>,
+    /// Counts a wait under the composer down, and clears it when it's over.
+    pub(crate) notice_ticker: Option<Task<()>>,
     /// Redraws while someone in the open channel is typing, so they drop off in time.
     pub(crate) typing_ticker: Option<Task<()>>,
     /// Which messages are saved (to show the Save action's state).
@@ -340,7 +342,8 @@ impl Shell {
             writing_in: ComposeTarget::Channel,
             thread: None,
             drafts,
-            composer_error: None,
+            composer_notice: None,
+            notice_ticker: None,
             typing_ticker: None,
             saved_ids: Default::default(),
             pinned: None,
@@ -660,6 +663,7 @@ impl Shell {
             // A reply answers a message in its own channel, and a thread is under one.
             self.composer.replying_to = None;
             self.leave_thread(cx);
+            self.drop_problem();
             self.writing_in = ComposeTarget::Channel;
             self.hovered_row = None;
             self.over_toolbar = None;
@@ -1120,12 +1124,8 @@ impl Shell {
                         this.reload_workspaces();
                         this.select_channel(channel, cx);
                     }
-                    Ok(Err(e)) => {
-                        this.composer_error = Some(errors::user_message(&e, "the server"))
-                    }
-                    Err(e) => {
-                        this.composer_error = Some(format!("Couldn't open the conversation: {e}"))
-                    }
+                    Ok(Err(e)) => this.show_failure(None, &e, cx),
+                    Err(e) => this.show_problem(format!("Couldn't open the conversation: {e}")),
                 }
                 cx.notify();
             });
@@ -1199,21 +1199,13 @@ impl Shell {
                         s.reveal_row(local_id);
                     }
                     Ok(Ok(Revealed::TooFarBack)) => {
-                        s.composer_error =
-                            Some("That message is too far back to show here yet.".into())
+                        s.show_problem("That message is too far back to show here yet.")
                     }
-                    Ok(Ok(Revealed::NotHereYet)) => {
-                        s.composer_error = Some(
-                            "That message hasn't arrived here yet. Try again in a moment.".into(),
-                        )
-                    }
-                    Ok(Err(e)) => {
-                        s.composer_error = Some(format!(
-                            "Couldn't load that message: {}",
-                            errors::user_message(&e, "the server")
-                        ))
-                    }
-                    Err(e) => s.composer_error = Some(format!("Couldn't load that message: {e}")),
+                    Ok(Ok(Revealed::NotHereYet)) => s.show_problem(
+                        "That message hasn't arrived here yet. Try again in a moment.",
+                    ),
+                    Ok(Err(e)) => s.show_failure(Some("Couldn't load that message"), &e, cx),
+                    Err(e) => s.show_problem(format!("Couldn't load that message: {e}")),
                 }
                 cx.notify();
             });
@@ -1257,8 +1249,8 @@ impl Shell {
             let _ = this.update(cx, |s, cx| {
                 match result {
                     Ok(Ok(())) => s.refresh_list(),
-                    Ok(Err(e)) => s.composer_error = Some(format!("Retry failed: {e}")),
-                    Err(e) => s.composer_error = Some(format!("Retry failed: {e}")),
+                    Ok(Err(e)) => s.show_failure(Some("Retry failed"), &e, cx),
+                    Err(e) => s.show_problem(format!("Retry failed: {e}")),
                 }
                 cx.notify();
             });

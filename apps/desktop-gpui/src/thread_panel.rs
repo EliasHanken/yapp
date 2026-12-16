@@ -72,7 +72,7 @@ impl Shell {
         let view = match self.client.open_thread(channel, root_id) {
             Ok(view) => view,
             Err(e) => {
-                self.composer_error = Some(format!("Could not open the thread: {e}"));
+                self.show_problem(format!("Could not open the thread: {e}"));
                 cx.notify();
                 return;
             }

@@ -80,6 +80,7 @@ icons! {
     Muted => "mic-off",
     NewMessage => "message-circle-plus",
     Pending => "clock",
+    Limited => "timer",
     PrivateChannel => "lock",
     RateLimits => "gauge",
     Profile => "user",

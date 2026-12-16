@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail};
+use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail, RateLimitKind};
 
 /// Errors surfaced to API callers (ADR-0007). `Internal` details are logged, never sent.
 #[derive(Debug, thiserror::Error)]
@@ -14,8 +14,12 @@ pub enum AppError {
     InvalidRequest(String),
     #[error("payload too large")]
     PayloadTooLarge,
+    /// `limit` says which per-person limit it was; none for signing in.
     #[error("rate limited")]
-    RateLimited { retry_after_s: u64 },
+    RateLimited {
+        retry_after_s: u64,
+        limit: Option<RateLimitKind>,
+    },
     #[error("current password is wrong")]
     WrongPassword,
     #[error("forbidden")]
@@ -88,14 +92,19 @@ impl IntoResponse for AppError {
             AppError::InvalidRequest(why) => why.clone(),
             other => other.to_string(),
         };
+        let limit = match &self {
+            AppError::RateLimited { limit, .. } => *limit,
+            _ => None,
+        };
         let body = ErrorBody {
             error: ErrorDetail {
                 code: self.code(),
                 message,
+                limit,
             },
         };
         let mut resp = (self.status(), Json(body)).into_response();
-        if let AppError::RateLimited { retry_after_s } = self
+        if let AppError::RateLimited { retry_after_s, .. } = self
             && let Ok(v) = HeaderValue::from_str(&retry_after_s.to_string())
         {
             resp.headers_mut().insert(header::RETRY_AFTER, v);

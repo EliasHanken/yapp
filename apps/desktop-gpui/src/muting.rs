@@ -5,7 +5,6 @@
 use gpui::Context;
 use yapp_domain::ChannelId;
 
-use crate::errors;
 use crate::shell::Shell;
 
 impl Shell {
@@ -29,14 +28,14 @@ impl Shell {
             .rt
             .spawn(async move { client.set_muted(channel, on).await });
         cx.spawn(async move |this, cx| {
-            let error = match job.await {
-                Ok(Ok(())) => return,
-                Ok(Err(e)) => errors::user_message(&e, "the server"),
-                Err(e) => e.to_string(),
-            };
+            let result = job.await;
             let _ = this.update(cx, |this, cx| {
-                let what = if on { "muted" } else { "unmuted" };
-                this.composer_error = Some(format!("Not {what}: {error}"));
+                let what = if on { "Not muted" } else { "Not unmuted" };
+                match result {
+                    Ok(Ok(())) => return,
+                    Ok(Err(e)) => this.show_failure(Some(what), &e, cx),
+                    Err(e) => this.show_problem(format!("{what}: {e}")),
+                }
                 cx.notify();
             });
         })

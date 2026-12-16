@@ -17,6 +17,7 @@ mod bridge;
 mod calls;
 mod channel_editor;
 mod composer;
+mod composer_notice;
 mod custom_emoji;
 mod details;
 mod draft_gif;

@@ -101,7 +101,10 @@ pub async fn login(
     let Json(req) = body.map_err(json_error)?;
     let username = Username::parse(&req.username).map_err(|_| AppError::Unauthorized)?;
     let keys = login_limit_keys(client.limit_key(), username.as_str());
-    let limited = |r: auth::RetryAfter| AppError::RateLimited { retry_after_s: r.0 };
+    let limited = |r: auth::RetryAfter| AppError::RateLimited {
+        retry_after_s: r.0,
+        limit: None,
+    };
     state.login_ip_limiter.check(&keys[0]).map_err(limited)?;
     state.login_limiter.check(&keys[1]).map_err(limited)?;
     let network = client.network();
@@ -188,7 +191,10 @@ pub async fn change_password(
     state
         .login_limiter
         .check(&password_change_key(&session))
-        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+        .map_err(|r| AppError::RateLimited {
+            retry_after_s: r.0,
+            limit: None,
+        })?;
     let revoked = auth::change_password(
         &state.pool,
         session.user.id,
@@ -328,7 +334,10 @@ pub async fn register(
     state
         .login_ip_limiter
         .check(&format!("register:{}", client.limit_key()))
-        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+        .map_err(|r| AppError::RateLimited {
+            retry_after_s: r.0,
+            limit: None,
+        })?;
     let invalid = |e: &dyn std::fmt::Display| AppError::InvalidRequest(e.to_string());
     let registration = Registration {
         invite: &req.invite,

@@ -200,6 +200,8 @@ async fn send_rate_limit_returns_429_with_retry_after(pool: PgPool) {
         .parse()
         .unwrap();
     assert!((1..=10).contains(&retry));
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(body["error"]["limit"], "messages", "it says which limit");
 }
 
 #[sqlx::test(migrations = "./migrations")]

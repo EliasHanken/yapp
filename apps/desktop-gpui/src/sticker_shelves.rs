@@ -418,11 +418,11 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
-                this.composer_error = match result {
-                    Ok(Ok(_)) => None,
-                    Ok(Err(e)) => Some(errors::user_message(&e, "the server")),
-                    Err(e) => Some(e.to_string()),
-                };
+                match result {
+                    Ok(Ok(_)) => this.drop_problem(),
+                    Ok(Err(e)) => this.show_failure(None, &e, cx),
+                    Err(e) => this.show_problem(e.to_string()),
+                }
                 cx.notify();
             });
         })

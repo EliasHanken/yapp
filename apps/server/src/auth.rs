@@ -572,4 +572,23 @@ impl LoginLimiter {
         q.push_back(now);
         Ok(())
     }
+
+    /// How many attempts `key` has in the window.
+    pub fn counted(&self, key: &str) -> usize {
+        let now = Instant::now();
+        let hits = self.hits.lock().unwrap_or_else(|p| p.into_inner());
+        hits.get(key).map_or(0, |q| {
+            q.iter()
+                .filter(|t| now.duration_since(**t) < self.window)
+                .count()
+        })
+    }
+
+    /// Take back `key`'s newest attempt, if it has one in the window.
+    pub fn forgive(&self, key: &str) {
+        let mut hits = self.hits.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(q) = hits.get_mut(key) {
+            q.pop_back();
+        }
+    }
 }
