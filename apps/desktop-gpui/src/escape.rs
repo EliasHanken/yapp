@@ -1,8 +1,8 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (a question, a panel, a menu, an enlarged share, an edit, quick reactions,
-//! suggestions, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
-//! boxes see Escape first; the composer and the edit box hand it here, so it works the same
-//! from them.
+//! press (a question, a panel, a menu, your profile card, an enlarged share, an edit,
+//! quick reactions, suggestions, a GIF in the draft, a reply, a thread, a text selection,
+//! a highlight). Text boxes see Escape first; the composer and the edit box hand it here,
+//! so it works the same from them.
 
 use gpui::{Context, Window};
 
@@ -14,6 +14,7 @@ pub(crate) enum Layer {
     Confirm,
     Panel,
     StatusMenu,
+    ProfileCard,
     CallDetails,
     EnlargedShare,
     Edit,
@@ -29,10 +30,11 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 14] = [
+    const TOP_FIRST: [Layer; 15] = [
         Layer::Confirm,
         Layer::Panel,
         Layer::StatusMenu,
+        Layer::ProfileCard,
         Layer::CallDetails,
         Layer::EnlargedShare,
         Layer::Edit,
@@ -61,6 +63,7 @@ impl Shell {
         match layer {
             Layer::Panel => self.close_modal(window, cx),
             Layer::StatusMenu => self.status_menu.close(),
+            Layer::ProfileCard => self.close_profile_card(window, cx),
             Layer::CallDetails => self.call_details.close(),
             Layer::EnlargedShare => self.enlarged_share = None,
             Layer::Edit => self.cancel_edit(window, cx),
@@ -117,6 +120,18 @@ mod tests {
             "the GIF above the reply it answers with"
         );
         assert_eq!(topmost(|l| l == Layer::Highlight), Some(Layer::Highlight));
+        let open = [Layer::Thread, Layer::ProfileCard, Layer::Panel];
+        assert_eq!(
+            topmost(|l| open.contains(&l)),
+            Some(Layer::Panel),
+            "Settings, opened from the card, closes before the card"
+        );
+        let open = [Layer::Edit, Layer::ProfileCard];
+        assert_eq!(
+            topmost(|l| open.contains(&l)),
+            Some(Layer::ProfileCard),
+            "your profile card floats over the messages"
+        );
         let open = [Layer::EnlargedShare, Layer::Edit, Layer::Selection];
         assert_eq!(
             topmost(|l| open.contains(&l)),

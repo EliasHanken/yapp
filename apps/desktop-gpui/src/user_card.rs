@@ -1,11 +1,12 @@
-//! The profile bar at the bottom of the sidebar: your picture with your status on it
-//! (it opens the status menu), your name and status (they open your profile), and the
-//! Settings gear.
+//! The profile bar at the bottom of the sidebar: your picture and your name (they open
+//! your profile card), the status on your picture's corner (it opens the status menu),
+//! and the Settings gear.
 
 use gpui::{
-    Anchor, AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    MouseDownEvent, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, MouseDownEvent, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _,
+    px,
 };
 use yapp_client_core::ConnectionState;
 use yapp_domain::{Presence, Status};
@@ -15,7 +16,7 @@ use crate::popover;
 use crate::shell::Shell;
 use crate::status;
 use crate::theme::Theme;
-use crate::ui::avatar::{self, AvatarSize};
+use crate::ui::avatar::AvatarSize;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
 
@@ -49,7 +50,6 @@ impl Shell {
         } else {
             self.client.my_status()
         };
-        let picture = avatar::with_status(picture, AVATAR, shown, c.sidebar, &t);
         // Under the name: a connection problem if there is one, else your status unless
         // it's plain online (the dot says that), else your username.
         let (caption, caption_color) = match (&self.connection, self.fixture) {
@@ -69,34 +69,26 @@ impl Shell {
             (ConnectionState::AuthExpired, _) => ("Session expired".to_string(), c.danger),
         };
         let open = self.status_menu.is_open();
-        let status_button = div()
-            .id("status-button")
-            .role(Role::Button)
-            .aria_label(SharedString::from(format!(
-                "{}. Choose a status",
-                status::label(shown)
-            )))
-            .tab_stop(!self.fixture)
-            .flex_none()
-            .p(px(3.0))
-            .rounded_full()
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .when(open, |d| d.bg(c.hover))
-            .when(!self.fixture, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.bg(c.hover))
-                    .focus_visible(|s| s.border_color(c.focus_ring))
-                    .on_click(cx.listener(|this, click, window, cx| {
-                        this.status_menu.clicked(popover::pressed_at(click));
-                        this.presence_error = None;
-                        if this.status_menu.is_open() {
-                            this.status_menu_keys.opened(window, cx);
-                        }
-                        cx.notify();
-                    }))
-            })
-            .child(picture);
+        let card_open = self.profile_card.is_open();
+        let picture = picture_and_status(
+            picture,
+            shown,
+            !self.fixture,
+            open,
+            &t,
+            cx.listener(|this, click, window, cx| {
+                this.toggle_profile_card(popover::pressed_at(click), window, cx)
+            }),
+            cx.listener(|this, click, window, cx| {
+                this.profile_card.close();
+                this.status_menu.clicked(popover::pressed_at(click));
+                this.presence_error = None;
+                if this.status_menu.is_open() {
+                    this.status_menu_keys.opened(window, cx);
+                }
+                cx.notify();
+            }),
+        );
         let name = div()
             .id("profile-button")
             .role(Role::Button)
@@ -104,6 +96,7 @@ impl Shell {
                 "{}, {caption}. Your profile",
                 me.display_name
             )))
+            .aria_expanded(card_open)
             .tab_stop(!self.fixture)
             .flex_1()
             .min_w_0()
@@ -114,13 +107,13 @@ impl Shell {
             .border_color(gpui::transparent_black())
             .flex()
             .flex_col()
+            .when(card_open, |d| d.bg(c.hover))
             .when(!self.fixture, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(c.hover))
                     .focus_visible(|s| s.border_color(c.focus_ring))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.status_menu.close();
-                        this.toggle_settings(window, cx)
+                    .on_click(cx.listener(|this, click, window, cx| {
+                        this.toggle_profile_card(popover::pressed_at(click), window, cx)
                     }))
             })
             .child(
@@ -146,7 +139,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap(Theme::space(1))
-            .child(status_button)
+            .child(picture)
             .child(name)
             .when(!self.fixture, |d| {
                 d.child(
@@ -155,12 +148,28 @@ impl Shell {
                         .build(&t)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.status_menu.close();
+                            this.profile_card.close();
                             this.toggle_settings(window, cx)
                         })),
                 )
             })
             // The menu floats above the window from the bar's top-left corner, so the
             // sidebar's width and edge don't box it in; it stays inside the window.
+            .when(card_open, |d| {
+                let card = self.render_profile_card(cx);
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(Theme::space(2))
+                        .child(menu::floating(
+                            card,
+                            Anchor::BottomLeft,
+                            point(px(0.0), px(-6.0)),
+                            None,
+                        )),
+                )
+            })
             .when(open, |d| {
                 let menu = self.render_status_menu(connected, cx);
                 d.child(
@@ -249,6 +258,53 @@ impl Shell {
         })
         .detach();
     }
+}
+
+/// Your picture, which opens your profile card, with your status on its corner as a
+/// button of its own, which opens the status menu (#145). The badge is drawn over the
+/// picture and takes the press, so a click on it never reaches the picture too. Only
+/// the badge is a tab stop: from the keyboard, your name opens the card. While not
+/// `active` (the offline fixture) neither does anything.
+fn picture_and_status(
+    picture: AnyElement,
+    shown: Status,
+    active: bool,
+    menu_open: bool,
+    t: &Theme,
+    on_picture: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_status: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let c = t.colors;
+    let picture = div()
+        .id("profile-picture")
+        .role(Role::Button)
+        .aria_label("Your profile")
+        .size_full()
+        .when(active, |d| d.cursor_pointer().on_click(on_picture))
+        .child(picture);
+    let badge = status::corner_badge(AVATAR.px(), shown, c.sidebar, t)
+        .id("status-button")
+        .role(Role::Button)
+        .aria_label(SharedString::from(format!(
+            "{}. Choose a status",
+            status::label(shown)
+        )))
+        .aria_expanded(menu_open)
+        .tab_stop(active)
+        .occlude()
+        .when(active, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.bg(c.hover))
+                .focus_visible(|s| s.bg(c.focus_ring))
+                .on_click(on_status)
+        });
+    div()
+        .flex_none()
+        .relative()
+        .m(Theme::space(1))
+        .size(px(AVATAR.px()))
+        .child(picture)
+        .child(badge)
 }
 
 /// The status menu: the four statuses, `mine` ticked, then `note` (a problem or a hint)
@@ -381,6 +437,55 @@ mod tests {
         );
         cx.simulate_keystrokes("escape");
         assert_eq!(heard.borrow().last(), Some(&MenuEvent::Dismissed));
+    }
+
+    struct Picture {
+        heard: Rc<RefCell<Vec<&'static str>>>,
+    }
+
+    impl Render for Picture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(true);
+            let (profile, status) = (self.heard.clone(), self.heard.clone());
+            // The picture's top-left corner sits at (PAD, PAD) less the slot's margin.
+            div().size_full().p(px(PAD)).child(picture_and_status(
+                div().size_full().bg(t.colors.accent).into_any_element(),
+                Status::Online,
+                true,
+                false,
+                &t,
+                move |_, _, _| profile.borrow_mut().push("profile"),
+                move |_, _, _| status.borrow_mut().push("status"),
+            ))
+        }
+    }
+
+    const PAD: f32 = 20.0;
+
+    #[gpui::test]
+    fn the_status_dot_opens_the_status_menu_and_the_picture_opens_your_profile(
+        cx: &mut TestAppContext,
+    ) {
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let log = heard.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Picture { heard: log });
+        cx.run_until_parked();
+        let size = AVATAR.px();
+        let origin = PAD + f32::from(Theme::space(1));
+
+        // The middle of the badge, on the picture's bottom-right corner.
+        let corner = origin + size - 1.0;
+        cx.simulate_click(point(px(corner), px(corner)), gpui::Modifiers::none());
+        assert_eq!(*heard.borrow(), ["status"], "the dot alone takes the press");
+
+        let middle = origin + size / 3.0;
+        cx.simulate_click(point(px(middle), px(middle)), gpui::Modifiers::none());
+        assert_eq!(*heard.borrow(), ["status", "profile"]);
+
+        let tree = crate::a11y_tree::tree(cx);
+        assert!(tree.labelled("Your profile").accepts("Click"));
+        let dot = tree.labelled("Online. Choose a status");
+        assert!(dot.accepts("Click"));
     }
 
     #[gpui::test]

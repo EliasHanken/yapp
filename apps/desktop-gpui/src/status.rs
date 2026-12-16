@@ -3,7 +3,7 @@
 //! online is a filled dot, idle a crescent, do not disturb a dot with a bar, offline a
 //! ring.
 
-use gpui::{AnyElement, Hsla, IntoElement, ParentElement as _, Styled as _, div, px};
+use gpui::{AnyElement, Div, Hsla, IntoElement, ParentElement as _, Styled as _, div, px};
 use yapp_domain::{Presence, Status};
 
 use crate::theme::Theme;
@@ -95,23 +95,27 @@ pub fn with_status(
     ring: Hsla,
     t: &Theme,
 ) -> AnyElement {
-    let crate::ui::avatar::Badge { dot, ring: border } = crate::ui::avatar::badge_for(size);
     div()
         .flex_none()
         .relative()
         .size(px(size))
         .child(avatar)
-        .child(
-            div()
-                .absolute()
-                .right(px(-border - 1.0))
-                .bottom(px(-border - 1.0))
-                .p(px(border))
-                .rounded_full()
-                .bg(ring)
-                .child(badge(status, dot, ring, t)),
-        )
+        .child(corner_badge(size, status, ring, t))
         .into_any_element()
+}
+
+/// The badge for a picture `size` across, placed on its bottom-right corner: put it in
+/// a relatively positioned box the picture's size. Ringed in `ring`, the colour behind.
+pub fn corner_badge(size: f32, status: Status, ring: Hsla, t: &Theme) -> Div {
+    let crate::ui::avatar::Badge { dot, ring: border } = crate::ui::avatar::badge_for(size);
+    div()
+        .absolute()
+        .right(px(-border - 1.0))
+        .bottom(px(-border - 1.0))
+        .p(px(border))
+        .rounded_full()
+        .bg(ring)
+        .child(badge(status, dot, ring, t))
 }
 
 #[cfg(test)]

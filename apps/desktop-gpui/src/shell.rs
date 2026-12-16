@@ -141,6 +141,12 @@ pub struct Shell {
     pub(crate) status_menu: crate::popover::PopoverToggle,
     /// The status menu's highlight and keys.
     pub(crate) status_menu_keys: crate::ui::menu::MenuState,
+    /// Your profile card over the user card (#145).
+    pub(crate) profile_card: crate::popover::PopoverToggle,
+    /// Where the keys go while your profile card is open.
+    pub(crate) profile_card_focus: FocusHandle,
+    /// Your profile as last fetched for the card: its bio and banner.
+    pub(crate) my_profile: crate::remote::Remote<yapp_protocol::http::ProfileDto>,
     /// The toast over the page ("Muted #general. Undo").
     pub(crate) toasts: crate::ui::toast::Toasts<Shell>,
     /// The call's details over the voice bar's connection bars.
@@ -345,6 +351,9 @@ impl Shell {
             signing_out: false,
             status_menu: Default::default(),
             status_menu_keys: crate::ui::menu::MenuState::new(cx),
+            profile_card: Default::default(),
+            profile_card_focus: cx.focus_handle(),
+            my_profile: crate::remote::Remote::Loading,
             toasts: Default::default(),
             call_details: Default::default(),
             call_report_copied: false,
@@ -871,6 +880,7 @@ impl Shell {
         match layer {
             Layer::Panel => self.modal.is_some(),
             Layer::StatusMenu => self.status_menu.is_open(),
+            Layer::ProfileCard => self.profile_card.is_open(),
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()
             }
