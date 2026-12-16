@@ -4,6 +4,7 @@
 //! join their workspace (`creates_accounts` false). Codes are random 256-bit tokens
 //! stored only as SHA-256 hashes, like session tokens (ADR-0006).
 
+use crate::apps::outbox;
 use anyhow::Context as _;
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -275,6 +276,7 @@ pub async fn register(
         .bind(id.as_uuid())
         .execute(&mut *tx)
         .await?;
+        outbox::member_joined(&mut tx, WorkspaceId::from_uuid(ws), id).await?;
     }
     let (token, session) = auth::insert_session(&mut *tx, id, meta).await?;
     tx.commit().await?;
@@ -331,6 +333,7 @@ pub async fn join(pool: &PgPool, user: UserId, code: &str) -> Result<WorkspaceId
             .bind(invite)
             .execute(&mut *tx)
             .await?;
+        outbox::member_joined(&mut tx, WorkspaceId::from_uuid(workspace), user).await?;
     }
     tx.commit().await?;
     Ok(WorkspaceId::from_uuid(workspace))

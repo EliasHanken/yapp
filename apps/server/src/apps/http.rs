@@ -11,7 +11,7 @@ use yapp_domain::{AppId, ChannelId, InstallationId, MessageId, WorkspaceId};
 use yapp_protocol::apps::{
     AppDto, Approval, BotSelfDto, BotTokenResponse, InstallAppRequest, InstallAppResponse,
     InstallationDto, ListAppsResponse, ListInstallationsResponse, ManifestUpload,
-    RegisterAppResponse, SetKilledRequest,
+    RegisterAppResponse, SetKilledRequest, WebhookDto,
 };
 use yapp_protocol::bot::{
     BotEditRequest, BotHistoryResponse, BotMembersResponse, BotMessageDto, BotPostRequest,
@@ -186,6 +186,26 @@ pub async fn uninstall(
     // Like removing a member: anything the bot had open loses what it could read.
     state.access_changed(&[bot]).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /v1/apps/{id}/webhook`: the developer sets or clears where events go.
+pub async fn set_webhook(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(app): Path<String>,
+    body: Result<Json<WebhookDto>, JsonRejection>,
+) -> Result<Json<WebhookDto>, AppError> {
+    let app = parse_id::<AppId>(&app)?;
+    let Json(req) = body.map_err(json_error)?;
+    let url = registry::set_webhook(
+        &state.pool,
+        session.user.id,
+        app,
+        req.url.as_deref(),
+        state.config.delivery.development,
+    )
+    .await?;
+    Ok(Json(WebhookDto { url }))
 }
 
 /// `GET /v1/bot/me`: the bot, by its token.

@@ -13,6 +13,7 @@ use yapp_protocol::http::{
     WorkspaceDto,
 };
 
+use crate::apps::outbox;
 use crate::authz;
 use crate::blocks;
 use crate::db::is_unique_violation;
@@ -384,6 +385,9 @@ async fn try_post(
         .await?;
     let message = row.into_dto().map_err(PostError::App)?;
     let thread = thread_of(&mut tx, &message).await.map_err(PostError::App)?;
+    outbox::message_created(&mut tx, &message)
+        .await
+        .map_err(PostError::App)?;
     tx.commit().await?;
     Ok(PostOutcome::Created(Posted { message, thread }))
 }
@@ -569,11 +573,18 @@ pub(crate) async fn take_rev(
 
 /// Apply a change under the lock: set `rev` on the message and the channel, then read
 /// the message back.
+/// What a change to a message tells bots ([`outbox`]).
+enum Change {
+    Edited,
+    DeletedBy(UserId),
+}
+
 async fn finish_change(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     channel: ChannelId,
     message: MessageId,
     rev: i64,
+    change: Change,
 ) -> Result<MessageDto, AppError> {
     sqlx::query("UPDATE channels SET last_rev = $2 WHERE id = $1")
         .bind(channel.as_uuid())
@@ -584,8 +595,15 @@ async fn finish_change(
         .bind(message.as_uuid())
         .fetch_one(&mut *tx)
         .await?;
+    let changed = row.into_dto()?;
+    match change {
+        Change::Edited => outbox::message_updated(&mut tx, &changed).await?,
+        Change::DeletedBy(actor) => {
+            outbox::message_deleted(&mut tx, channel, message, actor).await?;
+        }
+    }
     tx.commit().await?;
-    row.into_dto()
+    Ok(changed)
 }
 
 /// Replace the text of your own message. Deleted messages can't be edited.
@@ -665,7 +683,7 @@ pub async fn edit_message(
     .execute(&mut *tx)
     .await?;
     Ok(Edited {
-        message: finish_change(tx, channel, message, found.rev).await?,
+        message: finish_change(tx, channel, message, found.rev, Change::Edited).await?,
         files: removed.into_iter().map(AttachmentId::from_uuid).collect(),
     })
 }
@@ -759,7 +777,8 @@ pub async fn delete_message(
         }
         None => None,
     };
-    let tombstone = finish_change(tx, channel, message, found.rev).await?;
+    let tombstone =
+        finish_change(tx, channel, message, found.rev, Change::DeletedBy(actor)).await?;
     Ok(Deleted {
         tombstone,
         changed: true,

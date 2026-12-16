@@ -59,6 +59,14 @@ pub struct SetKilledRequest {
     pub killed: bool,
 }
 
+/// `PUT /v1/apps/{id}/webhook` (the developer): where the app gets its events, or `null`
+/// for the bot gateway. The answer is the address as stored. Only the developer sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebhookDto {
+    pub url: Option<String>,
+}
+
 /// What an admin approves: the exact version and scopes they were shown. The server
 /// refuses (`manifest_changed`) if the app's latest version differs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

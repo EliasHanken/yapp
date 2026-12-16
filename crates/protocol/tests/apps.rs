@@ -131,6 +131,18 @@ fn golden_apps() {
 }
 
 #[test]
+fn a_webhook_address_is_a_string_or_null() {
+    check(
+        "app_webhook",
+        &WebhookDto {
+            url: Some("https://bot.example.com/yapp".into()),
+        },
+    );
+    let cleared: WebhookDto = serde_json::from_value(json!({ "url": null })).unwrap();
+    assert_eq!(cleared.url, None);
+}
+
+#[test]
 fn the_new_error_codes_have_their_names() {
     for (code, name) in [
         (ErrorCode::InvalidManifest, "invalid_manifest"),

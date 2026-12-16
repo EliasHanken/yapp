@@ -102,6 +102,11 @@ id_type!(
     InstallationId
 );
 id_type!(
+    /// One event for one installation (ADR-0016 section 4): the same on every retry, so a
+    /// bot deduplicates by it.
+    DeliveryId
+);
+id_type!(
     /// Client-generated idempotency key for a message send (ADR-0004).
     ClientMessageId
 );

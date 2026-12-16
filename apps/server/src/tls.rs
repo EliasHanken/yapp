@@ -273,6 +273,14 @@ impl axum::serve::Listener for TlsListener {
 /// provider, ignores proxy settings and follows no redirects, so the credentials it
 /// carries go to the configured address only.
 pub fn service_client(timeout: std::time::Duration) -> anyhow::Result<reqwest::Client> {
+    Ok(service_client_builder(timeout)?.build()?)
+}
+
+/// [`service_client`], not yet built, for a caller that adds to it (webhooks resolve
+/// names through their own guard).
+pub fn service_client_builder(
+    timeout: std::time::Duration,
+) -> anyhow::Result<reqwest::ClientBuilder> {
     let mut roots = rustls::RootCertStore::empty();
     for cert in rustls_native_certs::load_native_certs().certs {
         let _ = roots.add(cert);
@@ -286,6 +294,5 @@ pub fn service_client(timeout: std::time::Duration) -> anyhow::Result<reqwest::C
         .timeout(timeout)
         .connect_timeout(timeout)
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?)
+        .redirect(reqwest::redirect::Policy::none()))
 }
