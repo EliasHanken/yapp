@@ -203,7 +203,7 @@ pub enum DisplayNameError {
 }
 
 /// The name people see next to messages: trimmed, 1 to 64 characters, single line, with
-/// no hidden characters ([`is_hidden_char`]).
+/// no hidden characters ([`has_hidden_characters`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct DisplayName(String);
@@ -272,12 +272,47 @@ enum LineError {
     TooLong,
 }
 
-/// Is `c` invisible or a line break, so that text holding it can pass for other text?
-/// Every character in the Unicode general categories Cc (controls), Cf (formats: zero-width
-/// characters, text-direction marks, the byte order mark, the soft hyphen, tags), Zl and
-/// Zp (line and paragraph separators). Names people see must not contain any.
-/// (This refuses zero-width joiners, so emoji built from several with them can't be used.)
-pub fn is_hidden_char(c: char) -> bool {
+/// Does `text` hold a character that is invisible or breaks a line, so that it could
+/// pass for other text? Names people see must not. That is every character in the
+/// Unicode general categories Cc (controls), Zl and Zp (line and paragraph separators)
+/// and Cf (formats: zero-width characters, text-direction marks, the byte order mark,
+/// the soft hyphen, tags), except where a format character does visible work:
+///
+/// - a zero-width joiner (U+200D) inside an emoji sequence, between two emoji
+///   (`👨‍👩‍👧`, `🏳️‍🌈`);
+/// - a zero-width non-joiner (U+200C) between two letters or marks, as Persian, Urdu and
+///   several Indic scripts need;
+/// - tags in a subdivision flag: U+1F3F4, then tag characters, then the cancel tag
+///   U+E007F (`🏴󠁧󠁢󠁳󠁣󠁴󠁿`).
+///
+/// Anything else in Cf is refused, and so is a joiner or tag out of place (at either end,
+/// doubled, next to a space, a lone tag).
+pub fn has_hidden_characters(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == BLACK_FLAG
+            && let Some(end) = flag_tags_end(&chars, i + 1)
+        {
+            i = end;
+            continue;
+        }
+        if is_hidden_char(chars[i]) && !is_joining(&chars, i) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+const ZWJ: char = '\u{200D}';
+const ZWNJ: char = '\u{200C}';
+const BLACK_FLAG: char = '\u{1F3F4}';
+const CANCEL_TAG: char = '\u{E007F}';
+const EMOJI_PRESENTATION: char = '\u{FE0F}';
+
+/// Cc, Cf, Zl or Zp: the categories [`has_hidden_characters`] starts from.
+fn is_hidden_char(c: char) -> bool {
     use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
     matches!(
         c.general_category(),
@@ -288,14 +323,66 @@ pub fn is_hidden_char(c: char) -> bool {
     )
 }
 
-/// `input` trimmed, if it is non-empty, has no hidden characters ([`is_hidden_char`], so
-/// no line breaks) and is at most `max` characters long.
+/// Where a subdivision flag's tags starting at `start` end (one past the cancel tag):
+/// at least one tag character, then the cancel tag. `None` if they don't form one.
+fn flag_tags_end(chars: &[char], start: usize) -> Option<usize> {
+    let tags = chars[start.min(chars.len())..]
+        .iter()
+        .take_while(|c| ('\u{E0020}'..='\u{E007E}').contains(*c))
+        .count();
+    let cancel = start + tags;
+    (tags > 0 && chars.get(cancel) == Some(&CANCEL_TAG)).then_some(cancel + 1)
+}
+
+/// Is the joiner or non-joiner at `i` doing visible work where it is?
+fn is_joining(chars: &[char], i: usize) -> bool {
+    let next = chars.get(i + 1).copied();
+    match chars[i] {
+        ZWJ => ends_an_emoji(&chars[..i]) && next.is_some_and(is_pictographic),
+        ZWNJ => i > 0 && is_letter_or_mark(chars[i - 1]) && next.is_some_and(is_letter_or_mark),
+        _ => false,
+    }
+}
+
+/// Does `before` end with an emoji: a pictograph, or one followed by its emoji
+/// presentation selector or a skin-tone modifier?
+fn ends_an_emoji(before: &[char]) -> bool {
+    match before {
+        [.., base, EMOJI_PRESENTATION] | [.., base, '\u{1F3FB}'..='\u{1F3FF}'] => {
+            is_pictographic(*base)
+        }
+        [.., last] => is_pictographic(*last),
+        [] => false,
+    }
+}
+
+/// An emoji's picture, standing in for Unicode's Extended_Pictographic, which the
+/// properties crate doesn't carry: `Emoji=Yes`, less what only builds other emoji
+/// (digits, `#`, `*`, regional indicators, skin-tone modifiers).
+fn is_pictographic(c: char) -> bool {
+    use unicode_properties::UnicodeEmoji;
+    !c.is_ascii()
+        && c.is_emoji_char()
+        && !('\u{1F1E6}'..='\u{1F1FF}').contains(&c)
+        && !('\u{1F3FB}'..='\u{1F3FF}').contains(&c)
+}
+
+fn is_letter_or_mark(c: char) -> bool {
+    use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+    matches!(
+        c.general_category_group(),
+        GeneralCategoryGroup::Letter | GeneralCategoryGroup::Mark
+    )
+}
+
+/// `input` trimmed, if it is non-empty, has no hidden characters
+/// ([`has_hidden_characters`], so no line breaks) and is at most `max` characters long.
 fn single_line(input: &str, max: usize) -> Result<String, LineError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(LineError::Empty);
     }
-    if trimmed.chars().any(is_hidden_char) {
+    if has_hidden_characters(trimmed) {
         return Err(LineError::Control);
     }
     if trimmed.chars().count() > max {

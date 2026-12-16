@@ -133,7 +133,7 @@ fn at(prefix: &str, key: &str) -> String {
 /// error, and without hidden characters.
 fn shown(text: &str) -> String {
     text.chars()
-        .filter(|c| !yapp_domain::is_hidden_char(*c))
+        .filter(|c| !yapp_domain::has_hidden_characters(c.encode_utf8(&mut [0; 4])))
         .take(40)
         .collect()
 }

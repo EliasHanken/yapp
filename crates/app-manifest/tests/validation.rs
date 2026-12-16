@@ -462,7 +462,7 @@ fn names_refuse_line_and_paragraph_separators() {
 
 #[test]
 fn names_refuse_zero_width_characters() {
-    for c in ['\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}'] {
+    for c in ['\u{200B}', '\u{200D}', '\u{2060}'] {
         assert_eq!(
             name_with(c),
             [FieldError::new("name", Problem::ControlCharacters)]
@@ -492,11 +492,15 @@ fn names_refuse_tag_characters() {
 
 #[test]
 fn names_with_accents_and_emoji_still_pass() {
-    let toml = MINIMAL.replace("\"Hello\"", "\"Zoë's Poll 🎉\"");
-    assert_eq!(
-        Manifest::from_toml(&toml).expect("valid").name(),
-        "Zoë's Poll 🎉"
-    );
+    for name in [
+        "Zoë's Poll 🎉",
+        "Family \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+        "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F} Poll",
+        "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}",
+    ] {
+        let toml = MINIMAL.replace("\"Hello\"", &format!("\"{name}\""));
+        assert_eq!(Manifest::from_toml(&toml).expect(name).name(), name);
+    }
 }
 
 #[test]

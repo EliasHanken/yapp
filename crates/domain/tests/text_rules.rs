@@ -231,7 +231,8 @@ fn display_names_refuse_line_and_paragraph_separators() {
 
 #[test]
 fn display_names_refuse_zero_width_characters() {
-    for c in ['\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}'] {
+    // Between two Latin letters: a joiner there joins nothing, and the others never do.
+    for c in ['\u{200B}', '\u{200D}', '\u{2060}'] {
         assert!(display_name_refused(c), "{:04X}", c as u32);
     }
 }
@@ -279,4 +280,70 @@ fn workspace_names_refuse_invisible_characters_too() {
         WorkspaceName::parse("Team\u{200B}"),
         Err(WorkspaceNameError::Control)
     );
+}
+
+fn display_name_ok(name: &str) -> bool {
+    yapp_domain::DisplayName::parse(name).is_ok()
+}
+
+#[test]
+fn display_names_keep_emoji_joined_with_a_zero_width_joiner() {
+    for name in [
+        "Family \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+        "Pride \u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",
+        "Dev \u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}",
+        "Red hair \u{1F468}\u{200D}\u{1F9B0}",
+    ] {
+        assert!(display_name_ok(name), "{name:?}");
+    }
+}
+
+#[test]
+fn display_names_keep_subdivision_flags() {
+    // Scotland: a black flag, the tags `gbsct`, and the cancel tag.
+    let scotland = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}";
+    assert!(display_name_ok(&format!("Ailsa {scotland}")));
+}
+
+#[test]
+fn display_names_keep_a_non_joiner_between_letters() {
+    // Persian `mikhaham` ("I want"), written with a zero-width non-joiner.
+    assert!(display_name_ok(
+        "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}"
+    ));
+    // Hindi: a non-joiner after a virama (a mark) keeps the half form.
+    assert!(display_name_ok("\u{0915}\u{094D}\u{200C}\u{0937}"));
+    assert!(display_name_ok("Auf\u{200C}lage"));
+}
+
+#[test]
+fn display_names_refuse_joiners_out_of_place() {
+    for name in [
+        "a\u{200D}b",                         // a joiner between letters
+        "\u{200D}\u{1F468}",                  // at the start
+        "\u{1F468}\u{200D}",                  // at the end
+        "\u{1F468}\u{200D}\u{200D}\u{1F469}", // doubled
+        "\u{1F468} \u{200D}\u{1F469}",        // next to a space
+        "\u{200C}abc",                        // a non-joiner at the start
+        "abc\u{200C}",                        // at the end
+        "ab\u{200C}\u{200C}c",                // doubled
+        "ab \u{200C}c",                       // next to a space
+        "1\u{200C}2",                         // between digits
+        "\u{1F468}\u{200C}\u{1F469}",         // between emoji
+    ] {
+        assert!(!display_name_ok(name), "{name:?}");
+    }
+}
+
+#[test]
+fn display_names_refuse_tags_outside_a_flag() {
+    for name in [
+        "a\u{E0067}b",                          // a lone tag
+        "\u{1F3F4}\u{E0067}\u{E0062}",          // a flag never ended
+        "\u{1F3F4}\u{E007F}",                   // ended with nothing in it
+        "\u{1F600}\u{E0067}\u{E0062}\u{E007F}", // tags after another emoji
+        "\u{1F3F4}\u{E0067}\u{E007F}\u{E0067}", // a tag after the flag ended
+    ] {
+        assert!(!display_name_ok(name), "{name:?}");
+    }
 }

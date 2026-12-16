@@ -73,12 +73,12 @@ pub(crate) fn check_key(key: &str) -> Result<(), Problem> {
 }
 
 /// Text shown to people: trimmed, one line, no hidden characters (the same rule as
-/// people's display names, [`yapp_domain::is_hidden_char`]: an invisible or line-breaking
+/// people's display names, [`yapp_domain::has_hidden_characters`]: an invisible or line-breaking
 /// character would let one app's name pass for another's), at most `max` characters.
 /// `None` when it's blank.
 pub(crate) fn one_line(input: &str, max: usize) -> Result<Option<String>, Problem> {
     let text = input.trim();
-    if text.chars().any(yapp_domain::is_hidden_char) {
+    if yapp_domain::has_hidden_characters(text) {
         return Err(Problem::ControlCharacters);
     }
     if text.chars().count() > max {
