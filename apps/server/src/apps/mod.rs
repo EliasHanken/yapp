@@ -9,11 +9,13 @@
 pub mod api;
 pub mod bot;
 pub mod delivery;
+pub mod gateway;
 pub mod guard;
 pub mod http;
 pub mod installs;
 pub mod limits;
 pub mod outbox;
+pub mod queue;
 pub mod registry;
 pub mod rules;
 pub mod signing;

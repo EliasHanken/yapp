@@ -51,7 +51,7 @@ impl Drop for TaskGauge {
 
 /// Best effort: a client that stopped reading never gets the close frame, and is
 /// dropped when the write times out.
-async fn close_with(socket: &mut WebSocket, code: u16, limit: Duration) {
+pub(crate) async fn close_with(socket: &mut WebSocket, code: u16, limit: Duration) {
     let frame = Message::Close(Some(CloseFrame {
         code,
         reason: Utf8Bytes::from_static(""),
@@ -60,7 +60,11 @@ async fn close_with(socket: &mut WebSocket, code: u16, limit: Duration) {
 }
 
 /// Every gateway write is bounded so a client that stops reading cannot pin a task.
-async fn send_bounded(socket: &mut WebSocket, msg: Message, limit: Duration) -> Result<(), ()> {
+pub(crate) async fn send_bounded(
+    socket: &mut WebSocket,
+    msg: Message,
+    limit: Duration,
+) -> Result<(), ()> {
     match tokio::time::timeout(limit, socket.send(msg)).await {
         Ok(Ok(())) => Ok(()),
         _ => Err(()),

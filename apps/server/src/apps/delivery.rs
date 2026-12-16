@@ -22,15 +22,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sqlx::{FromRow, PgPool};
+use sqlx::FromRow;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{AppId, DeliveryId, InstallationId, WorkspaceId};
-use yapp_protocol::events::{EVENT_VERSION, Event, EventEnvelope};
 
 use crate::app::AppState;
+use crate::apps::queue::{self, Queued, Via};
 use crate::apps::{guard, signing};
-use crate::authz::readable_predicate;
 
 /// How events are sent. The defaults are the ADR's.
 #[derive(Debug, Clone)]
@@ -43,6 +41,9 @@ pub struct DeliveryConfig {
     pub keep_dead: Duration,
     /// A webhook must answer within this, connecting included.
     pub timeout: Duration,
+    /// How long the bot gateway waits for a bot's ack before the attempt counts as
+    /// failed.
+    pub ack_timeout: Duration,
     /// Lanes one installation may have in flight.
     pub lanes_per_installation: usize,
     /// Lanes one app may have in flight, across all its installations: one app installed
@@ -79,6 +80,7 @@ impl Default for DeliveryConfig {
             dead_after: min(24 * 60),
             keep_dead: min(7 * 24 * 60),
             timeout: Duration::from_secs(10),
+            ack_timeout: Duration::from_secs(30),
             lanes_per_installation: 4,
             // The smaller of 16 and a quarter of the instance's 64.
             lanes_per_app: 16,
@@ -287,19 +289,8 @@ impl Sender {
     /// One attempt at event `id`: re-check, send, and record how it went.
     async fn attempt(&self, id: Uuid) -> anyhow::Result<()> {
         let pool = &self.state.pool;
-        // Looked at again: the round's view may be stale (an attempt that just failed
-        // has rescheduled it, or one that succeeded has removed it).
-        let event = match sendable(pool, id).await? {
-            Next::Skip => return Ok(()),
-            Next::Drop => {
-                sqlx::query("DELETE FROM app_events WHERE id = $1")
-                    .bind(id)
-                    .execute(pool)
-                    .await?;
-                tracing::debug!(%id, "event dropped: no longer for this bot");
-                return Ok(());
-            }
-            Next::Send(event) => event,
+        let queue::Taken::Send(event) = queue::take(pool, id, Via::Webhook).await? else {
+            return Ok(());
         };
         let outcome = self.send(&event).await;
         let answered = !matches!(&outcome, Err(f) if f.slow);
@@ -309,45 +300,20 @@ impl Sender {
             .entry(event.app_id)
             .or_default()
             .record(answered, Instant::now(), &self.state.config.delivery);
-        match outcome.map_err(|f| f.why) {
-            Ok(()) => {
-                sqlx::query("DELETE FROM app_events WHERE id = $1")
-                    .bind(id)
-                    .execute(pool)
-                    .await?;
-            }
-            Err(why) => {
-                let config = &self.state.config.delivery;
-                let failures = u32::try_from(event.attempts).unwrap_or(0).saturating_add(1);
-                let wait = retry_delay(&config.retry_after, failures, jitter());
-                let dead: Option<bool> = sqlx::query_scalar(
-                    "UPDATE app_events SET attempts = attempts + 1, last_error = $2, \
-                     first_attempt_at = coalesce(first_attempt_at, now()), \
-                     next_attempt_at = now() + make_interval(secs => $3), \
-                     dead_at = CASE WHEN coalesce(first_attempt_at, now()) \
-                         <= now() - make_interval(secs => $4) THEN now() END, \
-                     data = CASE WHEN coalesce(first_attempt_at, now()) \
-                         <= now() - make_interval(secs => $4) THEN '{}'::jsonb ELSE data END \
-                     WHERE id = $1 RETURNING dead_at IS NOT NULL",
-                )
-                .bind(id)
-                .bind(&why)
-                .bind(wait.as_secs_f64())
-                .bind(config.dead_after.as_secs_f64())
-                .fetch_optional(pool)
-                .await?;
-                if dead == Some(true) {
-                    tracing::warn!(%id, installation = %event.installation_id, why, "event dead-lettered");
-                }
-            }
+        match outcome {
+            Ok(()) => queue::delivered(pool, id).await,
+            Err(f) => queue::failed(pool, &event, &f.why, &self.state.config.delivery).await,
         }
-        Ok(())
     }
 
     /// Post `event` to its webhook.
-    async fn send(&self, event: &Sendable) -> Result<(), Failure> {
+    async fn send(&self, event: &Queued) -> Result<(), Failure> {
         let development = self.state.config.delivery.development;
-        let url = guard::check_address(&event.webhook_url, development)
+        let address = event
+            .webhook_url
+            .as_deref()
+            .ok_or_else(|| Failure::quick("no webhook address".to_owned()))?;
+        let url = guard::check_address(address, development)
             .map_err(|r| Failure::quick(format!("refused: {r}")))?;
         let body = serde_json::to_vec(&event.envelope().map_err(Failure::quick)?)
             .map_err(|_| Failure::quick("unreadable event".to_owned()))?;
@@ -412,110 +378,6 @@ impl Drop for Freed {
             .remove(&self.lane);
         self.sender.state.events_waiting.notify_one();
     }
-}
-
-/// An event that passed the re-check, with where to send it.
-#[derive(FromRow)]
-struct Sendable {
-    id: Uuid,
-    installation_id: Uuid,
-    app_id: Uuid,
-    workspace_id: Uuid,
-    #[sqlx(rename = "type")]
-    kind: String,
-    data: serde_json::Value,
-    occurred_at: OffsetDateTime,
-    attempts: i32,
-    webhook_url: String,
-    webhook_secret: String,
-}
-
-impl Sendable {
-    fn envelope(&self) -> Result<EventEnvelope, String> {
-        let event: Event =
-            serde_json::from_value(serde_json::json!({ "type": self.kind, "data": self.data }))
-                .map_err(|_| "unreadable event".to_owned())?;
-        Ok(EventEnvelope {
-            delivery_id: DeliveryId::from_uuid(self.id),
-            event,
-            version: EVENT_VERSION,
-            app_id: AppId::from_uuid(self.app_id),
-            installation_id: InstallationId::from_uuid(self.installation_id),
-            workspace_id: WorkspaceId::from_uuid(self.workspace_id),
-            occurred_at: self.occurred_at,
-        })
-    }
-}
-
-/// Event `$1`, if its installation may still receive it: enabled, its app not switched
-/// off, the event subscribed and scoped (`$2`, the scope it needs), and in a channel its
-/// bot may still read.
-const SENDABLE: &str = concat!(
-    "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, e.type, e.data, e.occurred_at, \
-     e.attempts, a.webhook_url, a.webhook_secret \
-     FROM app_events e JOIN app_installations i ON i.id = e.installation_id \
-     JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
-     WHERE e.id = $1 AND e.dead_at IS NULL AND a.webhook_url IS NOT NULL \
-     AND i.enabled AND a.killed_at IS NULL AND e.type = ANY(v.events) \
-     AND ($2::text IS NULL OR $2 = ANY(v.scopes)) \
-     AND (e.channel_id IS NULL OR EXISTS (SELECT 1 FROM channels c WHERE c.id = e.channel_id AND ",
-    readable_predicate!("i.bot_id"),
-    "))"
-);
-
-/// `app.uninstalled` outlives its installation: it needs only its app not switched off.
-const SENDABLE_UNINSTALLED: &str = "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, \
-     e.type, e.data, e.occurred_at, e.attempts, a.webhook_url, a.webhook_secret \
-     FROM app_events e JOIN apps a ON a.id = e.app_id \
-     WHERE e.id = $1 AND e.dead_at IS NULL AND a.webhook_url IS NOT NULL \
-     AND a.killed_at IS NULL AND NOT EXISTS \
-     (SELECT 1 FROM app_installations i WHERE i.id = e.installation_id)";
-
-/// What to do with an event an attempt was started for.
-enum Next {
-    /// Nothing: it was delivered, dead-lettered or rescheduled since the round saw it.
-    Skip,
-    /// Drop it unsent: its installation may no longer receive it.
-    Drop,
-    Send(Box<Sendable>),
-}
-
-async fn sendable(pool: &PgPool, id: Uuid) -> anyhow::Result<Next> {
-    let waiting: Option<String> = sqlx::query_scalar(
-        "SELECT type FROM app_events WHERE id = $1 AND dead_at IS NULL \
-         AND next_attempt_at <= now()",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await?;
-    let Some(kind) = waiting else {
-        return Ok(Next::Skip);
-    };
-    let Some(parsed) = yapp_app_manifest::EventType::parse(&kind) else {
-        return Ok(Next::Drop);
-    };
-    let found = if parsed == yapp_app_manifest::EventType::AppUninstalled {
-        sqlx::query_as(SENDABLE_UNINSTALLED)
-            .bind(id)
-            .fetch_optional(pool)
-            .await?
-    } else {
-        sqlx::query_as(SENDABLE)
-            .bind(id)
-            .bind(parsed.required_scope().map(|s| s.as_str()))
-            .fetch_optional(pool)
-            .await?
-    };
-    Ok(found.map_or(Next::Drop, |e| Next::Send(Box::new(e))))
-}
-
-/// A number from 0 to 1, for spreading retries.
-fn jitter() -> f64 {
-    let mut b = [0u8; 4];
-    if getrandom::fill(&mut b).is_err() {
-        return 0.5;
-    }
-    f64::from(u32::from_le_bytes(b)) / f64::from(u32::MAX)
 }
 
 #[cfg(test)]

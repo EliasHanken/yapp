@@ -6,6 +6,7 @@
 
 pub mod apps;
 pub mod bot;
+pub mod bot_gateway;
 pub mod events;
 pub mod gateway;
 pub mod http;

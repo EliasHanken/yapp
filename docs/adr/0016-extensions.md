@@ -276,16 +276,25 @@ Every webhook is a `POST` of the envelope as `application/json` with these heade
   jitter: about 10 s, 30 s, 2 min, 10 min, 30 min, 1 h, then hourly; an event still
   failing **24 hours** after its first attempt is **dead-lettered** and the lane moves
   on; one never tried (behind a failing one, or for a gateway nobody connects to) is
-  dead-lettered 24 hours after it was queued, so a lane never drains day-old events. Dead letters are kept 7 days, for the admin page, then deleted.
-- **The WebSocket** (`/v1/bot/gateway`, for apps with no webhook address): the bot sends
-  its token in the first frame, as a user's gateway does; the server sends
+  dead-lettered 24 hours after it was queued, so a lane never drains day-old events.
+  Dead letters are kept 7 days, for the admin page, then deleted.
+- **The WebSocket** (`/v1/bot/gateway`, for apps with no webhook address, M3 slice 4b):
+  the bot sends `{"type":"hello","token":"…"}` as its first frame, within 5 s, and gets
+  `{"type":"ready",…}` naming its installation, app and workspace; then the server sends
   `{"type":"event","event":<envelope>}` and the bot answers
-  `{"type":"ack","delivery_id":"…"}`. An event not acked within 30 s counts as failed;
-  unacked events are sent again on reconnect, in lane order (resume from the last ack).
-  Retry timing and dead letters are as for webhooks. One open connection per
-  installation; a new one replaces the old.
+  `{"type":"ack","delivery_id":"…"}`. Each lane's next event waits for the ack of the one
+  before, and at most 4 lanes wait for an ack at once. An event not acked within 30 s
+  counts as a failed attempt; whatever a connection hadn't had acked is sent again, the
+  same `delivery_id`, on the next one, in lane order. Retry timing and dead letters are
+  as for webhooks, and the same re-check runs just before each send. One open connection
+  per installation; a new one replaces the old (close `4010`). The token is checked
+  again at each poll (every second): once it stops working (disabled, removed, rotated,
+  or the app switched off) the connection closes with `4004`; an unknown token gets
+  `4000`, any frame but `hello` and `ack` `4002`. A bot sends at most 4 KiB a frame.
 - **An app uses one way**: webhooks when it has a webhook address, otherwise the
-  WebSocket.
+  WebSocket. An app with an address that connects to the gateway gets nothing there, and
+  loses nothing: its events wait for the webhook. `app.uninstalled` is queued only for
+  apps with a webhook, since the gateway can't be reached without the token.
 - **Limits that keep a bad bot from hurting anyone else**: at most **10,000** queued
   events per installation (beyond that, new events go straight to dead letters with
   `queue_full`); at most 4 lanes in flight per installation, **16 per app** across all
