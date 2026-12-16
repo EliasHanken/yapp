@@ -22,6 +22,7 @@ mod calls;
 mod channel_editor;
 mod composer;
 mod composer_notice;
+mod composer_palette;
 mod confirm;
 mod confirming;
 mod custom_emoji;
@@ -105,8 +106,8 @@ use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, si
 
 use crate::root::Root;
 use crate::shell::{
-    CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings, PrevChannel, PrevUnread,
-    Quit, SwitchWorkspace, ToggleInspector, ToggleSearch, UndoToast,
+    AttachFiles, CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings, PrevChannel,
+    PrevUnread, Quit, SwitchWorkspace, ToggleActions, ToggleInspector, ToggleSearch, UndoToast,
 };
 
 fn main() {
@@ -180,6 +181,10 @@ fn bind_keys(cx: &mut App) {
     let mut keys = vec![
         KeyBinding::new("cmd-k", ToggleSearch, shell),
         KeyBinding::new("ctrl-k", ToggleSearch, shell),
+        KeyBinding::new("cmd-j", ToggleActions, shell),
+        KeyBinding::new("ctrl-j", ToggleActions, shell),
+        KeyBinding::new("cmd-u", AttachFiles, shell),
+        KeyBinding::new("ctrl-u", AttachFiles, shell),
         KeyBinding::new("alt-up", PrevChannel, shell),
         KeyBinding::new("alt-down", NextChannel, shell),
         KeyBinding::new("alt-shift-up", PrevUnread, shell),
@@ -212,5 +217,6 @@ fn bind_keys(cx: &mut App) {
         keys.push(KeyBinding::new(mac, SwitchWorkspace { index }, shell));
         keys.push(KeyBinding::new(other, SwitchWorkspace { index }, shell));
     }
+    keys.extend(composer_palette::bindings());
     cx.bind_keys(keys);
 }

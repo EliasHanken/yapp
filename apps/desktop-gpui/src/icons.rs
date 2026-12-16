@@ -44,6 +44,8 @@ icons! {
     Account => "key-round",
     Add => "plus",
     AtSign => "at-sign",
+    Actions => "sparkles",
+    Info => "info",
     Attach => "paperclip",
     Appearance => "sun-moon",
     Ban => "ban",

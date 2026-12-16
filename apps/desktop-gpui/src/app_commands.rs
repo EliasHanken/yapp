@@ -39,9 +39,12 @@ impl Shell {
         let job = self.rt.spawn(async move { client.commands(channel).await });
         cx.spawn(async move |this, cx| {
             let result = job.await;
-            let _ = this.update(cx, |this, _| match result {
+            let _ = this.update(cx, |this, cx| match result {
                 Ok(Ok(commands)) => {
                     this.channel_commands.insert(channel, commands);
+                    // An open palette lists them.
+                    this.refresh_actions();
+                    cx.notify();
                 }
                 Ok(Err(e)) => log::warn!("loading a channel's commands: {e}"),
                 Err(e) => log::warn!("loading a channel's commands: {e}"),

@@ -11,8 +11,7 @@ use gpui::{
 };
 use yapp_client_core::composer::sources::{AppCommands, Emoji, People};
 use yapp_client_core::composer::{
-    Action, ActionContext, Chip, Effect, ListKey, ListOutcome, Registry, Suggesting, Trigger,
-    Visual,
+    Action, ActionContext, Effect, ListKey, ListOutcome, Registry, Trigger, Visual,
 };
 
 use crate::composer::{ComposeTarget, ComposerState};
@@ -22,7 +21,7 @@ use crate::theme::Theme;
 impl Shell {
     /// The sources the composers' lists draw on: who can read the open channel, emoji
     /// (the workspace's own too), and the channel's apps' commands.
-    fn suggestion_sources(&self) -> Registry<'_> {
+    pub(crate) fn suggestion_sources(&self) -> Registry<'_> {
         let mut registry = Registry::new();
         if let Some(people) = self.channel.and_then(|c| self.channel_people.get(&c)) {
             registry = registry.with(People {
@@ -39,19 +38,15 @@ impl Shell {
             tone: self.client.skin_tone(),
         });
         if let Some(commands) = self.commands_here() {
-            registry = registry.with(AppCommands { commands });
+            registry = registry.with(AppCommands::new(commands));
         }
         registry
     }
 
     /// Where `target`'s composer writes, as the sources see it.
-    fn action_context(&self, target: ComposeTarget) -> Option<ActionContext> {
+    pub(crate) fn action_context(&self, target: ComposeTarget) -> Option<ActionContext> {
         let mut action_cx = ActionContext::new(self.timeline_of(target)?);
-        action_cx.chip = self
-            .composer(target)?
-            .replying_to
-            .as_ref()
-            .map(|r| Chip::Reply(r.id));
+        action_cx.chip = self.composer(target)?.model().chip().cloned();
         Some(action_cx)
     }
 
@@ -67,24 +62,20 @@ impl Shell {
         let Some(action_cx) = self.action_context(target) else {
             return;
         };
-        let Some(before) = self
-            .composer_mut(target)
-            .map(ComposerState::take_suggestions)
-        else {
+        let Some(mut model) = self.composer_mut(target).map(ComposerState::take_model) else {
             return;
         };
-        let was_open = before.is_some();
-        let list = Suggesting::update(
-            before,
+        let was_open = model.suggesting().is_some();
+        model.edit(
             text,
             cursor,
             &self.suggestion_sources(),
             &action_cx,
             &self.suggestion_recents,
         );
-        let open = list.is_some();
+        let open = model.suggesting().is_some();
         if let Some(composer) = self.composer_mut(target) {
-            composer.show(list, cx);
+            composer.put_model(model, cx);
         }
         if was_open || open {
             cx.notify();
@@ -136,7 +127,7 @@ impl Shell {
         let Some(composer) = self.composer_mut(target) else {
             return;
         };
-        let Some(list) = composer.take_suggestions() else {
+        let Some(list) = composer.suggestions().cloned() else {
             return;
         };
         composer.stop_suggesting(cx);
@@ -280,7 +271,9 @@ impl Shell {
                 Some(path) => img(path).size(px(t.size.body * 1.3)).into_any_element(),
                 None => div().into_any_element(),
             },
-            Visual::Person(_) | Visual::None => div().into_any_element(),
+            Visual::Person(_) | Visual::Symbol(_) | Visual::App(_) | Visual::None => {
+                div().into_any_element()
+            }
         }
     }
 }
