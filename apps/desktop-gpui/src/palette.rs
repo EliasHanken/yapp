@@ -2,6 +2,7 @@
 //! to do in the app, and people to open a conversation with. Matching is plain: every
 //! word typed must appear in the name, case ignored.
 
+use crate::icons::Icon;
 use yapp_domain::UserId;
 use yapp_protocol::http::UserDto;
 
@@ -44,6 +45,7 @@ impl Command {
         Command::LeaveVoice,
     ];
 
+    /// What it does, in words: shown in the palette and matched against the query.
     pub fn label(self) -> &'static str {
         match self {
             Command::Settings => "Open settings",
@@ -61,6 +63,35 @@ impl Command {
             Command::ToggleMute => "Mute or unmute your microphone",
             Command::ToggleDeafen => "Deafen or undeafen",
             Command::LeaveVoice => "Leave voice",
+        }
+    }
+
+    /// The key combination that runs it outside the palette, as GPUI writes bindings
+    /// (see `main.rs`), for the hint beside it.
+    pub fn keys(self) -> Option<&'static str> {
+        match self {
+            Command::Settings => Some("mod-,"),
+            _ => None,
+        }
+    }
+
+    /// The icon beside it in the palette.
+    pub fn icon(self) -> Icon {
+        match self {
+            Command::Settings => Icon::Settings,
+            Command::NewChannel | Command::NewWorkspace => Icon::Add,
+            Command::NewConversation => Icon::NewMessage,
+            Command::JoinWorkspace => Icon::Invites,
+            Command::Members => Icon::Members,
+            Command::Mentions => Icon::AtSign,
+            Command::Saved => Icon::Saved,
+            Command::Pins => Icon::Pin,
+            Command::EditChannel => Icon::Edit,
+            Command::ToggleMuted => Icon::ChannelMuted,
+            Command::MarkWorkspaceRead => Icon::Check,
+            Command::ToggleMute => Icon::Muted,
+            Command::ToggleDeafen => Icon::Deafen,
+            Command::LeaveVoice => Icon::LeaveVoice,
         }
     }
 
@@ -149,6 +180,19 @@ mod tests {
             [Command::ToggleMuted, Command::ToggleMute]
         );
         assert_eq!(commands("leave", true), [Command::LeaveVoice]);
+    }
+
+    #[test]
+    fn an_action_with_a_shortcut_says_which_keys_run_it() {
+        assert_eq!(Command::Settings.keys(), Some("mod-,"));
+        assert_eq!(Command::NewChannel.keys(), None, "no shortcut of its own");
+    }
+
+    #[test]
+    fn every_action_has_its_own_icon_beside_it() {
+        assert_eq!(Command::Settings.icon(), Icon::Settings);
+        assert_eq!(Command::Mentions.icon(), Icon::AtSign);
+        assert_eq!(Command::LeaveVoice.icon(), Icon::LeaveVoice);
     }
 
     #[test]
