@@ -43,6 +43,9 @@ pub async fn register(
     session: AuthedSession,
     body: Result<Json<ManifestUpload>, JsonRejection>,
 ) -> Result<Json<RegisterAppResponse>, AppError> {
+    // Only instance admins register apps for now (ADR-0016 §1, the founder's call of
+    // 2026-12-16); installing stays with workspace owners and admins.
+    require_instance_admin(&state, &session).await?;
     let Json(req) = body.map_err(json_error)?;
     let (app, webhook_secret) =
         registry::register(&state.pool, session.user.id, &req.manifest).await?;
