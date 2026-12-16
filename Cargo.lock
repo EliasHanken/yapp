@@ -9896,6 +9896,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-demo-bot"
+version = "0.1.0"
+dependencies = [
+ "fastrand",
+ "reqwest 0.13.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "yapp-app-manifest",
+ "yapp-bot",
+ "yapp-domain",
+ "yapp-protocol",
+ "yapp-server",
+]
+
+[[package]]
 name = "yapp-domain"
 version = "0.0.1"
 dependencies = [

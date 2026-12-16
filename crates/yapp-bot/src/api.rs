@@ -20,7 +20,7 @@ use yapp_protocol::bot::{
     BotEditRequest, BotHistoryResponse, BotMemberDto, BotMembersResponse, BotMessageDto,
     BotPostRequest,
 };
-use yapp_protocol::http::ErrorBody;
+use yapp_protocol::http::{ErrorBody, ErrorCode};
 use yapp_protocol::interactions::{BotAnswerRequest, BotAnswerResponse};
 use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetNode};
 
@@ -221,29 +221,35 @@ impl Client {
 
     /// Answer interaction `id` before `expires_at`. Past it, or if the request can't
     /// finish by then, this is [`Error::Expired`] and nothing more is sent: a late answer
-    /// would only be refused. [`crate::Interaction`] calls this for you.
+    /// would only be refused. Over a rate limit (one post a second in a channel, say), it
+    /// waits as the server asks and tries again, if that still fits before `expires_at`:
+    /// an answer that didn't post gives its claim back. [`crate::Interaction`] calls this
+    /// for you.
     pub async fn answer(
         &self,
         id: InteractionId,
         expires_at: OffsetDateTime,
         answer: &BotAnswerRequest,
     ) -> Result<BotAnswerResponse> {
-        let left = expires_at - OffsetDateTime::now_utc();
-        let left = Duration::try_from(left).map_err(|_| Error::Expired)?;
-        if left.is_zero() {
-            return Err(Error::Expired);
-        }
         let url = self.url(&["interactions", &id.to_string(), "answer"]);
-        let sent = tokio::time::timeout(left, async {
-            decode(self.send(Method::POST, url, Some(answer)).await?).await
-        })
-        .await
-        .map_err(|_| Error::Expired)?;
-        match sent {
-            Err(e) if e.is(yapp_protocol::http::ErrorCode::InteractionExpired) => {
-                Err(Error::Expired)
+        loop {
+            let left = time_left(expires_at).ok_or(Error::Expired)?;
+            let sent = tokio::time::timeout(left, async {
+                decode(self.send(Method::POST, url.clone(), Some(answer)).await?).await
+            })
+            .await
+            .map_err(|_| Error::Expired)?;
+            match sent {
+                Err(e) if e.is(ErrorCode::InteractionExpired) => return Err(Error::Expired),
+                Err(Error::Api {
+                    code: ErrorCode::RateLimited,
+                    retry_after,
+                    ..
+                }) if retry_after.is_some_and(|wait| Some(wait) < time_left(expires_at)) => {
+                    tokio::time::sleep(retry_after.unwrap_or_default()).await;
+                }
+                other => return other,
             }
-            other => other,
         }
     }
 
@@ -310,6 +316,13 @@ impl Client {
     }
 }
 
+/// How long until `deadline`, if it's still ahead.
+fn time_left(deadline: OffsetDateTime) -> Option<Duration> {
+    Duration::try_from(deadline - OffsetDateTime::now_utc())
+        .ok()
+        .filter(|left| !left.is_zero())
+}
+
 /// The response if it's a success; the server's error otherwise.
 async fn check(resp: Response) -> Result<Response> {
     let status = resp.status();
@@ -325,7 +338,7 @@ async fn check(resp: Response) -> Result<Response> {
     let (code, message) = match resp.json::<ErrorBody>().await {
         Ok(body) => (body.error.code, body.error.message),
         Err(_) => (
-            yapp_protocol::http::ErrorCode::Unknown,
+            ErrorCode::Unknown,
             status.canonical_reason().unwrap_or("error").to_owned(),
         ),
     };
