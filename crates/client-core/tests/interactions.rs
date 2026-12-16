@@ -49,8 +49,17 @@ async fn post(http: &reqwest::Client, env: &Env, token: &str, path: &str, body: 
     r.json().await.unwrap_or(Value::Null)
 }
 
+/// Only instance admins register apps: alice, who registers them here, is made one.
+async fn alice_registers_apps(env: &Env) {
+    sqlx::query("UPDATE users SET instance_admin = true WHERE username = 'alice'")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+}
+
 /// alice registers and installs a poll app with `/poll`, and gets its bot's token.
 async fn poll_bot(env: &Env, http: &reqwest::Client) -> String {
+    alice_registers_apps(env).await;
     let login = post(
         http,
         env,
@@ -186,6 +195,7 @@ async fn a_widget_is_fetched_when_it_changes_and_its_button_waits_for_the_bot(po
     )
     .await;
     let alice = login["token"].as_str().unwrap().to_owned();
+    alice_registers_apps(&env).await;
     let manifest = "manifest = 1\nid = \"com.example.poll\"\nname = \"Poll\"\n\
                     version = \"1.0.0\"\nhost_api = \"^1\"\nscopes = [\"widgets\"]\n\
                     [[widgets]]\nid = \"poll\"\nslot = \"channel.details\"\n\
