@@ -398,6 +398,11 @@ pub struct PostMessageRequest {
     /// refuses the whole message (unknown fields are), rather than dropping the GIF.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gif: Option<GifChoice>,
+    /// Post it in the thread under this message (ADR-0015), which must be in this
+    /// channel and not itself in a thread. Then `reply_to` must be the root or a reply in
+    /// that thread. A server from before threads refuses the field (`invalid_request`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_root: Option<MessageId>,
 }
 
 /// A GIF picked from the server's GIF provider, to send: its id, and the search that
@@ -417,7 +422,12 @@ pub struct GifChoice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ReplyRef {
     pub id: MessageId,
-    pub seq: Seq,
+    /// Where it is in the channel; absent for a reply that is only in a thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<Seq>,
+    /// Where it is in its thread, if it's a thread reply (ADR-0015).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_seq: Option<Seq>,
 }
 
 /// A file sent with a message. Uploaded with
@@ -450,7 +460,11 @@ pub struct ImageInfo {
 pub struct MessageDto {
     pub id: MessageId,
     pub channel_id: ChannelId,
-    pub seq: Seq,
+    /// Its place in the channel. Absent only for a reply that is only in a thread
+    /// (ADR-0015), which travels only to `threads.v1` peers: an app from before threads
+    /// never sees a message without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<Seq>,
     pub author: UserDto,
     pub client_message_id: ClientMessageId,
     /// Empty once deleted.
@@ -492,6 +506,42 @@ pub struct MessageDto {
     /// summary for apps that don't know this field, and search skips it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<CallRecordDto>,
+    /// The message whose thread this reply is in (ADR-0015).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_root: Option<MessageId>,
+    /// Its place in that thread, counting from 1 without gaps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_seq: Option<Seq>,
+    /// On a message with a thread under it: the thread's summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadDto>,
+}
+
+/// A thread's summary (ADR-0015): what the line under its root shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadDto {
+    pub root_id: MessageId,
+    pub channel_id: ChannelId,
+    /// The newest reply's `thread_seq`, deleted ones included: the thread's resume cursor.
+    pub last_seq: Seq,
+    /// Replies not deleted.
+    pub reply_count: u32,
+    #[serde(with = "time::serde::rfc3339")]
+    pub last_reply_at: OffsetDateTime,
+    /// The last three people to reply, newest first.
+    pub repliers: Vec<UserDto>,
+    /// The channel revision of the summary's last change: keep the newest.
+    pub rev: u64,
+}
+
+/// `GET /v1/channels/{id}/threads/{root}/messages[?before_seq=|after_seq=][&limit=]`: a
+/// page of a thread, ascending by `thread_seq` (at most 100). `root` carries the
+/// thread's summary, if it has replies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadPageResponse {
+    pub root: MessageDto,
+    pub messages: Vec<MessageDto>,
+    pub has_more: bool,
 }
 
 /// A call in a direct or group conversation, as recorded when it ended.
@@ -822,6 +872,9 @@ pub enum RateLimitKind {
     Gifs,
     /// Starting calls in conversations (M2a slice 8); joining one going on is free.
     Calls,
+    /// Showing yourself louder in voice (M2b): unmuting, undeafening, starting or
+    /// switching a share.
+    Voice,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,
@@ -856,6 +909,9 @@ pub struct VoiceStateDto {
     pub self_mute: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub self_deaf: bool,
+    /// What they're sharing (M2b, `share.v1`); left out when nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<crate::share::ShareDto>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -898,6 +954,10 @@ pub struct MediaGrantDto {
     /// Connecting with it fails after this.
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: OffsetDateTime,
+    /// What it lets you send (`share.v1`); the media server refuses the rest. Passes
+    /// from older servers don't say, and are the microphone's.
+    #[serde(default = "crate::share::sources_before_sharing")]
+    pub sources: Vec<crate::share::MediaSource>,
 }
 
 impl std::fmt::Debug for MediaGrantDto {
@@ -908,6 +968,7 @@ impl std::fmt::Debug for MediaGrantDto {
             .field("room", &self.room)
             .field("token", &Redacted)
             .field("expires_at", &self.expires_at)
+            .field("sources", &self.sources)
             .finish()
     }
 }

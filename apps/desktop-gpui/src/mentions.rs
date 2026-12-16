@@ -11,6 +11,7 @@ use gpui::{
 use yapp_domain::ChannelId;
 use yapp_protocol::http::UserDto;
 
+use crate::composer::ComposeTarget;
 use crate::shell::Shell;
 use crate::theme::Theme;
 
@@ -68,7 +69,13 @@ impl Shell {
     }
 
     /// After a change in the composer: suggest people for an `@name` being typed.
-    pub(crate) fn update_mention(&mut self, text: &str, cursor: usize, cx: &mut Context<Self>) {
+    pub(crate) fn update_mention(
+        &mut self,
+        target: ComposeTarget,
+        text: &str,
+        cursor: usize,
+        cx: &mut Context<Self>,
+    ) {
         let found = yapp_domain::mention_at(text, cursor).and_then(|(range, query)| {
             let people = self.channel_people.get(&self.channel?)?;
             let found: Vec<UserDto> = matching_people(query, people, self.client.user_id())
@@ -77,34 +84,55 @@ impl Shell {
                 .collect();
             (!found.is_empty()).then_some(MentionMatches { range, found })
         });
-        if found.is_some() || self.mention.is_some() {
-            self.mention = found;
+        let Some(composer) = self.composer_mut(target) else {
+            return;
+        };
+        if found.is_some() || composer.mention.is_some() {
+            composer.mention = found;
             cx.notify();
         }
     }
 
-    fn use_mention(&mut self, range: Range<usize>, username: &str, cx: &mut Context<Self>) {
-        self.mention = None;
+    fn use_mention(
+        &mut self,
+        target: ComposeTarget,
+        range: Range<usize>,
+        username: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(composer) = self.composer_mut(target) else {
+            return;
+        };
+        composer.mention = None;
         let typed = format!("@{username} ");
-        self.composer
+        composer
+            .input
             .update(cx, |c, cx| c.replace(range, &typed, cx));
         cx.notify();
     }
 
     /// Tab with people suggested: take the first. Returns whether there were any.
-    pub(crate) fn accept_first_mention(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(matches) = self.mention.take() else {
+    pub(crate) fn accept_first_mention(
+        &mut self,
+        target: ComposeTarget,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(matches) = self.composer_mut(target).and_then(|c| c.mention.take()) else {
             return false;
         };
         if let Some(first) = matches.found.first() {
-            self.use_mention(matches.range, &first.username.clone(), cx);
+            self.use_mention(target, matches.range, &first.username.clone(), cx);
         }
         true
     }
 
     /// The people suggested for the `@name` being typed, above the composer.
-    pub(crate) fn render_mention_matches(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let matches = self.mention.as_ref()?;
+    pub(crate) fn render_mention_matches(
+        &self,
+        target: ComposeTarget,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let matches = self.composer(target)?.mention.as_ref()?;
         let t = self.theme;
         let c = t.colors;
         let choices = matches.found.iter().enumerate().map(|(i, person)| {
@@ -139,8 +167,8 @@ impl Shell {
                         .child(format!("@{}", person.username)),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.use_mention(range.clone(), &username, cx);
-                    this.focus_composer(window, cx);
+                    this.use_mention(target, range.clone(), &username, cx);
+                    this.focus_composer_of(target, window, cx);
                 }))
         });
         Some(

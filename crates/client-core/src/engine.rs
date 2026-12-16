@@ -16,10 +16,10 @@ use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, c
 use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
-use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION};
+use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION, THREADS};
 
 use crate::api::{Api, ApiError, Page, code_name};
-use crate::cache::{Cache, OutboxItem};
+use crate::cache::{AppliedDelta, Cache, OutboxItem, Timeline};
 use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
 use crate::error::ClientError;
@@ -69,13 +69,27 @@ pub(crate) struct Shared {
     pub(crate) custom_emoji: crate::custom_emoji::CustomEmojis,
     /// The server's largest upload in bytes, from `ready`; 0 until known.
     pub(crate) upload_limit: std::sync::atomic::AtomicU64,
+    /// The server has threads (`threads.v1` in `ready`); false until known.
+    pub(crate) server_threads: std::sync::atomic::AtomicBool,
+    /// Where people outside reach the server, from `ready`, for invite links; `None`
+    /// until known, or when the server wasn't told.
+    pub(crate) public_origin: std::sync::Mutex<Option<String>>,
+    /// Threads to catch up unopened: the one shown and those you're in.
+    pub(crate) thread_catch_up: std::sync::Mutex<crate::threads::CatchUp>,
     /// Who is typing where, and when you last said you were.
     pub(crate) typists: crate::typing::Typists,
     /// Keeps an older workspace list from replacing a newer one.
     pub(crate) directory_order: crate::directory::FetchOrder,
+    pub(crate) backlog: crate::backlog::Backlog,
 }
 
 impl Shared {
+    pub(crate) fn lock_catch_up(&self) -> std::sync::MutexGuard<'_, crate::threads::CatchUp> {
+        self.thread_catch_up
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
     fn set_state(&self, s: ConnectionState) {
         let old = self.state.send_replace(s.clone());
         if old != s {
@@ -118,6 +132,19 @@ impl Shared {
         let _ = self
             .events
             .send(ClientEvent::MessagesChanged { channel_id });
+    }
+
+    /// Say which channels and threads an apply changed.
+    pub(crate) fn applied(&self, delta: &AppliedDelta) {
+        for channel in &delta.channels {
+            self.messages_changed(*channel);
+        }
+        for (channel_id, root) in &delta.threads {
+            let _ = self.events.send(ClientEvent::ThreadChanged {
+                channel_id: *channel_id,
+                root: *root,
+            });
+        }
     }
 
     /// Send a read mark to the server soon (batched).
@@ -307,10 +334,18 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             *attempt = 0;
             // First, so that a join begun from now on knows which seat snapshot is older.
             sh.voice.connected();
+            sh.server_threads.store(
+                ready.features.iter().any(|f| f == THREADS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             if let Some(limit) = ready.max_attachment_bytes {
                 sh.upload_limit
                     .store(limit, std::sync::atomic::Ordering::Relaxed);
             }
+            *sh.public_origin
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                ready.public_origin.as_deref().and_then(web_origin);
             sh.presence.set_mine(ready.presence);
             sh.presence_changed();
             // The server registered this connection before Ready, so changes from now on
@@ -325,6 +360,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                     tracing::warn!(error = %e, "storing workspaces failed");
                     return Some(Outcome::Retry);
                 }
+            }
+            // The directory just fetched knows the server's newest messages: what the
+            // server replays next is up to there (see `backlog.rs`).
+            match sh.cache.latest_seqs() {
+                Ok(mark) => sh.backlog.set(mark),
+                Err(e) => tracing::warn!(error = %e, "reading the backlog mark failed"),
             }
             sh.set_state(ConnectionState::Online);
             // Every device starts out active on the server: say so if this one isn't.
@@ -361,13 +402,29 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         }
         // A new message, or a message's state after an edit or delete: the cache keeps
         // whichever is newer.
-        ServerFrame::MessageCreated { message } | ServerFrame::MessageUpdated { message } => {
-            let channel = message.channel_id;
+        // So are replies in threads, and their changes (ADR-0015).
+        ServerFrame::MessageCreated { message }
+        | ServerFrame::MessageUpdated { message }
+        | ServerFrame::ThreadReply { message }
+        | ServerFrame::ThreadReplyUpdated { message } => {
             match sh.cache.apply_messages(vec![message]).await {
-                Ok(d) if !d.channels.is_empty() => sh.messages_changed(channel),
-                Ok(_) => {}
+                Ok(d) => sh.applied(&d),
                 Err(e) => {
                     tracing::warn!(error = %e, "storing message failed");
+                    return Some(Outcome::Retry);
+                }
+            }
+        }
+        ServerFrame::ThreadUpdated { thread } => {
+            let (channel, root) = (thread.channel_id, thread.root_id);
+            match sh.cache.apply_thread(thread).await {
+                Ok(true) => {
+                    sh.messages_changed(channel);
+                    crate::threads::summary_arrived(sh, channel, root);
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "storing a thread summary failed");
                     return Some(Outcome::Retry);
                 }
             }
@@ -527,7 +584,9 @@ async fn reset_channel(
         sh.cache.purge_channel_history(channel).await?;
     }
     let page = sh.api.history(channel, Page::Latest).await?;
-    sh.cache.adopt_latest_page(channel, page.messages).await?;
+    sh.cache
+        .adopt_latest_page(Timeline::Channel(channel), page.messages)
+        .await?;
     sh.messages_changed(channel);
     Ok(())
 }
@@ -593,11 +652,18 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
                 reply_to: it.reply_to,
                 // GIFs aren't queued: they're sent at once (see `gifs.rs`).
                 gif: None,
+                thread_root: it.thread_root,
             },
         )
         .await;
     let stored = match result {
-        Ok(message) => sh.cache.apply_messages(vec![message]).await.map(|_| ()),
+        Ok(message) => match sh.cache.apply_messages(vec![message]).await {
+            Ok(delta) => {
+                sh.applied(&delta);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        },
         Err(ApiError::Status {
             status: 400 | 404 | 413,
             code,
@@ -636,7 +702,16 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
         }
     };
     match stored {
-        Ok(()) => sh.messages_changed(it.channel_id),
+        Ok(()) => match it.thread_root {
+            // Its row's delivery state changed (sent rows were announced above).
+            Some(root) => {
+                let _ = sh.events.send(ClientEvent::ThreadChanged {
+                    channel_id: it.channel_id,
+                    root,
+                });
+            }
+            None => sh.messages_changed(it.channel_id),
+        },
         Err(e) => tracing::warn!(error = %e, "updating outbox failed"),
     }
 }
@@ -645,6 +720,8 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
 
 pub(crate) async fn hole_filler(sh: Arc<Shared>) {
     let mut first_seen: HashMap<(ChannelId, i64), Instant> = HashMap::new();
+    // Threads are queued for catching up when a connection starts.
+    let mut was_online = false;
     let mut tick = tokio::time::interval(HOLE_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -653,7 +730,12 @@ pub(crate) async fn hole_filler(sh: Arc<Shared>) {
             () = sh.cancel.cancelled() => return,
         }
         if *sh.state.borrow() != ConnectionState::Online {
+            was_online = false;
             continue;
+        }
+        if !was_online {
+            was_online = true;
+            crate::threads::on_connect(&sh);
         }
         let Ok(channels) = sh.cache.resume_map() else {
             continue;
@@ -674,6 +756,8 @@ pub(crate) async fn hole_filler(sh: Arc<Shared>) {
             }
         }
         first_seen.retain(|k, _| present.contains(k));
+        // Threads (ADR-0015): the one shown and those you're in; others wait to be opened.
+        crate::threads::catch_up_due(&sh).await;
     }
 }
 
@@ -690,7 +774,14 @@ async fn fill_hole(sh: &Arc<Shared>, channel: ChannelId, hole: RangeInclusive<Se
                 return;
             }
         };
-        let Some(last) = page.messages.last().map(|m| m.seq.get()) else {
+        // History pages are of channel messages, which all have a seq.
+        let Some(last) = page
+            .messages
+            .iter()
+            .filter_map(|m| m.seq)
+            .map(Seq::get)
+            .max()
+        else {
             return;
         };
         let has_more = page.has_more;
@@ -703,5 +794,27 @@ async fn fill_hole(sh: &Arc<Shared>, channel: ChannelId, hole: RangeInclusive<Se
         if !has_more {
             return;
         }
+    }
+}
+
+/// `origin` as a bare http(s) origin, the way [`Url::origin`](url::Url::origin) writes
+/// it; `None` if it isn't one.
+pub(crate) fn web_origin(origin: &str) -> Option<String> {
+    let url = url::Url::parse(origin).ok()?;
+    matches!(url.scheme(), "https" | "http").then(|| url.origin().ascii_serialization())
+}
+
+#[cfg(test)]
+mod web_origin_tests {
+    use super::web_origin;
+
+    #[test]
+    fn only_http_origins_are_kept() {
+        assert_eq!(
+            web_origin("https://Chat.Example.org/").as_deref(),
+            Some("https://chat.example.org")
+        );
+        assert_eq!(web_origin("ftp://chat.example.org"), None);
+        assert_eq!(web_origin("not an address"), None);
     }
 }

@@ -42,6 +42,7 @@ async fn a_reply_points_at_its_original(pool: PgPool) {
     let want = Some(ReplyRef {
         id: original.id,
         seq: original.seq,
+        thread_seq: None,
     });
     assert_eq!(reply.reply_to, want);
 

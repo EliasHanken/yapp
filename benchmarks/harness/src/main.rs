@@ -2,10 +2,11 @@
 //! (metric definitions: docs/benchmarks/README.md).
 
 use std::collections::BTreeMap;
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
@@ -14,7 +15,10 @@ use serde::Serialize;
 use yapp_bench::machine::{self, MachineInfo};
 use yapp_bench::marks::parse_mark;
 use yapp_bench::proc_tree::{self, Attribution};
+use yapp_bench::redact::{self, Identity};
 use yapp_bench::stats::{Stats, summarize_runs};
+use yapp_bench::switches::{self, ChannelSwitches, Switch};
+use yapp_bench::tail::Tail;
 
 #[derive(Parser)]
 #[command(name = "yapp-bench", version, about = "YAPP benchmark harness")]
@@ -40,6 +44,8 @@ enum Mode {
     Scroll,
     /// App runs its channel-switch benchmark (`--bench-switch`).
     Switch,
+    /// App opens a cached thread again and again (`--bench-thread`, fixture v2).
+    Thread,
 }
 
 #[derive(clap::Args)]
@@ -75,13 +81,21 @@ struct DesktopArgs {
     #[arg(long, default_value_t = 60)]
     idle_s: u64,
     /// Runs excluded from the summary (still recorded in `runs`). Default: 1 for launch
-    /// (warm = runs 2..N, docs/benchmarks/README.md), 0 for scroll and switch.
+    /// (warm = runs 2..N, docs/benchmarks/README.md), 0 for scroll, switch and thread.
     #[arg(long)]
     warmup: Option<usize>,
-    /// Give up on a run if `interactive` (launch) or exit (scroll/switch) takes longer.
+    /// Give up on a run if `interactive` (launch) or exit (the other modes) takes longer.
     #[arg(long, default_value_t = 120)]
     timeout_s: u64,
+    /// How much of the app's stderr to keep per run, in KiB (the last part), in
+    /// `<out>.stderr.log` next to the report.
+    #[arg(long, default_value_t = 32)]
+    stderr_kib: usize,
 }
+
+/// Report format. 2: per-run `switches` and `switch_by_channel` (switch mode), and
+/// the app's stderr kept in `<out>.stderr.log`.
+const SCHEMA: u32 = 2;
 
 #[derive(Serialize)]
 struct Report {
@@ -93,6 +107,9 @@ struct Report {
     /// Leading runs left out of `summary`.
     summary_warmup_runs: usize,
     summary: BTreeMap<String, Stats>,
+    /// Switch mode: the counted runs' switches pooled per target channel.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    switch_by_channel: BTreeMap<String, ChannelSwitches>,
 }
 
 #[derive(Serialize)]
@@ -109,6 +126,9 @@ struct RunResult {
     marks_ns: BTreeMap<String, u64>,
     metrics: BTreeMap<String, f64>,
     pids: Vec<u32>,
+    /// Switch mode: every switch of this run, in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    switches: Vec<Switch>,
 }
 
 struct Running {
@@ -116,7 +136,57 @@ struct Running {
     marks: mpsc::Receiver<(String, u64)>,
 }
 
-fn spawn(a: &DesktopArgs, extra: Option<&str>, bench_out: Option<&Path>) -> Result<Running> {
+/// A longer stderr line keeps only its start, marked `[truncated]`.
+const MAX_LINE: u64 = 64 * 1024;
+
+/// The tail of one run's stderr, filled by a reader thread line by line, each line
+/// scrubbed before it is kept.
+struct StderrCapture {
+    tail: Mutex<Tail>,
+    /// The reader reached the end of the stream (or none was started).
+    done: AtomicBool,
+    identity: Identity,
+}
+
+impl StderrCapture {
+    fn new(cap: usize, identity: Identity) -> Arc<StderrCapture> {
+        Arc::new(StderrCapture {
+            tail: Mutex::new(Tail::new(cap)),
+            done: AtomicBool::new(true),
+            identity,
+        })
+    }
+
+    fn read_from(self: &Arc<Self>, stream: impl Read + Send + 'static) {
+        self.done.store(false, Ordering::SeqCst);
+        let this = Arc::clone(self);
+        std::thread::spawn(move || {
+            redact::scrubbed_lines(BufReader::new(stream), MAX_LINE, &this.identity, |text| {
+                if let Ok(mut tail) = this.tail.lock() {
+                    tail.push(text.as_bytes());
+                }
+            });
+            this.done.store(true, Ordering::SeqCst);
+        });
+    }
+
+    /// What was kept, once the stream ended (the app has exited or been killed), or
+    /// after two seconds if something still holds it open.
+    fn finish(&self) -> String {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !self.done.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.tail.lock().map(|t| t.text()).unwrap_or_default()
+    }
+}
+
+fn spawn(
+    a: &DesktopArgs,
+    extra: Option<&str>,
+    bench_out: Option<&Path>,
+    stderr: &Arc<StderrCapture>,
+) -> Result<Running> {
     let mut cmd = Command::new(&a.app);
     cmd.args(a.app_args.split_whitespace());
     if let Some(flag) = extra {
@@ -129,11 +199,12 @@ fn spawn(a: &DesktopArgs, extra: Option<&str>, bench_out: Option<&Path>) -> Resu
         cmd.env("YAPP_BENCH_OUT", o);
     }
     cmd.stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .stdin(Stdio::null());
     let mut child = cmd
         .spawn()
         .with_context(|| format!("launching {}", a.app.display()))?;
+    stderr.read_from(child.stderr.take().context("no stderr")?);
     let stdout = child.stdout.take().context("no stdout")?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -173,13 +244,13 @@ fn mb(bytes: u64) -> f64 {
     bytes as f64 / 1_048_576.0
 }
 
-fn launch_run(a: &DesktopArgs, run: usize) -> Result<RunResult> {
+fn launch_run(a: &DesktopArgs, run: usize, stderr: &Arc<StderrCapture>) -> Result<RunResult> {
     let attribution = if a.webkit {
         Attribution::WebKitDiff(proc_tree::webkit_pids())
     } else {
         Attribution::None
     };
-    let mut app = spawn(a, None, None)?;
+    let mut app = spawn(a, None, None, stderr)?;
     let deadline = Instant::now() + Duration::from_secs(a.timeout_s);
     let mut marks = BTreeMap::new();
     loop {
@@ -243,18 +314,20 @@ fn launch_run(a: &DesktopArgs, run: usize) -> Result<RunResult> {
         marks_ns: marks,
         metrics,
         pids: mem.pids,
+        switches: Vec::new(),
     })
 }
 
-fn bench_run(a: &DesktopArgs, run: usize) -> Result<RunResult> {
+fn bench_run(a: &DesktopArgs, run: usize, stderr: &Arc<StderrCapture>) -> Result<RunResult> {
     let flag = match a.mode {
         Mode::Scroll => "--bench-scroll",
         Mode::Switch => "--bench-switch",
+        Mode::Thread => "--bench-thread",
         Mode::Launch => unreachable!("launch runs use launch_run"),
     };
     let out = std::env::temp_dir().join(format!("yapp-bench-{}-{run}.json", std::process::id()));
     let _ = std::fs::remove_file(&out);
-    let mut app = spawn(a, Some(flag), Some(&out))?;
+    let mut app = spawn(a, Some(flag), Some(&out), stderr)?;
     let deadline = Instant::now() + Duration::from_secs(a.timeout_s);
     let status = loop {
         if let Some(status) = app.child.try_wait()? {
@@ -287,21 +360,83 @@ fn bench_run(a: &DesktopArgs, run: usize) -> Result<RunResult> {
     if metrics.is_empty() {
         bail!("run {run}: YAPP_BENCH_OUT has no numeric metrics");
     }
+    let switches = switches::from_bench_out(&json).with_context(|| format!("run {run}"))?;
     Ok(RunResult {
         run,
         marks_ns: marks,
         metrics,
         pids: Vec::new(),
+        switches,
     })
 }
 
+/// Lines of the app's stderr printed with a failed run's error.
+const FAILURE_LINES: usize = 20;
+
+fn last_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return "(nothing on stderr)".into();
+    }
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// `<out>.stderr.log`: each run's stderr tail under a header with its outcome.
+fn stderr_log_path(out: &Path) -> PathBuf {
+    out.with_extension("stderr.log")
+}
+
+fn append_stderr(
+    log: &mut std::fs::File,
+    run: usize,
+    runs: usize,
+    outcome: &Result<RunResult>,
+    text: &str,
+    identity: &Identity,
+) -> Result<()> {
+    let outcome = match outcome {
+        Ok(_) => "ok".to_owned(),
+        // The error can name the app's path.
+        Err(e) => redact::scrub(&format!("failed: {e:#}"), identity),
+    };
+    let body = if text.is_empty() {
+        "(nothing on stderr)\n"
+    } else {
+        text
+    };
+    write!(log, "== run {run}/{runs}: {outcome} ==\n{body}")?;
+    if !body.ends_with('\n') {
+        writeln!(log)?;
+    }
+    log.flush()?;
+    Ok(())
+}
+
 fn desktop(a: DesktopArgs) -> Result<()> {
+    if let Some(dir) = a.out.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let identity = Identity::current();
+    let log_path = stderr_log_path(&a.out);
+    let mut log = std::fs::File::create(&log_path)
+        .with_context(|| format!("creating {}", log_path.display()))?;
     let mut runs = Vec::new();
     for run in 1..=a.runs {
+        let stderr = StderrCapture::new(a.stderr_kib * 1024, identity.clone());
         let r = match a.mode {
-            Mode::Launch => launch_run(&a, run)?,
-            Mode::Scroll | Mode::Switch => bench_run(&a, run)?,
+            Mode::Launch => launch_run(&a, run, &stderr),
+            Mode::Scroll | Mode::Switch | Mode::Thread => bench_run(&a, run, &stderr),
         };
+        let text = stderr.finish();
+        append_stderr(&mut log, run, a.runs, &r, &text, &identity)?;
+        if r.is_err() {
+            eprintln!(
+                "run {run}/{}: the app's last stderr lines:\n{}",
+                a.runs,
+                last_lines(&text, FAILURE_LINES)
+            );
+        }
+        let r = r.with_context(|| format!("the app's stderr: {}", log_path.display()))?;
         eprintln!("run {run}/{}: {:?}", a.runs, r.metrics);
         runs.push(r);
     }
@@ -310,25 +445,41 @@ fn desktop(a: DesktopArgs) -> Result<()> {
         .unwrap_or(if a.mode == Mode::Launch { 1 } else { 0 });
     let metrics: Vec<_> = runs.iter().map(|r| r.metrics.clone()).collect();
     let summary = summarize_runs(&metrics, warmup);
+    let counted = if runs.len() > warmup { warmup } else { 0 };
+    let switch_by_channel = switches::by_channel(runs[counted..].iter().flat_map(|r| &r.switches));
+    let table = switches::table(&switch_by_channel);
+    if !table.is_empty() {
+        eprintln!(
+            "switches by target channel (runs {}..={}):\n{table}",
+            counted + 1,
+            runs.len()
+        );
+    }
     let report = Report {
-        schema: 1,
+        schema: SCHEMA,
         machine_id: a.machine.clone(),
         machine: machine::describe(),
         app: AppInfo {
             exe: yapp_bench::redact::for_report(&a.app),
-            args: a.app_args.split_whitespace().map(str::to_owned).collect(),
+            args: a
+                .app_args
+                .split_whitespace()
+                .map(|arg| redact::scrub(arg, &identity))
+                .collect(),
             mode: a.mode,
             fixture: a.fixture.as_deref().map(yapp_bench::redact::for_report),
         },
         runs,
-        summary_warmup_runs: if metrics.len() > warmup { warmup } else { 0 },
+        summary_warmup_runs: counted,
         summary,
+        switch_by_channel,
     };
-    if let Some(dir) = a.out.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
     std::fs::write(&a.out, serde_json::to_string_pretty(&report)?)?;
-    eprintln!("wrote {}", a.out.display());
+    eprintln!(
+        "wrote {} (app stderr: {})",
+        a.out.display(),
+        log_path.display()
+    );
     Ok(())
 }
 

@@ -1,24 +1,29 @@
 //! The call stage (M2a slice 8): an open conversation's call, at the top of the main
 //! area above its messages. A tile per person (their face with the speaking ring, their
 //! name, muted or deafened), and the call's controls under them; before you join, who's
-//! in it and Join. It folds down to a strip of faces. Tiles are where cameras and
-//! screen shares go in M2b. The voice bar by your card stays as the small marker for
-//! when you're looking elsewhere.
+//! in it and Join. It folds down to a strip of faces. In your call, others' screen
+//! shares come first as tiles of their own (`watching.rs`), and the controls have Share
+//! (`share.rs`). The voice bar by your card stays as the small marker for when you're
+//! looking elsewhere.
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    div, prelude::FluentBuilder as _, px, relative,
+    AnyElement, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    relative,
 };
+use yapp_client_core::call::CallState;
 use yapp_domain::{ChannelId, ChannelMedium};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::calls::declined_line;
 use crate::form;
 use crate::icons::{Icon, Tooltip, icon};
+use crate::share::share_button;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::voice::{describe, speaking_ring};
+use crate::watching::ShareTile;
 
 /// What the stage shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +60,27 @@ pub(crate) fn join_label(
     }
 }
 
+/// The shortest the stage gets: a row of tiles and its controls.
+pub(crate) const STAGE_MIN: f32 = 180.0;
+
+/// The stage's height when dragged to `wanted` in a window `window` tall: at least
+/// [`STAGE_MIN`], and leaving the messages at least a third of the window.
+pub(crate) fn stage_height(wanted: f32, window: f32) -> f32 {
+    wanted.min(window * 0.65).max(STAGE_MIN)
+}
+
+/// What's being dragged while the stage's bottom edge is: nothing to carry.
+struct StageDrag;
+
+/// The (invisible) thing under the pointer while dragging the stage's edge.
+struct NoPreview;
+
+impl Render for NoPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
 /// How big a face is on a stage of `count` people: large for a call between two, smaller
 /// as more join, so a busy room still fits.
 pub(crate) fn tile_face(count: usize) -> f32 {
@@ -66,18 +92,29 @@ pub(crate) fn tile_face(count: usize) -> f32 {
     }
 }
 
-/// A round control under the stage: mute, deafen, leave (`danger`), fold.
+/// How a stage control looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Plain,
+    /// Something of yours is on (your share).
+    On,
+    /// It ends something (leave).
+    Danger,
+}
+
+/// A round control under the stage: mute, deafen, share, leave, fold.
 fn stage_button(
     id: &'static str,
     glyph: Icon,
     label: &'static str,
-    danger: bool,
+    look: Look,
     t: &Theme,
 ) -> Stateful<Div> {
     let c = t.colors;
-    let (fill, ink) = match danger {
-        true => (c.danger, gpui::white()),
-        false => (c.surface_hover, c.ink),
+    let (fill, ink) = match look {
+        Look::Danger => (c.danger, gpui::white()),
+        Look::On => (c.accent, c.surface_base),
+        Look::Plain => (c.surface_hover, c.ink),
     };
     div()
         .id(id)
@@ -102,7 +139,11 @@ fn stage_button(
 
 impl Shell {
     /// The open conversation's stage, if it has one (see [`stage_mode`]).
-    pub(crate) fn render_stage(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_stage(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if self.fixture {
             return None;
         }
@@ -116,6 +157,11 @@ impl Shell {
         let here = self.client.voice_here() == Some(channel);
         let people = self.client.voice_in(channel);
         let mode = stage_mode(voice_room, here, !people.is_empty())?;
+        // Others' shares are watched from inside the call only.
+        let shares = match mode {
+            StageMode::Live => self.share_tiles_in(&people),
+            StageMode::Preview => Vec::new(),
+        };
         let t = self.theme;
         let c = t.colors;
         let place = match voice_room {
@@ -153,26 +199,61 @@ impl Shell {
                 .children(declined)
                 .child(div().flex_1())
                 .child(self.render_stage_actions(mode, channel, voice_room, people.is_empty(), cx)),
-            false => stage
-                // A share of the window, so short windows keep room for the messages.
-                .h(relative(0.38))
-                .min_h(px(180.0))
-                .p(Theme::space(4))
-                .gap(Theme::space(3))
-                .child(self.render_stage_tiles(&people, cx))
-                .children(declined.map(|line| div().flex().justify_center().child(line)))
+            false => {
+                match self.stage_height {
+                    // Kept within bounds as the window changes size, not only while
+                    // dragging.
+                    Some(h) => stage.h(px(stage_height(
+                        h,
+                        f32::from(window.viewport_size().height),
+                    ))),
+                    // A share of the window, so short windows keep room for the messages.
+                    None => stage.h(relative(0.38)).min_h(px(STAGE_MIN)),
+                }
+                .relative()
+                // Drag its bottom edge to resize it; the height is kept for the next call.
+                .on_drag_move(
+                    cx.listener(|this, e: &DragMoveEvent<StageDrag>, window, cx| {
+                        let wanted = f32::from(e.event.position.y - e.bounds.top());
+                        let tall = f32::from(window.viewport_size().height);
+                        this.stage_height = Some(stage_height(wanted, tall));
+                        cx.notify();
+                    }),
+                )
                 .child(
+                    // The grab handle: a small bar at the bottom edge that shows it can be
+                    // dragged, and lights up under the pointer. The band is wider than the
+                    // bar, so it's easy to catch.
                     div()
+                        .id("stage-edge")
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(px(-5.0))
+                        .h(px(10.0))
                         .flex()
                         .justify_center()
-                        .child(self.render_stage_actions(
-                            mode,
-                            channel,
-                            voice_room,
-                            people.is_empty(),
-                            cx,
-                        )),
-                ),
+                        .items_center()
+                        .cursor(CursorStyle::ResizeUpDown)
+                        .group("stage-edge")
+                        .on_drag(StageDrag, |_, _, _, cx| cx.new(|_| NoPreview))
+                        .child(
+                            div()
+                                .w(px(36.0))
+                                .h(px(4.0))
+                                .rounded_full()
+                                .bg(c.line)
+                                .group_hover("stage-edge", |s| s.bg(c.accent)),
+                        ),
+                )
+                .p(Theme::space(4))
+                .gap(Theme::space(3))
+                .child(self.render_stage_tiles(&people, shares, cx))
+                .children(declined.map(|line| div().flex().justify_center().child(line)))
+                .child(div().flex().justify_center().child(
+                    self.render_stage_actions(mode, channel, voice_room, people.is_empty(), cx),
+                ))
+            }
         };
         Some(element.into_any_element())
     }
@@ -204,10 +285,11 @@ impl Shell {
         Some(element.into_any_element())
     }
 
-    /// The tiles, centred and wrapping; an empty room says so.
+    /// The tiles, centred and wrapping, shares first; an empty room says so.
     fn render_stage_tiles(
         &mut self,
         people: &[VoiceStateDto],
+        shares: Vec<ShareTile>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
@@ -223,10 +305,13 @@ impl Shell {
                 .into_any_element();
         }
         let face = tile_face(people.len());
-        let tiles: Vec<AnyElement> = people
-            .iter()
-            .map(|state| self.render_stage_tile(state, face, cx))
+        let mut tiles: Vec<AnyElement> = shares
+            .into_iter()
+            .map(|tile| self.render_share_tile(tile, cx))
             .collect();
+        for state in people {
+            tiles.push(self.render_stage_tile(state, face, cx));
+        }
         div()
             .id("stage-tiles")
             .role(Role::List)
@@ -351,12 +436,12 @@ impl Shell {
             true => (Icon::Unfold, "Show the call"),
             false => (Icon::Fold, "Fold the call away"),
         };
-        let fold = stage_button("stage-fold", fold, fold_label, false, &t).on_click(cx.listener(
-            move |this, _, _, cx| {
+        let fold = stage_button("stage-fold", fold, fold_label, Look::Plain, &t).on_click(
+            cx.listener(move |this, _, _, cx| {
                 this.stage_folded = (!folded).then_some(channel);
                 cx.notify();
-            },
-        ));
+            }),
+        );
         let row = div().flex().items_center().gap(Theme::space(2));
         let row = match mode {
             StageMode::Live => {
@@ -369,17 +454,32 @@ impl Shell {
                     true => (Icon::Deafen, "Undeafen"),
                     false => (Icon::Listening, "Deafen"),
                 };
+                let share =
+                    share_button(
+                        self.client.call_state() == CallState::Connected,
+                        &self.client.screen_share(),
+                        &self.client.share_support().picking,
+                    )
+                    .map(|(action, label)| {
+                        let (glyph, look) = match action {
+                            crate::share::ShareAction::Stop => (Icon::StopSharing, Look::On),
+                            _ => (Icon::Share, Look::Plain),
+                        };
+                        stage_button("stage-share", glyph, label, look, &t).on_click(cx.listener(
+                            move |this, _, window, cx| this.press_share(action, window, cx),
+                        ))
+                    });
                 row.child(
-                    stage_button("stage-mute", mic, mic_label, false, &t).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    stage_button("stage-mute", mic, mic_label, Look::Plain, &t).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             let client = this.client.clone();
                             let mute = !choice.self_mute;
                             this.voice_job(async move { client.set_self_mute(mute).await }, cx)
-                        },
-                    )),
+                        }),
+                    ),
                 )
                 .child(
-                    stage_button("stage-deafen", ears, ears_label, false, &t).on_click(
+                    stage_button("stage-deafen", ears, ears_label, Look::Plain, &t).on_click(
                         cx.listener(move |this, _, _, cx| {
                             let client = this.client.clone();
                             let deaf = !choice.self_deaf;
@@ -387,13 +487,13 @@ impl Shell {
                         }),
                     ),
                 )
+                .children(share)
                 .child(
-                    stage_button("stage-leave", Icon::LeaveVoice, "Leave", true, &t).on_click(
-                        cx.listener(|this, _, _, cx| {
+                    stage_button("stage-leave", Icon::LeaveVoice, "Leave", Look::Danger, &t)
+                        .on_click(cx.listener(|this, _, _, cx| {
                             let client = this.client.clone();
                             this.voice_job(async move { client.leave_voice().await }, cx)
-                        }),
-                    ),
+                        })),
                 )
             }
             StageMode::Preview => {
@@ -459,6 +559,26 @@ mod tests {
         );
         assert_eq!(join_label(this, other, true), "Switch to this call");
         assert_eq!(join_label(this, other, false), "Switch to this call");
+    }
+
+    #[test]
+    fn the_stage_resizes_within_bounds() {
+        assert_eq!(stage_height(300.0, 1000.0), 300.0);
+        assert_eq!(
+            stage_height(40.0, 1000.0),
+            STAGE_MIN,
+            "never shorter than a row of tiles"
+        );
+        assert_eq!(
+            stage_height(900.0, 1000.0),
+            650.0,
+            "the messages keep a third of the window"
+        );
+        assert_eq!(
+            stage_height(500.0, 200.0),
+            STAGE_MIN,
+            "a tiny window: the minimum wins"
+        );
     }
 
     #[test]

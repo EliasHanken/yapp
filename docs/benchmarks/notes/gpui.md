@@ -47,7 +47,7 @@ installed, writing the mode into the environment file.
 | `bridge.rs` | Picks the data source: `YAPP_FIXTURE` (offline fixture via `ClientHandle::open_offline`, used by every benchmark) or the session saved by `yapp-cli login` (same `YAPP_SERVER` / data-dir defaults as the CLI). client-core runs on a 2-worker tokio runtime; GPUI awaits its tasks, and the tokio broadcast receiver delivers events on GPUI's foreground executor. |
 | `theme.rs` | `docs/design/tokens.json` via `include_str!` + serde. Light/dark follows the window appearance and updates live. |
 | `shell.rs` | Rail, sidebar, header, message list, composer, inspector, search overlay, offline/expired/empty/error/loading states, keyboard map. |
-| `message_list.rs` | GPUI `list` + `ListState` (bottom-aligned, follow-tail, lazily measured variable-height rows) over `ChannelView`; rows fetched in 128-row chunks. Groups by author within 5 min, with day separators in the local time zone. Older rows are spliced in at the top without moving the view. |
+| `message_list.rs` | GPUI `list` + `ListState` (bottom-aligned, follow-tail, lazily measured variable-height rows) over `TimelineView`; rows fetched in 128-row chunks. Groups by author within 5 min, with day separators in the local time zone. Older rows are spliced in at the top without moving the view. |
 | `composer.rs`, `text_input.rs` | Single-line input with IME composition, adapted from gpui's `examples/input.rs` (Apache-2.0, attributed in the file). It validates with `MessageBody::parse` before clearing, so a rejected draft stays editable. |
 | `search.rs` | ⌘K / Ctrl+K: channels by name plus `ClientHandle::search` (3+ characters), highlighting the match. Enter or click opens the channel and scrolls to the message (`ChannelView::position_of`, added for this). |
 | `bench.rs` | `--bench-scroll`, `--bench-switch`, frame summaries and `YAPP_BENCH_OUT` JSON. |
@@ -74,6 +74,8 @@ channels, search button and retry buttons, with a visible focus ring.
   - `painted_*`: dispatch → end of the first paint showing the target channel.
   - `next_frame_*`: dispatch → the next frame callback. This is a conservative bound
     that includes waiting for the next vsync.
+  - `switches`: every switch with its `from` and `to` channel names and both times, for
+    per-channel results (schema 2). Each switch is logged to stderr as it starts.
   - The channel index is built on the UI thread on a channel's first visit (`open_channel`); revisits refresh the kept view (`views.rs`), as Tauri does. See "Workload parity" in `docs/benchmarks/README.md`.
 
 ### Known gaps (evidence for ADR-0008)

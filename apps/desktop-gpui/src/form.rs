@@ -2,9 +2,10 @@
 //! primary button.
 
 use gpui::{
-    AnyElement, App, Div, Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
-    KeyBinding, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, actions, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Div, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
+    IntoElement, KeyBinding, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use yapp_domain::NewPassword;
@@ -41,6 +42,39 @@ pub fn step_focus(fields: &[Entity<TextInput>], by: isize, window: &mut Window, 
     };
     window.focus(&fields[next].focus_handle(cx), cx);
 }
+
+/// Tab (`forward`) or Shift+Tab inside a dialog whose root tracks `scope`: to the next
+/// or previous control, wrapping round inside the dialog instead of reaching what's
+/// behind it.
+pub fn step_focus_within(scope: &FocusHandle, forward: bool, window: &mut Window, cx: &mut App) {
+    let step = |window: &mut Window, cx: &mut App, ahead: bool| match ahead {
+        true => window.focus_next(cx),
+        false => window.focus_prev(cx),
+    };
+    step(window, cx, forward);
+    if scope.contains_focused(window, cx) {
+        return;
+    }
+    // Out of the dialog: we were on its last control (its first, going back). Walk back
+    // through it to the control before it, then one step on: its first (or last).
+    // GPUI has no tab groups to ask instead; each step only moves focus, which is
+    // reported once, when the window next draws.
+    let mut entered = false;
+    for _ in 0..MAX_TAB_STOPS {
+        step(window, cx, !forward);
+        let inside = scope.contains_focused(window, cx);
+        if entered && !inside {
+            step(window, cx, forward);
+            return;
+        }
+        entered |= inside;
+    }
+    // A dialog with no controls, or one this didn't find: keep focus on the dialog.
+    window.focus(scope, cx);
+}
+
+/// The most tab stops [`step_focus_within`] walks through.
+const MAX_TAB_STOPS: usize = 512;
 
 /// A labelled text field. The label also names the input for assistive technology.
 pub fn field(
@@ -137,6 +171,15 @@ pub fn check_new_password(password: &str, confirm: &str) -> Result<(), String> {
     NewPassword::parse(password).map_err(|e| errors::sentence(&e.to_string()))?;
     if password != confirm {
         return Err("The passwords don't match.".into());
+    }
+    Ok(())
+}
+
+/// Why `invite` can't be sent yet: nothing was pasted. Anything else is left to the
+/// client, which tells a mistyped invite from one the server turns down.
+pub fn check_invite(invite: &str) -> Result<(), String> {
+    if invite.trim().is_empty() {
+        return Err("Paste the invite link you were sent.".into());
     }
     Ok(())
 }
@@ -360,6 +403,77 @@ mod tests {
         );
     }
 
+    /// Controls behind a dialog and in it, in tab order: behind, dialog (first, last),
+    /// behind.
+    struct Trapped {
+        scope: FocusHandle,
+        first: FocusHandle,
+        last: FocusHandle,
+        behind: [FocusHandle; 2],
+    }
+
+    impl Render for Trapped {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let stop = |id: &'static str, h: &FocusHandle| {
+                div().id(id).track_focus(h).w(px(20.)).h(px(20.))
+            };
+            div()
+                .child(stop("behind-0", &self.behind[0]))
+                .child(
+                    div()
+                        .id("dialog")
+                        .track_focus(&self.scope)
+                        .child(stop("first", &self.first))
+                        .child(stop("last", &self.last)),
+                )
+                .child(stop("behind-1", &self.behind[1]))
+        }
+    }
+
+    #[gpui::test]
+    fn tab_stays_inside_a_dialog(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Trapped {
+            scope: cx.focus_handle(),
+            first: cx.focus_handle().tab_stop(true),
+            last: cx.focus_handle().tab_stop(true),
+            behind: [
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ],
+        });
+        cx.run_until_parked();
+        let focused = |cx: &mut gpui::VisualTestContext, pick: fn(&Trapped) -> &FocusHandle| {
+            cx.update(|window, cx| pick(view.read(cx)).is_focused(window))
+        };
+        cx.update(|window, cx| {
+            let t = view.read(cx);
+            window.focus(&t.last.clone(), cx);
+        });
+        cx.update(|window, cx| {
+            let scope = view.read(cx).scope.clone();
+            step_focus_within(&scope, true, window, cx);
+        });
+        assert!(
+            focused(cx, |t| &t.first),
+            "Tab from the last wraps to the first"
+        );
+
+        cx.update(|window, cx| {
+            let scope = view.read(cx).scope.clone();
+            step_focus_within(&scope, false, window, cx);
+        });
+        assert!(
+            focused(cx, |t| &t.last),
+            "Shift+Tab from the first wraps to the last"
+        );
+
+        cx.update(|window, cx| {
+            let scope = view.read(cx).scope.clone();
+            step_focus_within(&scope, false, window, cx);
+        });
+        assert!(focused(cx, |t| &t.first), "and inside, it just steps");
+    }
+
     #[test]
     fn a_new_password_is_checked_for_length_and_typos_before_sending() {
         assert_eq!(
@@ -371,5 +485,14 @@ mod tests {
             Err("The passwords don't match.".into())
         );
         assert_eq!(check_new_password("long enough", "long enough"), Ok(()));
+    }
+
+    #[test]
+    fn an_empty_invite_asks_for_the_link_before_sending() {
+        assert_eq!(
+            check_invite("  "),
+            Err("Paste the invite link you were sent.".into())
+        );
+        assert_eq!(check_invite("yapp_i_abc"), Ok(()));
     }
 }

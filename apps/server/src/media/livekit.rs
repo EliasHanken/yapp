@@ -14,6 +14,7 @@ use hmac::{KeyInit, Mac};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use yapp_protocol::http::MediaEngine;
+use yapp_protocol::share::MediaSource;
 
 use super::{BoxFuture, Credential, MediaBackend, Occupant, Pass};
 
@@ -81,6 +82,30 @@ impl LiveKit {
         Ok(self.remove(&nobody).await?.is_some())
     }
 
+    /// The tracks published in `room` now, as each publisher's identity and the track's
+    /// source by LiveKit's name for it (such as "MICROPHONE" or "SCREEN_SHARE"). For
+    /// tests that check what a call leaves behind.
+    #[cfg(feature = "testing")]
+    pub async fn published(&self, room: &str) -> anyhow::Result<Vec<(String, String)>> {
+        let body = json!({ "room": room });
+        let present = self.call("ListParticipants", Some(room), &body).await?;
+        let participants = present
+            .as_ref()
+            .and_then(|p| p["participants"].as_array())
+            .into_iter()
+            .flatten();
+        let mut tracks = Vec::new();
+        for person in participants {
+            let identity = person["identity"].as_str().unwrap_or_default();
+            for track in person["tracks"].as_array().into_iter().flatten() {
+                // Protobuf's JSON leaves out a field at its default: source 0, UNKNOWN.
+                let source = track["source"].as_str().unwrap_or("UNKNOWN");
+                tracks.push((identity.to_owned(), source.to_owned()));
+            }
+        }
+        Ok(tracks)
+    }
+
     /// Take `who` out of their room and void the tokens they hold as of now, so neither
     /// our pass nor the token LiveKit refreshed for them gets them back in. `None` if
     /// they weren't there.
@@ -138,6 +163,11 @@ impl MediaBackend for LiveKit {
 
     fn admit(&self, pass: &Pass) -> Credential {
         let who = Occupant::of(pass.user, pass.channel);
+        let sources: Vec<&str> = pass
+            .sources
+            .iter()
+            .filter_map(|s| track_source(*s))
+            .collect();
         let claims = json!({
             "iss": self.config.api_key,
             "sub": who.identity,
@@ -147,9 +177,9 @@ impl MediaBackend for LiveKit {
                 "room": who.room,
                 "roomJoin": true,
                 "canSubscribe": true,
-                "canPublish": true,
+                "canPublish": !sources.is_empty(),
                 "canPublishData": false,
-                "canPublishSources": ["microphone"],
+                "canPublishSources": sources,
             },
         });
         Credential {
@@ -183,6 +213,17 @@ impl MediaBackend for LiveKit {
             self.remove(who).await?;
             Ok(())
         })
+    }
+}
+
+/// LiveKit's name for `source` in a token's `canPublishSources`, if it has one.
+fn track_source(source: MediaSource) -> Option<&'static str> {
+    match source {
+        MediaSource::Microphone => Some("microphone"),
+        MediaSource::ScreenShare => Some("screen_share"),
+        MediaSource::ScreenShareAudio => Some("screen_share_audio"),
+        MediaSource::Camera => Some("camera"),
+        MediaSource::Unknown => None,
     }
 }
 

@@ -1,0 +1,17 @@
+{
+  "d": {
+    "features": [
+      "resume.v1"
+    ],
+    "max_attachment_bytes": 26214400,
+    "protocol": 1,
+    "public_origin": "https://chat.example.org",
+    "session_expires_at": "2026-12-20T10:00:00Z",
+    "user": {
+      "display_name": "Alice",
+      "id": "01900000-0000-7000-8000-000000000001",
+      "username": "alice"
+    }
+  },
+  "t": "ready"
+}

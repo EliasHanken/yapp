@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
+use yapp_protocol::share::{ShareKind, StartShareRequest};
 
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::engine::Shared;
@@ -244,6 +245,26 @@ impl ClientHandle {
         Ok(())
     }
 
+    /// Tell the server this device started sharing, or switched to sharing `kind` (a
+    /// window or a screen, when known). Everyone in the call sees it in your voice state
+    /// ([`VoiceStateDto::sharing`]) until you stop or leave; your own devices see it when
+    /// the server says so. Only the device holding your seat may (`NotFound` otherwise),
+    /// and only where you may share (`Forbidden`). This only says it: the call engine
+    /// publishes the share, within what the media pass allows.
+    pub async fn start_sharing(&self, kind: Option<ShareKind>) -> Result<(), ClientError> {
+        self.shared
+            .api
+            .start_share(&StartShareRequest { kind })
+            .await?;
+        Ok(())
+    }
+
+    /// Tell the server this device stopped sharing. Fine if it wasn't.
+    pub async fn stop_sharing(&self) -> Result<(), ClientError> {
+        self.shared.api.stop_share().await?;
+        Ok(())
+    }
+
     fn voice_changed(&self) {
         let _ = self.shared.events.send(ClientEvent::VoiceChanged);
         crate::declines::recheck(&self.shared);
@@ -384,9 +405,12 @@ struct State {
     pass: Option<MediaGrantDto>,
     /// A join from this device is waiting for the server's answer.
     joining: Option<ChannelId>,
+    /// `connections` when that join began.
+    joining_on: u64,
     /// Counts changes to `here`. A join's answer may arrive after the gateway already
     /// said where the seat is (and where it went next); it seats us only if `here`
-    /// hasn't changed since the join began.
+    /// hasn't changed since the join began. A connection's seat snapshot that can't be
+    /// newer than the join doesn't count as a change (see [`Voices::set_here`]).
     here_changes: u64,
     /// The room this device left while the server may not know yet (the leave is on
     /// its way, or failed). The server's word that the seat is still there doesn't
@@ -441,7 +465,14 @@ impl Voices {
             return;
         }
         state.left = None;
-        state.here_changes += 1;
+        // A join begun after this connection's `ready` reached the server after the
+        // connection did, so its own seat word, and every change after it, is queued
+        // behind this snapshot: the snapshot can't be newer than all of them, and
+        // doesn't make the join's answer stale.
+        let joined_since_ready = state.joining.is_some() && state.joining_on == state.connections;
+        if !(snapshot && joined_since_ready) {
+            state.here_changes += 1;
+        }
         if state.here != here {
             state.talking = false;
             state.pass_spent = false;
@@ -477,6 +508,7 @@ impl Voices {
     pub(crate) fn begin_join(&self, channel: ChannelId) -> JoinTicket {
         let mut state = self.lock();
         state.joining = Some(channel);
+        state.joining_on = state.connections;
         JoinTicket {
             here_changes: state.here_changes,
             connection: state.connections,
@@ -706,6 +738,7 @@ mod tests {
             channel_id: channel,
             self_mute: mute,
             self_deaf: deaf,
+            sharing: None,
         }
     }
 
@@ -761,22 +794,26 @@ mod tests {
         assert!(!voices.talking(), "moved to another device");
     }
 
-    #[test]
-    fn a_joins_pass_arriving_after_the_call_asked_for_one_is_dropped() {
-        let (me, room) = (UserId::new(), ChannelId::new());
-        let pass = || MediaGrantDto {
+    fn pass(room: ChannelId) -> MediaGrantDto {
+        MediaGrantDto {
             engine: yapp_protocol::http::MediaEngine::LiveKit,
             url: "wss://media.example.test".into(),
             room: room.to_string(),
             token: "join".into(),
             expires_at: time::OffsetDateTime::now_utc() + time::Duration::minutes(1),
-        };
+            sources: vec![yapp_protocol::share::MediaSource::Microphone],
+        }
+    }
+
+    #[test]
+    fn a_joins_pass_arriving_after_the_call_asked_for_one_is_dropped() {
+        let (me, room) = (UserId::new(), ChannelId::new());
         let voices = Voices::default();
         // The seat arrives from the gateway first; the call asks for a pass at once.
         let ticket = voices.begin_join(room);
         voices.set_here(Some(room));
         assert!(voices.take_pass().is_none());
-        voices.joined_room(me, room, Vec::new(), Some(pass()), ticket);
+        voices.joined_room(me, room, Vec::new(), Some(pass(room)), ticket);
         assert!(
             voices.take_pass().is_none(),
             "stale: the call fetched its own"
@@ -785,7 +822,7 @@ mod tests {
         // Leaving and joining again starts afresh.
         voices.set_here(None);
         let ticket = voices.begin_join(room);
-        voices.joined_room(me, room, Vec::new(), Some(pass()), ticket);
+        voices.joined_room(me, room, Vec::new(), Some(pass(room)), ticket);
         assert_eq!(voices.take_pass().map(|p| p.token).as_deref(), Some("join"));
     }
 
@@ -847,14 +884,33 @@ mod tests {
         voices.set_here(None);
         assert_eq!(voices.here(), None);
 
-        // A snapshot that came before the answer already counted (the ticket).
+        // Nor does one that comes before the answer: the join came after `ready`, so its
+        // own seat word, and any change after it, is still on its way behind it.
         voices.connected();
         let ticket = voices.begin_join(room);
         voices.set_here(None);
-        voices.joined_room(me, room, Vec::new(), None, ticket);
-        assert_eq!(voices.here(), None);
+        voices.joined_room(me, room, Vec::new(), Some(pass(room)), ticket);
+        assert_eq!(voices.here(), Some(room), "the answer seats us");
+        assert!(voices.take_pass().is_some(), "with the join's pass");
         voices.set_here(Some(room));
-        assert_eq!(voices.here(), Some(room), "the join's own word seats us");
+        voices.set_here(None);
+        assert_eq!(voices.here(), None, "later words count as ever");
+
+        // Words after the snapshot still come first if they come first.
+        voices.connected();
+        let ticket = voices.begin_join(room);
+        voices.set_here(None);
+        voices.set_here(Some(room));
+        voices.set_here(None);
+        voices.joined_room(me, room, Vec::new(), None, ticket);
+        assert_eq!(voices.here(), None, "moved on before the answer came");
+
+        // A join begun before this connection's `ready` may be older than its snapshot.
+        let ticket = voices.begin_join(room);
+        voices.connected();
+        voices.set_here(None);
+        voices.joined_room(me, room, Vec::new(), None, ticket);
+        assert_eq!(voices.here(), None, "that snapshot counts");
     }
 
     #[test]

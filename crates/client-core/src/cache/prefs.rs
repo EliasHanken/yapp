@@ -23,14 +23,26 @@ impl Cache {
         let (key, value) = (key.to_owned(), value.to_owned());
         self.inner
             .writer
-            .run(move |conn| {
-                conn.execute(
-                    "INSERT INTO prefs (key, value) VALUES (?1, ?2)
-                     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                    params![key, value],
-                )?;
-                Ok(())
-            })
+            .run(move |conn| write_pref(conn, &key, &value))
             .await
     }
+
+    /// Set the preference `key` to `value` without waiting for it to be written: for a
+    /// setter that can't wait. Writes stay in order, so a later [`Cache::set_pref`] of
+    /// the same key wins; a read straight after may still see the old value.
+    pub(crate) fn queue_pref(&self, key: &str, value: &str) -> Result<()> {
+        let (key, value) = (key.to_owned(), value.to_owned());
+        self.inner
+            .writer
+            .queue(move |conn| write_pref(conn, &key, &value))
+    }
+}
+
+fn write_pref(conn: &mut rusqlite::Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO prefs (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
 }

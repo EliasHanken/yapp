@@ -21,6 +21,9 @@ pub fn user_message(e: &ClientError, server: &str) -> String {
         ClientError::InvalidInvite => {
             "This invite can't be used. It may be used up, revoked or expired.".into()
         }
+        ClientError::NotAnInvite => "That doesn't look like an invite link. Paste the whole \
+                                     link, or the code starting with yapp_i_."
+            .into(),
         ClientError::UsernameTaken => "That username is taken.".into(),
         ClientError::InvalidPassword(why) | ClientError::InvalidAccount(why) => sentence(why),
         ClientError::Forbidden => "You don't have permission to do that.".into(),
@@ -77,6 +80,15 @@ mod tests {
             ),
             (ClientError::WrongPassword, "The current password is wrong."),
             (ClientError::UsernameTaken, "That username is taken."),
+            (
+                ClientError::InvalidInvite,
+                "This invite can't be used. It may be used up, revoked or expired.",
+            ),
+            (
+                ClientError::NotAnInvite,
+                "That doesn't look like an invite link. Paste the whole link, or the code \
+                 starting with yapp_i_.",
+            ),
             (
                 ClientError::InvalidAccount("username must be 2 to 32 characters".into()),
                 "Username must be 2 to 32 characters.",

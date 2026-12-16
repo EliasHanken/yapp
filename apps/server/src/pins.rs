@@ -109,11 +109,13 @@ pub async fn set(
     Ok(())
 }
 
-/// `channel`'s pinned messages, newest pinned first, if `user` can read it.
+/// `channel`'s pinned messages, newest pinned first, if `user` can read it; those only
+/// in a thread only with `thread_replies` (for apps that speak threads, ADR-0015).
 pub async fn list(
     pool: &PgPool,
     user: UserId,
     channel: ChannelId,
+    thread_replies: bool,
 ) -> Result<Vec<MessageDto>, AppError> {
     let mut conn = pool.acquire().await?;
     if !authz::can_read(&mut conn, user, channel).await? {
@@ -123,11 +125,13 @@ pub async fn list(
         select_messages!(),
         "JOIN pins p ON p.message_id = m.id ",
         "WHERE p.channel_id = $1 AND m.channel_id = $1 AND m.deleted_at IS NULL ",
+        "AND ($3 OR m.seq IS NOT NULL) ",
         "ORDER BY p.id DESC LIMIT $2"
     );
     let rows: Vec<MessageRow> = sqlx::query_as(SQL)
         .bind(channel.as_uuid())
         .bind(MAX_PER_CHANNEL as i64)
+        .bind(thread_replies)
         .fetch_all(&mut *conn)
         .await?;
     rows.into_iter().map(MessageRow::into_dto).collect()

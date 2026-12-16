@@ -56,6 +56,22 @@ impl Writer {
         orx.await.map_err(|_| ClientError::Closed)?
     }
 
+    /// Queue `f` without waiting for it; a failure is only logged. For small writes a
+    /// caller that can't wait (a synchronous setter) still wants kept, in order with the
+    /// rest.
+    pub(crate) fn queue<F>(&self, f: F) -> Result<()>
+    where
+        F: FnOnce(&mut Connection) -> Result<()> + Send + 'static,
+    {
+        self.tx
+            .send(Msg::Job(Box::new(move |conn| {
+                if let Err(e) = f(conn) {
+                    tracing::warn!(error = %e, "a queued cache write failed");
+                }
+            })))
+            .map_err(|_| ClientError::Closed)
+    }
+
     /// Close the write connection after queued jobs finish. Later jobs fail with
     /// `Closed`.
     pub(crate) async fn close(&self) {

@@ -30,6 +30,9 @@ pub struct Scope {
     pub channel: Option<ChannelId>,
     /// Only messages by this person.
     pub author: Option<UserId>,
+    /// Include replies that are only in a thread: only for apps that speak threads
+    /// (ADR-0015), as older ones can't read a message without a seq.
+    pub thread_replies: bool,
 }
 
 /// Turn what someone typed into a Postgres `tsquery`: its words (letters and digits;
@@ -99,6 +102,7 @@ pub async fn search(
          AND ($4::uuid IS NULL OR c.workspace_id = $4) \
          AND ($5::uuid IS NULL OR m.id < $5) \
          AND ($7::uuid IS NULL OR m.author_id = $7) \
+         AND ($8 OR m.seq IS NOT NULL) \
          ORDER BY m.id DESC LIMIT $6"
     );
     let mut rows: Vec<MessageRow> = sqlx::query_as(SQL)
@@ -109,6 +113,7 @@ pub async fn search(
         .bind(before.map(|m| m.as_uuid()))
         .bind(limit + 1)
         .bind(scope.author.map(|u| u.as_uuid()))
+        .bind(scope.thread_replies)
         .fetch_all(&mut *conn)
         .await
         .map_err(timed_out)?;

@@ -8,7 +8,7 @@ use yapp_domain::{
     ChannelId, MessageId, Presence, ReactionEmoji, Seq, Status, UserId, WorkspaceId,
 };
 
-use crate::http::{MessageDto, ReactionDto, UserDto, VoiceStateDto};
+use crate::http::{MessageDto, ReactionDto, ThreadDto, UserDto, VoiceStateDto};
 
 /// Maximum size of one gateway frame in bytes.
 pub const MAX_FRAME_BYTES: usize = 65536;
@@ -166,6 +166,16 @@ pub enum ServerFrame {
         channel_id: ChannelId,
         user_id: UserId,
     },
+    /// A reply in a thread only (ADR-0015, `threads.v1`): new, or sent again. It has no
+    /// channel seq and never comes as `message.created`.
+    #[serde(rename = "thread.reply")]
+    ThreadReply { message: MessageDto },
+    /// A thread-only reply's new state after an edit or delete (`threads.v1`).
+    #[serde(rename = "thread.reply_updated")]
+    ThreadReplyUpdated { message: MessageDto },
+    /// A thread's summary changed (`threads.v1`): keep it if its `rev` is newer.
+    #[serde(rename = "thread.updated")]
+    ThreadUpdated { thread: ThreadDto },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -191,6 +201,12 @@ pub struct Ready {
     /// sending it. Missing from older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_attachment_bytes: Option<u64>,
+    /// The address people outside reach this server at, such as
+    /// `https://chat.example.org`, for invite links: a client connected another way (on
+    /// `127.0.0.1` behind a proxy) would otherwise give out its own address. Missing
+    /// when the server wasn't told, and from older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_origin: Option<String>,
 }
 
 fn is_online(p: &Presence) -> bool {
@@ -269,6 +285,9 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "call.ringing",
     "call.ring_ended",
     "call.declined",
+    "thread.reply",
+    "thread.reply_updated",
+    "thread.updated",
     "channel.reset",
     "channel.unavailable",
     "resync_required",
@@ -278,13 +297,20 @@ impl ServerFrame {
     /// Decode a server frame. Returns `Ok(None)` for a frame type this build does not
     /// know (forward compatibility); a known type with an invalid payload is an error.
     pub fn decode(text: &str) -> Result<Option<ServerFrame>, DecodeError> {
+        Self::decode_knowing(text, KNOWN_SERVER_FRAMES)
+    }
+
+    /// [`ServerFrame::decode`] by a build that knows only the frame types `known`: how an
+    /// older app reads what this one sends (tests).
+    #[doc(hidden)]
+    pub fn decode_knowing(text: &str, known: &[&str]) -> Result<Option<ServerFrame>, DecodeError> {
         #[derive(Deserialize)]
         struct Envelope<'a> {
             #[serde(borrow)]
             t: std::borrow::Cow<'a, str>,
         }
         let env: Envelope<'_> = serde_json::from_str(text)?;
-        if !KNOWN_SERVER_FRAMES.contains(&env.t.as_ref()) {
+        if !known.contains(&env.t.as_ref()) {
             return Ok(None);
         }
         Ok(Some(serde_json::from_str(text)?))

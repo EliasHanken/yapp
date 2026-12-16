@@ -1,8 +1,9 @@
 //! The YAPP desktop app, on GPUI (ADR-0008).
 //!
 //! `YAPP_FIXTURE=<cache>` opens a fixture with no network (benchmarks); otherwise the
-//! saved session is restored, or the sign-in screen shown. `--bench-scroll` / `--bench-switch`
-//! run the benchmarks in docs/benchmarks/README.md and write `YAPP_BENCH_OUT`.
+//! saved session is restored, or the sign-in screen shown. `--bench-scroll`,
+//! `--bench-switch` and `--bench-thread` run the benchmarks in docs/benchmarks/README.md
+//! and write `YAPP_BENCH_OUT`.
 // Same as yapp-tauri: no console window for Windows release builds (UX, launch parity).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -20,6 +21,7 @@ mod custom_emoji;
 mod details;
 mod draft_gif;
 mod drafts;
+mod dropdown;
 mod edit_gif;
 mod editing;
 mod emoji_picker;
@@ -39,10 +41,12 @@ mod mentions;
 mod message_actions;
 mod message_list;
 mod message_panel;
+mod mic_test;
 mod motion;
 mod muting;
 mod new_direct;
 mod new_item;
+mod notifications;
 mod palette;
 mod people;
 mod pins;
@@ -55,9 +59,13 @@ mod replies;
 mod root;
 mod saved;
 mod search;
+mod segmented;
 mod selectable_text;
 mod selection;
 mod settings;
+mod share;
+mod share_picker;
+mod share_video;
 mod shell;
 mod sign_in;
 mod sounds;
@@ -69,11 +77,14 @@ mod text_input;
 mod text_layout;
 mod text_model;
 mod theme;
+mod thread_panel;
+mod thread_summary;
 mod typing;
 mod unread;
 mod user_card;
 mod views;
 mod voice;
+mod watching;
 mod welcome;
 
 use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, size};
@@ -121,9 +132,12 @@ fn main() {
     let app = gpui_platform::application().with_assets(icons::Assets);
     app.on_reopen(lifecycle::bring_back);
     app.run(move |cx: &mut App| {
+        // Before any window or notification: Windows toasts need an AppUserModelID.
+        cx.set_app_identity(notifications::APP_ID, notifications::APP_NAME);
         bind_keys(cx);
         text_input::bind_keys(cx);
         form::bind_keys(cx);
+        dropdown::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         cx.open_window(

@@ -18,7 +18,7 @@ pub(crate) fn pressed_at(click: &ClickEvent) -> Option<Point<Pixels>> {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct PopoverToggle {
     open: bool,
     /// Where the press that last closed it from outside went down.

@@ -5,6 +5,7 @@
 //! wire protocol or storage directly.
 
 mod api;
+mod backlog;
 pub mod cache;
 pub mod call;
 mod client;
@@ -15,7 +16,9 @@ pub mod emoji;
 mod engine;
 pub mod error;
 pub mod gifs;
+mod input_sensitivity;
 mod moderation;
+mod notification_prefs;
 pub mod paths;
 mod presence;
 mod profiles;
@@ -25,15 +28,19 @@ mod search;
 mod session;
 mod sound_prefs;
 mod stickers;
+mod threads;
 mod tls;
 mod typing;
 mod voice;
 
+pub use call::NoiseSuppression;
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, NewAccount,
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::ClientError;
+pub use input_sensitivity::{InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};
+pub use notification_prefs::NotificationPrefs;
 pub use profiles::ProfileImage;
 pub use rings::IncomingCall;
 pub use search::{MAX_REVEAL_PAGES, ParsedQuery, Revealed, SearchScope};

@@ -98,11 +98,48 @@ The server refuses plain HTTP on a public address. Without `YAPP_TLS_CERT` and
 
 ### Behind a reverse proxy instead
 
-If a proxy (Caddy, nginx) on the same machine already does TLS, drop the two `YAPP_TLS_*`
-lines and run `serve --bind 127.0.0.1:7171`. The proxy must pass WebSocket upgrades on
-`/v1/gateway`. One known limit: the server then sees every client as the proxy's address,
-so the per-address login limit applies to everyone at once. It doesn't read forwarded
-headers yet. The per-account limits still work.
+If a proxy (Caddy, nginx, `tailscale serve`) on the same machine already does TLS, drop
+the two `YAPP_TLS_*` lines and run `serve --bind 127.0.0.1:7171 --trusted-proxy
+127.0.0.1`. The proxy must pass WebSocket upgrades on `/v1/gateway`.
+
+Every connection then comes from the proxy, so `--trusted-proxy` tells the server to take
+the client's address from the `X-Forwarded-For` header the proxy adds. Without it, the
+server sees everyone as the proxy's address: one person's mistyped passwords would hit
+the login limit for all, and a network one person signed in from would count as everyone's.
+
+- Give the address the proxy connects from, or a range (`10.0.0.0/8`). Repeat the flag
+  for more, or list them comma-separated in `YAPP_TRUSTED_PROXIES` in `yapp.env`.
+- Only connections from those addresses are believed. The server reads the header from
+  the right, skips your trusted proxies and takes the first other address; whatever a
+  client put further left is ignored. Your proxy must add or replace the header (Caddy,
+  nginx with `$proxy_add_x_forwarded_for`, and `tailscale serve` all do).
+- A value it can't read (not an IP address, or one with a port) falls back to the proxy's
+  address, logged at debug level without the header's contents. The `Forwarded` header
+  isn't read.
+- `tailscale serve` also sends `Tailscale-User-Login` and similar identity headers. YAPP
+  ignores them: people sign in to YAPP with their own accounts.
+- Never trust an address that untrusted clients could connect from directly, or they can
+  choose their own address. If the server is reachable only through the proxy, as with
+  `--bind 127.0.0.1`, that holds.
+- IPv6 clients are limited per /64, since a device may pick any address in its /64.
+  On a tailnet every device has an address Tailscale assigned, all in one /64, so
+  friends connecting over IPv6 would share a limit again. Add `--per-address-ipv6
+  fd7a:115c:a1e0::/48` (or `YAPP_PER_ADDRESS_IPV6`) to count each tailnet address on its
+  own. Only list ranges where the network hands out the addresses; on a LAN where
+  devices choose their own, each new address would get fresh attempts.
+- Set `YAPP_PUBLIC_ORIGIN` (or `--public-origin`) to the address people use, such as
+  `https://chat.example.org`. The app puts it in the invite links it makes. Without it, a
+  link names the address the inviter's app is connected to, and an app on the server's
+  own machine reaches it on `127.0.0.1`: a link nobody else can use.
+
+For `tailscale serve` in front of a server on 127.0.0.1:7171 (the address is the one
+`tailscale serve status` shows):
+
+```sh
+yapp-server serve --bind 127.0.0.1:7171 \
+  --trusted-proxy 127.0.0.1 --per-address-ipv6 fd7a:115c:a1e0::/48 \
+  --public-origin https://<machine>.<tailnet>.ts.net
+```
 
 ### Voice audio (optional, early)
 

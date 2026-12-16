@@ -1,19 +1,15 @@
 # Windows and Linux checks (founder decision 2026-12-13: hosted CI for Windows and Linux;
-# macOS stays local because its runner minutes cost 10x). macOS is covered by
-# scripts/check.sh on the dev Mac.
+# macOS stays local, checked by scripts/check.sh on the dev Mac).
 #
-# Minutes: private-repo Actions minutes are counted with Windows at 2x, so Windows runs
-# only once a pull request is ready for review (drafts get Linux). Docs-only changes
-# skip the build (a pull request's jobs then report "skipped", which branch protection
-# counts as passing), and a newer push to the same branch cancels the running one.
+# The repository is public (founder, 2026-12-15), so GitHub's standard runners cost
+# nothing. Docs-only changes still skip the build (a pull request's jobs then report
+# "skipped", which branch protection counts as passing), and a newer push to the same
+# branch cancels the running one.
 name: ci
 
-# CI minutes cost money (founder, 2026-12-15: a $25 monthly limit), so:
-# - Pull requests run Linux once they're out of draft. The pull request is what's tested,
-#   so main isn't built again after each merge.
-# - Windows (about twice the price per minute) runs nightly on main if it changed, and
-#   by hand (`gh workflow run ci.yml --ref <branch>`) for a pull request whose code
-#   touches the platform: audio, files and paths, the keychain.
+# - Pull requests run Linux and Windows once they're out of draft. The pull request is
+#   what's tested, so main isn't built again after each merge.
+# - Nightly, both run on main if it changed: a safety net for what merged together.
 on:
   # No paths filter here: required checks must report on every pull request, so the
   # `changes` job decides instead.
@@ -123,6 +119,9 @@ jobs:
           gpg --dearmor < "$key" | sudo tee /usr/share/keyrings/apt.llvm.org.gpg >/dev/null
           echo "deb [signed-by=/usr/share/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" \
             | sudo tee /etc/apt/sources.list.d/llvm-21.list
+          # The runner image's Microsoft source isn't needed, and its outages (a 403 on
+          # 2026-12-15) failed the whole update.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends build-essential pkg-config \
             libssl-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
@@ -181,15 +180,18 @@ jobs:
       - run: cargo deny check
       # Run every test binary, so one failure does not hide the others.
       - run: cargo test --workspace --no-fail-fast
-      - name: Calls over a bad network (prints what it measured)
+      - name: Calls and screen shares over a bad network (prints what it measured)
         env:
           YAPP_TEST_NETEM_CONTAINER: livekit-netem
-        # The binary the step above built: asking cargo for it by name rebuilt 25-156
-        # crates, as it resolves features differently.
+        # The binaries the step above built: asking cargo for them by name rebuilt 25-156
+        # crates, as it resolves features differently. One after the other, so only one
+        # call goes through the impaired network at a time.
         run: |
-          bin="$(cargo test --workspace --no-run --message-format=json \
-            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "impaired" and .profile.test) | .executable')"
-          "$bin" --nocapture
+          built="$(cargo test --workspace --no-run --message-format=json)"
+          for test in impaired share_impaired; do
+            bin="$(jq -r --arg t "$test" 'select(.reason == "compiler-artifact" and .target.name == $t and .profile.test) | .executable' <<<"$built")"
+            "$bin" --nocapture
+          done
       - name: Disk left
         if: always()
         run: df -h . && du -sh target
@@ -197,11 +199,7 @@ jobs:
   windows:
     name: Windows (clippy, test)
     needs: changes
-    # Nightly or by hand. On a pull request it's skipped, which counts as passed for
-    # the required check.
-    if: >-
-      needs.changes.outputs.code == 'true' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: windows-2025
     timeout-minutes: 60
     steps:

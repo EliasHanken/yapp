@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually};
-use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
+use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
+use yapp_protocol::share::{MediaSource, ShareDto, ShareKind};
 
 const T: Duration = Duration::from_secs(5);
 
@@ -146,6 +147,10 @@ async fn a_seat_on_this_device_comes_with_a_media_pass(pool: PgPool) {
     alice.join_voice(ch).await.unwrap();
     let pass = alice.media_grant().await.unwrap().expect("a pass");
     assert_eq!(pass.room, ch.to_string());
+    assert!(
+        pass.sources.contains(&MediaSource::ScreenShare),
+        "the pass says this device may share"
+    );
     assert_eq!(pass.url, "wss://media.example.test");
     let again = alice
         .media_grant()
@@ -239,4 +244,65 @@ async fn push_to_talk_is_kept_on_this_device_and_gates_the_microphone(pool: PgPo
     alice.set_talking(true);
     alice.set_push_to_talk_key(Some("f14")).await.unwrap();
     assert!(!alice.mic_open(), "so did changing the key");
+}
+
+/// What `c` shows `user` sharing in `channel`, if anything.
+fn share_of(c: &ClientHandle, channel: ChannelId, user: UserId) -> Option<ShareDto> {
+    let state = c
+        .voice_in(channel)
+        .into_iter()
+        .find(|s| s.user_id == user)?;
+    state.sharing
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn sharing_shows_on_everyones_devices_and_ends_with_the_call(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let lounge = voice_channel(&env, &alice, "lounge").await;
+    assert!(
+        matches!(
+            alice.start_sharing(Some(ShareKind::Window)).await,
+            Err(ClientError::NotFound)
+        ),
+        "not in a call"
+    );
+    alice.join_voice(lounge).await.unwrap();
+    let a = env.s.alice;
+    let seen = || async { people_in(&bob, lounge) == vec![(a, false, false)] };
+    assert!(eventually(T, seen).await);
+
+    let mut events = bob.events();
+    alice.start_sharing(Some(ShareKind::Window)).await.unwrap();
+    let window = |c: &ClientHandle| {
+        share_of(c, lounge, a).is_some_and(|s| s.kind == Some(ShareKind::Window))
+    };
+    assert!(
+        eventually(T, || async { window(&bob) }).await,
+        "live on bob's device"
+    );
+    let told = async { while events.recv().await.unwrap() != ClientEvent::VoiceChanged {} };
+    tokio::time::timeout(T, told).await.expect("bob was told");
+    assert!(
+        eventually(T, || async { window(&alice) }).await,
+        "and on alice's own"
+    );
+
+    alice.stop_sharing().await.unwrap();
+    let stopped = || async {
+        share_of(&bob, lounge, a).is_none() && people_in(&bob, lounge) == vec![(a, false, false)]
+    };
+    assert!(eventually(T, stopped).await, "stopped, still in the call");
+
+    alice.start_sharing(None).await.unwrap();
+    let unknown = || async { share_of(&bob, lounge, a).is_some_and(|s| s.kind.is_none()) };
+    assert!(
+        eventually(T, unknown).await,
+        "what is shared may be unknown"
+    );
+    alice.leave_voice().await.unwrap();
+    let gone = || async { people_in(&bob, lounge).is_empty() };
+    assert!(eventually(T, gone).await, "leaving ends it");
 }

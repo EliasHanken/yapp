@@ -1,0 +1,54 @@
+//! What the app behind an HTTP request speaks, from its `Yapp-Features` header. HTTP
+//! has no `hello`, so a request without the header gets what an app from before those
+//! features gets (ADR-0015).
+
+use std::convert::Infallible;
+
+use axum::extract::FromRequestParts;
+use axum::http::HeaderMap;
+use axum::http::request::Parts;
+use yapp_protocol::version::{FEATURES_HEADER, THREADS, header_names};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClientFeatures {
+    /// `threads.v1`: it may be sent replies that are only in a thread.
+    pub threads: bool,
+}
+
+impl ClientFeatures {
+    pub fn from_headers(headers: &HeaderMap) -> ClientFeatures {
+        let named = |feature| {
+            headers
+                .get_all(FEATURES_HEADER)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .any(|v| header_names(v, feature))
+        };
+        ClientFeatures {
+            threads: named(THREADS),
+        }
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientFeatures {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        Ok(ClientFeatures::from_headers(&parts.headers))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_header_naming_threads_asks_for_them() {
+        let mut headers = HeaderMap::new();
+        assert!(!ClientFeatures::from_headers(&headers).threads);
+        headers.insert(FEATURES_HEADER, "presence.v1".parse().unwrap());
+        assert!(!ClientFeatures::from_headers(&headers).threads);
+        headers.append(FEATURES_HEADER, "x.v1, threads.v1".parse().unwrap());
+        assert!(ClientFeatures::from_headers(&headers).threads);
+    }
+}

@@ -1,0 +1,315 @@
+# ADR-0016: The extension model
+
+- Status: accepted (founder, 2026-12-16: the M3 plan's six decisions)
+- Date: 2026-12-16
+- Deciders: founder, founding engineer
+- Supersedes: [ADR-0010](0010-extension-model.md) (the direction it recorded)
+
+## Context
+
+M3 lets a workspace admin install a bot from a manifest, see exactly what it asks for,
+approve it, and switch it off or remove it at any time (AGENT.md §8 and §13, the plan in
+[docs/plans/2026-12-15-m3.md](../plans/2026-12-15-m3.md)). The bot gets versioned events
+for what it may see, answers through a scoped API, adds slash commands and buttons, and
+shows a small native widget. No code from a bot runs inside YAPP.
+
+What it builds on: one rule for who may see a channel (`apps/server/src/authz.rs`:
+workspace membership, plus channel membership for private channels and conversations);
+workspace roles (owner, admin, member) and instance admins; the audit log (M1 slice 9);
+opaque random tokens stored only as SHA-256 hashes (ADR-0006); per-kind rate limits
+(`limits.rs`); a single post-commit dispatch point for changes (the hub, ADR-0004).
+
+The founder approved the plan's six recommendations: bots are user principals of kind
+`bot` with a Bot badge; workspace owners and admins install; events by signed webhooks
+**and** a bot WebSocket; a TOML manifest; the first widget in the Details panel; a Rust
+SDK and a TypeScript example, nothing published. This ADR records those and pins down the
+details later slices build on, so they can be built in parallel without guessing.
+
+## Decision
+
+### 1. Apps, installations and bots
+
+1. **An app** is registered on the instance from a manifest (section 2) by any signed-in
+   person, who becomes its **developer**. Registering gives an app id (UUIDv7) and a
+   webhook secret (section 5), shown once. The developer uploads new versions, sets the
+   webhook address, rotates the secret and deletes the app (only while it has no
+   installations). At most 25 apps per developer. Registering grants nothing by itself: an
+   app does nothing until a workspace installs it.
+2. **The manifest id is unique per instance**: the first to register `com.example.poll`
+   owns it. Every uploaded version is kept, immutable: a version number can't be reused
+   with different content, and a new version must be strictly higher (semver).
+3. **An installation** is one app in one workspace. Only the workspace's **owner and
+   admins** install, approve upgrades, disable, enable, rotate the bot's token and
+   uninstall. An app is installed at most once per workspace.
+4. **Approval is all or nothing, and of what the admin saw.** The install request carries
+   the manifest version and the exact scope list the admin was shown; the server refuses
+   it (`409 manifest_changed`) if either differs from the app's current version, so an
+   upgrade landing between review and approval can't be approved unseen. Partial approval
+   (some scopes, not others) is not in M3.
+5. **The bot is a user row of kind `bot`** (`users.kind`, `person` by default), created
+   by the install and owned by that one installation. Its display name is the manifest's
+   `name`; its username is the last segment of the manifest id with a `-bot` suffix
+   (`poll-bot`), plus `-2`, `-3`, … when taken. It has no password and can't sign in,
+   create sessions, accept invites, join workspaces or start conversations. Every API
+   that returns a user says `bot: true` for it, and the app shows a **Bot** badge wherever
+   its name appears.
+6. **Its membership is an ordinary `member` row** in the one workspace, never `owner` or
+   `admin`: the server refuses to give a bot a role. So the bot reads by the same rule as
+   a member (public channels, plus private channels someone adds it to), and nothing
+   else. A bot can't be in a direct or group conversation in M3: starting one with a bot,
+   or adding one, is refused. Removing or banning a bot as a member is refused with
+   `409 uninstall_app`: uninstalling is how a bot leaves.
+7. **Its token** is `yapp_b_` and 256 random bits, base64url (like a session's, with its
+   own prefix so scanners can tell them apart). It is shown once, to the admin who
+   installs (or rotates it), and stored only as its SHA-256 hash in its own table. Bot
+   tokens never expire; rotating replaces the token at once. A bot token works only on
+   the bot API (`/v1/bot/...`, its WebSocket), and a session token never works there: the
+   two are looked up in different tables, so neither can stand in for the other. When
+   the admin isn't the developer, they hand the token over themselves; an OAuth-style
+   handover is later work.
+8. **Lifecycle.**
+
+   | State or step | What happens |
+   |---|---|
+   | **enabled** | The normal state after install. |
+   | **disabled** (admin) | The token is refused (`403 app_disabled`), no events are queued (events from while it was disabled are never sent), its commands and widget are hidden. The bot keeps its membership and channels. **Enable** resumes from that point, with no backlog. |
+   | **uninstalled** (admin) | The installation, its tokens, queued events, widget content and channel memberships are deleted; the workspace membership is removed. The bot's user row stays, as a tombstone, so its old messages keep an author (shown with its name and the Bot badge). Installing again makes a new bot. |
+   | **upgrade** (developer uploads a version) | If the new version asks for no scope the installation hasn't approved, the installation moves to it at once. Otherwise it **keeps running on the version and scopes it has** and shows an upgrade waiting for approval; an admin approves it (same rule as 4) or leaves it. Commands and the widget always come from the installation's approved version. |
+   | **kill switch** (instance admin) | Marks the app killed: every installation behaves as disabled, and new installs are refused. Only an instance admin lifts it; the developer can't. |
+
+9. **Audit.** Each step writes an audit log entry in the installation's workspace, never
+   with a token or secret in it: `app_installed`, `app_upgrade_requested` (no actor: the
+   developer may not be a member), `app_upgrade_approved`, `app_disabled`,
+   `app_enabled`, `app_token_rotated`, `app_uninstalled`, and `app_killed` and
+   `app_unkilled` in every workspace that has the app installed (actor: the instance
+   admin). The detail names the app, the version and, for installs and upgrades, the
+   scopes. Registering and uploading are instance-level, written to the server log.
+
+### 2. The manifest
+
+`yapp-app.toml`, written by hand, parsed and validated by `crates/app-manifest` (M3 slice
+1), stored and served as canonical JSON. Every field is checked, unknown fields are
+refused, and each error names its field (`commands[2].name: …`).
+
+```toml
+manifest = 1                       # this file's format version
+id = "com.example.poll"            # stable, unique on the instance
+name = "Poll"
+version = "1.2.0"                  # semver
+description = "Quick polls in any channel."
+host_api = "^1"                    # semver range of the host API it works with
+scopes = ["messages:write", "commands", "widgets"]
+events = []
+
+[[commands]]
+name = "poll"
+description = "Start a poll"
+usage = "<question> | <option> | <option>"
+
+[[widgets]]
+id = "current-poll"
+slot = "channel.details"
+title = "Poll"
+
+[[config]]                          # settings an admin fills in (values come later)
+key = "max_options"
+label = "Most options per poll"
+type = "integer"                    # string | integer | boolean
+required = false
+
+[limits]                            # may ask for less than the instance allows, never more
+writes_per_minute = 20              # also reads_per_minute, writes_per_day
+```
+
+- **id**: 3 to 64 characters, lowercase letters, digits, `-` and `.`; at least two
+  dot-separated segments, each starting with a letter and not ending with `-`.
+- **name** 1–32 characters, **description** up to 200, **usage** and command
+  **description** up to 100, **title** and **label** up to 32: trimmed, one line, and
+  nothing invisible, so one app's name can't pass for another's. That is no character in
+  the Unicode categories Cc, Zl or Zp, and none in Cf except where it does visible work:
+  a zero-width joiner between two emoji; a zero-width non-joiner between two letters of a
+  script that uses it (Arabic with Persian and Urdu, Syriac, the Indic scripts), never in
+  Latin, Greek or Cyrillic; and the tags of the flags of England, Scotland and Wales only.
+  Tag characters spell ASCII invisibly, so any other tag sequence could smuggle text past
+  people to a program that reads names (agents, M9). The same rule as people's display
+  names (`yapp_domain::has_hidden_characters`).
+- **version**: semver 2.0 (no build metadata). **host_api**: a semver range that must
+  include the host API version, `1.0.0` in M3.
+- **scopes** and **events**: known names only (sections 3 and 4), no duplicates; an event
+  needs its scope, commands need `commands`, widgets need `widgets`.
+- At most **25 commands** (names 1–32 of lowercase letters, digits, `-`, `_`, unique),
+  **5 widgets** (ids like command names, unique; slot `channel.details` only in M3),
+  **20 config** fields (keys of lowercase letters, digits and `_`, unique). Limits are
+  whole numbers from 1 to the instance's own (section 6). The file is at most 64 KiB.
+- **Canonical JSON** is the validated manifest with fields in a fixed order, text
+  trimmed, scopes and events sorted, lists otherwise in the file's order, optional fields
+  and empty lists left out, and no whitespace. Its SHA-256 identifies a version's content.
+- The **webhook address is not in the manifest**: the manifest says what an app is and
+  asks for, so it can be shared; where it runs is a setting of the registration.
+
+### 3. Scopes
+
+Six scopes in M3. Each names what it allows; nothing else is allowed.
+
+| Scope | Allows | Events it unlocks |
+|---|---|---|
+| `messages:read` | Read the history of channels the bot may read | `message.created`, `message.updated`, `message.deleted`, `reaction.added` |
+| `messages:write` | Post messages (with buttons and a select) in channels it may post in; edit and delete **its own** messages | |
+| `reactions:write` | Add and remove **its own** reactions on messages it may read | |
+| `commands` | Its manifest's slash commands appear in the composer; it gets `interaction` events for them and for its own buttons, and may answer them | `interaction` (implicit) |
+| `widgets` | Set the content of its manifest's widgets | `interaction` from widget buttons |
+| `members:read` | List the workspace's members (id, username, display name, picture, bot or not) | `workspace.member.joined` |
+
+`app.installed` and `app.uninstalled` concern the app itself and need no scope.
+
+**Scopes only narrow, never widen.** A bot may do something only when all of these hold,
+checked in this order on every request and again when each event is sent:
+
+```
+installation enabled  AND  app not killed
+AND the scope for the action is approved
+AND the authz rule holds for the bot's user (authz::can_read / can_post, unchanged)
+AND the action's own rule (only its own messages and reactions, blocks, limits)
+```
+
+- `authz.rs` is not changed and learns nothing about scopes. Scope checks live in the
+  apps module and are called **in addition to** the authz functions, never instead of
+  them; no code path takes a scope as an alternative to membership.
+- No scope reaches anything a member couldn't: admin actions, roles, invites, other
+  workspaces, conversations, presence and typing are out of reach whatever is approved.
+- A channel the bot can't read is the same `404` as one that doesn't exist; a missing
+  scope is `403 missing_scope` naming the scope (the bot knows its own scopes, so this
+  leaks nothing).
+
+### 4. Events
+
+**Types in M3** (`version` 1): `message.created`, `message.updated`, `message.deleted`,
+`reaction.added`, `workspace.member.joined`, `app.installed`, `app.uninstalled`, and
+`interaction` (M3 slice 5). The `data` types live in `crates/protocol` as their own
+types, not reused client DTOs, so a change for the app can't silently change a bot's
+contract, and each has a golden JSON test.
+
+**The envelope**, the same on webhooks and the WebSocket:
+
+```json
+{
+  "delivery_id": "0193b7a2-5c1e-7d40-8a3b-6f2e9c1d0a47",
+  "type": "message.created",
+  "version": 1,
+  "app_id": "0193b79f-1a2b-7c3d-9e4f-5a6b7c8d9e0f",
+  "installation_id": "0193b7a0-2b3c-7d4e-8f50-6a7b8c9d0e1f",
+  "workspace_id": "0193b700-0000-7000-8000-000000000001",
+  "occurred_at": "2026-12-16T10:15:30.123Z",
+  "data": {
+    "channel_id": "0193b700-0000-7000-8000-000000000010",
+    "message": { "id": "…", "seq": 42, "author": { "id": "…", "bot": false }, "body": "hi" }
+  }
+}
+```
+
+- `delivery_id` is a UUIDv7, unique per installation and event, and the same on every
+  retry: bots deduplicate by it. `occurred_at` is RFC 3339 in UTC, when the change
+  committed. `type` and `version` say what `data` is.
+- **Versions**: adding an optional field to `data` keeps the version, so bots ignore
+  fields they don't know. A breaking change makes a new version; the server keeps sending
+  the old one to installations whose approved `host_api` doesn't include the new one,
+  until that version is retired in a later milestone with notice.
+
+### 5. Webhook signing
+
+Every webhook is a `POST` of the envelope as `application/json` with these headers:
+
+| Header | Value |
+|---|---|
+| `YAPP-Delivery` | the `delivery_id` |
+| `YAPP-Event` | the `type` |
+| `YAPP-Timestamp` | when this attempt was signed, Unix seconds |
+| `YAPP-Signature` | `v1=<hex>`, or `v1=<hex>,v1=<hex>` during a rotation |
+| `User-Agent` | `YAPP-Webhooks/1` |
+
+- **The signature** is lowercase hex HMAC-SHA256, keyed with the secret's UTF-8 bytes
+  (the whole string, prefix included), over `v1:` + the timestamp + `:` + the raw body
+  bytes. Verifiers compare in constant time and accept the request if **any** `v1`
+  value matches a secret they hold.
+- **Replay window**: a receiver refuses a timestamp more than **300 seconds** from its own
+  clock, either way, and remembers delivery ids it has handled for at least 10 minutes.
+  Each retry is signed again with a fresh timestamp and the same delivery id. The SDK
+  does all of this.
+- **The secret** is `yapp_whsec_` and 256 random bits, base64url, one per app, shown once
+  to the developer. The server must keep it to sign, so it is stored as is (not hashed)
+  and never logged or returned again; encrypting secrets at rest is later work (threat
+  model, residual).
+- **Rotation**: rotating makes a new secret (shown once) and keeps the old one for
+  **24 hours**; meanwhile every webhook carries two signatures, new first. The developer
+  can end the overlap early. There are never more than two.
+
+### 6. Delivery
+
+- **At least once.** A change and the events it causes are written in the same
+  transaction (a Postgres outbox, M3 slice 4), one row per installation that may receive
+  it.
+- **Ordered per channel.** Each installation has one lane per channel, and one for
+  events without a channel (`workspace.member.joined`, `app.*`). A lane sends its next
+  event only when the one before succeeded or was dead-lettered. Interactions jump the
+  queue and are never retried: they're useless after 3 seconds.
+- **Re-checked when sent.** Just before each attempt the rule in section 3 is checked
+  again (enabled, not killed, scope, the bot may still read the channel); if it fails the
+  event is dropped, not sent. So a bot removed from a channel stops getting it.
+- **Webhooks**: success is any `2xx` within **10 seconds** (connect included). Anything
+  else, a redirect included (never followed), is a failure. Retries back off with
+  jitter: about 10 s, 30 s, 2 min, 10 min, 30 min, 1 h, then hourly; an event still
+  failing **24 hours** after its first attempt is **dead-lettered** and the lane moves
+  on. Dead letters are kept 7 days, for the admin page, then deleted.
+- **The WebSocket** (`/v1/bot/gateway`, for apps with no webhook address): the bot sends
+  its token in the first frame, as a user's gateway does; the server sends
+  `{"type":"event","event":<envelope>}` and the bot answers
+  `{"type":"ack","delivery_id":"…"}`. An event not acked within 30 s counts as failed;
+  unacked events are sent again on reconnect, in lane order (resume from the last ack).
+  Retry timing and dead letters are as for webhooks. One open connection per
+  installation; a new one replaces the old.
+- **An app uses one way**: webhooks when it has a webhook address, otherwise the
+  WebSocket.
+- **Limits that keep a bad bot from hurting anyone else**: at most **10,000** queued
+  events per installation (beyond that, new events go straight to dead letters with
+  `queue_full`); at most 4 lanes in flight per installation and 64 webhooks in flight on
+  the instance; an envelope is at most 64 KiB; the response body is never read. Delivery
+  runs on its own tasks, after commit, so a slow or dead bot never slows a post.
+- **The webhook address** is `https://` (plain `http://` only when the instance is started
+  with development webhooks allowed). At connect time the address is resolved and
+  refused if any answer is loopback, private, link-local (the cloud metadata address
+  included), carrier-grade NAT (Tailscale's range), unspecified, multicast, broadcast,
+  reserved or documentation space, IPv4-mapped IPv6 included; the connection goes to the
+  address that was checked (no second lookup), ignores proxy settings and sends no
+  cookies. The development switch allows loopback and private addresses, never on by
+  default.
+- **Bot API limits** (M3 slice 3): per installation, writes at 30 a minute and one a
+  second per channel, reads at 120 a minute, 5,000 writes a day; a manifest's `[limits]`
+  may ask for less, never more. Refusals are `429` with `Retry-After`.
+
+## Alternatives considered
+
+- **A separate app identity that isn't a member**: every permission check would need a
+  second rule beside `authz.rs`, the most likely place for a leak. Lost.
+- **A token per app, valid in every workspace** (as some chat platforms do): one leak
+  reaches every workspace that installed it. Per-installation tokens keep the damage to
+  one workspace. Lost.
+- **Bots see only channels they were added to, public ones too**: narrower, but a second
+  read rule. A manifest option for it can come later, as a narrowing. Lost for M3.
+- **Partial scope approval**: more honest in theory, but every bot would have to cope
+  with missing scopes from the start. All or nothing in M3.
+- **Hashing the webhook secret**: impossible, since the server signs with it.
+- **Only webhooks**: a hobby bot on a laptop has no public address. Both, as approved.
+- **JSON manifests**: no comments, awkward to write by hand. TOML in, JSON stored.
+
+## Consequences
+
+- `authz.rs` stays the one read rule; bots inherit every fix to it.
+- Bots' messages are ordinary messages, so search, replies, pins, threads and reactions
+  work on them unchanged, and an uninstalled bot's messages keep an author.
+- Admins approve the scopes an app asks for, not the channels: a bot with
+  `messages:read` reads every public channel in its workspace. The install screen has to
+  say so plainly.
+- Webhook secrets sit unencrypted in the database until secrets-at-rest is built.
+- Revisit at M8 (connectors, workflows) and M9 (agents), which will want principals with
+  narrower channel reach and acting on someone's behalf; and before any public
+  marketplace (signing, publisher trust, AGENT.md §8).

@@ -54,13 +54,18 @@ pub struct Config {
     /// Longest a single gateway write may block before the connection is dropped (a
     /// client that stops reading must not hold a task and socket forever).
     pub send_timeout: Duration,
-    /// Resume gap beyond which the server sends `channel.reset` instead of replaying.
+    /// Resume gap beyond which the server sends `channel.reset` instead of replaying:
+    /// messages behind in a channel, or, to a client with threads, summaries changed.
     pub replay_reset_threshold: i64,
     /// Where uploaded files are stored (ADR-0011, local disk). `serve` puts it under
     /// `--data-dir`; the default, for tests, is in the system temp directory.
     pub objects_dir: std::path::PathBuf,
     /// Largest file one upload may be.
     pub max_attachment_bytes: u64,
+    /// The address people outside reach this server at (`--public-origin`), sent in
+    /// `ready` so clients put it in invite links. A bare origin: `config::public_origin`
+    /// checks it.
+    pub public_origin: Option<String>,
     /// How long a voice seat outlives its device's dropped connection.
     pub voice_grace: Duration,
     /// The media server carrying voice audio (M2a slice 2); without one, voice seats
@@ -75,8 +80,16 @@ pub struct Config {
     /// Calls a user may start in conversations (joining one going on doesn't count):
     /// each rings every device of everyone else in the conversation.
     pub calls_per_user: (usize, Duration),
+    /// Changes per user that show them louder to others in voice: unmuting, undeafening,
+    /// starting or switching a share. Each tells every reader of the channel. Going
+    /// quieter is never limited.
+    pub voice_changes_per_user: (usize, Duration),
     /// How long a call rings someone who doesn't answer or decline.
     pub ring_timeout: Duration,
+    /// Reverse proxies whose `X-Forwarded-For` names the client (`--trusted-proxy`).
+    pub trusted_proxies: crate::client_addr::TrustedProxies,
+    /// IPv6 ranges where each address, not each /64, is one client (`--per-address-ipv6`).
+    pub per_address_ipv6: crate::client_addr::PerAddressIpv6,
     /// Tests only: holds joins of conversations' calls between their checks and the hub.
     pub call_join_pause: Option<Arc<crate::calls::JoinPause>>,
 }
@@ -98,6 +111,7 @@ impl Default for Config {
             replay_reset_threshold: 500,
             objects_dir: std::env::temp_dir().join("yapp-objects"),
             max_attachment_bytes: 25 * 1024 * 1024,
+            public_origin: None,
             voice_grace: crate::voice::DEFAULT_GRACE,
             media: None,
             media_reconcile: crate::media::RECONCILE_EVERY,
@@ -106,7 +120,10 @@ impl Default for Config {
             // Five in five minutes: retrying someone who doesn't pick up a few times
             // stays free, while ringing anyone over and over is held to one a minute.
             calls_per_user: (5, Duration::from_secs(5 * 60)),
+            voice_changes_per_user: (20, Duration::from_secs(10)),
             ring_timeout: crate::calls::RING_TIMEOUT,
+            trusted_proxies: Default::default(),
+            per_address_ipv6: Default::default(),
             call_join_pause: None,
         }
     }
@@ -127,6 +144,7 @@ pub struct AppState {
     pub conversation_limiter: Arc<LoginLimiter>,
     pub gif_limiter: Arc<LoginLimiter>,
     pub call_limiter: Arc<LoginLimiter>,
+    pub voice_limiter: Arc<LoginLimiter>,
     /// Who hit a per-user limit lately, for instance admins.
     pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
@@ -181,6 +199,10 @@ impl AppState {
                 config.calls_per_user.0,
                 config.calls_per_user.1,
             )),
+            voice_limiter: Arc::new(LoginLimiter::new(
+                config.voice_changes_per_user.0,
+                config.voice_changes_per_user.1,
+            )),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
             media: config.media.clone(),
@@ -231,6 +253,7 @@ impl AppState {
             RateLimitKind::NewConversations => &self.conversation_limiter,
             RateLimitKind::Gifs => &self.gif_limiter,
             RateLimitKind::Calls => &self.call_limiter,
+            RateLimitKind::Voice => &self.voice_limiter,
             _ => &self.send_limiter,
         };
         let key = format!("{}:{user}", crate::limits::key_prefix(kind));
@@ -335,6 +358,10 @@ pub fn router(state: AppState) -> Router {
             get(http::history).post(http::post_message),
         )
         .route(
+            "/v1/channels/{id}/threads/{root}/messages",
+            get(http::thread_page),
+        )
+        .route(
             "/v1/workspaces/{id}/members/{user_id}",
             delete(http::remove_member),
         )
@@ -393,6 +420,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::patch(http::update_voice).delete(http::leave_voice),
         )
         .route("/v1/voice/media-token", post(http::voice_media_token))
+        .route(
+            "/v1/voice/share",
+            axum::routing::put(http::start_share).delete(http::stop_share),
+        )
         .route("/v1/channels/{id}/call/decline", post(http::decline_call))
         .route(
             "/v1/channels/{id}/members/{user_id}",

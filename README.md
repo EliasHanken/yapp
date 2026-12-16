@@ -8,8 +8,8 @@ from server to pixels: an [axum](https://github.com/tokio-rs/axum) server on Pos
 portable client core with an offline cache, and a desktop app on
 [GPUI](https://www.gpui.rs).
 
-**Status: pre-alpha.** M1 (private chat alpha) is in progress, M1.5 (expression) is done,
-M2a (voice) has started. Nothing here is production-ready: don't expose a server from this
+**Status: pre-alpha.** Chat (M1, with threads), expression (M1.5) and voice (M2a) work;
+screen sharing (M2b) is being built. See [the roadmap](docs/roadmap.md). Nothing here is production-ready: don't expose a server from this
 repository to the internet.
 
 ## What works today
@@ -23,11 +23,15 @@ repository to the internet.
   image and file attachments.
 - **Expression:** reactions, an emoji picker with `:shortcode:`s, workspace custom emoji,
   sticker packs, animated GIF and WebP, GIF search with favorites and recents.
-- **Voice (started):** voice channels and who's in them. Audio arrives with the media stack
-  (LiveKit, [M2a plan](docs/plans/2026-12-14-m2a.md)).
+- **Threads:** replies under a message in a side panel, with drafts and unread counts.
+- **Voice:** voice channels and calls in DMs (LiveKit), devices, mute and deafen, sounds,
+  and ML noise suppression (DeepFilterNet3) with Off, Standard and Strong.
+- **Screen sharing (in progress):** the engine is done; the in-app controls are in review
+  ([M2b plan](docs/plans/2026-12-15-m2b.md)).
 
-The desktop app is used day to day on macOS. CI builds and tests everything on Linux and
-Windows; the desktop app on those two hasn't had a hands-on pass yet.
+The desktop app is used day to day on macOS, and on Windows by a team member (chat and a
+voice call across machines worked on 2026-12-15). CI builds and tests everything on Linux
+and Windows; Linux hasn't had a hands-on pass yet.
 
 ## Quick start
 
@@ -53,6 +57,7 @@ scripts/sandbox.sh up                                   # or: a throwaway copy, 
 | [`crates/client-core`](crates/client-core) | Portable client core: sync engine, SQLite cache and outbox. UIs build on it. |
 | [`crates/protocol`](crates/protocol) | Wire protocol v1: HTTP types and gateway frames, frozen by golden tests. |
 | [`crates/domain`](crates/domain) | Domain types and rules: identifiers, entities, validation. No I/O. |
+| [`crates/app-manifest`](crates/app-manifest) | The app manifest (`yapp-app.toml`): parsed, validated field by field, canonical JSON out ([ADR-0016](docs/adr/0016-extensions.md)). |
 | `crates/fixtures`, `crates/marks`, [`benchmarks/`](benchmarks) | Deterministic benchmark data, timing marks, the harness and the load generator. |
 | [`deployment/`](deployment) | Docker Compose for development. |
 | [`scripts/`](scripts) | The quality gate (`check.sh`), a sandbox for testing on screen, backup and restore, benchmarks, cross-platform runs. |

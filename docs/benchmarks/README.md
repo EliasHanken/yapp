@@ -11,6 +11,7 @@ metric. CI regression thresholds are only set after stable multi-run baselines e
 |---|---|---|---|
 | `mac-m5pro` | Apple M5 Pro, 24 GB | macOS 27.0.1 (26A434) | Primary dev machine |
 | `win-local` | _founder to fill in_ | Windows | Founder-run via `scripts/xplat/` |
+| `win-markus` | AMD Ryzen 7 9800X3D, 32 GB, RTX 2080 Ti | Windows 11 Pro (26300) | Contributor-run via `scripts/xplat/` ([results](raw/win-markus/results.md)) |
 | `linux-local` | _founder to fill in_ | Linux (record distro, X11/Wayland, GPU) | Founder-run via `scripts/xplat/` |
 
 Every results file also records `rustc -Vv`, the git commit, the build profile and the
@@ -50,7 +51,12 @@ display refresh rate.
   intervals from the toolkit's frame callback (GPUI) or `requestAnimationFrame` (Tauri).
   Reports p50, p95, p99 and the count of frames over 16.7 ms and 33.4 ms.
 - **Channel switch:** `--bench-switch` switches between 10 cached channels 200 times and
-  measures command dispatch → first presented frame showing the target channel.
+  measures command dispatch → first presented frame showing the target channel. Every
+  switch is also recorded with its channels, so the times can be read per target
+  channel (`switch_by_channel`, below).
+- **Thread open:** `--bench-thread` (GPUI, fixture v2) opens the busiest cached thread
+  of the open channel (`general`'s 5,000 replies) 200 times, closing it in between, and
+  measures command dispatch → first presented frame showing it, as for a switch.
 - **Workload parity (GPUI vs Tauri):**
   - **Switch:** both keep a channel's row index across switches and refresh it on a
     revisit (GPUI `views.rs`, Tauri `channel_open`). The first visit builds it.
@@ -83,6 +89,8 @@ docs/benchmarks/
   fixtures.md        fixture spec, seed, checksums
   m0-desktop.md      UI comparison results (tables)
   m0-server.md       server load results (tables)
+  threads.md         fixture v2 against v1: the threads benchmark guard
+  share.md           screen sharing: delay, drops, bitrate, CPU, memory, the voice (M2b)
   raw/<machine>/<date>-<bench>.json   raw outputs, committed
 ```
 
@@ -95,8 +103,8 @@ writes one JSON report per configuration.
 cargo build --release -p yapp-bench
 ./target/release/yapp-bench desktop --app <exe> --fixture benchmarks/out/fixture-v1.sqlite3 \
   --machine mac-m5pro --runs 11 --out docs/benchmarks/raw/mac-m5pro/<date>-<app>-launch.json
-# --mode scroll | switch: the app runs its own --bench-scroll / --bench-switch
-#   benchmark and writes numeric metrics as JSON to $YAPP_BENCH_OUT.
+# --mode scroll | switch | thread: the app runs its own --bench-scroll / --bench-switch /
+#   --bench-thread benchmark and writes numeric metrics as JSON to $YAPP_BENCH_OUT.
 # --webkit: also count com.apple.WebKit.* helpers that appear after launch
 #   (WKWebView content processes are not children of the app on macOS).
 ./target/release/yapp-bench machine   # the machine description stored in every report
@@ -113,17 +121,38 @@ Launch mode, per run:
 
 The report:
 
-- Shape: `{schema: 1, machine_id, machine, app, runs, summary}`.
+- Shape: `{schema: 2, machine_id, machine, app, runs, summary, switch_by_channel}`.
+  Schema 2 added `switch_by_channel`, each run's `switches` and the stderr log; the rest
+  is as in schema 1.
 - `summary` holds median, nearest-rank p95, min, max and n for every metric. With 11
   runs, p95 is the maximum.
+- Switch mode: each run keeps its `switches` (`from`, `to`, `painted_ms`,
+  `next_frame_ms`, in order), as the app wrote them to `YAPP_BENCH_OUT`.
+  `switch_by_channel` pools the counted runs per target channel: `from` (how many
+  switches came from each channel), plus `painted` and `next_frame`, each with `n` and
+  nearest-rank `p50_ms`, `p95_ms` and `max_ms`. The same table, slowest first, is printed
+  to stderr.
+- The app's stderr is kept in `<out>.stderr.log` (e.g. `…-gpui-switch.stderr.log`): the
+  last 32 KiB of each run (`--stderr-kib`), under a header with the run's outcome. It is
+  scrubbed of the home path, user name and host name, as the `scripts/xplat` logs are.
+  A line over 64 KiB keeps only its start, marked `[truncated]`.
+  A failed or stalled run also prints its last 20 lines with the error.
+  `--bench-switch` logs each switch it starts, so a stall shows where it stopped.
 - A run whose RSS still reads as 0 after one second of retries omits `memory_rss_mb`
   rather than recording 0.
 
-Checked by `benchmarks/harness/tests/proc_tree.rs`:
+Checked by `benchmarks/harness/tests/`:
 
 - process-tree discovery;
 - mark parsing;
-- summary statistics;
-- an end-to-end run of launch and scroll modes against a scripted fake app.
+- summary statistics, and per-channel switch statistics (`switches.rs`);
+- bounding (`tail.rs`) and scrubbing (`redact.rs`) of the app's stderr;
+- end-to-end runs against scripted fake apps: launch and scroll (`proc_tree.rs`), and
+  switch, the stderr log and a stalled run (`switch_mode.rs`).
+
+`cargo run --release -p yapp-gpui --example switch_probe -- <fixture copy>` times the
+cache side of each switch per channel without a window, where frames can't run
+(`notes/switch-general.md`). `--example thread_probe` does the same for opening a
+thread (fixture v2), and `-p yapp-fixtures --example search_probe` times local search.
 
 The CPU unit was checked by hand: a busy loop reads about 100% of one core.

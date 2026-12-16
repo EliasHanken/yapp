@@ -1,4 +1,5 @@
-//! An ordered index over one channel's cached rows, for virtualized lists.
+//! An ordered index over one timeline's cached rows (a channel, or a thread under one
+//! of its messages), for virtualized lists.
 //!
 //! Holds only row keys in memory (16 bytes per row). Rows are fetched by key range on
 //! demand from a read connection, so rendering a window over 100k messages touches
@@ -14,6 +15,24 @@ use yapp_protocol::http::{AttachmentDto, ReactionDto, UserDto};
 use super::Inner;
 use super::codec::{blob, opt_uuid_at, uuid_at};
 use crate::error::{ClientError, Result};
+
+/// `SELECT ... FROM messages m ...` for [`map_row`], ending with a space.
+macro_rules! select_rows {
+    () => {
+        "SELECT m.local_id, m.id, m.seq, m.author_id, coalesce(u.username, ''), \
+         coalesce(u.display_name, ''), m.body, m.created_at_ms, m.state, m.fail_reason, \
+         m.edited_at_ms, m.attachments, u.avatar_id, m.reactions, \
+         m.reply_to, coalesce(q.seq, m.reply_to_seq), q.local_id, q.author_id, \
+         coalesce(qu.username, ''), coalesce(qu.display_name, ''), qu.avatar_id, q.body, q.deleted, \
+         q.attachments, m.channel_id, m.gif, q.gif IS NOT NULL, m.call, \
+         m.thread_root, m.thread_seq, t.reply_count, t.last_reply_at_ms, t.repliers \
+         FROM messages m \
+         LEFT JOIN users u ON u.id = m.author_id \
+         LEFT JOIN messages q ON q.id = m.reply_to \
+         LEFT JOIN users qu ON qu.id = q.author_id \
+         LEFT JOIN threads t ON t.root_id = m.id "
+    };
+}
 
 /// Delivery state of a cached message as the UI shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +65,97 @@ pub struct MessageView {
     /// whoever started the call): show it as "Call, 12 min" or "Missed call", not as
     /// `body`, which is a summary for older apps.
     pub call: Option<yapp_protocol::http::CallRecordDto>,
+    /// The thread it's a reply in (ADR-0015), and its place there once sent.
+    pub thread_root: Option<MessageId>,
+    pub thread_seq: Option<Seq>,
+    /// The thread under it, if it has replies.
+    pub thread: Option<ThreadSummary>,
+}
+
+/// A thread under a message, as its summary line shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadSummary {
+    /// Replies not deleted.
+    pub reply_count: u32,
+    pub last_reply_at_ms: i64,
+    /// The last people to reply, newest first.
+    pub repliers: Vec<UserDto>,
+}
+
+/// Which rows a view lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Timeline {
+    /// A channel's own messages, without replies that are only in a thread.
+    Channel(ChannelId),
+    /// The replies in the thread under `root`, a message in `channel`.
+    Thread { channel: ChannelId, root: MessageId },
+}
+
+impl Timeline {
+    pub fn channel(&self) -> ChannelId {
+        match *self {
+            Timeline::Channel(channel) | Timeline::Thread { channel, .. } => channel,
+        }
+    }
+}
+
+/// The queries a view runs, for its kind of timeline. `?1` is the channel's id or the
+/// thread root's. "Local" rows are those not sent yet (`state <> 'sent'`): a reply only
+/// in a thread is sent without a channel seq.
+struct Queries {
+    /// Sent keys above `?2`, in order.
+    sent_after: &'static str,
+    /// Local rows, in the order they were written.
+    locals: &'static str,
+    /// How many sent rows there are.
+    sent_count: &'static str,
+    /// Rows with keys between `?2` and `?3`.
+    rows_between: &'static str,
+    /// A row's key, by `local_id` `?2` (NULL for a local row).
+    key_of: &'static str,
+}
+
+const CHANNEL: Queries = Queries {
+    sent_after: "SELECT seq FROM messages WHERE channel_id = ?1 AND seq > ?2 AND NOT deleted ORDER BY seq",
+    locals: "SELECT local_id FROM messages WHERE channel_id = ?1 AND thread_root IS NULL \
+             AND state <> 'sent' ORDER BY local_id",
+    sent_count: "SELECT count(*) FROM messages WHERE channel_id = ?1 AND seq IS NOT NULL AND NOT deleted",
+    rows_between: concat!(
+        select_rows!(),
+        "WHERE m.channel_id = ?1 AND m.seq BETWEEN ?2 AND ?3 AND NOT m.deleted ORDER BY m.seq"
+    ),
+    key_of: "SELECT seq FROM messages WHERE local_id = ?2 AND channel_id = ?1 AND thread_root IS NULL",
+};
+
+const THREAD: Queries = Queries {
+    sent_after: "SELECT thread_seq FROM messages WHERE thread_root = ?1 AND thread_seq > ?2 \
+                 AND NOT deleted ORDER BY thread_seq",
+    locals: "SELECT local_id FROM messages WHERE thread_root = ?1 AND state <> 'sent' ORDER BY local_id",
+    sent_count: "SELECT count(*) FROM messages WHERE thread_root = ?1 AND thread_seq IS NOT NULL \
+                 AND NOT deleted",
+    rows_between: concat!(
+        select_rows!(),
+        "WHERE m.thread_root = ?1 AND m.thread_seq BETWEEN ?2 AND ?3 AND NOT m.deleted \
+         ORDER BY m.thread_seq"
+    ),
+    key_of: "SELECT thread_seq FROM messages WHERE local_id = ?2 AND thread_root = ?1",
+};
+
+impl Timeline {
+    fn queries(&self) -> &'static Queries {
+        match self {
+            Timeline::Channel(_) => &CHANNEL,
+            Timeline::Thread { .. } => &THREAD,
+        }
+    }
+
+    /// The value of `?1` in its [`Queries`].
+    fn scope(&self) -> Vec<u8> {
+        match self {
+            Timeline::Channel(channel) => blob(channel.as_uuid()),
+            Timeline::Thread { root, .. } => blob(root.as_uuid()),
+        }
+    }
 }
 
 /// The message a reply answers.
@@ -74,31 +184,22 @@ pub struct Quoted {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowKey {
-    /// A server-sequenced row.
+    /// A row the server has placed: its seq in a channel, its thread seq in a thread.
     Sent(i64),
     /// A local (pending or failed) row, ordered after all sent rows.
     Local(i64),
 }
 
-/// Index over one channel. `Send + Sync`; borrows a pooled read connection per call.
-pub struct ChannelView {
+/// Index over one timeline. `Send + Sync`; borrows a pooled read connection per call.
+pub struct TimelineView {
     inner: Arc<Inner>,
-    channel: ChannelId,
+    timeline: Timeline,
     keys: Vec<RowKey>,
     sent_count: usize,
     max_seq: i64,
 }
 
-pub(super) const SELECT_ROWS: &str = "SELECT m.local_id, m.id, m.seq, m.author_id, coalesce(u.username, ''), \
-     coalesce(u.display_name, ''), m.body, m.created_at_ms, m.state, m.fail_reason, \
-     m.edited_at_ms, m.attachments, u.avatar_id, m.reactions, \
-     m.reply_to, coalesce(q.seq, m.reply_to_seq), q.local_id, q.author_id, \
-     coalesce(qu.username, ''), coalesce(qu.display_name, ''), qu.avatar_id, q.body, q.deleted, \
-     q.attachments, m.channel_id, m.gif, q.gif IS NOT NULL, m.call \
-     FROM messages m \
-     LEFT JOIN users u ON u.id = m.author_id \
-     LEFT JOIN messages q ON q.id = m.reply_to \
-     LEFT JOIN users qu ON qu.id = q.author_id ";
+pub(super) const SELECT_ROWS: &str = select_rows!();
 
 pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
     let state: String = r.get(8)?;
@@ -128,7 +229,24 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
         reply_to: map_quote(r)?,
         gif: super::gif_from(r.get(25)?),
         call: super::call_from(r.get(27)?),
+        thread_root: opt_uuid_at(r, 28)?.map(MessageId::from_uuid),
+        thread_seq: r
+            .get::<_, Option<i64>>(29)?
+            .and_then(|s| Seq::try_from(s).ok()),
+        thread: map_thread(r)?,
     })
+}
+
+/// Columns 30 to 32 of [`SELECT_ROWS`].
+fn map_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ThreadSummary>> {
+    let Some(count) = r.get::<_, Option<i64>>(30)? else {
+        return Ok(None);
+    };
+    Ok(Some(ThreadSummary {
+        reply_count: u32::try_from(count).unwrap_or(0),
+        last_reply_at_ms: r.get(31)?,
+        repliers: serde_json::from_str(&r.get::<_, String>(32)?).unwrap_or_default(),
+    }))
 }
 
 /// Columns 14 to 23 of [`SELECT_ROWS`].
@@ -160,26 +278,27 @@ fn map_quote(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Quote>> {
     }))
 }
 
-fn load_sent(conn: &Connection, channel: &[u8], after: i64) -> rusqlite::Result<Vec<i64>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT seq FROM messages WHERE channel_id = ?1 AND seq > ?2 AND NOT deleted ORDER BY seq",
-    )?;
-    stmt.query_map(params![channel, after], |r| r.get(0))?
+fn load_sent(
+    conn: &Connection,
+    q: &Queries,
+    scope: &[u8],
+    after: i64,
+) -> rusqlite::Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(q.sent_after)?;
+    stmt.query_map(params![scope, after], |r| r.get(0))?
         .collect()
 }
 
-fn load_locals(conn: &Connection, channel: &[u8]) -> rusqlite::Result<Vec<i64>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT local_id FROM messages WHERE channel_id = ?1 AND seq IS NULL ORDER BY local_id",
-    )?;
-    stmt.query_map([channel], |r| r.get(0))?.collect()
+fn load_locals(conn: &Connection, q: &Queries, scope: &[u8]) -> rusqlite::Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(q.locals)?;
+    stmt.query_map([scope], |r| r.get(0))?.collect()
 }
 
-impl ChannelView {
-    pub(crate) fn open(inner: Arc<Inner>, channel: ChannelId) -> Result<ChannelView> {
-        let mut view = ChannelView {
+impl TimelineView {
+    pub(crate) fn open(inner: Arc<Inner>, timeline: Timeline) -> Result<TimelineView> {
+        let mut view = TimelineView {
             inner,
-            channel,
+            timeline,
             keys: Vec::new(),
             sent_count: 0,
             max_seq: 0,
@@ -188,8 +307,13 @@ impl ChannelView {
         Ok(view)
     }
 
+    pub fn timeline(&self) -> Timeline {
+        self.timeline
+    }
+
+    /// The channel it's in (a thread's too).
     pub fn channel(&self) -> ChannelId {
-        self.channel
+        self.timeline.channel()
     }
 
     pub fn len(&self) -> usize {
@@ -222,21 +346,20 @@ impl ChannelView {
                 RowKey::Sent(_) => None,
             })
             .collect();
-        let channel = blob(self.channel.as_uuid());
+        let q = self.timeline.queries();
+        let scope = self.timeline.scope();
         self.inner.reads().with(|conn| {
             let mut out = Vec::with_capacity(keys.len());
             if let (Some(lo), Some(hi)) = (sent.first(), sent.last()) {
-                let mut stmt = conn.prepare_cached(&format!(
-                    "{SELECT_ROWS} WHERE m.channel_id = ?1 AND m.seq BETWEEN ?2 AND ?3 AND NOT m.deleted \
-                     ORDER BY m.seq"
-                ))?;
-                let rows = stmt.query_map(params![&channel, lo, hi], map_row)?;
+                let mut stmt = conn.prepare_cached(q.rows_between)?;
+                let rows = stmt.query_map(params![&scope, lo, hi], map_row)?;
                 for r in rows {
                     out.push(r?);
                 }
             }
             for local in &locals {
-                let mut stmt = conn.prepare_cached(&format!("{SELECT_ROWS} WHERE m.local_id = ?1"))?;
+                let mut stmt =
+                    conn.prepare_cached(&format!("{SELECT_ROWS} WHERE m.local_id = ?1"))?;
                 let mut rows = stmt.query_map([local], map_row)?;
                 if let Some(r) = rows.next() {
                     out.push(r?);
@@ -245,21 +368,24 @@ impl ChannelView {
             if out.len() != keys.len() {
                 // Rows changed under us (e.g. a pending row was reconciled); the caller
                 // should refresh. Return what exists rather than misaligned data.
-                tracing::debug!(expected = keys.len(), got = out.len(), "channel view is stale");
+                tracing::debug!(
+                    expected = keys.len(),
+                    got = out.len(),
+                    "timeline view is stale"
+                );
             }
             Ok(out)
         })
     }
 
-    /// Index of the row with `local_id` in this view, if it belongs to this channel and
+    /// Index of the row with `local_id` in this view, if it belongs to this timeline and
     /// is in the index (e.g. to jump to a search hit). `None` for unknown rows.
     pub fn position_of(&self, local_id: i64) -> Result<Option<usize>> {
-        let channel = blob(self.channel.as_uuid());
+        let q = self.timeline.queries();
+        let scope = self.timeline.scope();
         let found: Option<Option<i64>> = self.inner.reads().with(|conn| {
-            let mut stmt = conn.prepare_cached(
-                "SELECT seq FROM messages WHERE local_id = ?1 AND channel_id = ?2",
-            )?;
-            let mut rows = stmt.query_map(params![local_id, &channel], |r| r.get(0))?;
+            let mut stmt = conn.prepare_cached(q.key_of)?;
+            let mut rows = stmt.query_map(params![&scope, local_id], |r| r.get(0))?;
             Ok(rows.next().transpose()?)
         })?;
         Ok(match found {
@@ -279,19 +405,18 @@ impl ChannelView {
 
     /// Pick up rows added or changed since the index was built.
     pub fn refresh(&mut self) -> Result<()> {
-        let channel = blob(self.channel.as_uuid());
+        let q = self.timeline.queries();
+        let scope = self.timeline.scope();
         let (appended, total, locals) = self.inner.reads().with(|conn| {
-            let appended = load_sent(conn, &channel, self.max_seq)?;
-            let total: i64 = conn.query_row(
-                "SELECT count(*) FROM messages WHERE channel_id = ?1 AND seq IS NOT NULL AND NOT deleted",
-                [&channel],
-                |r| r.get(0),
-            )?;
-            Ok((appended, total, load_locals(conn, &channel)?))
+            let appended = load_sent(conn, q, &scope, self.max_seq)?;
+            let total: i64 = conn
+                .prepare_cached(q.sent_count)?
+                .query_row([&scope], |r| r.get(0))?;
+            Ok((appended, total, load_locals(conn, q, &scope)?))
         })?;
         let total = usize::try_from(total).map_err(|e| ClientError::Corrupt(e.to_string()))?;
         if total != self.sent_count + appended.len() {
-            // Rows arrived below the newest seq (backfill): rebuild.
+            // Rows arrived below the newest key (backfill): rebuild.
             return self.reload();
         }
         self.keys.truncate(self.sent_count);
@@ -305,11 +430,14 @@ impl ChannelView {
     }
 
     fn reload(&mut self) -> Result<()> {
-        let channel = blob(self.channel.as_uuid());
-        let (sent, locals) = self
-            .inner
-            .reads()
-            .with(|conn| Ok((load_sent(conn, &channel, 0)?, load_locals(conn, &channel)?)))?;
+        let q = self.timeline.queries();
+        let scope = self.timeline.scope();
+        let (sent, locals) = self.inner.reads().with(|conn| {
+            Ok((
+                load_sent(conn, q, &scope, 0)?,
+                load_locals(conn, q, &scope)?,
+            ))
+        })?;
         self.sent_count = sent.len();
         self.max_seq = sent.last().copied().unwrap_or(0);
         self.keys = sent
