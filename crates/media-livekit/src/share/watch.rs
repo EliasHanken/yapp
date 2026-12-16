@@ -220,6 +220,35 @@ mod pixel {
         }
     }
 
+    impl PixelBuffer {
+        /// The top `rows` rows of its luma (its first plane, Y of NV12), and the bytes
+        /// from one row to the next; `None` if it can't be read.
+        pub(crate) fn top_luma(&self, rows: usize) -> Option<(Vec<u8>, usize)> {
+            use objc2_core_video::{
+                CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
+                CVPixelBufferGetHeightOfPlane, CVPixelBufferLockBaseAddress,
+                CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+            };
+            let buffer: &objc2_core_video::CVPixelBuffer = &self.0;
+            let read_only = CVPixelBufferLockFlags::ReadOnly;
+            // SAFETY: locked for reading as CoreVideo asks, and unlocked below.
+            if unsafe { CVPixelBufferLockBaseAddress(buffer, read_only) } != 0 {
+                return None;
+            }
+            let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0).cast::<u8>();
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0);
+            let rows = rows.min(CVPixelBufferGetHeightOfPlane(buffer, 0));
+            let luma = (!base.is_null()).then(|| {
+                // SAFETY: plane 0 holds `stride` bytes for each of its rows, and the
+                // buffer stays locked (so mapped) while they are copied.
+                unsafe { std::slice::from_raw_parts(base, stride * rows) }.to_vec()
+            });
+            // SAFETY: the lock taken above.
+            unsafe { CVPixelBufferUnlockBaseAddress(buffer, read_only) };
+            luma.map(|luma| (luma, stride))
+        }
+    }
+
     // SAFETY: a CVPixelBuffer is reference counted, retaining and releasing it is
     // thread safe, and nothing here writes to its pixels.
     unsafe impl Send for PixelBuffer {}

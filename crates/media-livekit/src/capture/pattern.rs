@@ -1,5 +1,6 @@
 //! Generated frames in place of a capture, for bots and tests: nothing on screen is
-//! read, and no permission is needed.
+//! read, and no permission is needed. Each frame carries the time it was made
+//! ([`stamp`]).
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,7 +9,9 @@ use std::time::{Duration, Instant};
 use livekit::webrtc::prelude::I420Buffer;
 use yapp_client_core::call::{ShareEnd, SharePicking, ShareSource, ShareSupport, ShareTarget};
 
-use super::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, fit_within};
+use super::{
+    Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, fit_within, stamp,
+};
 
 /// Shares a picture of moving grey bars, `size` big at `fps`, whatever is asked for.
 /// It changes every frame, so the encoder always has something to send. Clones are the
@@ -182,6 +185,7 @@ fn paint(out: &FrameOut, size: &Mutex<FrameSize>, every: Duration, stop: &Atomic
         }
         u.fill(128);
         v.fill(128);
+        stamp::paint(y, stride_y as usize, width, height, stamp::now());
         out.frame(buffer);
         next += every;
         match next.checked_duration_since(Instant::now()) {
