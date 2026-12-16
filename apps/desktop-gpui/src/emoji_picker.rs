@@ -20,6 +20,7 @@ use yapp_domain::{ChannelId, MessageId, ReactionEmoji};
 use yapp_protocol::http::{GifDto, StickerDto};
 
 use crate::composer::ComposeTarget;
+use crate::flags;
 use crate::gif_shelf::{GifEvent, GifShelf};
 use crate::shell::{ModalKind, Shell};
 use crate::sticker_shelves::{StickerEvent, StickerShelves};
@@ -487,9 +488,9 @@ impl Render for EmojiPicker {
         let tone = self.tone;
         let cells = shown.into_iter().enumerate().map(|(i, cell)| {
             let face = match &cell {
-                Cell::Standard(e) => div()
-                    .child(emoji::in_tone(e, tone).as_str())
-                    .into_any_element(),
+                Cell::Standard(e) => {
+                    flags::word(emoji::in_tone(e, tone).as_str()).into_any_element()
+                }
                 Cell::Custom(_, Some(path)) => img(path.clone()).size(px(26.0)).into_any_element(),
                 Cell::Custom(name, None) => div()
                     .text_size(px(t.size.caption))
@@ -838,9 +839,7 @@ impl Shell {
         let choices = matches.found.iter().enumerate().map(|(i, cell)| {
             let (face, code) = match cell {
                 Cell::Standard(e) => (
-                    div()
-                        .child(emoji::in_tone(e, tone).as_str())
-                        .into_any_element(),
+                    flags::word(emoji::in_tone(e, tone).as_str()).into_any_element(),
                     e.shortcode().unwrap_or_else(|| e.name()).to_owned(),
                 ),
                 Cell::Custom(name, image) => (

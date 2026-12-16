@@ -8,6 +8,7 @@ use gpui::{
     WrappedLine, fill, point, px,
 };
 
+use crate::flags;
 use crate::text_model::{line_for_offset, line_starts};
 
 /// One hard line as laid out in the last frame.
@@ -125,6 +126,7 @@ impl TextMetrics {
 }
 
 /// Shapes `text` wrapped to `width` (no wrapping when single-line) and stacks the lines.
+/// Flags get the bundled flags font where the system has none (`flags.rs`).
 pub fn lay_out(
     text: SharedString,
     runs: &[TextRun],
@@ -137,6 +139,8 @@ pub fn lay_out(
         line_height,
     } = metrics;
     let starts = line_starts(&text);
+    let flagged = flags::flag_font().and_then(|font| flags::with_flag_font(&text, runs, font));
+    let runs = flagged.as_deref().unwrap_or(runs);
     let shaped = window
         .text_system()
         .shape_text(text, font_size, runs, width, None)

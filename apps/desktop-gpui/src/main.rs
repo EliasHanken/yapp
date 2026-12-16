@@ -28,6 +28,7 @@ mod editing;
 mod emoji_picker;
 mod errors;
 mod escape;
+mod flags;
 mod form;
 mod gif_images;
 mod gif_library;
@@ -135,6 +136,7 @@ fn main() {
     app.run(move |cx: &mut App| {
         // Before any window or notification: Windows toasts need an AppUserModelID.
         cx.set_app_identity(notifications::APP_ID, notifications::APP_NAME);
+        flags::register(cx);
         bind_keys(cx);
         text_input::bind_keys(cx);
         form::bind_keys(cx);
