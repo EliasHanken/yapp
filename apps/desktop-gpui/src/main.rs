@@ -39,6 +39,7 @@ mod idle;
 mod lifecycle;
 mod list_scroll;
 mod members;
+mod mention_pills;
 mod mentions;
 mod message_actions;
 mod message_list;

@@ -12,7 +12,7 @@ use gpui::{
 use yapp_domain::{ChannelId, WorkspaceId};
 use yapp_protocol::http::CustomEmojiDto;
 
-use crate::flags;
+use crate::mention_pills;
 use crate::shell::Shell;
 
 /// A workspace's custom emoji, by name, with the local copy of each image (once fetched).
@@ -186,6 +186,7 @@ impl Shell {
             return None;
         }
         let t = self.theme;
+        let me = self.client.username();
         // Only emoji: show them large.
         let only_emoji = lines.iter().flatten().all(|p| {
             matches!(p, Piece::Emoji(_)) || matches!(p, Piece::Text(s) if s.trim().is_empty())
@@ -208,7 +209,7 @@ impl Shell {
                     }
                     Piece::Text(text) => text
                         .split_whitespace()
-                        .map(|word| flags::word(word).into_any_element())
+                        .map(|word| mention_pills::word(word, me, &t))
                         .collect(),
                 });
             div()

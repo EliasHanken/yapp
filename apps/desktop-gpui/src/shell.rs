@@ -28,6 +28,7 @@ use crate::editing::Editing;
 use crate::form;
 use crate::icons::{Icon, icon, icon_button};
 use crate::members::{MembersEvent, MembersPanel, MembersTarget};
+use crate::mention_pills;
 use crate::message_actions::{can_delete, can_edit};
 use crate::message_list::{
     MessageList, Refreshed, layout_for, now_ms, row_before, shows_pending, time_label,
@@ -1560,6 +1561,13 @@ impl Shell {
                                                 }
                                             })
                                             .highlight(highlight, input_colors(&t).selection)
+                                            .mentions(
+                                                mention_pills::pills(
+                                                    &row.body,
+                                                    self.client.username(),
+                                                ),
+                                                &t,
+                                            )
                                             .drag_active(drag_active),
                                         )
                                     })
