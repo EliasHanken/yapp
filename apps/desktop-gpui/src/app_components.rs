@@ -230,6 +230,15 @@ impl Shell {
                 }
             }
         });
+        self.sent_to_app(job, cx);
+    }
+
+    /// An app was used (`job` sends it): redraw while it answers, and say if it failed.
+    pub(crate) fn sent_to_app(
+        &mut self,
+        job: tokio::task::JoinHandle<Result<(), yapp_client_core::ClientError>>,
+        cx: &mut Context<Self>,
+    ) {
         self.redraw_when_interactions_change(cx);
         cx.spawn(async move |this, cx| {
             let result = job.await;

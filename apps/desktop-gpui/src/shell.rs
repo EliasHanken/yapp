@@ -220,6 +220,8 @@ pub struct Shell {
     pub(crate) answer_cards_held: bool,
     /// Redraws when the next answer card fades (see `app_components.rs`).
     pub(crate) answer_card_fade: Option<Task<()>>,
+    /// Apps' widgets in each channel opened, for the Details panel (see `app_widgets.rs`).
+    pub(crate) channel_widgets: HashMap<ChannelId, Vec<yapp_protocol::widgets::WidgetDto>>,
     /// The select on a bot's message whose options are open: the message, its id.
     pub(crate) open_select: Option<(yapp_domain::MessageId, String)>,
     modal: Option<Modal>,
@@ -360,6 +362,7 @@ impl Shell {
             reacting: None,
             channel_people: HashMap::new(),
             channel_commands: HashMap::new(),
+            channel_widgets: HashMap::new(),
             open_select: None,
             answer_cards_held: false,
             answer_card_fade: None,
@@ -561,6 +564,9 @@ impl Shell {
             // rendering.
             // An answer card may have come: it fades by itself.
             Some(ClientEvent::InteractionsChanged { .. }) => self.fade_answer_cards(cx),
+            Some(ClientEvent::WidgetsChanged { channel_id }) => {
+                self.widgets_changed(channel_id, cx)
+            }
             Some(ClientEvent::ShareChanged) => {
                 self.your_share.changed(self.client.screen_share());
             }
@@ -582,6 +588,10 @@ impl Shell {
                 if state == ConnectionState::Online && self.connection != ConnectionState::Online {
                     self.stickers_changed(None, cx);
                     self.load_saved_ids(cx);
+                    // Widgets may have changed while we weren't listening.
+                    if let Some(channel) = self.channel {
+                        self.load_channel_widgets(channel, cx);
+                    }
                 }
                 self.notifications_connection(&state);
                 self.connection = state;
@@ -594,6 +604,10 @@ impl Shell {
                 self.notify_rings(cx);
                 // Events were dropped: your share's news among them, perhaps.
                 if ev.is_none() {
+                    self.channel_widgets.clear();
+                    if let Some(channel) = self.channel {
+                        self.load_channel_widgets(channel, cx);
+                    }
                     self.your_share.changed(self.client.screen_share());
                     self.forget_unwatched_videos(cx);
                 }
@@ -669,6 +683,7 @@ impl Shell {
         self.load_channel_commands(channel, cx);
         self.answer_cards_held = false;
         self.fade_answer_cards(cx);
+        self.load_channel_widgets(channel, cx);
         if let Some(ws) = self
             .workspaces
             .iter()

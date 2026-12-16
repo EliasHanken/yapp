@@ -8,9 +8,10 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use yapp_domain::{ChannelId, InteractionId, MessageId};
+use yapp_domain::{ChannelId, InstallationId, InteractionId, MessageId};
 use yapp_protocol::http::MessageDto;
 use yapp_protocol::interactions::{CommandDto, EphemeralMessage, InteractRequest};
+use yapp_protocol::widgets::WidgetDto;
 
 use crate::client::{ClientEvent, ClientHandle};
 use crate::error::Result;
@@ -35,6 +36,13 @@ pub enum InteractionTarget {
     /// A button, or a select, on a bot's message.
     Component {
         message: MessageId,
+        custom_id: String,
+    },
+    /// A button in an app's widget in a channel (M3 slice 6).
+    WidgetButton {
+        channel: ChannelId,
+        installation: InstallationId,
+        widget: String,
         custom_id: String,
     },
 }
@@ -304,6 +312,38 @@ impl ClientHandle {
             },
             bot: bot.to_owned(),
             cause: format!("You chose {label}"),
+        };
+        self.interact(channel, what, req).await
+    }
+
+    /// What apps' widgets show in `channel`, by bot.
+    pub async fn widgets(&self, channel: ChannelId) -> Result<Vec<WidgetDto>> {
+        Ok(self.shared.api.widgets(channel).await?)
+    }
+
+    /// Press button `custom_id` (shown as `label`) in `widget`, shown in `channel`. Its
+    /// state shows under [`InteractionTarget::WidgetButton`].
+    pub async fn press_widget(
+        &self,
+        channel: ChannelId,
+        widget: &WidgetDto,
+        custom_id: &str,
+        label: &str,
+    ) -> Result<()> {
+        let req = InteractRequest::WidgetButton {
+            installation_id: widget.installation_id,
+            widget_id: widget.widget_id.clone(),
+            custom_id: custom_id.to_owned(),
+        };
+        let what = Use {
+            target: InteractionTarget::WidgetButton {
+                channel,
+                installation: widget.installation_id,
+                widget: widget.widget_id.clone(),
+                custom_id: custom_id.to_owned(),
+            },
+            bot: widget.bot.display_name.clone(),
+            cause: format!("You pressed {label}"),
         };
         self.interact(channel, what, req).await
     }

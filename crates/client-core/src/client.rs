@@ -185,6 +185,11 @@ pub enum ClientEvent {
     InteractionsChanged {
         channel_id: ChannelId,
     },
+    /// What apps' widgets show in a channel changed: fetch them again if shown (see
+    /// [`ClientHandle::widgets`]).
+    WidgetsChanged {
+        channel_id: ChannelId,
+    },
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.

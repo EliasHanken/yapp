@@ -184,3 +184,92 @@ async fn a_bots_buttons_are_kept_and_a_click_waits_for_it(pool: PgPool) {
         Some(InteractionState::Failed)
     );
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_widget_is_fetched_when_it_changes_and_its_button_waits_for_the_bot(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let http = http();
+    let login = post(
+        &http,
+        &env,
+        "",
+        "/v1/sessions",
+        json!({ "username": "alice", "password": PW }),
+    )
+    .await;
+    let alice = login["token"].as_str().unwrap().to_owned();
+    // Only instance admins register apps (ADR-0016 §1).
+    sqlx::query("UPDATE users SET instance_admin = true WHERE username = 'alice'")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let manifest = "manifest = 1\nid = \"com.example.poll\"\nname = \"Poll\"\n\
+                    version = \"1.0.0\"\nhost_api = \"^1\"\nscopes = [\"widgets\"]\n\
+                    [[widgets]]\nid = \"poll\"\nslot = \"channel.details\"\n\
+                    title = \"Current poll\"\n";
+    let app = post(
+        &http,
+        &env,
+        &alice,
+        "/v1/apps",
+        json!({ "manifest": manifest }),
+    )
+    .await;
+    let installed = post(
+        &http,
+        &env,
+        &alice,
+        &format!("/v1/workspaces/{}/apps", env.s.ws_a),
+        json!({ "app_id": app["app"]["id"], "version": "1.0.0", "scopes": ["widgets"] }),
+    )
+    .await;
+    let bot = installed["token"].as_str().unwrap().to_owned();
+    let bob = env.client("bob").await;
+    online(&bob).await;
+    let ch = env.s.a_general;
+    let mut events = bob.events();
+    assert!(bob.widgets(ch).await.unwrap().is_empty());
+
+    let r = http
+        .put(format!(
+            "http://{}/v1/bot/channels/{ch}/widgets/poll",
+            env.addr
+        ))
+        .bearer_auth(&bot)
+        .json(&json!({ "content": [
+            { "type": "heading", "text": "Lunch?" },
+            { "type": "button", "custom_id": "vote", "label": "Vote" } ] }))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+    let told = tokio::time::timeout(T, async {
+        loop {
+            if let Ok(yapp_client_core::ClientEvent::WidgetsChanged { channel_id }) =
+                events.recv().await
+            {
+                return channel_id;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(told, ch);
+    let widgets = bob.widgets(ch).await.unwrap();
+    assert_eq!(widgets.len(), 1);
+    assert_eq!(widgets[0].title, "Current poll");
+
+    bob.press_widget(ch, &widgets[0], "vote", "Vote")
+        .await
+        .unwrap();
+    let target = InteractionTarget::WidgetButton {
+        channel: ch,
+        installation: widgets[0].installation_id,
+        widget: "poll".into(),
+        custom_id: "vote".into(),
+    };
+    assert_eq!(
+        bob.interaction(&target).map(|p| p.state),
+        Some(InteractionState::Waiting)
+    );
+}

@@ -1,0 +1,59 @@
+{
+  "content": [
+    {
+      "text": "Lunch?",
+      "type": "heading"
+    },
+    {
+      "text": "Vote by noon.\nResults at one.",
+      "type": "text"
+    },
+    {
+      "items": [
+        {
+          "text": "Pizza",
+          "type": "text"
+        },
+        {
+          "items": [
+            {
+              "text": "Margherita",
+              "type": "text"
+            }
+          ],
+          "type": "list"
+        }
+      ],
+      "type": "list"
+    },
+    {
+      "rows": [
+        {
+          "key": "Votes",
+          "value": "12"
+        }
+      ],
+      "type": "key_value"
+    },
+    {
+      "label": "Turnout",
+      "max": 20,
+      "type": "progress",
+      "value": 12
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "custom_id": "vote:pizza",
+      "label": "Pizza",
+      "style": "primary",
+      "type": "button"
+    },
+    {
+      "custom_id": "close",
+      "label": "Close poll",
+      "type": "button"
+    }
+  ]
+}

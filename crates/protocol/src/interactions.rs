@@ -121,6 +121,12 @@ pub enum InteractRequest {
         custom_id: String,
         value: String,
     },
+    /// Press button `custom_id` in an app's widget in this channel (M3 slice 6).
+    WidgetButton {
+        installation_id: InstallationId,
+        widget_id: String,
+        custom_id: String,
+    },
 }
 
 /// The answer to [`InteractRequest`] (`202 Accepted`): the bot has until `expires_at`
@@ -164,6 +170,11 @@ pub enum InteractionAction {
         message_id: MessageId,
         custom_id: String,
         value: String,
+    },
+    /// Pressed button `custom_id` in widget `widget_id` in the channel (M3 slice 6).
+    WidgetButton {
+        widget_id: String,
+        custom_id: String,
     },
 }
 
