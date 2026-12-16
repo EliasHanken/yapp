@@ -1,24 +1,28 @@
-//! HTTP handlers for apps, installations and the bot's own endpoint. Authorization is in
-//! [`super::registry`] and [`super::installs`]; handlers authenticate and translate.
+//! HTTP handlers for apps, installations and the bot API. Authorization is in
+//! [`super::registry`], [`super::installs`] and [`super::api`]; handlers authenticate and
+//! translate.
 
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
-use axum::extract::{FromRequestParts, Path, State};
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
-use yapp_domain::{AppId, InstallationId, WorkspaceId};
+use yapp_domain::{AppId, ChannelId, InstallationId, MessageId, WorkspaceId};
 use yapp_protocol::apps::{
     AppDto, Approval, BotSelfDto, BotTokenResponse, InstallAppRequest, InstallAppResponse,
     InstallationDto, ListAppsResponse, ListInstallationsResponse, ManifestUpload,
     RegisterAppResponse, SetKilledRequest,
 };
+use yapp_protocol::bot::{
+    BotEditRequest, BotHistoryResponse, BotMembersResponse, BotMessageDto, BotPostRequest,
+};
 
 use crate::app::AppState;
 use crate::apps::bot::{self, BotPrincipal};
-use crate::apps::{installs, registry};
+use crate::apps::{api, installs, registry};
 use crate::auth::AuthedSession;
 use crate::error::AppError;
-use crate::http::{json_error, parse_id, require_instance_admin};
+use crate::http::{HistoryQuery, json_error, parse_id, require_instance_admin};
 
 impl FromRequestParts<AppState> for BotPrincipal {
     type Rejection = AppError;
@@ -185,6 +189,100 @@ pub async fn uninstall(
 }
 
 /// `GET /v1/bot/me`: the bot, by its token.
-pub async fn bot_me(bot: BotPrincipal) -> Json<BotSelfDto> {
-    Json(bot.to_dto())
+pub async fn bot_me(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+) -> Result<Json<BotSelfDto>, AppError> {
+    api::me(&state, &bot).map(Json)
+}
+
+/// `GET /v1/bot/members`.
+pub async fn bot_members(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+) -> Result<Json<BotMembersResponse>, AppError> {
+    api::members(&state, &bot).await.map(Json)
+}
+
+/// `GET /v1/bot/channels/{id}/messages`.
+pub async fn bot_history(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path(channel): Path<String>,
+    query: Result<Query<HistoryQuery>, QueryRejection>,
+) -> Result<Json<BotHistoryResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
+    api::history(&state, &bot, channel, q.page()?, q.limit())
+        .await
+        .map(Json)
+}
+
+/// `POST /v1/bot/channels/{id}/messages`.
+pub async fn bot_post(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path(channel): Path<String>,
+    body: Result<Json<BotPostRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<BotMessageDto>), AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    let (status, message) = api::post(&state, &bot, channel, req).await?;
+    Ok((status, Json(message)))
+}
+
+/// `PATCH /v1/bot/channels/{id}/messages/{message}`.
+pub async fn bot_edit(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path((channel, message)): Path<(String, String)>,
+    body: Result<Json<BotEditRequest>, JsonRejection>,
+) -> Result<Json<BotMessageDto>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let message = parse_id::<MessageId>(&message)?;
+    let Json(req) = body.map_err(json_error)?;
+    api::edit(&state, &bot, channel, message, req)
+        .await
+        .map(Json)
+}
+
+/// `DELETE /v1/bot/channels/{id}/messages/{message}`.
+pub async fn bot_delete(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path((channel, message)): Path<(String, String)>,
+) -> Result<Json<BotMessageDto>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let message = parse_id::<MessageId>(&message)?;
+    api::delete(&state, &bot, channel, message).await.map(Json)
+}
+
+/// `PUT /v1/bot/channels/{id}/messages/{message}/reactions/{emoji}`.
+pub async fn bot_react(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path(path): Path<(String, String, String)>,
+) -> Result<StatusCode, AppError> {
+    bot_reaction(state, bot, path, true).await
+}
+
+/// `DELETE /v1/bot/channels/{id}/messages/{message}/reactions/{emoji}`.
+pub async fn bot_unreact(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path(path): Path<(String, String, String)>,
+) -> Result<StatusCode, AppError> {
+    bot_reaction(state, bot, path, false).await
+}
+
+async fn bot_reaction(
+    state: AppState,
+    bot: BotPrincipal,
+    (channel, message, emoji): (String, String, String),
+    on: bool,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let message = parse_id::<MessageId>(&message)?;
+    api::react(&state, &bot, channel, message, &emoji, on).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

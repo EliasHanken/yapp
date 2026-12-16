@@ -784,6 +784,9 @@ pub enum ErrorCode {
     UninstallApp,
     /// The app is already installed there, or still installed somewhere (to delete it).
     AppInstalled,
+    /// A bot asked for something its approved scopes don't allow; the message names the
+    /// scope.
+    MissingScope,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,

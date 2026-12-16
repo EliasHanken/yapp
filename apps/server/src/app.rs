@@ -91,6 +91,9 @@ pub struct Config {
     pub trusted_proxies: crate::client_addr::TrustedProxies,
     /// IPv6 ranges where each address, not each /64, is one client (`--per-address-ipv6`).
     pub per_address_ipv6: crate::client_addr::PerAddressIpv6,
+    /// What each app installation may do through the bot API (ADR-0016 section 6); an
+    /// app's manifest may ask for less.
+    pub bot_limits: crate::apps::limits::Budget,
     /// Tests only: holds joins of conversations' calls between their checks and the hub.
     pub call_join_pause: Option<Arc<crate::calls::JoinPause>>,
 }
@@ -125,6 +128,7 @@ impl Default for Config {
             ring_timeout: crate::calls::RING_TIMEOUT,
             trusted_proxies: Default::default(),
             per_address_ipv6: Default::default(),
+            bot_limits: Default::default(),
             call_join_pause: None,
         }
     }
@@ -146,6 +150,8 @@ pub struct AppState {
     pub gif_limiter: Arc<LoginLimiter>,
     pub call_limiter: Arc<LoginLimiter>,
     pub voice_limiter: Arc<LoginLimiter>,
+    /// The bot API's per-installation limits.
+    pub bot_limiter: Arc<crate::apps::limits::BotLimiter>,
     /// Who hit a per-user limit lately, for instance admins.
     pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
@@ -204,6 +210,7 @@ impl AppState {
                 config.voice_changes_per_user.0,
                 config.voice_changes_per_user.1,
             )),
+            bot_limiter: Arc::default(),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
             media: config.media.clone(),
@@ -410,6 +417,19 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/installations/{id}/enable", post(apps::enable))
         .route("/v1/installations/{id}/token", post(apps::rotate_token))
         .route("/v1/bot/me", get(apps::bot_me))
+        .route("/v1/bot/members", get(apps::bot_members))
+        .route(
+            "/v1/bot/channels/{id}/messages",
+            get(apps::bot_history).post(apps::bot_post),
+        )
+        .route(
+            "/v1/bot/channels/{id}/messages/{message_id}",
+            axum::routing::patch(apps::bot_edit).delete(apps::bot_delete),
+        )
+        .route(
+            "/v1/bot/channels/{id}/messages/{message_id}/reactions/{emoji}",
+            axum::routing::put(apps::bot_react).delete(apps::bot_unreact),
+        )
         .route(
             "/v1/workspaces/{id}/members/{user_id}/role",
             axum::routing::put(http::set_role),

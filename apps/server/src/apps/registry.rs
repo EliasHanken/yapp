@@ -8,6 +8,7 @@ use yapp_domain::{AppId, UserId};
 use yapp_protocol::apps::AppDto;
 use yapp_protocol::http::AuditAction;
 
+use crate::apps::limits::Asked;
 use crate::apps::{installs, rules};
 use crate::auth::random_token;
 use crate::error::AppError;
@@ -99,9 +100,12 @@ async fn insert_version(
     manifest: &Manifest,
 ) -> Result<Uuid, AppError> {
     let id = Uuid::now_v7();
+    let asked = Asked::from(manifest.limits());
+    let column = |n: Option<u32>| n.and_then(|n| i32::try_from(n).ok());
     sqlx::query(
-        "INSERT INTO app_versions (id, app_id, ordinal, version, manifest, scopes) \
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO app_versions (id, app_id, ordinal, version, manifest, scopes, \
+         writes_per_minute, reads_per_minute, writes_per_day) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(id)
     .bind(app.as_uuid())
@@ -109,6 +113,9 @@ async fn insert_version(
     .bind(manifest.version().to_string())
     .bind(manifest.to_canonical_json())
     .bind(rules::scope_names(manifest.scopes()))
+    .bind(column(asked.writes_per_minute))
+    .bind(column(asked.reads_per_minute))
+    .bind(column(asked.writes_per_day))
     .execute(db)
     .await?;
     Ok(id)

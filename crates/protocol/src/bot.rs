@@ -1,0 +1,92 @@
+//! The bot API (M3, ADR-0016): what a bot reads and sends with its own token, under
+//! `/v1/bot/`. Its types are its own, not the client's, so a change made for the app
+//! can't silently change a bot's contract; events (section 4) carry the same message type.
+
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use yapp_domain::{ChannelId, ClientMessageId, MessageId, ProfileImageId, Seq, UserId};
+
+/// Who wrote a message: enough to tell people from bots. Names come from the member list
+/// (`members:read`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotAuthorDto {
+    pub id: UserId,
+    pub bot: bool,
+}
+
+/// A message as a bot sees it. Plain text for now: files and GIFs aren't shown, and
+/// fields added later are optional, so a bot ignores what it doesn't know.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotMessageDto {
+    pub id: MessageId,
+    pub channel_id: ChannelId,
+    /// Its place in the channel; absent for a reply that is only in a thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<Seq>,
+    /// The message whose thread this is a reply in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_root: Option<MessageId>,
+    /// The message this one answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<MessageId>,
+    pub author: BotAuthorDto,
+    /// Empty once deleted.
+    pub body: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub edited_at: Option<OffsetDateTime>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+}
+
+/// `GET /v1/bot/channels/{id}/messages?before_seq=&after_seq=&limit=`: a page of a
+/// channel's history, oldest first (`messages:read`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotHistoryResponse {
+    pub messages: Vec<BotMessageDto>,
+    pub has_more: bool,
+}
+
+/// `POST /v1/bot/channels/{id}/messages` (`messages:write`). `client_message_id` makes a
+/// retry safe: the same one posts once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotPostRequest {
+    pub client_message_id: ClientMessageId,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<MessageId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_root: Option<MessageId>,
+}
+
+/// `PATCH /v1/bot/channels/{id}/messages/{message}`: new text for one of its own
+/// messages (`messages:write`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotEditRequest {
+    pub body: String,
+}
+
+/// Someone in the bot's workspace (`members:read`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotMemberDto {
+    pub id: UserId,
+    pub username: String,
+    pub display_name: String,
+    /// Their profile picture (`GET /v1/profile-images/{id}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<ProfileImageId>,
+    pub bot: bool,
+}
+
+/// `GET /v1/bot/members`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotMembersResponse {
+    pub members: Vec<BotMemberDto>,
+}

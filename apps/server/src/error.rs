@@ -48,6 +48,12 @@ pub enum AppError {
     /// The app is installed where that conflicts; the message says where.
     #[error("{0}")]
     AppInstalled(&'static str),
+    /// A bot asked for something its approved scopes don't allow.
+    #[error("this needs the {0} scope")]
+    MissingScope(yapp_app_manifest::Scope),
+    /// A bot went over one of its installation's limits.
+    #[error("over this app's limit of {}", .0.limit)]
+    BotLimited(crate::apps::limits::Refused),
     /// A service we rely on failed; the message says which, in plain words.
     #[error("{0}")]
     Unavailable(&'static str),
@@ -83,6 +89,8 @@ impl AppError {
             AppError::AppDisabled => ErrorCode::AppDisabled,
             AppError::UninstallApp => ErrorCode::UninstallApp,
             AppError::AppInstalled(_) => ErrorCode::AppInstalled,
+            AppError::MissingScope(_) => ErrorCode::MissingScope,
+            AppError::BotLimited(_) => ErrorCode::RateLimited,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -104,7 +112,10 @@ impl AppError {
             | AppError::ManifestChanged
             | AppError::UninstallApp
             | AppError::AppInstalled(_) => StatusCode::CONFLICT,
-            AppError::AppKilled | AppError::AppDisabled => StatusCode::FORBIDDEN,
+            AppError::AppKilled | AppError::AppDisabled | AppError::MissingScope(_) => {
+                StatusCode::FORBIDDEN
+            }
+            AppError::BotLimited(_) => StatusCode::TOO_MANY_REQUESTS,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -133,7 +144,12 @@ impl IntoResponse for AppError {
             },
         };
         let mut resp = (self.status(), Json(body)).into_response();
-        if let AppError::RateLimited { retry_after_s, .. } = self
+        let retry_after_s = match self {
+            AppError::RateLimited { retry_after_s, .. } => Some(retry_after_s),
+            AppError::BotLimited(r) => Some(r.retry_after_s),
+            _ => None,
+        };
+        if let Some(retry_after_s) = retry_after_s
             && let Ok(v) = HeaderValue::from_str(&retry_after_s.to_string())
         {
             resp.headers_mut().insert(header::RETRY_AFTER, v);

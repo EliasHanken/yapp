@@ -10,6 +10,7 @@ use yapp_domain::{AppId, InstallationId, WorkspaceId};
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::http::UserDto;
 
+use crate::apps::limits::Asked;
 use crate::apps::rules;
 use crate::auth::token_hash;
 use crate::error::AppError;
@@ -28,6 +29,8 @@ pub struct BotPrincipal {
     pub version: String,
     /// The scopes approved for that version.
     pub scopes: BTreeSet<Scope>,
+    /// The lower limits that version asks for.
+    pub asked: Asked,
 }
 
 impl BotPrincipal {
@@ -53,6 +56,9 @@ struct TokenRow {
     killed: bool,
     version: String,
     scopes: Vec<String>,
+    writes_per_minute: Option<i32>,
+    reads_per_minute: Option<i32>,
+    writes_per_day: Option<i32>,
     bot_id: Uuid,
     username: String,
     display_name: String,
@@ -66,6 +72,7 @@ pub async fn authenticate(pool: &PgPool, token: &str) -> Result<BotPrincipal, Ap
     let row: Option<TokenRow> = sqlx::query_as(
         "SELECT i.id AS installation_id, i.app_id, i.workspace_id, i.enabled, \
          a.killed_at IS NOT NULL AS killed, v.version, v.scopes, \
+         v.writes_per_minute, v.reads_per_minute, v.writes_per_day, \
          u.id AS bot_id, u.username, u.display_name, u.avatar_id \
          FROM bot_tokens t JOIN app_installations i ON i.id = t.installation_id \
          JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
@@ -85,5 +92,10 @@ pub async fn authenticate(pool: &PgPool, token: &str) -> Result<BotPrincipal, Ap
         workspace: WorkspaceId::from_uuid(row.workspace_id),
         version: row.version,
         scopes: rules::scopes_from(&row.scopes),
+        asked: Asked {
+            writes_per_minute: row.writes_per_minute.and_then(|n| u32::try_from(n).ok()),
+            reads_per_minute: row.reads_per_minute.and_then(|n| u32::try_from(n).ok()),
+            writes_per_day: row.writes_per_day.and_then(|n| u32::try_from(n).ok()),
+        },
     })
 }
