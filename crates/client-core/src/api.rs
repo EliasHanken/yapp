@@ -699,6 +699,16 @@ impl Api {
         Ok(body.commands)
     }
 
+    pub(crate) async fn widgets(
+        &self,
+        channel: ChannelId,
+    ) -> Result<Vec<yapp_protocol::widgets::WidgetDto>, ApiError> {
+        let body: yapp_protocol::widgets::WidgetsResponse = self
+            .get_json(&format!("/v1/channels/{channel}/widgets"))
+            .await?;
+        Ok(body.widgets)
+    }
+
     pub(crate) async fn interact(
         &self,
         channel: ChannelId,

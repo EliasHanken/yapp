@@ -20,9 +20,11 @@ use yapp_protocol::interactions::{
     BotAnswerRequest, BotAnswerResponse, CommandsResponse, InteractRequest, InteractResponse,
 };
 
+use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetsResponse};
+
 use crate::app::AppState;
 use crate::apps::bot::{self, BotPrincipal};
-use crate::apps::{api, installs, interactions, registry};
+use crate::apps::{api, installs, interactions, registry, widgets};
 use crate::auth::AuthedSession;
 use crate::error::AppError;
 use crate::http::{HistoryQuery, json_error, parse_id, require_instance_admin};
@@ -346,4 +348,41 @@ pub async fn bot_answer(
     let id = parse_id::<InteractionId>(&id)?;
     let Json(req) = body.map_err(json_error)?;
     interactions::answer(&state, &bot, id, req).await.map(Json)
+}
+
+/// `PUT /v1/bot/channels/{id}/widgets/{widget_id}`: what the bot's widget shows there.
+pub async fn bot_set_widget(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path((channel, widget)): Path<(String, String)>,
+    body: Result<Json<SetWidgetRequest>, JsonRejection>,
+) -> Result<Json<WidgetDto>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    widgets::set(&state, &bot, channel, &widget, req)
+        .await
+        .map(Json)
+}
+
+/// `DELETE /v1/bot/channels/{id}/widgets/{widget_id}`.
+pub async fn bot_clear_widget(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path((channel, widget)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    widgets::clear(&state, &bot, channel, &widget).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /v1/channels/{id}/widgets`: the apps' widgets you see there.
+pub async fn channel_widgets(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+) -> Result<Json<WidgetsResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    widgets::list(&state, session.user.id, channel)
+        .await
+        .map(Json)
 }

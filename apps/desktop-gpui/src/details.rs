@@ -151,6 +151,7 @@ impl Shell {
                         d.child(div().pt(Theme::space(2)).child(ch.topic.clone()))
                     }),
             );
+            body = body.children(self.render_widgets(cx));
             let (client, rt) = (self.client.clone(), self.rt.clone());
             let members = match self
                 .channel_members

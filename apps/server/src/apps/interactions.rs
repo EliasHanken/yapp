@@ -4,7 +4,8 @@
 //! once, before it expires: in the channel, or only to that person.
 //!
 //! - **Who may interact**: someone who may post in the channel, with an app installed in
-//!   its workspace, enabled, not switched off, approved for the scope (`commands`), and
+//!   its workspace, enabled, not switched off, approved for the scope (`commands`, or
+//!   `widgets` for a widget's buttons, M3 slice 6), and
 //!   whose bot can read the channel. A command must be in the approved version; a click
 //!   must name a component the bot's message carries. Each person's interactions count
 //!   against their own limit.
@@ -34,6 +35,7 @@ use crate::apps::commands::{self, Reachable};
 use crate::apps::components::Components;
 use crate::apps::limits::Use;
 use crate::apps::outbox;
+use crate::apps::widgets;
 use crate::authz;
 use crate::chat;
 use crate::error::AppError;
@@ -67,7 +69,7 @@ pub async fn interact(
     if !authz::can_post(&mut tx, person.id, channel).await? {
         return Err(AppError::NotFound);
     }
-    let (target, action) = match req {
+    let (target, action, scope) = match req {
         InteractRequest::Command {
             installation_id,
             name,
@@ -82,7 +84,11 @@ pub async fn interact(
                     .await?
                     .filter(|r| r.manifest.commands().iter().any(|c| c.name == name))
                     .ok_or(AppError::NotFound)?;
-            (target, InteractionAction::Command { name, text })
+            (
+                target,
+                InteractionAction::Command { name, text },
+                Scope::Commands,
+            )
         }
         InteractRequest::Button {
             message_id,
@@ -99,7 +105,7 @@ pub async fn interact(
                 message_id,
                 custom_id,
             };
-            (target, action)
+            (target, action, Scope::Commands)
         }
         InteractRequest::Select {
             message_id,
@@ -116,7 +122,21 @@ pub async fn interact(
                 custom_id,
                 value,
             };
-            (target, action)
+            (target, action, Scope::Commands)
+        }
+        InteractRequest::WidgetButton {
+            installation_id,
+            widget_id,
+            custom_id,
+        } => {
+            let target =
+                widgets::pressable(&mut tx, channel, installation_id, &widget_id, &custom_id)
+                    .await?;
+            let action = InteractionAction::WidgetButton {
+                widget_id,
+                custom_id,
+            };
+            (target, action, Scope::Widgets)
         }
     };
     let id = InteractionId::new();
@@ -128,7 +148,7 @@ pub async fn interact(
     .bind(target.to.installation.as_uuid())
     .bind(person.id.as_uuid())
     .bind(channel.as_uuid())
-    .bind(Scope::Commands.as_str())
+    .bind(scope.as_str())
     .bind(state.config.delivery.interaction_timeout.as_secs_f64())
     .fetch_one(&mut *tx)
     .await?;
@@ -222,7 +242,7 @@ pub async fn answer(
     if !bot.scopes.contains(&scope) {
         return Err(AppError::MissingScope(scope));
     }
-    let reply = Reply::parse(req)?;
+    let reply = Reply::parse(bot, req)?;
     let channel = ChannelId::from_uuid(pending.channel_id);
     let person = UserId::from_uuid(pending.user_id);
     {
@@ -288,8 +308,10 @@ enum Reply {
 }
 
 impl Reply {
-    fn parse(req: BotAnswerRequest) -> Result<Reply, AppError> {
-        let components = Components::parse(req.components)?;
+    fn parse(bot: &BotPrincipal, req: BotAnswerRequest) -> Result<Reply, AppError> {
+        // As on any message: components need `commands`, whatever the interaction's
+        // scope, since clicks on them come back as interactions.
+        let components = crate::apps::api::components(bot, req.components)?;
         let body = req
             .body
             .map(|b| MessageBody::parse(&b))
