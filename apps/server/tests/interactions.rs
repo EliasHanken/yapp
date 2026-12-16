@@ -876,3 +876,115 @@ async fn using_commands_is_limited_per_person(pool: PgPool) {
         .await;
     assert_eq!(r.status(), StatusCode::CREATED);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_answer_that_failed_to_post_can_be_tried_again(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let poll = c
+        .command_app(&alice, "com.example.poll", &["messages:write"], POLL)
+        .await;
+    let id = c.used(&bob, &poll, "poll").await;
+    // The post fails (the database refuses it) after the answer was claimed.
+    sqlx::query(
+        "CREATE FUNCTION refuse_answer() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN IF NEW.body = 'Results soon' THEN RAISE EXCEPTION 'refused'; END IF; \
+         RETURN NEW; END $$",
+    )
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER refuse_answer BEFORE INSERT ON messages \
+         FOR EACH ROW EXECUTE FUNCTION refuse_answer()",
+    )
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    let r = c
+        .answer(&poll.token, id, json!({ "body": "Results soon" }))
+        .await;
+    assert!(r.status().is_server_error(), "{}", r.status());
+
+    sqlx::query("DROP TRIGGER refuse_answer ON messages")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let r = c
+        .answer(&poll.token, id, json!({ "body": "Results soon" }))
+        .await;
+    assert_eq!(r.status(), StatusCode::OK, "the retry posts");
+    let answered: BotAnswerResponse = r.json().await.unwrap();
+    assert_eq!(answered.message.unwrap().body, "Results soon");
+    // Answered now: once.
+    let r = c
+        .answer(&poll.token, id, json!({ "body": "Results soon" }))
+        .await;
+    assert_eq!(r.status(), StatusCode::GONE);
+    let posted: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM messages WHERE body = 'Results soon'")
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+    assert_eq!(posted, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_answer_after_the_installation_is_disabled_is_refused(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let poll = c
+        .command_app(&alice, "com.example.poll", &["messages:write"], POLL)
+        .await;
+    let id = c.used(&bob, &poll, "poll").await;
+    c.act(&alice, poll.installation.id, "disable").await;
+    let r = c
+        .answer(&poll.token, id, json!({ "body": "Too late" }))
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(r).await, "app_disabled");
+    let posted: i64 = sqlx::query_scalar("SELECT count(*) FROM messages WHERE body = 'Too late'")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(posted, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn interactions_go_with_their_installation_or_channel(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let count = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM app_interactions")
+            .fetch_one(&c.pool)
+            .await
+            .unwrap()
+    };
+    // A channel deleted (no API deletes one yet: the database's rule is what's tested).
+    let poll = c.command_app(&alice, "com.example.poll", &[], POLL).await;
+    let lunch = yapp_server::testing::insert_channel(&c.pool, c.s.ws_a, "lunch", "public").await;
+    let r = c.use_command(&bob, lunch, &poll, "poll", "").await;
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    assert_eq!(count().await, 1);
+    sqlx::query("DELETE FROM channels WHERE id = $1")
+        .bind(lunch.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(count().await, 0);
+    // Uninstalled.
+    c.used(&bob, &poll, "poll").await;
+    assert_eq!(count().await, 1);
+    let r = c
+        .http
+        .delete(c.url(&format!("/v1/installations/{}", poll.installation.id)))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "uninstall: {}", r.status());
+    assert_eq!(count().await, 0);
+}
