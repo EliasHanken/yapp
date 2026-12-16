@@ -462,7 +462,8 @@ fn names_refuse_line_and_paragraph_separators() {
 
 #[test]
 fn names_refuse_zero_width_characters() {
-    for c in ['\u{200B}', '\u{200D}', '\u{2060}'] {
+    // Between Latin letters, where even a non-joiner only hides.
+    for c in ['\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}'] {
         assert_eq!(
             name_with(c),
             [FieldError::new("name", Problem::ControlCharacters)]

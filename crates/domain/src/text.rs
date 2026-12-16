@@ -280,10 +280,13 @@ enum LineError {
 ///
 /// - a zero-width joiner (U+200D) inside an emoji sequence, between two emoji
 ///   (`👨‍👩‍👧`, `🏳️‍🌈`);
-/// - a zero-width non-joiner (U+200C) between two letters or marks, as Persian, Urdu and
-///   several Indic scripts need;
-/// - tags in a subdivision flag: U+1F3F4, then tag characters, then the cancel tag
-///   U+E007F (`🏴󠁧󠁢󠁳󠁣󠁴󠁿`).
+/// - a zero-width non-joiner (U+200C) between two letters or marks of a script that uses
+///   it (Arabic, with Persian and Urdu; Syriac; the Indic scripts and Sinhala), never in
+///   Latin, Greek or Cyrillic, where it would only hide;
+/// - the tags of the three subdivision flags in Unicode's recommended set: England,
+///   Scotland and Wales (U+1F3F4, the tags `gbeng`, `gbsct` or `gbwls`, U+E007F). Tag
+///   characters spell ASCII invisibly, so no other tag sequence passes: a name must not
+///   smuggle text that people can't see but a program reading it would.
 ///
 /// Anything else in Cf is refused, and so is a joiner or tag out of place (at either end,
 /// doubled, next to a space, a lone tag).
@@ -323,15 +326,21 @@ fn is_hidden_char(c: char) -> bool {
     )
 }
 
-/// Where a subdivision flag's tags starting at `start` end (one past the cancel tag):
-/// at least one tag character, then the cancel tag. `None` if they don't form one.
+/// The subdivision flags whose tags are let through, as the text their tags spell.
+const FLAG_TAGS: [&str; 3] = ["gbeng", "gbsct", "gbwls"];
+
+/// Where one of [`FLAG_TAGS`]'s sequences starting at `start` ends (one past the cancel
+/// tag), if one starts there.
 fn flag_tags_end(chars: &[char], start: usize) -> Option<usize> {
-    let tags = chars[start.min(chars.len())..]
-        .iter()
-        .take_while(|c| ('\u{E0020}'..='\u{E007E}').contains(*c))
-        .count();
-    let cancel = start + tags;
-    (tags > 0 && chars.get(cancel) == Some(&CANCEL_TAG)).then_some(cancel + 1)
+    FLAG_TAGS.iter().find_map(|tags| {
+        let end = start + tags.len();
+        let spelled = chars
+            .get(start..end)?
+            .iter()
+            .zip(tags.chars())
+            .all(|(c, t)| u32::from(*c) == 0xE0000 + u32::from(t));
+        (spelled && chars.get(end) == Some(&CANCEL_TAG)).then_some(end + 1)
+    })
 }
 
 /// Is the joiner or non-joiner at `i` doing visible work where it is?
@@ -339,7 +348,7 @@ fn is_joining(chars: &[char], i: usize) -> bool {
     let next = chars.get(i + 1).copied();
     match chars[i] {
         ZWJ => ends_an_emoji(&chars[..i]) && next.is_some_and(is_pictographic),
-        ZWNJ => i > 0 && is_letter_or_mark(chars[i - 1]) && next.is_some_and(is_letter_or_mark),
+        ZWNJ => i > 0 && uses_non_joiner(chars[i - 1]) && next.is_some_and(uses_non_joiner),
         _ => false,
     }
 }
@@ -367,12 +376,20 @@ fn is_pictographic(c: char) -> bool {
         && !('\u{1F3FB}'..='\u{1F3FF}').contains(&c)
 }
 
-fn is_letter_or_mark(c: char) -> bool {
+/// A letter or mark of a script whose writing uses the zero-width non-joiner.
+fn uses_non_joiner(c: char) -> bool {
     use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
-    matches!(
-        c.general_category_group(),
-        GeneralCategoryGroup::Letter | GeneralCategoryGroup::Mark
-    )
+    // By block: Arabic (with Persian and Urdu letters), Syriac, Arabic Supplement,
+    // Arabic Extended-B and -A; Devanagari through Malayalam; Sinhala.
+    let script = matches!(
+        c,
+        '\u{0600}'..='\u{077F}' | '\u{0870}'..='\u{08FF}' | '\u{0900}'..='\u{0DFF}'
+    );
+    script
+        && matches!(
+            c.general_category_group(),
+            GeneralCategoryGroup::Letter | GeneralCategoryGroup::Mark
+        )
 }
 
 /// `input` trimmed, if it is non-empty, has no hidden characters

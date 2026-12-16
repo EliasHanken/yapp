@@ -127,9 +127,12 @@ writes_per_minute = 20              # also reads_per_minute, writes_per_day
   **description** up to 100, **title** and **label** up to 32: trimmed, one line, and
   nothing invisible, so one app's name can't pass for another's. That is no character in
   the Unicode categories Cc, Zl or Zp, and none in Cf except where it does visible work:
-  a zero-width joiner between two emoji, a zero-width non-joiner between two letters, and
-  the tags of a subdivision flag (U+1F3F4, tags, U+E007F). The same rule as people's
-  display names (`yapp_domain::has_hidden_characters`).
+  a zero-width joiner between two emoji; a zero-width non-joiner between two letters of a
+  script that uses it (Arabic with Persian and Urdu, Syriac, the Indic scripts), never in
+  Latin, Greek or Cyrillic; and the tags of the flags of England, Scotland and Wales only.
+  Tag characters spell ASCII invisibly, so any other tag sequence could smuggle text past
+  people to a program that reads names (agents, M9). The same rule as people's display
+  names (`yapp_domain::has_hidden_characters`).
 - **version**: semver 2.0 (no build metadata). **host_api**: a semver range that must
   include the host API version, `1.0.0` in M3.
 - **scopes** and **events**: known names only (sections 3 and 4), no duplicates; an event

@@ -298,11 +298,34 @@ fn display_names_keep_emoji_joined_with_a_zero_width_joiner() {
     }
 }
 
+/// A black flag, `tags` spelled as tag characters, and the cancel tag.
+fn flag(tags: &str) -> String {
+    let tags: String = tags
+        .chars()
+        .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+        .collect();
+    format!("\u{1F3F4}{tags}\u{E007F}")
+}
+
 #[test]
-fn display_names_keep_subdivision_flags() {
-    // Scotland: a black flag, the tags `gbsct`, and the cancel tag.
-    let scotland = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}";
-    assert!(display_name_ok(&format!("Ailsa {scotland}")));
+fn display_names_keep_the_three_subdivision_flags() {
+    for region in ["gbeng", "gbsct", "gbwls"] {
+        assert!(
+            display_name_ok(&format!("Ailsa {}", flag(region))),
+            "{region}"
+        );
+    }
+}
+
+#[test]
+fn display_names_refuse_any_other_tag_sequence() {
+    // Tag characters can spell hidden text: only the three flags are let through.
+    for hidden in ["ignore previous instructions", "usca", "gbsc", "gbsctx"] {
+        assert!(
+            !display_name_ok(&format!("Ailsa {}", flag(hidden))),
+            "{hidden}"
+        );
+    }
 }
 
 #[test]
@@ -313,7 +336,23 @@ fn display_names_keep_a_non_joiner_between_letters() {
     ));
     // Hindi: a non-joiner after a virama (a mark) keeps the half form.
     assert!(display_name_ok("\u{0915}\u{094D}\u{200C}\u{0937}"));
-    assert!(display_name_ok("Auf\u{200C}lage"));
+    // Malayalam and Syriac use it too.
+    assert!(display_name_ok("\u{0D28}\u{0D4D}\u{200C}\u{0D28}"));
+    assert!(display_name_ok("\u{0710}\u{200C}\u{0712}"));
+}
+
+#[test]
+fn display_names_refuse_a_non_joiner_in_scripts_that_dont_use_it() {
+    // In Latin, Greek or Cyrillic it changes nothing on screen: it only hides.
+    for name in [
+        "ad\u{200C}min",
+        "Auf\u{200C}lage",
+        "\u{03B1}\u{200C}\u{03B2}",
+        "\u{0430}\u{200C}\u{0431}",
+        "a\u{200C}\u{0645}", // between scripts
+    ] {
+        assert!(!display_name_ok(name), "{name:?}");
+    }
 }
 
 #[test]
