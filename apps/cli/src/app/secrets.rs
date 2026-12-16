@@ -81,6 +81,18 @@ fn create_private_dir(dir: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_written_token_reads_back_on_every_platform() {
+        let project =
+            std::env::temp_dir().join(format!("yapp-cli-readback-{}", std::process::id()));
+        let path = token_file(&project);
+        write(&path, "yapp_b_first").unwrap();
+        write(&path, "yapp_b_second").unwrap();
+        let token = yapp_bot::BotToken::from_file(&path).unwrap();
+        assert_eq!(token.expose(), "yapp_b_second");
+        std::fs::remove_dir_all(project).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn secrets_are_written_for_their_owner_alone() {
