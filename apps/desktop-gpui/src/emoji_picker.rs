@@ -58,6 +58,13 @@ pub(crate) enum Kind {
     Gifs,
 }
 
+/// Whether any emoji in `cells` has skin tones, so choosing one changes something.
+fn takes_a_tone(cells: &[Cell]) -> bool {
+    cells
+        .iter()
+        .any(|cell| matches!(cell, Cell::Standard(e) if e.skin_tones().is_some()))
+}
+
 /// What the grid shows when the search is empty.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Shelf {
@@ -489,7 +496,8 @@ impl Render for EmojiPicker {
             (false, Shelf::Group(g)) => group_name(g).to_owned(),
         };
         let tabs = (emoji && !searching).then(|| self.render_tabs(cx));
-        let tones = emoji.then(|| self.render_tones(cx));
+        // Only where a tone changes something on the page, so it never looks broken.
+        let tones = (emoji && takes_a_tone(&shown)).then(|| self.render_tones(cx));
         let tone = self.tone;
         let cells = shown.into_iter().enumerate().map(|(i, cell)| {
             let face = match &cell {
@@ -782,6 +790,26 @@ mod tests {
         assert_eq!(first_shelf(3, true), Shelf::Workspace);
         assert_eq!(first_shelf(ROW, false), Shelf::Recent);
         assert_eq!(first_shelf(40, true), Shelf::Recent);
+    }
+
+    #[test]
+    fn the_skin_tone_row_shows_only_when_an_emoji_on_the_page_takes_a_tone() {
+        let page = |g: Group| -> Vec<Cell> { emoji::in_group(g).map(Cell::Standard).collect() };
+        assert!(takes_a_tone(&page(Group::PeopleAndBody)));
+        for g in [
+            Group::SmileysAndEmotion,
+            Group::AnimalsAndNature,
+            Group::FoodAndDrink,
+            Group::Flags,
+        ] {
+            assert!(!takes_a_tone(&page(g)), "{}", group_name(g));
+        }
+        let wave = emoji::get("👋").expect("in the table");
+        let cat = emoji::get("🐈").expect("in the table");
+        assert!(takes_a_tone(&[Cell::Standard(cat), Cell::Standard(wave)]));
+        assert!(!takes_a_tone(&[Cell::Standard(cat)]));
+        assert!(!takes_a_tone(&[Cell::Custom("party".into(), None)]));
+        assert!(!takes_a_tone(&[]), "an empty page has nothing to tone");
     }
 
     #[test]
