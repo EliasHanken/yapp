@@ -1,12 +1,15 @@
 //! What apps add to the channel (M3 slice 5): the buttons and the select on a bot's
 //! message, which send what you pick to its bot and show while it answers or that it
-//! didn't; and the bot's answers only you see, above the composer until dismissed. All
+//! didn't; and the bot's answers only you see, above the composer until dismissed or a minute
+//! has passed. All
 //! drawn by us from plain values the server checked: labels are text, nothing more.
 
+use std::time::Duration;
+
 use gpui::{
-    AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
-    px,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::interactions::{InteractionState, InteractionTarget};
@@ -18,13 +21,10 @@ use crate::shell::Shell;
 use crate::theme::{Theme, ThemeColors};
 use crate::ui::icon_button::icon_button;
 
-/// Answers only for you shown at once; older ones wait until these are dismissed.
-const EPHEMERAL_SHOWN: usize = 3;
-
-/// What you did with a component.
+/// What you did with a component, and what it said (for the answer's card).
 enum Pick {
-    Click,
-    Choose(String),
+    Click { label: String },
+    Choose { value: String, label: String },
 }
 
 /// A message's components, with what they're on.
@@ -99,19 +99,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
-        let c = t.colors;
         let state = self.state_of(on, &button.custom_id);
-        let tone = match button.style {
-            ButtonStyle::Primary => c.accent_text,
-            ButtonStyle::Danger => c.danger,
-            ButtonStyle::Secondary | ButtonStyle::Unknown => c.text,
-        };
         let (channel, message, bot) = (on.channel, on.message, on.bot.clone());
-        let custom_id = button.custom_id.clone();
+        let (custom_id, label) = (button.custom_id.clone(), button.label.clone());
         chip(
             SharedString::from(format!("component-{}-{i}", on.local_id)),
             &button.label,
-            tone,
+            button.style,
             state,
             &on.bot,
             &t,
@@ -123,7 +117,9 @@ impl Shell {
                     message,
                     bot.clone(),
                     custom_id.clone(),
-                    Pick::Click,
+                    Pick::Click {
+                        label: label.clone(),
+                    },
                     cx,
                 )
             }))
@@ -151,7 +147,7 @@ impl Shell {
         let toggle = chip(
             SharedString::from(format!("component-{}-{i}", on.local_id)),
             placeholder,
-            c.text,
+            ButtonStyle::Secondary,
             state,
             &on.bot,
             &t,
@@ -171,10 +167,11 @@ impl Shell {
             let chips = select.options.iter().enumerate().map(|(n, option)| {
                 let (channel, message, bot) = (on.channel, on.message, on.bot.clone());
                 let (custom_id, value) = (select.custom_id.clone(), option.value.clone());
+                let label = option.label.clone();
                 chip(
                     SharedString::from(format!("component-{}-{i}-{n}", on.local_id)),
                     &option.label,
-                    c.text,
+                    ButtonStyle::Secondary,
                     None,
                     &on.bot,
                     &t,
@@ -182,7 +179,10 @@ impl Shell {
                 .role(Role::MenuItem)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_select = None;
-                    let pick = Pick::Choose(value.clone());
+                    let pick = Pick::Choose {
+                        value: value.clone(),
+                        label: label.clone(),
+                    };
                     this.pick(channel, message, bot.clone(), custom_id.clone(), pick, cx)
                 }))
             });
@@ -219,10 +219,14 @@ impl Shell {
         let client = self.client.clone();
         let job = self.rt.spawn(async move {
             match pick {
-                Pick::Click => client.click(channel, message, &bot, &custom_id).await,
-                Pick::Choose(value) => {
+                Pick::Click { label } => {
                     client
-                        .select_option(channel, message, &bot, &custom_id, &value)
+                        .click(channel, message, &bot, &custom_id, &label)
+                        .await
+                }
+                Pick::Choose { value, label } => {
+                    client
+                        .select_option(channel, message, &bot, &custom_id, &value, &label)
                         .await
                 }
             }
@@ -252,30 +256,31 @@ impl Shell {
         cx.notify();
     }
 
-    /// Bots' answers only you see in the open channel, above the composer.
-    pub(crate) fn render_ephemeral(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let answers = self.client.ephemeral_in(self.channel?);
-        if answers.is_empty() {
+    /// Bots' answers only you see in the open channel, above the composer: the newest
+    /// few, each saying what you did that it answers. They go by themselves after a
+    /// while, not while the pointer is on them.
+    pub(crate) fn render_answer_cards(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let cards = self
+            .client
+            .answer_cards(self.channel?, self.answer_cards_held);
+        if cards.is_empty() {
             return None;
         }
         let t = self.theme;
         let c = t.colors;
-        let skip = answers.len().saturating_sub(EPHEMERAL_SHOWN);
-        let cards = answers.into_iter().skip(skip).map(|answer| {
-            let id = answer.interaction_id;
-            let m = answer.message;
+        let cards = cards.into_iter().map(|card| {
+            let id = card.interaction_id;
+            let m = card.message;
             let bot = if m.author.display_name.is_empty() {
                 m.author.username
             } else {
                 m.author.display_name
             };
+            let line = card_line(card.cause.as_deref(), &bot);
             div()
                 .id(SharedString::from(format!("ephemeral-{id}")))
                 .role(Role::Note)
-                .aria_label(SharedString::from(format!(
-                    "{bot}, only you can see this: {}",
-                    m.body
-                )))
+                .aria_label(SharedString::from(format!("{line}: {}", m.body)))
                 .flex()
                 .items_start()
                 .gap(Theme::space(2))
@@ -294,11 +299,10 @@ impl Shell {
                         .gap(px(2.0))
                         .child(
                             div()
-                                .flex()
-                                .gap(Theme::space(2))
                                 .text_size(px(t.size.caption))
-                                .child(div().text_color(c.text).child(bot))
-                                .child(div().text_color(c.muted).child("Only you can see this")),
+                                .text_color(c.muted)
+                                .truncate()
+                                .child(line),
                         )
                         .child(div().text_size(px(t.size.body)).line_clamp(6).child(m.body)),
                 )
@@ -318,29 +322,90 @@ impl Shell {
         });
         Some(
             div()
+                .id("answer-cards")
                 .flex()
                 .flex_col()
                 .gap(Theme::space(1))
                 .mb(Theme::space(1))
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.answer_cards_held = *hovered;
+                    if !*hovered {
+                        this.fade_answer_cards(cx);
+                    }
+                    cx.notify();
+                }))
                 .children(cards)
                 .into_any_element(),
         )
     }
+
+    /// Redraw when the open channel's next answer card goes by itself, until none is left.
+    pub(crate) fn fade_answer_cards(&mut self, cx: &mut Context<Self>) {
+        self.answer_card_fade = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let next = this.update(cx, |s, _| {
+                    s.channel.and_then(|ch| s.client.next_card_change(ch))
+                });
+                let Ok(Some(wait)) = next else { return };
+                // At least a moment: a card past its time goes when next drawn.
+                let wait = wait.max(Duration::from_millis(500));
+                cx.background_executor().timer(wait).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Escape in an empty composer: the newest answer card goes. Whether there was one.
+    pub(crate) fn dismiss_newest_card(&mut self) -> bool {
+        let Some(channel) = self.channel else {
+            return false;
+        };
+        let newest = self.client.answer_cards(channel, false).pop();
+        newest.is_some_and(|card| {
+            self.client.dismiss_ephemeral(card.interaction_id);
+            true
+        })
+    }
+
+    /// Whether an answer card shows in the open channel (Escape may dismiss it).
+    pub(crate) fn has_answer_cards(&self) -> bool {
+        self.channel.is_some_and(|ch| {
+            !self
+                .client
+                .answer_cards(ch, self.answer_cards_held)
+                .is_empty()
+        })
+    }
 }
 
-/// A button-like chip: `label` in `tone`; waiting, it says so and takes no clicks;
-/// failed, it says `bot` didn't answer.
+/// A card's first line: what it answers, from which bot, for whom.
+fn card_line(cause: Option<&str>, bot: &str) -> String {
+    match cause {
+        Some(cause) => format!("{cause} · {bot} · only you can see this"),
+        None => format!("{bot} · only you can see this"),
+    }
+}
+
+/// A bot's button, in our style: `style` sets its colours (primary in the accent);
+/// waiting, it says so and takes no clicks; failed, it says `bot` didn't answer.
 pub(crate) fn chip(
     id: SharedString,
     label: &str,
-    tone: Hsla,
+    style: ButtonStyle,
     state: Option<InteractionState>,
     bot: &str,
     t: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
     let c: ThemeColors = t.colors;
-    let (border, glyph, said) = match state {
-        None => (c.line, None, label.to_owned()),
+    let (fill, ink, edge) = match style {
+        ButtonStyle::Primary => (c.accent_strong, c.on_strong, c.accent_strong),
+        ButtonStyle::Danger => (c.bg, c.danger, c.danger),
+        ButtonStyle::Secondary | ButtonStyle::Unknown => (c.bg, c.text, c.line),
+    };
+    let (edge, glyph, said) = match state {
+        None => (edge, None, label.to_owned()),
         Some(InteractionState::Waiting) => (
             c.muted,
             Some((Icon::Pending, c.muted)),
@@ -352,6 +417,7 @@ pub(crate) fn chip(
             format!("{label}, {bot} didn't answer"),
         ),
     };
+    let primary = style == ButtonStyle::Primary;
     div()
         .id(id)
         .role(Role::Button)
@@ -360,15 +426,24 @@ pub(crate) fn chip(
         .flex()
         .items_center()
         .gap(px(4.0))
-        .px(Theme::space(2))
-        .py(px(2.0))
+        .px(Theme::space(3))
+        .py(px(4.0))
         .rounded(px(t.radius.md))
         .border_1()
-        .border_color(border)
+        .border_color(edge)
+        .bg(fill)
+        .shadow_sm()
         .text_size(px(t.size.small))
-        .text_color(tone)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ink)
         .cursor_pointer()
-        .hover(|s| s.bg(c.hover))
+        .when(primary, |d| {
+            d.hover(|s| s.opacity(0.9)).active(|s| s.opacity(0.75))
+        })
+        .when(!primary, |d| {
+            d.hover(|s| s.bg(c.hover))
+                .active(|s| s.bg(c.hover).border_color(c.muted))
+        })
         .focus_visible(|s| s.border_color(c.focus_ring))
         .children(glyph.map(|(g, color)| icon(g, 12.0, color)))
         .child(label.to_owned())

@@ -231,7 +231,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
-        let c = t.colors;
         let target = InteractionTarget::WidgetButton {
             channel,
             installation: widget.installation_id,
@@ -239,23 +238,21 @@ impl Shell {
             custom_id: custom_id.to_owned(),
         };
         let state = self.client.interaction(&target).map(|p| p.state);
-        let tone = match style {
-            ButtonStyle::Primary => c.accent_text,
-            ButtonStyle::Danger => c.danger,
-            ButtonStyle::Secondary | ButtonStyle::Unknown => c.text,
-        };
-        let (pressed, custom_id) = (widget.clone(), custom_id.to_owned());
+        let (pressed, custom_id, said) = (widget.clone(), custom_id.to_owned(), label.to_owned());
         div()
             .flex()
             .child(
-                chip(id, label, tone, state, &widget.bot.display_name, &t).when(
+                chip(id, label, style, state, &widget.bot.display_name, &t).when(
                     state != Some(InteractionState::Waiting),
                     |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| {
                             let client = this.client.clone();
-                            let (widget, custom_id) = (pressed.clone(), custom_id.clone());
+                            let (widget, custom_id, said) =
+                                (pressed.clone(), custom_id.clone(), said.clone());
                             let job = this.rt.spawn(async move {
-                                client.press_widget(channel, &widget, &custom_id).await
+                                client
+                                    .press_widget(channel, &widget, &custom_id, &said)
+                                    .await
                             });
                             this.sent_to_app(job, cx);
                         }))

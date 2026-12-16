@@ -159,15 +159,14 @@ impl Shell {
         let Some(channel) = self.channel else {
             return;
         };
-        let text = self.composer.input.read(cx).text().to_string();
+        let draft = self.composer.input.read(cx).text().to_string();
+        let Some(text) = self.command_or_message(channel, &draft, window, cx) else {
+            return;
+        };
         let gif = self.draft_gifs.get(channel).cloned();
         match sending(&text, self.pending_files.len(), gif.is_some()) {
             Sending::Nothing => {}
-            Sending::Queued => {
-                if !self.send_command(channel, &text, window, cx) {
-                    self.queue_text(channel, text, window, cx)
-                }
-            }
+            Sending::Queued => self.queue_text(channel, text, window, cx),
             Sending::Now => {
                 // Check the text first, so a bad draft costs no upload.
                 if let Err(e) = MessageBody::parse_optional(&text) {
@@ -338,7 +337,7 @@ impl Shell {
             .flex_none()
             .px(Theme::space(4))
             .pb(Theme::space(3))
-            .children(self.render_ephemeral(cx))
+            .children(self.render_answer_cards(cx))
             .children(self.render_draft_gif(cx))
             .when(!self.pending_files.is_empty(), |d| {
                 d.child(self.render_pending_files(cx))

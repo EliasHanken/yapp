@@ -42,7 +42,7 @@ impl Shell {
     /// panel or a question covers the toast: ⌘Z there must not undo something you
     /// can't see. When nothing is undone the key goes on to whoever else wants it.
     pub(crate) fn undo_toast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let covered = self.is_open(Layer::Panel) || self.is_open(Layer::Confirm);
+        let covered = self.is_open(Layer::Panel, cx) || self.is_open(Layer::Confirm, cx);
         match self.toasts.take_undo(covered) {
             Some(undo) => {
                 undo(self, window, cx);

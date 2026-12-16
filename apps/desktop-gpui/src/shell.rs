@@ -227,6 +227,10 @@ pub struct Shell {
     pub(crate) channel_people: HashMap<ChannelId, Vec<yapp_protocol::http::UserDto>>,
     /// Apps' commands in each channel opened, for `/` suggestions (see `app_commands.rs`).
     pub(crate) channel_commands: HashMap<ChannelId, Vec<yapp_protocol::interactions::CommandDto>>,
+    /// The pointer is on the answer cards above the composer: they don't fade meanwhile.
+    pub(crate) answer_cards_held: bool,
+    /// Redraws when the next answer card fades (see `app_components.rs`).
+    pub(crate) answer_card_fade: Option<Task<()>>,
     /// Apps' widgets in each channel opened, for the Details panel (see `app_widgets.rs`).
     pub(crate) channel_widgets: HashMap<ChannelId, Vec<yapp_protocol::widgets::WidgetDto>>,
     /// The select on a bot's message whose options are open: the message, its id.
@@ -373,6 +377,8 @@ impl Shell {
             channel_commands: HashMap::new(),
             channel_widgets: HashMap::new(),
             open_select: None,
+            answer_cards_held: false,
+            answer_card_fade: None,
             custom_emoji: Default::default(),
             known_stickers: Default::default(),
             new_after: None,
@@ -569,7 +575,8 @@ impl Shell {
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
             // How apps are answering, and their answers only you see, are read while
             // rendering.
-            Some(ClientEvent::InteractionsChanged { .. }) => {}
+            // An answer card may have come: it fades by itself.
+            Some(ClientEvent::InteractionsChanged { .. }) => self.fade_answer_cards(cx),
             Some(ClientEvent::WidgetsChanged { channel_id }) => {
                 self.widgets_changed(channel_id, cx)
             }
@@ -687,6 +694,8 @@ impl Shell {
         self.ensure_stickers_for(channel, cx);
         self.load_channel_people(channel, cx);
         self.load_channel_commands(channel, cx);
+        self.answer_cards_held = false;
+        self.fade_answer_cards(cx);
         self.load_channel_widgets(channel, cx);
         if let Some(ws) = self
             .workspaces
@@ -854,7 +863,7 @@ impl Shell {
     }
 
     /// Whether `layer` is open (for Escape).
-    pub(crate) fn is_open(&self, layer: crate::escape::Layer) -> bool {
+    pub(crate) fn is_open(&self, layer: crate::escape::Layer, cx: &gpui::App) -> bool {
         use crate::escape::Layer;
         match layer {
             Layer::Panel => self.modal.is_some(),
@@ -882,6 +891,9 @@ impl Shell {
             Layer::Thread => self.thread.is_some(),
             Layer::Selection => self.text_selection.is_some(),
             Layer::Highlight => self.highlighted.is_some(),
+            Layer::AnswerCard => {
+                self.composer.input.read(cx).text().is_empty() && self.has_answer_cards()
+            }
         }
     }
 
