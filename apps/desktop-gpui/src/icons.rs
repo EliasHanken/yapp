@@ -51,6 +51,7 @@ icons! {
     Add => "plus",
     AtSign => "at-sign",
     Attach => "paperclip",
+    Appearance => "sun-moon",
     Blocked => "ban",
     Save => "bookmark",
     Saved => "bookmark-check",

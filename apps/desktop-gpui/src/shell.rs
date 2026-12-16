@@ -254,7 +254,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let theme = Theme::for_appearance(window.appearance());
+        let theme = crate::appearance::theme(window, cx);
         let composer = cx.new(|cx| {
             TextInput::new("Message", input_colors(&theme), cx)
                 .multiline(10)
@@ -266,16 +266,9 @@ impl Shell {
         let subs = vec![
             cx.observe(&gif_images, |_, _, cx| cx.notify()),
             cx.observe(&gif_library, |_, _, cx| cx.notify()),
-            cx.observe_window_appearance(window, |this, window, cx| {
-                this.theme = Theme::for_appearance(window.appearance());
-                let colors = input_colors(&this.theme);
-                this.composer
-                    .input
-                    .update(cx, |c, cx| c.set_colors(colors, cx));
-                if let Some(e) = &this.editing {
-                    e.input.update(cx, |c, cx| c.set_colors(colors, cx));
-                }
-                cx.notify();
+            cx.observe_window_appearance(window, |this, window, cx| this.retheme(window, cx)),
+            cx.observe_global_in::<crate::appearance::Chosen>(window, |this, window, cx| {
+                this.retheme(window, cx)
             }),
             cx.subscribe_in(&composer, window, |this, _, _: &Submit, window, cx| {
                 this.submit(window, cx)
@@ -882,6 +875,30 @@ impl Shell {
             view: view.into(),
             _sub: sub,
         });
+        cx.notify();
+    }
+
+    /// Take the theme again: the system's appearance or the one chosen here changed.
+    /// The open Settings follow at once (a choice there is made with it open); other
+    /// dialogs take the new theme when they next open.
+    fn retheme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = crate::appearance::theme(window, cx);
+        self.theme = theme;
+        let colors = input_colors(&theme);
+        let mut inputs = vec![self.composer.input.clone()];
+        inputs.extend(self.thread.as_ref().map(|t| t.composer.input.clone()));
+        inputs.extend(self.editing.as_ref().map(|e| e.input.clone()));
+        for input in inputs {
+            input.update(cx, |i, cx| i.set_colors(colors, cx));
+        }
+        let settings = self
+            .modal
+            .as_ref()
+            .filter(|m| m.kind == ModalKind::Settings)
+            .and_then(|m| m.view.clone().downcast::<SettingsPanel>().ok());
+        if let Some(settings) = settings {
+            settings.update(cx, |s, cx| s.set_theme(theme, cx));
+        }
         cx.notify();
     }
 

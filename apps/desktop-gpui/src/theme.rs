@@ -1,7 +1,7 @@
 //! Design tokens from `docs/design/tokens.json` (the single source of truth), resolved
-//! for the window's light or dark appearance.
+//! for light or dark (which one a window gets is `appearance::theme`).
 
-use gpui::{Hsla, Pixels, Rgba, WindowAppearance, px};
+use gpui::{Hsla, Pixels, Rgba, px};
 use serde::Deserialize;
 
 const TOKENS: &str = include_str!("../../../docs/design/tokens.json");
@@ -93,14 +93,6 @@ pub struct Theme {
 }
 
 impl Theme {
-    pub fn for_appearance(appearance: WindowAppearance) -> Theme {
-        let dark = matches!(
-            appearance,
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
-        Self::load(dark)
-    }
-
     #[allow(clippy::expect_used)] // the tokens are compiled in; the unit test parses them
     pub fn load(dark: bool) -> Theme {
         let t: Tokens = serde_json::from_str(TOKENS).expect("tokens.json parses");

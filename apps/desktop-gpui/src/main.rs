@@ -9,6 +9,7 @@
 
 #[cfg(test)]
 mod a11y_tree;
+mod appearance;
 mod attachments;
 mod avatar;
 mod bench;

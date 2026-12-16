@@ -76,6 +76,14 @@ impl VoicePage {
         }
     }
 
+    /// Draw the device lists in `theme` from now on. The meter and check take the
+    /// panel's theme when the page next opens.
+    pub(super) fn set_theme(&mut self, theme: Theme, cx: &mut Context<SettingsPanel>) {
+        for list in [&self.mic, &self.speakers] {
+            list.update(cx, |d, cx| d.set_theme(theme, cx));
+        }
+    }
+
     /// The page closed: let go of the microphone at once, and save a sensitivity still
     /// waiting (as [`Sensitivity`] goes).
     pub(super) fn closed(&mut self) {

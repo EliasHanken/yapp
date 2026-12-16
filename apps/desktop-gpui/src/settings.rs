@@ -23,6 +23,7 @@ use crate::shell::input_colors;
 use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
 
+mod appearance;
 mod check;
 mod notifications;
 mod safety;
@@ -37,6 +38,7 @@ pub enum SettingsTab {
     Account,
     Devices,
     Blocked,
+    Appearance,
     Voice,
     Sharing,
     Sounds,
@@ -68,6 +70,7 @@ impl SettingsTab {
             TabGroup {
                 title: "This device",
                 tabs: vec![
+                    SettingsTab::Appearance,
                     SettingsTab::Voice,
                     SettingsTab::Sharing,
                     SettingsTab::Sounds,
@@ -92,6 +95,7 @@ impl SettingsTab {
             SettingsTab::Account => Icon::Account,
             SettingsTab::Devices => Icon::Devices,
             SettingsTab::Blocked => Icon::Blocked,
+            SettingsTab::Appearance => Icon::Appearance,
             SettingsTab::Voice => Icon::Mic,
             SettingsTab::Sharing => Icon::Share,
             SettingsTab::Sounds => Icon::Voice,
@@ -107,6 +111,7 @@ impl SettingsTab {
             SettingsTab::Account => "Account",
             SettingsTab::Devices => "Devices",
             SettingsTab::Blocked => "Blocked",
+            SettingsTab::Appearance => "Appearance",
             SettingsTab::Voice => "Voice",
             SettingsTab::Sharing => "Sharing",
             SettingsTab::Sounds => "Sounds",
@@ -156,6 +161,8 @@ pub struct SettingsPanel {
     sounds_result: Option<String>,
     /// Why the last notification setting didn't save.
     notifications_result: Option<String>,
+    /// Why the last appearance choice didn't save.
+    appearance_result: Option<String>,
     tab: SettingsTab,
     profile: Entity<ProfileEditor>,
     focus: FocusHandle,
@@ -211,6 +218,7 @@ impl SettingsPanel {
             voice,
             sounds_result: None,
             notifications_result: None,
+            appearance_result: None,
             tab: SettingsTab::Profile,
             profile,
             focus: cx.focus_handle(),
@@ -221,6 +229,19 @@ impl SettingsPanel {
         panel.load_invites_if_admin(cx);
         panel.load_blocked(cx);
         panel
+    }
+
+    /// Draw in `theme` from now on, with everything this panel holds: the appearance
+    /// changed while it's open.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        let colors = input_colors(&theme);
+        for input in self.fields() {
+            input.update(cx, |i, cx| i.set_colors(colors, cx));
+        }
+        self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
+        self.voice.set_theme(theme, cx);
+        cx.notify();
     }
 
     /// `unix_seconds` as a date and time in the system time zone.
@@ -755,6 +776,7 @@ impl Render for SettingsPanel {
             SettingsTab::Account => self.render_password(window, cx).into_any_element(),
             SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
             SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),
+            SettingsTab::Appearance => self.render_appearance(cx).into_any_element(),
             SettingsTab::Voice => self.render_voice(cx).into_any_element(),
             SettingsTab::Sharing => self.render_sharing().into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
@@ -840,7 +862,7 @@ mod tests {
         };
         let device = TabGroup {
             title: "This device",
-            tabs: vec![Voice, Sharing, Sounds, Notifications],
+            tabs: vec![Appearance, Voice, Sharing, Sounds, Notifications],
         };
         assert_eq!(
             SettingsTab::groups(false),
