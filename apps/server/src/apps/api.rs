@@ -31,10 +31,10 @@ use yapp_protocol::interactions::ComponentDto;
 
 use crate::app::AppState;
 use crate::apps::bot::BotPrincipal;
+use crate::apps::components::Components;
 use crate::apps::limits::Use;
 use crate::chat::{self, Sent};
 use crate::error::AppError;
-use crate::apps::components::Components;
 use crate::messaging::{self, Content, Page, Revision};
 use crate::{authz, workspaces};
 

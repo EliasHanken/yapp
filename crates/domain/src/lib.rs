@@ -16,8 +16,8 @@ pub use custom_emoji::{
 };
 pub use ids::{
     AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId, IdParseError,
-    InstallationId, InteractionId, InviteId, MessageId, ProfileImageId, SessionId, StickerId, UserId,
-    WorkspaceId,
+    InstallationId, InteractionId, InviteId, MessageId, ProfileImageId, SessionId, StickerId,
+    UserId, WorkspaceId,
 };
 pub use mention::{mention_at, mention_being_typed, mentions};
 pub use model::{

@@ -13,17 +13,17 @@ mod support;
 
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use bot_ws::{ack, closed_with, connect, event, gateway, next, send};
+use futures_util::SinkExt;
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
-use bot_ws::{ack, closed_with, connect, event, gateway, next, send};
-use support::{Ctx, Ws};
+use support::Ctx;
 use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 use yapp_domain::{DeliveryId, MessageId};
 use yapp_protocol::apps::InstallAppResponse;
-use yapp_protocol::bot_gateway::{BotClientFrame, BotServerFrame, close};
+use yapp_protocol::bot_gateway::{BotClientFrame, close};
 use yapp_protocol::events::{Event, EventEnvelope};
 use yapp_protocol::http::MessageDto;
 use yapp_server::app::Config;

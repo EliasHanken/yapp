@@ -774,6 +774,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.update_mention(target, text, cursor, cx);
+        self.update_command(target, text, cx);
         let shortcode = emoji::shortcode_at(text, cursor).and_then(|(range, code)| {
             let custom: Vec<Cell> = self
                 .emoji_here()
@@ -805,7 +806,7 @@ impl Shell {
 
     /// Tab in a composer: use the first match for the `@name` or `:shortcode` being typed.
     pub(crate) fn accept_first_match(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
-        if self.accept_first_mention(target, cx) {
+        if self.accept_first_mention(target, cx) || self.accept_first_command(target, cx) {
             return;
         }
         let tone = self.client.skin_tone();

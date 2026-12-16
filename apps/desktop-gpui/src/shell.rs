@@ -212,6 +212,10 @@ pub struct Shell {
     pub(crate) known_stickers: crate::sticker_suggestions::KnownStickers,
     /// Who can read each channel opened, for `@` suggestions.
     pub(crate) channel_people: HashMap<ChannelId, Vec<yapp_protocol::http::UserDto>>,
+    /// Apps' commands in each channel opened, for `/` suggestions (see `app_commands.rs`).
+    pub(crate) channel_commands: HashMap<ChannelId, Vec<yapp_protocol::interactions::CommandDto>>,
+    /// The select on a bot's message whose options are open: the message, its id.
+    pub(crate) open_select: Option<(yapp_domain::MessageId, String)>,
     modal: Option<Modal>,
     pub(crate) connection: ConnectionState,
     inspector: bool,
@@ -356,6 +360,8 @@ impl Shell {
             over_toolbar: None,
             reacting: None,
             channel_people: HashMap::new(),
+            channel_commands: HashMap::new(),
+            open_select: None,
             custom_emoji: Default::default(),
             known_stickers: Default::default(),
             new_after: None,
@@ -550,6 +556,9 @@ impl Shell {
                 }
             }
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
+            // How apps are answering, and their answers only you see, are read while
+            // rendering.
+            Some(ClientEvent::InteractionsChanged { .. }) => {}
             Some(ClientEvent::ShareChanged) => {
                 self.your_share.changed(self.client.screen_share());
             }
@@ -655,6 +664,7 @@ impl Shell {
         }
         self.ensure_stickers_for(channel, cx);
         self.load_channel_people(channel, cx);
+        self.load_channel_commands(channel, cx);
         if let Some(ws) = self
             .workspaces
             .iter()
@@ -1348,6 +1358,9 @@ impl Shell {
             .then(|| self.render_reactions(&row, cx))
             .flatten();
         let quick_reactions = self.render_quick_reactions(&row, cx);
+        let components = (!collapsed && !being_edited)
+            .then(|| self.render_components(&row, cx))
+            .flatten();
         let thread_summary = (in_channel && !collapsed)
             .then(|| self.render_thread_summary(&row, cx))
             .flatten();
@@ -1575,6 +1588,7 @@ impl Shell {
                             .children(edit_box)
                             .children(gif)
                             .children(attachments)
+                            .children(components)
                             .children(reactions)
                             .children(quick_reactions)
                             .children(thread_summary)

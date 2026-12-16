@@ -23,10 +23,10 @@ use yapp_domain::{
     ProfileImageId, ReactionEmoji, Role, Seq, UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::ReactionChange;
-use yapp_protocol::interactions::ComponentDto;
 use yapp_protocol::http::{
     AttachmentDto, DirectDto, MessageDto, ReactionDto, ThreadDto, UserDto, WorkspaceDto,
 };
+use yapp_protocol::interactions::ComponentDto;
 
 use crate::error::{ClientError, Result};
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};

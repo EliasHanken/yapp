@@ -8,11 +8,11 @@ use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId,
     MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
 };
-use yapp_protocol::interactions::ComponentDto;
 use yapp_protocol::http::{
     AttachmentDto, AuditAction, CallRecordDto, ChannelDto, GifDto, MessageDto, ReplyRef, ThreadDto,
     WorkspaceDto,
 };
+use yapp_protocol::interactions::ComponentDto;
 
 use crate::apps::components::Components;
 use crate::apps::outbox;

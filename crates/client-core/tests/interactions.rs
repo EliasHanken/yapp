@@ -64,7 +64,14 @@ async fn poll_bot(env: &Env, http: &reqwest::Client) -> String {
                     version = \"1.0.0\"\nhost_api = \"^1\"\n\
                     scopes = [\"commands\", \"messages:write\"]\n\
                     [[commands]]\nname = \"poll\"\ndescription = \"Start a poll\"\n";
-    let app = post(http, env, &alice, "/v1/apps", json!({ "manifest": manifest })).await;
+    let app = post(
+        http,
+        env,
+        &alice,
+        "/v1/apps",
+        json!({ "manifest": manifest }),
+    )
+    .await;
     let installed = post(
         http,
         env,
@@ -92,7 +99,10 @@ async fn a_command_waits_for_its_bot_whose_answer_only_you_see(pool: PgPool) {
     let target = InteractionTarget::Command { channel: ch };
     bob.use_command(ch, &commands[0], "Lunch?").await.unwrap();
     let waiting = bob.interaction(&target).unwrap();
-    assert_eq!((waiting.bot.as_str(), waiting.state), ("Poll", InteractionState::Waiting));
+    assert_eq!(
+        (waiting.bot.as_str(), waiting.state),
+        ("Poll", InteractionState::Waiting)
+    );
 
     let id: Uuid = sqlx::query_scalar("SELECT id FROM app_interactions")
         .fetch_one(&env.pool)

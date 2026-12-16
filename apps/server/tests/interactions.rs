@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, Ws, error_code, next_matching};
 use uuid::Uuid;
-use yapp_domain::{ChannelId, InteractionId, MessageId};
+use yapp_domain::{ChannelId, InteractionId};
 use yapp_protocol::apps::InstallAppResponse;
 use yapp_protocol::bot::BotMessageDto;
 use yapp_protocol::events::{Event, EventEnvelope};
@@ -63,14 +63,21 @@ fn quick() -> Config {
 impl Ctx {
     /// alice's app `id` with the `commands` scope (and `more` scopes), declaring `toml`'s
     /// commands, installed into `ws_a`; events come by the bot gateway.
-    async fn command_app(&self, alice: &str, id: &str, more: &[&str], toml: &str) -> InstallAppResponse {
+    async fn command_app(
+        &self,
+        alice: &str,
+        id: &str,
+        more: &[&str],
+        toml: &str,
+    ) -> InstallAppResponse {
         let mut scopes = vec!["commands"];
         scopes.extend_from_slice(more);
         self.bot_app(alice, id, &scopes, toml).await
     }
 
     async fn commands(&self, token: &str, channel: ChannelId) -> reqwest::Response {
-        self.get(token, &format!("/v1/channels/{channel}/commands")).await
+        self.get(token, &format!("/v1/channels/{channel}/commands"))
+            .await
     }
 
     async fn command_names(&self, token: &str, channel: ChannelId) -> Vec<String> {
@@ -81,8 +88,12 @@ impl Ctx {
     }
 
     async fn interact(&self, token: &str, channel: ChannelId, body: Value) -> reqwest::Response {
-        self.post_json(token, &format!("/v1/channels/{channel}/interactions"), &body)
-            .await
+        self.post_json(
+            token,
+            &format!("/v1/channels/{channel}/interactions"),
+            &body,
+        )
+        .await
     }
 
     /// `token`'s person uses `/name text` of `installed` in `channel`.
@@ -116,8 +127,12 @@ impl Ctx {
     }
 
     async fn answer(&self, bot_token: &str, id: InteractionId, body: Value) -> reqwest::Response {
-        self.post_json(bot_token, &format!("/v1/bot/interactions/{id}/answer"), &body)
-            .await
+        self.post_json(
+            bot_token,
+            &format!("/v1/bot/interactions/{id}/answer"),
+            &body,
+        )
+        .await
     }
 
     /// The bot posts `body` with `components` in `a_general`.
@@ -286,7 +301,11 @@ async fn a_command_reaches_its_bot_whose_answer_posts_in_the_channel(pool: PgPoo
     );
     assert_eq!(answered(&mut bobs).await, started.interaction_id);
     let stored = c.history(&alice, c.s.a_general).await;
-    assert_eq!(stored.last().unwrap().components.len(), 3, "kept with the message");
+    assert_eq!(
+        stored.last().unwrap().components.len(),
+        3,
+        "kept with the message"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -302,7 +321,11 @@ async fn an_ephemeral_answer_reaches_only_the_person_and_isnt_stored(pool: PgPoo
     let id = c.used(&bob, &poll, "poll").await;
     assert_eq!(next_interaction(&mut bot).await.interaction_id, id);
     let r = c
-        .answer(&poll.token, id, json!({ "body": "Only you", "ephemeral": true }))
+        .answer(
+            &poll.token,
+            id,
+            json!({ "body": "Only you", "ephemeral": true }),
+        )
         .await;
     assert_eq!(r.status(), StatusCode::OK);
     let answer: BotAnswerResponse = r.json().await.unwrap();
@@ -353,11 +376,15 @@ async fn an_interaction_is_answered_once_by_its_own_bot_in_time(pool: PgPool) {
     let alice = c.login("alice").await;
     let bob = c.login("bob").await;
     let poll = c.command_app(&alice, "com.example.poll", &[], POLL).await;
-    let other = c.command_app(&alice, "com.example.other", &["messages:write"], ROLL).await;
+    let other = c
+        .command_app(&alice, "com.example.other", &["messages:write"], ROLL)
+        .await;
 
     let id = c.used(&bob, &poll, "poll").await;
     // Another installation's bot can't answer it, nor can a person.
-    let r = c.answer(&other.token, id, json!({ "body": "mine now" })).await;
+    let r = c
+        .answer(&other.token, id, json!({ "body": "mine now" }))
+        .await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     let r = c.answer(&bob, id, json!({ "body": "me" })).await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
@@ -397,7 +424,10 @@ async fn only_people_who_may_post_use_commands_of_apps_there(pool: PgPool) {
     let status = |r: reqwest::Response| r.status();
     // Someone outside the workspace; a private channel bob isn't in.
     assert_eq!(
-        status(c.use_command(&carol, c.s.a_general, &poll, "poll", "").await),
+        status(
+            c.use_command(&carol, c.s.a_general, &poll, "poll", "")
+                .await
+        ),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
@@ -406,7 +436,10 @@ async fn only_people_who_may_post_use_commands_of_apps_there(pool: PgPool) {
     );
     // alice may post in the private channel, but the bot can't read it.
     assert_eq!(
-        status(c.use_command(&alice, c.s.a_private, &poll, "poll", "").await),
+        status(
+            c.use_command(&alice, c.s.a_private, &poll, "poll", "")
+                .await
+        ),
         StatusCode::NOT_FOUND
     );
     // A command it doesn't have; an app without the `commands` scope.
@@ -420,7 +453,10 @@ async fn only_people_who_may_post_use_commands_of_apps_there(pool: PgPool) {
     );
     // Another workspace's installation, used in this one.
     let r = c
-        .register(&carol, &app_support::manifest_for("com.example.b", "1.0.0", &["commands"], POLL))
+        .register(
+            &carol,
+            &app_support::manifest_for("com.example.b", "1.0.0", &["commands"], POLL),
+        )
         .await;
     let b_app: yapp_protocol::apps::RegisterAppResponse = r.json().await.unwrap();
     let r = c
@@ -452,7 +488,10 @@ async fn only_people_who_may_post_use_commands_of_apps_there(pool: PgPool) {
     c.set_killed(&alice, poll.installation.app_id, false).await;
     let long = "x".repeat(5_000);
     assert_eq!(
-        status(c.use_command(&bob, c.s.a_general, &poll, "poll", &long).await),
+        status(
+            c.use_command(&bob, c.s.a_general, &poll, "poll", &long)
+                .await
+        ),
         StatusCode::BAD_REQUEST
     );
 }
@@ -470,9 +509,7 @@ async fn a_click_reaches_the_bot_whose_message_it_was_on(pool: PgPool) {
     assert_eq!(r.status(), StatusCode::CREATED);
     let posted: BotMessageDto = r.json().await.unwrap();
 
-    let click = |custom_id: &str| {
-        json!({ "type": "button", "message_id": posted.id, "custom_id": custom_id })
-    };
+    let click = |custom_id: &str| json!({ "type": "button", "message_id": posted.id, "custom_id": custom_id });
     let r = c.interact(&bob, c.s.a_general, click("vote:sushi")).await;
     assert_eq!(r.status(), StatusCode::ACCEPTED);
     let got = next_interaction(&mut bot).await;
@@ -564,7 +601,8 @@ async fn components_are_checked_strictly(pool: PgPool) {
     let poll = c
         .command_app(&alice, "com.example.poll", &["messages:write"], POLL)
         .await;
-    let button = |id: &str, label: &str| json!({ "type": "button", "custom_id": id, "label": label });
+    let button =
+        |id: &str, label: &str| json!({ "type": "button", "custom_id": id, "label": label });
     let six: Vec<Value> = (0..6).map(|i| button(&format!("b{i}"), "B")).collect();
     let many_options: Vec<Value> = (0..26)
         .map(|i| json!({ "value": format!("v{i}"), "label": "V" }))
@@ -639,7 +677,9 @@ async fn a_bot_edits_its_buttons_away(pool: PgPool) {
     assert_eq!(r.status(), StatusCode::OK);
     let kept: BotMessageDto = r.json().await.unwrap();
     assert_eq!(kept.components.len(), 3);
-    let r = edit(json!({ "body": "Closed", "components": [] })).await.unwrap();
+    let r = edit(json!({ "body": "Closed", "components": [] }))
+        .await
+        .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     let closed: BotMessageDto = r.json().await.unwrap();
     assert!(closed.components.is_empty());
@@ -773,5 +813,4 @@ async fn using_commands_is_limited_per_person(pool: PgPool) {
         )
         .await;
     assert_eq!(r.status(), StatusCode::CREATED);
-    let _ = MessageId::new();
 }

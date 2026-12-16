@@ -28,8 +28,11 @@ pub fn matching_commands<'a>(query: &str, commands: &'a [CommandDto]) -> Vec<&'a
 
 /// The command a draft uses, and what follows its name (trimmed): `/poll Lunch?` is
 /// `poll` with `Lunch?`. When two apps have the same name, the first (the server lists
-/// them by bot) is the one used; pick the other from the suggestions to say which.
-pub fn parse_command<'a>(text: &'a str, commands: &'a [CommandDto]) -> Option<(&'a CommandDto, &'a str)> {
+/// them by bot) is the one used.
+pub fn parse_command<'a>(
+    text: &'a str,
+    commands: &'a [CommandDto],
+) -> Option<(&'a CommandDto, &'a str)> {
     let rest = text.trim_start().strip_prefix('/')?;
     let (name, args) = match rest.find(char::is_whitespace) {
         Some(at) => (&rest[..at], rest[at..].trim()),
@@ -94,11 +97,17 @@ mod tests {
     fn a_draft_is_a_command_only_when_it_names_one() {
         let all = [command("poll", "Poll"), command("poll", "Other")];
         let (c, args) = parse_command("/poll  Lunch? | Pizza ", &all).unwrap();
-        assert_eq!((c.bot.display_name.as_str(), args), ("Poll", "Lunch? | Pizza"));
+        assert_eq!(
+            (c.bot.display_name.as_str(), args),
+            ("Poll", "Lunch? | Pizza")
+        );
         let (c, args) = parse_command("/poll", &all).unwrap();
         assert_eq!((c.name.as_str(), args), ("poll", ""));
         assert!(parse_command("/pol", &all).is_none());
         assert!(parse_command("poll", &all).is_none());
-        assert!(parse_command("/shrug ¯\\_(ツ)_/¯", &all).is_none(), "an unknown one is text");
+        assert!(
+            parse_command("/shrug ¯\\_(ツ)_/¯", &all).is_none(),
+            "an unknown one is text"
+        );
     }
 }

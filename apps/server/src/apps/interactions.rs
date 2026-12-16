@@ -88,9 +88,12 @@ pub async fn interact(
             message_id,
             custom_id,
         } => {
-            let target = on_message(&mut tx, channel, message_id, |c| {
-                matches!(c, ComponentDto::Button(b) if b.custom_id == custom_id)
-            })
+            let target = on_message(
+                &mut tx,
+                channel,
+                message_id,
+                |c| matches!(c, ComponentDto::Button(b) if b.custom_id == custom_id),
+            )
             .await?;
             let action = InteractionAction::Button {
                 message_id,
@@ -267,10 +270,7 @@ pub async fn answer(
         person,
         &ServerFrame::InteractionAnswered { interaction_id: id },
     );
-    let message: Option<BotMessageDto> = match posted {
-        Some(m) => Some(crate::apps::api::bot_message(&m, true)),
-        None => None,
-    };
+    let message: Option<BotMessageDto> = posted.map(|m| crate::apps::api::bot_message(&m, true));
     Ok(BotAnswerResponse { message })
 }
 

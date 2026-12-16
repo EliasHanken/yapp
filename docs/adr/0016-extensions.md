@@ -317,6 +317,60 @@ Every webhook is a `POST` of the envelope as `application/json` with these heade
   second per channel, reads at 120 a minute, 5,000 writes a day; a manifest's `[limits]`
   may ask for less, never more. Refusals are `429` with `Retry-After`.
 
+### 7. Interactions (M3 slice 5)
+
+An interaction is a person using an app: a slash command from its manifest, or a button
+or the select on one of its bot's messages. The bot gets it as an `interaction` event
+and answers it once, within 3 seconds.
+
+- **Which commands a person sees**: `GET /v1/channels/{id}/commands` lists the commands
+  of installations in that channel's workspace that are enabled, not killed, approved
+  with the `commands` scope, and whose bot may read the channel, each with its bot. A
+  person must be able to read the channel. When two apps declare the same name, the
+  first listed (by bot) is the one `/name` uses.
+- **Using one**: `POST /v1/channels/{id}/interactions` with
+  `{"type":"command","installation_id","name","text"}`,
+  `{"type":"button","message_id","custom_id"}` or
+  `{"type":"select","message_id","custom_id","value"}`. The person must be able to post in
+  the channel; the command must be one the installation's approved manifest declares
+  (the same rule as the list above); a button or option must be on a message of that
+  installation's bot in that channel, not deleted. Anything else is `404`. `text` follows
+  the message body rules. Each person may use apps as often as they may send messages
+  (20 in 10 seconds by default), counted apart (`429`, limit `interaction`). The answer
+  is `202` with the interaction id and when it expires.
+- **The event**: `data` has `interaction_id`, `channel_id`, `user` (id, username, display
+  name), `expires_at`, and the action: `kind` `command` (`name`, `text`), `button`
+  (`message_id`, `custom_id`) or `select` (the same, and `value`). The interaction id is
+  the delivery id. The interaction is stored (installation, person, channel, scope,
+  expiry) in the same transaction as its event.
+- **Delivery**: each interaction is its own lane and is sent before any other event of
+  the installation; it is re-checked like any event, and also dropped once answered or
+  expired. It is tried once: a failed attempt (or an unacked one on the gateway) deletes
+  it, and one not sent by its expiry is deleted. Stored interactions are deleted 10
+  minutes after they expire.
+- **Answering**: `POST /v1/bot/interactions/{id}/answer` with the bot's token, within 3 s
+  of the use. Only the installation the interaction was for can answer (anything else is
+  `404`), it needs the scope the interaction came under, and it counts against the
+  installation's writes a minute and a day. An answer is once: a second, or one after
+  expiry, is `410 interaction_expired`.
+  - `{}` acknowledges without a word.
+  - `{"body": "…", "components": [...]}` posts a message in the channel as the bot (the
+    bot must be able to post there).
+  - `{"body": "…", "ephemeral": true}` is only for the person: sent over the person's own
+    connections as `message.ephemeral`, never stored and never sent to anyone else, and
+    only while the person can still read the channel. It is text alone (no components).
+  - The person's connections get `interaction.answered` either way, so the app stops
+    waiting. A client that hasn't heard back in about 4 s shows the use failed.
+- **Components**: a bot's message (posted, edited, or an answer) may carry at most 5
+  buttons and one select of 1 to 25 options, and only with the `commands` scope. Labels
+  and the placeholder are at most 40 characters, one line, no leading or trailing
+  space, and no hidden characters; `custom_id`s are 1 to 100 visible ASCII characters,
+  unique within the message; option values follow the same rule and are unique within
+  the select. Button styles are `primary`, `secondary` and `danger`. Unknown kinds or
+  styles are refused; unknown fields are ignored. Clients draw them in their own style,
+  as text: never markup. Editing a message with `components` replaces them (`[]`
+  removes them); leaving `components` out keeps them. Deleting a message removes them.
+
 ## Alternatives considered
 
 - **A separate app identity that isn't a member**: every permission check would need a

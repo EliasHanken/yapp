@@ -183,9 +183,7 @@ impl Interactions {
 
 /// Forget failures shown long enough.
 fn prune(inner: &mut Inner, now: Instant) {
-    inner
-        .pending
-        .retain(|_, p| now < p.deadline + FAILED_SHOWN);
+    inner.pending.retain(|_, p| now < p.deadline + FAILED_SHOWN);
     inner
         .refused
         .retain(|_, (_, _, since)| now < *since + FAILED_SHOWN);
@@ -200,7 +198,12 @@ impl ClientHandle {
     /// Use `command` in `channel` with `text` after its name. Its state shows under
     /// [`InteractionTarget::Command`]; the bot's answer comes as a message (or only to
     /// you, see [`Self::ephemeral_in`]).
-    pub async fn use_command(&self, channel: ChannelId, command: &CommandDto, text: &str) -> Result<()> {
+    pub async fn use_command(
+        &self,
+        channel: ChannelId,
+        command: &CommandDto,
+        text: &str,
+    ) -> Result<()> {
         let req = InteractRequest::Command {
             installation_id: command.installation_id,
             name: command.name.clone(),
@@ -335,7 +338,11 @@ mod tests {
         assert_eq!(i.state_of(&button(m), t0).unwrap().bot, "Poll");
         let late = t0 + WAIT_FOR_ANSWER;
         assert_eq!(state(&i, &button(m), late), Some(InteractionState::Failed));
-        assert_eq!(state(&i, &button(m), late + FAILED_SHOWN), None, "then gone");
+        assert_eq!(
+            state(&i, &button(m), late + FAILED_SHOWN),
+            None,
+            "then gone"
+        );
 
         let answered = InteractionId::new();
         i.started(answered, button(m), ch, "Poll".into(), t0);
