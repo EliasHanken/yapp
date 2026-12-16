@@ -69,7 +69,7 @@ use yapp_client_core::call::{
 use yapp_protocol::http::MediaEngine;
 
 pub use headless::{Headless, Hear, SAMPLE_RATE, SAMPLES_PER_FRAME, Say};
-pub use noise::monitor::{Monitor, MonitorFeed, MonitorPlayback, monitor};
+pub use noise::monitor::{Monitor, MonitorFeed, MonitorPlayback, meter, monitor};
 #[cfg(target_os = "macos")]
 pub use share::{PixelBuffer, pixel_buffer};
 
