@@ -27,13 +27,15 @@ use yapp_protocol::bot::{
     BotMessageDto, BotPostRequest,
 };
 use yapp_protocol::http::MessageDto;
+use yapp_protocol::interactions::ComponentDto;
 
 use crate::app::AppState;
 use crate::apps::bot::BotPrincipal;
+use crate::apps::components::Components;
 use crate::apps::limits::Use;
 use crate::chat::{self, Sent};
 use crate::error::AppError;
-use crate::messaging::{self, Content, GifEdit, Page};
+use crate::messaging::{self, Content, Page, Revision};
 use crate::{authz, workspaces};
 
 /// Step 3: refuse unless `scope` is approved.
@@ -126,7 +128,7 @@ pub async fn history(
     })
 }
 
-/// Post a plain-text message.
+/// Post a plain-text message, maybe with buttons and a select.
 pub async fn post(
     state: &AppState,
     bot: &BotPrincipal,
@@ -135,16 +137,27 @@ pub async fn post(
 ) -> Result<(axum::http::StatusCode, BotMessageDto), AppError> {
     count(state, bot, Use::Write(channel))?;
     require(bot, Scope::MessagesWrite)?;
+    let components = components(bot, req.components)?;
     may_post(&mut *state.pool.acquire().await?, bot, channel).await?;
     let content = Content::new(&req.body, Vec::new())?
         .replying_to(req.reply_to)
-        .in_thread(req.thread_root);
+        .in_thread(req.thread_root)
+        .with_components(components);
     let sent: Sent =
         chat::post(state, bot.user.id, channel, req.client_message_id, content).await?;
     Ok((sent.status(), one(state, sent.message).await?))
 }
 
-/// New text for one of its own messages.
+/// Components a bot sends, checked; any at all need `commands`, since clicks come to it
+/// as interactions.
+fn components(bot: &BotPrincipal, sent: Vec<ComponentDto>) -> Result<Components, AppError> {
+    if !sent.is_empty() {
+        require(bot, Scope::Commands)?;
+    }
+    Components::parse(sent)
+}
+
+/// New text for one of its own messages, and new components if it sends them.
 pub async fn edit(
     state: &AppState,
     bot: &BotPrincipal,
@@ -154,6 +167,10 @@ pub async fn edit(
 ) -> Result<BotMessageDto, AppError> {
     count(state, bot, Use::Write(channel))?;
     require(bot, Scope::MessagesWrite)?;
+    let new_components = req
+        .components
+        .map(|sent| components(bot, sent))
+        .transpose()?;
     {
         let mut conn = state.pool.acquire().await?;
         may_post(&mut conn, bot, channel).await?;
@@ -161,16 +178,11 @@ pub async fn edit(
     }
     let text = MessageBody::parse_optional(&req.body)
         .map_err(|e| AppError::InvalidRequest(e.to_string()))?;
-    let edited = chat::edit(
-        state,
-        bot.user.id,
-        channel,
-        message,
-        text,
-        &[],
-        GifEdit::Keep,
-    )
-    .await?;
+    let revision = Revision {
+        components: new_components,
+        ..Revision::text(text)
+    };
+    let edited = chat::edit(state, bot.user.id, channel, message, revision).await?;
     one(state, edited).await
 }
 
@@ -284,5 +296,6 @@ pub(crate) fn bot_message(m: &MessageDto, author_is_bot: bool) -> BotMessageDto 
         created_at: m.created_at,
         edited_at: m.edited_at,
         deleted: m.deleted,
+        components: m.components.clone(),
     }
 }

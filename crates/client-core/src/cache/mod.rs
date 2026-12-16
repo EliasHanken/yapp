@@ -26,6 +26,7 @@ use yapp_protocol::gateway::ReactionChange;
 use yapp_protocol::http::{
     AttachmentDto, DirectDto, MessageDto, ReactionDto, ThreadDto, UserDto, WorkspaceDto,
 };
+use yapp_protocol::interactions::ComponentDto;
 
 use crate::error::{ClientError, Result};
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
@@ -33,7 +34,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -170,6 +171,21 @@ pub(crate) fn gif_from(json: Option<String>) -> Option<yapp_protocol::http::GifD
     json.and_then(|j| serde_json::from_str(&j).ok())
 }
 
+/// A message's components as stored in its `components` column: none when empty.
+fn components_json(components: &[ComponentDto]) -> Option<String> {
+    if components.is_empty() {
+        return None;
+    }
+    serde_json::to_string(components).ok()
+}
+
+/// A message's components from its `components` column; any this app can't read show as
+/// none.
+pub(crate) fn components_from(json: Option<String>) -> Vec<ComponentDto> {
+    json.and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default()
+}
+
 /// A call's record as stored in a message's `call` column.
 fn call_json(call: Option<&yapp_protocol::http::CallRecordDto>) -> Option<String> {
     call.and_then(|c| serde_json::to_string(c).ok())
@@ -271,6 +287,16 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        19 => {
+            // v20: bots' buttons and selects (M3 slice 5).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN components TEXT;
+                 PRAGMA user_version = 20;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         18 => {
@@ -1760,7 +1786,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             // Held already: take its state only if newer (updates may arrive out of order).
             let changed = tx.execute(
                 "UPDATE messages SET body = ?2, edited_at_ms = ?3, deleted = ?4, rev = ?5,
-                 attachments = ?6, gif = ?7 WHERE id = ?1 AND rev < ?5",
+                 attachments = ?6, gif = ?7, components = ?8 WHERE id = ?1 AND rev < ?5",
                 params![
                     id,
                     m.body,
@@ -1768,7 +1794,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     m.deleted,
                     m.rev as i64,
                     attachments_json(&m.attachments),
-                    gif_json(m.gif.as_ref())
+                    gif_json(m.gif.as_ref()),
+                    components_json(&m.components)
                 ],
             )?;
             // Reactions have their own version: a copy that says what they are is the
@@ -1804,7 +1831,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                  body = ?5, edited_at_ms = ?6, deleted = ?7, rev = ?8, attachments = ?9,
                  reactions = coalesce(?10, reactions), reactions_rev = ?8,
                  reply_to = ?11, reply_to_seq = ?12, gif = ?13, call = ?14,
-                 thread_root = ?15, thread_seq = ?16
+                 thread_root = ?15, thread_seq = ?16, components = ?17
                  WHERE local_id = ?1",
                 params![
                     local_id,
@@ -1822,7 +1849,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     gif_json(m.gif.as_ref()),
                     call_json(m.call.as_ref()),
                     m.thread_root.map(|r| blob(r.as_uuid())),
-                    m.thread_seq.map(Seq::get)
+                    m.thread_seq.map(Seq::get),
+                    components_json(&m.components)
                 ],
             )?;
             tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
@@ -1831,9 +1859,9 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 "INSERT OR IGNORE INTO messages
                  (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state,
                   edited_at_ms, deleted, rev, attachments, reactions, reactions_rev,
-                  reply_to, reply_to_seq, gif, call, thread_root, thread_seq)
+                  reply_to, reply_to_seq, gif, call, thread_root, thread_seq, components)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9, ?10, ?11,
-                  coalesce(?12, '[]'), ?10, ?13, ?14, ?15, ?16, ?17, ?18)",
+                  coalesce(?12, '[]'), ?10, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                 params![
                     id,
                     blob(m.channel_id.as_uuid()),
@@ -1852,7 +1880,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     gif_json(m.gif.as_ref()),
                     call_json(m.call.as_ref()),
                     m.thread_root.map(|r| blob(r.as_uuid())),
-                    m.thread_seq.map(Seq::get)
+                    m.thread_seq.map(Seq::get),
+                    components_json(&m.components)
                 ],
             )?;
             if n == 0 {

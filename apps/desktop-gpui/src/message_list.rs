@@ -219,6 +219,7 @@ mod tests {
 
     fn m(author: UserId, ms: i64) -> MessageView {
         MessageView {
+            components: Vec::new(),
             local_id: ms,
             id: None,
             seq: None,
@@ -251,6 +252,7 @@ mod tests {
         let tz = TimeZone::UTC;
         let a = UserId::new();
         let record = MessageView {
+            components: Vec::new(),
             call: Some(yapp_protocol::http::CallRecordDto {
                 started_at: time::OffsetDateTime::UNIX_EPOCH,
                 ended_at: time::OffsetDateTime::UNIX_EPOCH,

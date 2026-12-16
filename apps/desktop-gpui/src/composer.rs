@@ -12,6 +12,7 @@ use yapp_domain::{ChannelId, MessageBody, MessageId};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::app_commands::CommandMatches;
 use crate::draft_gif::DraftGif;
 use crate::emoji_picker::ShortcodeMatches;
 use crate::icons::Icon;
@@ -52,6 +53,10 @@ pub(crate) struct ComposerState {
     pub(crate) mention: Option<MentionMatches>,
     /// Emoji matching the `:shortcode` being typed.
     pub(crate) shortcode: Option<ShortcodeMatches>,
+    /// Apps' commands matching the `/name` being typed (the channel's composer only).
+    pub(crate) command: Option<CommandMatches>,
+    /// The command picked from those suggestions: which app's, since two may share a name.
+    pub(crate) picked_command: Option<yapp_client_core::commands::PickedCommand>,
     /// A draft just put in it, so its change isn't taken for typing.
     pub(crate) restored_draft: Option<String>,
     /// Saves its draft after a pause in typing.
@@ -65,20 +70,23 @@ impl ComposerState {
             replying_to: None,
             mention: None,
             shortcode: None,
+            command: None,
+            picked_command: None,
             restored_draft: None,
             draft_save: None,
         }
     }
 
-    /// Whether it shows suggestions (names or emoji).
+    /// Whether it shows suggestions (names, emoji or commands).
     pub(crate) fn suggesting(&self) -> bool {
-        self.mention.is_some() || self.shortcode.is_some()
+        self.mention.is_some() || self.shortcode.is_some() || self.command.is_some()
     }
 
     /// Drop its suggestions.
     pub(crate) fn stop_suggesting(&mut self) {
         self.mention = None;
         self.shortcode = None;
+        self.command = None;
     }
 }
 
@@ -155,7 +163,11 @@ impl Shell {
         let gif = self.draft_gifs.get(channel).cloned();
         match sending(&text, self.pending_files.len(), gif.is_some()) {
             Sending::Nothing => {}
-            Sending::Queued => self.queue_text(channel, text, window, cx),
+            Sending::Queued => {
+                if !self.send_command(channel, &text, window, cx) {
+                    self.queue_text(channel, text, window, cx)
+                }
+            }
             Sending::Now => {
                 // Check the text first, so a bad draft costs no upload.
                 if let Err(e) = MessageBody::parse_optional(&text) {
@@ -316,13 +328,17 @@ impl Shell {
         let focused = self.composer.input.focus_handle(cx).is_focused(window);
         let hint = match (self.render_composer_notice(cx), self.typing_line()) {
             (Some(notice), _) => notice,
-            (None, Some(typing)) => div().text_color(c.text).child(typing).into_any_element(),
-            (None, None) => div().text_color(c.muted).child(HINT).into_any_element(),
+            (None, typing) => match (self.render_command_state(), typing) {
+                (Some(command), _) => command,
+                (None, Some(typing)) => div().text_color(c.text).child(typing).into_any_element(),
+                (None, None) => div().text_color(c.muted).child(HINT).into_any_element(),
+            },
         };
         div()
             .flex_none()
             .px(Theme::space(4))
             .pb(Theme::space(3))
+            .children(self.render_ephemeral(cx))
             .children(self.render_draft_gif(cx))
             .when(!self.pending_files.is_empty(), |d| {
                 d.child(self.render_pending_files(cx))
@@ -330,6 +346,7 @@ impl Shell {
             .children(self.render_reply_bar(ComposeTarget::Channel, cx))
             .children(self.render_shortcode_matches(ComposeTarget::Channel, cx))
             .children(self.render_mention_matches(ComposeTarget::Channel, cx))
+            .children(self.render_command_matches(cx))
             .children(self.render_sticker_suggestions(cx))
             .child(
                 // A group: the message input inside is the text field assistive technology

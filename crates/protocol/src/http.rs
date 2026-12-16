@@ -515,6 +515,10 @@ pub struct MessageDto {
     /// On a message with a thread under it: the thread's summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<ThreadDto>,
+    /// Buttons and a select, on a bot's message only (M3 slice 5): clicking one sends
+    /// an interaction (`POST /v1/channels/{id}/interactions`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<crate::interactions::ComponentDto>,
 }
 
 /// A thread's summary (ADR-0015): what the line under its root shows.
@@ -787,6 +791,8 @@ pub enum ErrorCode {
     /// A bot asked for something its approved scopes don't allow; the message names the
     /// scope.
     MissingScope,
+    /// The interaction was answered already, or its time to answer ran out (M3).
+    InteractionExpired,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -911,6 +917,8 @@ pub enum RateLimitKind {
     /// Showing yourself louder in voice (M2b): unmuting, undeafening, starting or
     /// switching a share.
     Voice,
+    /// Using apps' commands and buttons (M3).
+    Interactions,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

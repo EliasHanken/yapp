@@ -332,6 +332,7 @@ mod tests {
         Mention {
             channel_id: ChannelId::new(),
             message: MessageView {
+                components: Vec::new(),
                 local_id: 7,
                 id: None,
                 seq: None,
@@ -376,6 +377,7 @@ mod tests {
     #[test]
     fn a_saved_message_opens_from_the_server() {
         let m = MessageDto {
+            components: Vec::new(),
             id: MessageId::new(),
             channel_id: ChannelId::new(),
             seq: Some(yapp_domain::Seq::try_from(4).unwrap()),
@@ -414,6 +416,7 @@ mod tests {
         assert_eq!(row.when, "1 Jan 1970, 00:00");
         // A reply only in a thread isn't listed: it can't be opened in place yet.
         let in_thread = MessageDto {
+            components: Vec::new(),
             seq: None,
             thread_root: Some(MessageId::new()),
             thread_seq: Some(yapp_domain::Seq::try_from(1).unwrap()),

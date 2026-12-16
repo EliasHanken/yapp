@@ -49,6 +49,7 @@ fn body(text: &str) -> MessageBody {
 /// A channel message at `n`.
 fn msg(ch: ChannelId, n: i64, author: &UserDto, text: &str) -> MessageDto {
     MessageDto {
+        components: Vec::new(),
         id: MessageId::new(),
         channel_id: ch,
         seq: Some(seq(n)),
@@ -73,6 +74,7 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, text: &str) -> MessageDto {
 /// Reply `n` in the thread under `root`, only in the thread.
 fn reply(root: &MessageDto, n: i64, author: &UserDto, text: &str) -> MessageDto {
     MessageDto {
+        components: Vec::new(),
         seq: None,
         thread_root: Some(root.id),
         thread_seq: Some(seq(n)),
@@ -255,6 +257,7 @@ async fn a_sent_reply_reconciles_its_pending_row() {
         .await
         .unwrap();
     let sent = MessageDto {
+        components: Vec::new(),
         client_message_id: key,
         ..reply(&root, 1, &f.me, "mine")
     };
@@ -364,6 +367,7 @@ async fn a_root_shows_its_newest_summary() {
     let f = fixture().await;
     let root = msg(f.x, 1, &f.bob, "root");
     let root = MessageDto {
+        components: Vec::new(),
         thread: Some(summary(&root, 2, &[&f.bob, &f.me], 5)),
         ..root
     };
@@ -472,6 +476,7 @@ async fn migration_17_to_18_keeps_unsent_messages() {
              ALTER TABLE messages DROP COLUMN thread_root;
              ALTER TABLE messages DROP COLUMN thread_seq;
              ALTER TABLE outbox DROP COLUMN thread_root;
+             ALTER TABLE messages DROP COLUMN components;
              PRAGMA user_version = 17;",
         )
         .unwrap();
@@ -498,6 +503,7 @@ async fn migration_17_to_18_keeps_unsent_messages() {
 /// `root` with its thread's summary at `count` replies (as history pages carry it).
 fn with_summary(root: &MessageDto, count: u32, rev: u64) -> MessageDto {
     MessageDto {
+        components: Vec::new(),
         thread: Some(summary(root, count, &[], rev)),
         ..root.clone()
     }
@@ -744,6 +750,7 @@ async fn migration_18_to_19_keeps_queued_replies_and_summaries() {
              DROP INDEX threads_behind;
              DROP INDEX messages_thread_author;
              ALTER TABLE threads DROP COLUMN contiguous_seq;
+             ALTER TABLE messages DROP COLUMN components;
              PRAGMA user_version = 18;",
         )
         .unwrap();

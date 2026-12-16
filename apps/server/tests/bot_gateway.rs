@@ -7,20 +7,23 @@
 
 #[path = "support/apps.rs"]
 mod app_support;
+#[path = "support/bot_gateway.rs"]
+mod bot_ws;
 mod support;
 
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use bot_ws::{ack, closed_with, connect, event, gateway, next, send};
+use futures_util::SinkExt;
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
-use support::{Ctx, Ws};
+use support::Ctx;
 use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 use yapp_domain::{DeliveryId, MessageId};
 use yapp_protocol::apps::InstallAppResponse;
-use yapp_protocol::bot_gateway::{BotClientFrame, BotServerFrame, close};
+use yapp_protocol::bot_gateway::{BotClientFrame, close};
 use yapp_protocol::events::{Event, EventEnvelope};
 use yapp_protocol::http::MessageDto;
 use yapp_server::app::Config;
@@ -38,71 +41,6 @@ fn quick() -> Config {
             ..DeliveryConfig::default()
         },
         ..Config::default()
-    }
-}
-
-async fn connect(c: &Ctx) -> Ws {
-    let url = format!("ws://{}/v1/bot/gateway", c.srv.addr);
-    tokio_tungstenite::connect_async(url).await.unwrap().0
-}
-
-async fn send(ws: &mut Ws, frame: &BotClientFrame) {
-    ws.send(Message::text(serde_json::to_string(frame).unwrap()))
-        .await
-        .unwrap();
-}
-
-/// A connection for `token`, once `ready` came.
-async fn gateway(c: &Ctx, token: &str) -> Ws {
-    let mut ws = connect(c).await;
-    send(
-        &mut ws,
-        &BotClientFrame::Hello {
-            token: token.into(),
-        },
-    )
-    .await;
-    match next(&mut ws, Duration::from_secs(2)).await {
-        Some(BotServerFrame::Ready { .. }) => ws,
-        other => panic!("expected ready, got {other:?}"),
-    }
-}
-
-/// The next frame within `within`, or `None`.
-async fn next(ws: &mut Ws, within: Duration) -> Option<BotServerFrame> {
-    loop {
-        let msg = tokio::time::timeout(within, ws.next()).await.ok()??.ok()?;
-        match msg {
-            Message::Text(text) => return Some(serde_json::from_str(&text).unwrap()),
-            Message::Close(frame) => panic!("closed: {frame:?}"),
-            _ => {}
-        }
-    }
-}
-
-/// The next event within two seconds.
-async fn event(ws: &mut Ws) -> EventEnvelope {
-    match next(ws, Duration::from_secs(2)).await {
-        Some(BotServerFrame::Event { event }) => *event,
-        other => panic!("expected an event, got {other:?}"),
-    }
-}
-
-async fn ack(ws: &mut Ws, delivery_id: DeliveryId) {
-    send(ws, &BotClientFrame::Ack { delivery_id }).await;
-}
-
-/// The code the server closed with, within two seconds.
-async fn closed_with(ws: &mut Ws) -> u16 {
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
-            .await
-            .expect("closed in time");
-        match msg {
-            Some(Ok(Message::Close(Some(frame)))) => return u16::from(frame.code),
-            Some(Ok(Message::Close(None))) | None | Some(Err(_)) => panic!("closed without a code"),
-            Some(Ok(_)) => {}
-        }
     }
 }
 

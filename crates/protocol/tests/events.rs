@@ -10,10 +10,12 @@ use serde::Serialize;
 use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{
-    AppId, ChannelId, DeliveryId, InstallationId, MessageId, Seq, UserId, WorkspaceId,
+    AppId, ChannelId, DeliveryId, InstallationId, InteractionId, MessageId, Seq, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::bot::{BotAuthorDto, BotMemberDto, BotMessageDto};
 use yapp_protocol::events::*;
+use yapp_protocol::interactions::{InteractionAction, InteractionData};
 
 fn uid(n: u128) -> Uuid {
     Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000 | n)
@@ -41,6 +43,7 @@ fn channel() -> ChannelId {
 
 fn message() -> BotMessageDto {
     BotMessageDto {
+        components: Vec::new(),
         id: MessageId::from_uuid(uid(40)),
         channel_id: channel(),
         seq: Some(Seq::try_from(42).unwrap()),
@@ -54,6 +57,16 @@ fn message() -> BotMessageDto {
         created_at: datetime!(2026-12-16 10:15:30.123 UTC),
         edited_at: None,
         deleted: false,
+    }
+}
+
+fn dana() -> BotMemberDto {
+    BotMemberDto {
+        id: UserId::from_uuid(uid(3)),
+        username: "dana".into(),
+        display_name: "Dana".into(),
+        avatar: None,
+        bot: false,
     }
 }
 
@@ -84,6 +97,7 @@ fn golden_events() {
             Event::MessageUpdated(MessageEventData {
                 channel_id: channel(),
                 message: BotMessageDto {
+                    components: Vec::new(),
                     body: "hi all".into(),
                     edited_at: Some(datetime!(2026-12-16 10:16:00 UTC)),
                     ..message()
@@ -131,6 +145,46 @@ fn golden_events() {
         (
             "event_app_uninstalled",
             Event::AppUninstalled(AppUninstalledData {}),
+        ),
+        (
+            "event_interaction_command",
+            Event::Interaction(InteractionData {
+                interaction_id: InteractionId::from_uuid(uid(70)),
+                channel_id: channel(),
+                user: dana(),
+                expires_at: datetime!(2026-12-16 10:15:33.123 UTC),
+                action: InteractionAction::Command {
+                    name: "poll".into(),
+                    text: "Lunch? | Pizza | Sushi".into(),
+                },
+            }),
+        ),
+        (
+            "event_interaction_button",
+            Event::Interaction(InteractionData {
+                interaction_id: InteractionId::from_uuid(uid(71)),
+                channel_id: channel(),
+                user: dana(),
+                expires_at: datetime!(2026-12-16 10:15:33.123 UTC),
+                action: InteractionAction::Button {
+                    message_id: MessageId::from_uuid(uid(40)),
+                    custom_id: "vote:pizza".into(),
+                },
+            }),
+        ),
+        (
+            "event_interaction_select",
+            Event::Interaction(InteractionData {
+                interaction_id: InteractionId::from_uuid(uid(72)),
+                channel_id: channel(),
+                user: dana(),
+                expires_at: datetime!(2026-12-16 10:15:33.123 UTC),
+                action: InteractionAction::Select {
+                    message_id: MessageId::from_uuid(uid(40)),
+                    custom_id: "size".into(),
+                    value: "large".into(),
+                },
+            }),
         ),
     ];
     for (name, event) in cases {

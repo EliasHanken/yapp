@@ -94,7 +94,7 @@ pub async fn upgrade(State(state): State<AppState>, ws: WebSocketUpgrade) -> Res
         })
 }
 
-/// A lane: its channel, or none.
+/// A lane: its channel, none, or an interaction's own.
 type Lane = Option<Uuid>;
 
 /// An event sent and not yet acked.
@@ -108,13 +108,22 @@ struct Unacked {
 #[derive(FromRow)]
 struct Head {
     id: Uuid,
-    channel_id: Option<Uuid>,
+    lane: Lane,
     due: bool,
+    /// An interaction: sent before anything else.
+    urgent: bool,
 }
 
-const HEADS: &str = "SELECT DISTINCT ON (channel_id) id, channel_id, \
-     next_attempt_at <= now() AS due FROM app_events \
-     WHERE installation_id = $1 AND dead_at IS NULL ORDER BY channel_id, ord";
+const HEADS: &str = concat!(
+    "SELECT DISTINCT ON (",
+    queue::lane!(),
+    ") e.id, ",
+    queue::lane!(),
+    " AS lane, e.next_attempt_at <= now() AS due, e.type = 'interaction' AS urgent \
+     FROM app_events e WHERE e.installation_id = $1 AND e.dead_at IS NULL ORDER BY ",
+    queue::lane!(),
+    ", e.ord"
+);
 
 /// Serve one connection; the close code to end it with.
 async fn run(socket: &mut WebSocket, state: &AppState) -> u16 {
@@ -262,7 +271,7 @@ async fn fill(
         }
         rounds += 1;
         again = false;
-        let heads: Vec<Head> = match sqlx::query_as(HEADS)
+        let mut heads: Vec<Head> = match sqlx::query_as(HEADS)
             .bind(installation)
             .fetch_all(&state.pool)
             .await
@@ -273,8 +282,9 @@ async fn fill(
                 return Ok(Fill::Done);
             }
         };
+        heads.sort_by_key(|h| !h.urgent);
         for head in heads.into_iter().filter(|h| h.due) {
-            if unacked.len() >= bound || unacked.values().any(|u| u.lane == head.channel_id) {
+            if unacked.len() >= bound || unacked.values().any(|u| u.lane == head.lane) {
                 continue;
             }
             let event = match queue::take(&state.pool, head.id, Via::Gateway).await {
@@ -308,7 +318,7 @@ async fn fill(
             unacked.insert(
                 event.id,
                 Unacked {
-                    lane: head.channel_id,
+                    lane: head.lane,
                     sent: Instant::now(),
                     event,
                 },

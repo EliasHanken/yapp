@@ -51,6 +51,9 @@ pub enum AppError {
     /// A bot asked for something its approved scopes don't allow.
     #[error("this needs the {0} scope")]
     MissingScope(yapp_app_manifest::Scope),
+    /// An interaction was answered already, or its time ran out.
+    #[error("this interaction was answered already, or its time to answer ran out")]
+    InteractionExpired,
     /// A bot went over one of its installation's limits.
     #[error("over this app's limit of {}", .0.limit)]
     BotLimited(crate::apps::limits::Refused),
@@ -91,6 +94,7 @@ impl AppError {
             AppError::AppInstalled(_) => ErrorCode::AppInstalled,
             AppError::MissingScope(_) => ErrorCode::MissingScope,
             AppError::BotLimited(_) => ErrorCode::RateLimited,
+            AppError::InteractionExpired => ErrorCode::InteractionExpired,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -116,6 +120,7 @@ impl AppError {
                 StatusCode::FORBIDDEN
             }
             AppError::BotLimited(_) => StatusCode::TOO_MANY_REQUESTS,
+            AppError::InteractionExpired => StatusCode::GONE,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

@@ -339,6 +339,7 @@ async fn the_last_one_out_ends_the_call_and_the_record_says_how_long(pool: PgPoo
     assert_eq!(
         page.messages,
         vec![MessageDto {
+            components: Vec::new(),
             reactions: Some(Vec::new()),
             ..message.clone()
         }]

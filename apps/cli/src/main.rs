@@ -338,6 +338,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::CustomEmojiChanged { .. }
                         | ClientEvent::StickersChanged(_)
                         | ClientEvent::TypingChanged { .. }
+                        | ClientEvent::InteractionsChanged { .. }
                         // The channel's own messages only: replies in threads aren't tailed.
                         | ClientEvent::ThreadChanged { .. },
                     ) => false,
@@ -541,6 +542,7 @@ mod tests {
 
     fn row(seq: i64) -> MessageView {
         MessageView {
+            components: Vec::new(),
             local_id: seq,
             id: None,
             seq: Some(Seq::try_from(seq).unwrap()),

@@ -79,6 +79,36 @@ const SENDABLE_UNINSTALLED: &str = "SELECT e.id, e.installation_id, e.app_id, e.
      AND a.killed_at IS NULL AND NOT EXISTS \
      (SELECT 1 FROM app_installations i WHERE i.id = e.installation_id)";
 
+/// An interaction (`$1`), if its bot may still get it: not yet answered or expired, its
+/// installation enabled, its app not switched off, the scope it came by still approved,
+/// and its bot still able to read the channel.
+const SENDABLE_INTERACTION: &str = concat!(
+    "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, e.type, e.data, e.occurred_at, \
+     e.attempts, a.webhook_url, a.webhook_secret \
+     FROM app_events e JOIN app_interactions x ON x.id = e.id \
+     JOIN app_installations i ON i.id = e.installation_id \
+     JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
+     WHERE e.id = $1 AND e.dead_at IS NULL AND x.answered_at IS NULL AND x.expires_at > now() \
+     AND i.enabled AND a.killed_at IS NULL AND x.scope = ANY(v.scopes) \
+     AND EXISTS (SELECT 1 FROM channels c WHERE c.id = x.channel_id AND ",
+    readable_predicate!("i.bot_id"),
+    ")"
+);
+
+/// The event type of interactions: not one a manifest subscribes to, since the
+/// `commands` and `widgets` scopes bring it.
+pub const INTERACTION: &str = "interaction";
+
+/// Which lane an event waits in, as SQL over `app_events e`: an interaction has its own
+/// (its id), so it never waits behind the channel's events; anything else its
+/// channel's, or the one for events without a channel.
+macro_rules! lane {
+    () => {
+        "CASE WHEN e.type = 'interaction' THEN e.id ELSE e.channel_id END"
+    };
+}
+pub(crate) use lane;
+
 /// What [`take`] found.
 pub enum Taken {
     /// Send it.
@@ -106,6 +136,12 @@ pub async fn take(pool: &PgPool, id: Uuid, via: Via) -> anyhow::Result<Taken> {
         return Ok(Taken::Nothing);
     };
     let found: Option<Queued> = match yapp_app_manifest::EventType::parse(&kind) {
+        None if kind == INTERACTION => {
+            sqlx::query_as(SENDABLE_INTERACTION)
+                .bind(id)
+                .fetch_optional(pool)
+                .await?
+        }
         None => None,
         Some(yapp_app_manifest::EventType::AppUninstalled) if via == Via::Webhook => {
             sqlx::query_as(SENDABLE_UNINSTALLED)
@@ -133,7 +169,22 @@ pub async fn take(pool: &PgPool, id: Uuid, via: Via) -> anyhow::Result<Taken> {
     Ok(Taken::Send(Box::new(found)))
 }
 
-/// `event` reached its bot.
+/// Interactions whose time ran out: their events, unsent, go; and the interactions
+/// themselves a while after, once nothing can answer them.
+pub async fn expire_interactions(pool: &PgPool) -> anyhow::Result<()> {
+    sqlx::query(
+        "DELETE FROM app_events e USING app_interactions x \
+         WHERE x.id = e.id AND x.expires_at <= now()",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query("DELETE FROM app_interactions WHERE expires_at < now() - interval '10 minutes'")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// `event` reached its bot, or is to go unsent.
 pub async fn delivered(pool: &PgPool, id: Uuid) -> anyhow::Result<()> {
     sqlx::query("DELETE FROM app_events WHERE id = $1")
         .bind(id)
@@ -143,13 +194,18 @@ pub async fn delivered(pool: &PgPool, id: Uuid) -> anyhow::Result<()> {
 }
 
 /// An attempt at `event` failed (`why`, in a few words): try again after a backoff, or,
-/// a day after its first attempt, make it a dead letter without its data.
+/// a day after its first attempt, make it a dead letter without its data. An interaction
+/// is never tried again, nor kept: it's useless after its few seconds.
 pub async fn failed(
     pool: &PgPool,
     event: &Queued,
     why: &str,
     config: &DeliveryConfig,
 ) -> anyhow::Result<()> {
+    if event.kind == INTERACTION {
+        tracing::debug!(id = %event.id, why, "interaction not delivered");
+        return delivered(pool, event.id).await;
+    }
     let failures = u32::try_from(event.attempts).unwrap_or(0).saturating_add(1);
     let wait = retry_delay(&config.retry_after, failures, jitter());
     let dead: Option<bool> = sqlx::query_scalar(
