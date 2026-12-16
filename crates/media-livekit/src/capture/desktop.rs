@@ -14,7 +14,8 @@
 //!
 //! A whole screen includes this app's own windows here: libwebrtc can leave out one
 //! window (`SetExcludedWindow`), but the SDK doesn't expose it, and the portal decides
-//! for itself.
+//! for itself. So the app doesn't draw a screen shared here, nor what the portal picked
+//! (it may be one), for you ([`shows_this_app`]).
 //!
 //! Not yet run on Windows or Linux: the first measurements belong to #25 and #26
 //! (frame rate and CPU at 1080p60, and the watcher's H.264 decoder).
@@ -30,16 +31,19 @@ use livekit::webrtc::desktop_capturer::{
 };
 use livekit::webrtc::native::yuv_helper;
 use livekit::webrtc::prelude::I420Buffer;
-use yapp_client_core::call::{ShareEnd, ShareTarget};
+use yapp_client_core::call::{
+    PICK_WAIT, ShareEnd, SharePicking, ShareSource, ShareSupport, ShareTarget,
+};
 
-use super::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, fit_within};
+use super::{
+    Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource,
+    answer_unless_called_off, fit_within,
+};
 
 /// How long finding the source and its first frame may take.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Between asks for the first frame (Windows Graphics Capture has none at once).
 const PROBE_EVERY: Duration = Duration::from_millis(20);
-/// How long the person may take in the portal's picker (under the call's own limit).
-const PICK_TIMEOUT: Duration = Duration::from_secs(175);
 /// Frames asked for a second.
 const FPS: u32 = 60;
 
@@ -72,24 +76,129 @@ fn wanted(target: ShareTarget, portal: bool) -> Result<Wanted, CaptureError> {
     }
 }
 
+/// How the person picks what to share; `portal` as for [`wanted`].
+fn support(portal: bool) -> ShareSupport {
+    ShareSupport {
+        picking: match portal {
+            true => SharePicking::System,
+            false => SharePicking::List,
+        },
+        system_audio: false,
+        // Our own picker closes; the portal's request ends with its capturer. (Not yet
+        // seen on screen under Wayland.)
+        picker_closes: true,
+    }
+}
+
+/// What the app's own picker offers, from the capturer's lists of `windows` and
+/// `screens` (each an id and a title, in the capturer's order): windows by title (one
+/// without a title can't be told apart from the others, so it's left out), then screens
+/// by name, or numbered where they have none.
+fn offered(windows: Vec<(u64, String)>, screens: Vec<(u64, String)>) -> Vec<ShareSource> {
+    let windows = windows.into_iter().filter_map(|(id, title)| {
+        let title = title.trim();
+        (!title.is_empty()).then(|| ShareSource {
+            target: ShareTarget::Window(id),
+            title: title.to_owned(),
+        })
+    });
+    let screens = screens.into_iter().enumerate().map(|(n, (id, title))| {
+        let title = match title.trim() {
+            "" => format!("Screen {}", n + 1),
+            named => named.to_owned(),
+        };
+        ShareSource {
+            target: ShareTarget::Screen(id),
+            title,
+        }
+    });
+    windows.chain(screens).collect()
+}
+
+/// The capturer's list of `kind`: each source's id and title. Listing reads only names,
+/// never pictures.
+fn listed(kind: DesktopCaptureSourceType) -> Vec<(u64, String)> {
+    let mut options = DesktopCapturerOptions::new(kind);
+    // Never used on macOS (the app lists nothing there), but never a picker either.
+    #[cfg(target_os = "macos")]
+    options.set_sck_system_picker(false);
+    options.set_include_cursor(false);
+    DesktopCapturer::new(options)
+        .map(|capturer| {
+            (capturer.get_source_list().into_iter())
+                .map(|s| (s.id(), s.title()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Captures with the SDK's desktop capturer.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DesktopCapture;
 
 impl ScreenSource for DesktopCapture {
-    fn open(&self, target: ShareTarget) -> Result<Box<dyn OpenSource>, CaptureError> {
+    fn support(&self) -> ShareSupport {
+        support(under_wayland())
+    }
+
+    fn sources(&self) -> Result<Vec<ShareSource>, CaptureError> {
+        // The portal lists nothing: its own picker opens when a share starts.
+        if under_wayland() {
+            return Ok(Vec::new());
+        }
+        Ok(offered(
+            listed(DesktopCaptureSourceType::Window),
+            listed(DesktopCaptureSourceType::Screen),
+        ))
+    }
+
+    fn open(
+        &self,
+        target: ShareTarget,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenSource>, CaptureError> {
         // The capturer lives on its own thread from start to end: libwebrtc calls back
         // on the thread that asks for frames, and the capturer isn't `Send`.
         let (opened, open) = mpsc::channel();
         let (start, starting) = mpsc::channel();
+        let called_off = Arc::new(AtomicBool::new(false));
+        let gave_up = called_off.clone();
         std::thread::Builder::new()
             .name("yapp-desktop-capture".into())
-            .spawn(move || run(target, &opened, &starting))
+            .spawn(move || run(target, &opened, &starting, &gave_up))
             .map_err(|e| CaptureError::Failed(format!("couldn't start capturing: {e}")))?;
-        let size = open
-            .recv_timeout(OPEN_TIMEOUT)
-            .map_err(|_| CaptureError::Failed("the capturer didn't start".into()))??;
-        Ok(Box::new(Opened { size, start }))
+        // The portal's picker waits for the person; anything else answers quickly.
+        let timeout = match target {
+            ShareTarget::SystemPicker => PICK_WAIT + OPEN_TIMEOUT,
+            ShareTarget::Window(_) | ShareTarget::Screen(_) => OPEN_TIMEOUT,
+        };
+        let size = match answer_unless_called_off(&open, wanted, timeout) {
+            Ok(size) => size?,
+            Err(NoAnswer::CalledOff) => {
+                // The capturer's thread stops looking and ends.
+                called_off.store(true, Ordering::SeqCst);
+                return Err(CaptureError::Cancelled);
+            }
+            Err(NoAnswer::TimedOut) => {
+                called_off.store(true, Ordering::SeqCst);
+                return Err(CaptureError::Failed("the capturer didn't start".into()));
+            }
+        };
+        Ok(Box::new(Opened {
+            size,
+            start,
+            shows_this_app: shows_this_app(target),
+        }))
+    }
+}
+
+/// Whether sharing `target` here captures this app's own windows too. A window of this
+/// app shared on its own isn't told apart from others' (its id is the system's), so it
+/// counts as not.
+fn shows_this_app(target: ShareTarget) -> bool {
+    match target {
+        ShareTarget::Screen(_) | ShareTarget::SystemPicker => true,
+        ShareTarget::Window(_) => false,
     }
 }
 
@@ -97,11 +206,16 @@ impl ScreenSource for DesktopCapture {
 struct Opened {
     size: FrameSize,
     start: mpsc::Sender<(FrameOut, Arc<AtomicBool>)>,
+    shows_this_app: bool,
 }
 
 impl OpenSource for Opened {
     fn size(&self) -> FrameSize {
         self.size
+    }
+
+    fn shows_this_app(&self) -> bool {
+        self.shows_this_app
     }
 
     fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
@@ -138,6 +252,7 @@ fn run(
     target: ShareTarget,
     opened: &mpsc::Sender<Result<FrameSize, CaptureError>>,
     start: &mpsc::Receiver<(FrameOut, Arc<AtomicBool>)>,
+    called_off: &AtomicBool,
 ) {
     let wanted = match wanted(target, under_wayland()) {
         Ok(wanted) => wanted,
@@ -193,7 +308,7 @@ fn run(
     let deadline = Instant::now()
         + match wanted {
             Wanted::Source(..) => OPEN_TIMEOUT,
-            Wanted::Picker => PICK_TIMEOUT,
+            Wanted::Picker => PICK_WAIT,
         };
     let size = loop {
         capturer.capture_frame();
@@ -209,6 +324,9 @@ fn run(
             });
         }
         drop(now);
+        if called_off.load(Ordering::SeqCst) {
+            break Err(CaptureError::Cancelled);
+        }
         if Instant::now() >= deadline {
             break Err(CaptureError::Failed("no picture came from it".into()));
         }
@@ -300,6 +418,57 @@ fn captured(shared: &mut Shared, result: Result<DesktopFrame, SdkError>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screen_and_what_the_portal_picks_show_this_app_and_a_window_doesnt() {
+        assert!(
+            shows_this_app(ShareTarget::Screen(0)),
+            "its windows can't be left out"
+        );
+        assert!(
+            shows_this_app(ShareTarget::SystemPicker),
+            "the portal may pick a screen"
+        );
+        assert!(!shows_this_app(ShareTarget::Window(11)));
+    }
+
+    #[test]
+    fn under_wayland_the_system_picks_and_elsewhere_the_app_lists() {
+        assert_eq!(support(true).picking, SharePicking::System);
+        assert_eq!(support(false).picking, SharePicking::List);
+        assert!(!support(false).system_audio, "not yet (M2b decision 4)");
+    }
+
+    #[test]
+    fn the_picker_offers_titled_windows_then_screens_by_name_or_number() {
+        let windows = vec![
+            (11, "Notes".to_owned()),
+            (12, "  ".to_owned()),
+            (13, String::new()),
+            (14, " Budget.ods ".to_owned()),
+        ];
+        let screens = vec![
+            (0, String::new()),
+            (1, "DELL U2720Q".to_owned()),
+            (2, String::new()),
+        ];
+        let offered = offered(windows, screens);
+        let seen: Vec<_> = offered
+            .iter()
+            .map(|s| (s.target, s.title.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (ShareTarget::Window(11), "Notes"),
+                (ShareTarget::Window(14), "Budget.ods"),
+                (ShareTarget::Screen(0), "Screen 1"),
+                (ShareTarget::Screen(1), "DELL U2720Q"),
+                (ShareTarget::Screen(2), "Screen 3"),
+            ],
+            "a window without a title can't be told apart from the others: left out"
+        );
+    }
 
     #[test]
     fn under_wayland_only_the_picker_shares() {

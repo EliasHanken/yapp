@@ -12,6 +12,7 @@ use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::apps::http as apps;
 use crate::auth::{LoginBackoff, LoginLimiter};
 use crate::error::AppError;
 pub use crate::gifs::GifProvider;
@@ -54,13 +55,18 @@ pub struct Config {
     /// Longest a single gateway write may block before the connection is dropped (a
     /// client that stops reading must not hold a task and socket forever).
     pub send_timeout: Duration,
-    /// Resume gap beyond which the server sends `channel.reset` instead of replaying.
+    /// Resume gap beyond which the server sends `channel.reset` instead of replaying:
+    /// messages behind in a channel, or, to a client with threads, summaries changed.
     pub replay_reset_threshold: i64,
     /// Where uploaded files are stored (ADR-0011, local disk). `serve` puts it under
     /// `--data-dir`; the default, for tests, is in the system temp directory.
     pub objects_dir: std::path::PathBuf,
     /// Largest file one upload may be.
     pub max_attachment_bytes: u64,
+    /// The address people outside reach this server at (`--public-origin`), sent in
+    /// `ready` so clients put it in invite links. A bare origin: `config::public_origin`
+    /// checks it.
+    pub public_origin: Option<String>,
     /// How long a voice seat outlives its device's dropped connection.
     pub voice_grace: Duration,
     /// The media server carrying voice audio (M2a slice 2); without one, voice seats
@@ -85,6 +91,11 @@ pub struct Config {
     pub trusted_proxies: crate::client_addr::TrustedProxies,
     /// IPv6 ranges where each address, not each /64, is one client (`--per-address-ipv6`).
     pub per_address_ipv6: crate::client_addr::PerAddressIpv6,
+    /// What each app installation may do through the bot API (ADR-0016 section 6); an
+    /// app's manifest may ask for less.
+    pub bot_limits: crate::apps::limits::Budget,
+    /// How events reach bots (ADR-0016 section 6).
+    pub delivery: crate::apps::delivery::DeliveryConfig,
     /// Tests only: holds joins of conversations' calls between their checks and the hub.
     pub call_join_pause: Option<Arc<crate::calls::JoinPause>>,
 }
@@ -106,6 +117,7 @@ impl Default for Config {
             replay_reset_threshold: 500,
             objects_dir: std::env::temp_dir().join("yapp-objects"),
             max_attachment_bytes: 25 * 1024 * 1024,
+            public_origin: None,
             voice_grace: crate::voice::DEFAULT_GRACE,
             media: None,
             media_reconcile: crate::media::RECONCILE_EVERY,
@@ -118,6 +130,8 @@ impl Default for Config {
             ring_timeout: crate::calls::RING_TIMEOUT,
             trusted_proxies: Default::default(),
             per_address_ipv6: Default::default(),
+            bot_limits: Default::default(),
+            delivery: Default::default(),
             call_join_pause: None,
         }
     }
@@ -139,6 +153,15 @@ pub struct AppState {
     pub gif_limiter: Arc<LoginLimiter>,
     pub call_limiter: Arc<LoginLimiter>,
     pub voice_limiter: Arc<LoginLimiter>,
+    /// The bot API's per-installation limits.
+    pub bot_limiter: Arc<crate::apps::limits::BotLimiter>,
+    /// Rung after a change queues events for bots, so webhooks go out at once.
+    pub events_waiting: Arc<tokio::sync::Notify>,
+    /// Bumped after a change queues events for bots, so the bot gateway's connections
+    /// look at once.
+    pub bot_events: Arc<tokio::sync::watch::Sender<u64>>,
+    /// The bot gateway's connections, one per installation.
+    pub bot_gateways: Arc<crate::apps::gateway::BotGateways>,
     /// Who hit a per-user limit lately, for instance admins.
     pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
@@ -157,6 +180,12 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Tell both ways of delivery that a change queued events for bots.
+    pub(crate) fn events_queued(&self) {
+        self.events_waiting.notify_one();
+        self.bot_events.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
     pub fn new(pool: PgPool) -> Self {
         Self::with_config(pool, Config::default())
     }
@@ -197,6 +226,10 @@ impl AppState {
                 config.voice_changes_per_user.0,
                 config.voice_changes_per_user.1,
             )),
+            bot_limiter: Arc::default(),
+            events_waiting: Arc::default(),
+            bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
+            bot_gateways: Arc::default(),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
             media: config.media.clone(),
@@ -242,6 +275,54 @@ impl AppState {
         kind: yapp_protocol::http::RateLimitKind,
         user: yapp_domain::UserId,
     ) -> Result<(), crate::error::AppError> {
+        self.limit_at(kind, user).map(drop)
+    }
+
+    /// [`Self::limit`], returning when the action was counted, for [`Self::forgive`].
+    pub fn limit_at(
+        &self,
+        kind: yapp_protocol::http::RateLimitKind,
+        user: yapp_domain::UserId,
+    ) -> Result<std::time::Instant, crate::error::AppError> {
+        let (limiter, key) = self.limiter_for(kind, user);
+        limiter.check_at(&key).map_err(|r| {
+            self.rate_limit_hits
+                .record(user, kind, time::OffsetDateTime::now_utc());
+            crate::error::AppError::RateLimited {
+                retry_after_s: r.0,
+                limit: Some(kind),
+            }
+        })
+    }
+
+    /// Take back the `kind` of action `user` was counted for `at` ([`Self::limit_at`]),
+    /// when it turned out to be no abuse (a call someone it rang picked up).
+    pub fn forgive(
+        &self,
+        kind: yapp_protocol::http::RateLimitKind,
+        user: yapp_domain::UserId,
+        at: std::time::Instant,
+    ) {
+        let (limiter, key) = self.limiter_for(kind, user);
+        limiter.forgive(&key, at);
+    }
+
+    /// How many `kind` of action `user` is counted for in its window now (tests and
+    /// diagnostics).
+    pub fn counted(
+        &self,
+        kind: yapp_protocol::http::RateLimitKind,
+        user: yapp_domain::UserId,
+    ) -> usize {
+        let (limiter, key) = self.limiter_for(kind, user);
+        limiter.counted(&key)
+    }
+
+    fn limiter_for(
+        &self,
+        kind: yapp_protocol::http::RateLimitKind,
+        user: yapp_domain::UserId,
+    ) -> (&LoginLimiter, String) {
         use yapp_protocol::http::RateLimitKind;
         let limiter = match kind {
             RateLimitKind::NewConversations => &self.conversation_limiter,
@@ -250,12 +331,10 @@ impl AppState {
             RateLimitKind::Voice => &self.voice_limiter,
             _ => &self.send_limiter,
         };
-        let key = format!("{}:{user}", crate::limits::key_prefix(kind));
-        limiter.check(&key).map_err(|r| {
-            self.rate_limit_hits
-                .record(user, kind, time::OffsetDateTime::now_utc());
-            crate::error::AppError::RateLimited { retry_after_s: r.0 }
-        })
+        (
+            limiter,
+            format!("{}:{user}", crate::limits::key_prefix(kind)),
+        )
     }
 
     /// Number of live gateway socket tasks (diagnostics, tests, load benchmarks).
@@ -343,6 +422,38 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/rate-limits", get(http::rate_limit_hits))
         .route("/v1/people", get(http::list_people))
         .route("/v1/workspaces/{id}/members", get(http::list_members))
+        .route("/v1/apps", get(apps::mine).post(apps::register))
+        .route("/v1/apps/{id}", get(apps::get_app).delete(apps::delete_app))
+        .route("/v1/apps/{id}/versions", post(apps::upload))
+        .route(
+            "/v1/apps/{id}/webhook",
+            axum::routing::put(apps::set_webhook),
+        )
+        .route("/v1/apps/{id}/killed", axum::routing::put(apps::set_killed))
+        .route(
+            "/v1/workspaces/{id}/apps",
+            get(apps::list_installations).post(apps::install),
+        )
+        .route("/v1/installations/{id}", delete(apps::uninstall))
+        .route("/v1/installations/{id}/approve", post(apps::approve))
+        .route("/v1/installations/{id}/disable", post(apps::disable))
+        .route("/v1/installations/{id}/enable", post(apps::enable))
+        .route("/v1/installations/{id}/token", post(apps::rotate_token))
+        .route("/v1/bot/me", get(apps::bot_me))
+        .route("/v1/bot/gateway", get(crate::apps::gateway::upgrade))
+        .route("/v1/bot/members", get(apps::bot_members))
+        .route(
+            "/v1/bot/channels/{id}/messages",
+            get(apps::bot_history).post(apps::bot_post),
+        )
+        .route(
+            "/v1/bot/channels/{id}/messages/{message_id}",
+            axum::routing::patch(apps::bot_edit).delete(apps::bot_delete),
+        )
+        .route(
+            "/v1/bot/channels/{id}/messages/{message_id}/reactions/{emoji}",
+            axum::routing::put(apps::bot_react).delete(apps::bot_unreact),
+        )
         .route(
             "/v1/workspaces/{id}/members/{user_id}/role",
             axum::routing::put(http::set_role),
@@ -539,6 +650,7 @@ async fn spawn_inner(
     let token = state.shutdown.clone();
     crate::attachments::spawn_sweeper(state.clone());
     crate::media::spawn_revoker(state.clone());
+    crate::apps::delivery::spawn(state.clone());
     let recorder_stop = CancellationToken::new();
     let recorder = crate::calls::spawn_recorder(state.clone(), recorder_stop.clone());
     let stop = async move { token.cancelled().await };

@@ -201,6 +201,12 @@ pub struct Ready {
     /// sending it. Missing from older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_attachment_bytes: Option<u64>,
+    /// The address people outside reach this server at, such as
+    /// `https://chat.example.org`, for invite links: a client connected another way (on
+    /// `127.0.0.1` behind a proxy) would otherwise give out its own address. Missing
+    /// when the server wasn't told, and from older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_origin: Option<String>,
 }
 
 fn is_online(p: &Presence) -> bool {

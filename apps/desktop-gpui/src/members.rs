@@ -308,10 +308,11 @@ impl MembersPanel {
             let _ = this.update(cx, |this, cx| {
                 this.invite_note = Some(match created {
                     Ok(Ok(created)) => {
+                        let local = crate::settings::local_link_note(&created.link);
                         cx.write_to_clipboard(ClipboardItem::new_string(created.link));
                         Ok(format!(
                             "Link copied. People with an account on this server can join with \
-                             it: up to {JOIN_LINK_USES} people, for 7 days."
+                             it: up to {JOIN_LINK_USES} people, for 7 days.{local}"
                         ))
                     }
                     Ok(Err(e)) => Err(errors::user_message(&e, "the server")),

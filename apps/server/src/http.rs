@@ -16,7 +16,7 @@ use yapp_domain::{
     MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, ProfileImageId,
     ReactionEmoji, Seq, SessionId, StickerId, UserId, Username, WorkspaceId, WorkspaceName,
 };
-use yapp_protocol::gateway::{ReactionChange, ServerFrame};
+use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanRequest, ChangePasswordRequest,
     CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
@@ -40,8 +40,7 @@ use crate::auth::{self, AuthedSession};
 use crate::client_addr::{Client, ClientKey};
 use crate::error::AppError;
 use crate::features::ClientFeatures;
-use crate::hub::Audience;
-use crate::messaging::{self, Page, PostOutcome};
+use crate::messaging::{self, Page};
 use crate::presence;
 use crate::profiles::{self, ProfileImage};
 use crate::stickers::Collection;
@@ -68,7 +67,7 @@ impl FromRequestParts<AppState> for AuthedSession {
 }
 
 /// Map a JSON extraction failure to our error format.
-fn json_error(r: JsonRejection) -> AppError {
+pub(crate) fn json_error(r: JsonRejection) -> AppError {
     if r.status() == StatusCode::PAYLOAD_TOO_LARGE {
         AppError::PayloadTooLarge
     } else {
@@ -101,7 +100,10 @@ pub async fn login(
     let Json(req) = body.map_err(json_error)?;
     let username = Username::parse(&req.username).map_err(|_| AppError::Unauthorized)?;
     let keys = login_limit_keys(client.limit_key(), username.as_str());
-    let limited = |r: auth::RetryAfter| AppError::RateLimited { retry_after_s: r.0 };
+    let limited = |r: auth::RetryAfter| AppError::RateLimited {
+        retry_after_s: r.0,
+        limit: None,
+    };
     state.login_ip_limiter.check(&keys[0]).map_err(limited)?;
     state.login_limiter.check(&keys[1]).map_err(limited)?;
     let network = client.network();
@@ -188,7 +190,10 @@ pub async fn change_password(
     state
         .login_limiter
         .check(&password_change_key(&session))
-        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+        .map_err(|r| AppError::RateLimited {
+            retry_after_s: r.0,
+            limit: None,
+        })?;
     let revoked = auth::change_password(
         &state.pool,
         session.user.id,
@@ -215,7 +220,10 @@ pub async fn account(
 }
 
 /// Deny-by-default gate for instance administration.
-async fn require_instance_admin(state: &AppState, session: &AuthedSession) -> Result<(), AppError> {
+pub(crate) async fn require_instance_admin(
+    state: &AppState,
+    session: &AuthedSession,
+) -> Result<(), AppError> {
     if invites::is_instance_admin(&state.pool, session.user.id).await? {
         Ok(())
     } else {
@@ -328,7 +336,10 @@ pub async fn register(
     state
         .login_ip_limiter
         .check(&format!("register:{}", client.limit_key()))
-        .map_err(|r| AppError::RateLimited { retry_after_s: r.0 })?;
+        .map_err(|r| AppError::RateLimited {
+            retry_after_s: r.0,
+            limit: None,
+        })?;
     let invalid = |e: &dyn std::fmt::Display| AppError::InvalidRequest(e.to_string());
     let registration = Registration {
         invite: &req.invite,
@@ -807,8 +818,8 @@ pub async fn edit_message(
             )
         }
     };
-    let edited = messaging::edit_message(
-        &state.pool,
+    let edited = crate::chat::edit(
+        &state,
         session.user.id,
         channel,
         message,
@@ -820,12 +831,9 @@ pub async fn edit_message(
     if let Some((gifs, id, query)) = shared {
         gifs.report_sent(state.pool.clone(), session.user.id, id, query);
     }
-    attachments::delete_objects(&state, &edited.files).await;
-    // Everyone gets the new text; reactions are left out of the shared frame (unchanged),
-    // and only the editor's answer says what they are, as the editor sees them.
-    let (frame, audience) = crate::threads::updated(edited.message.clone());
-    state.hub.publish_to(channel, &frame, audience);
-    let mut answer = [edited.message];
+    // Everyone got the new text without reactions (unchanged); only the editor's answer
+    // says what they are, as the editor sees them.
+    let mut answer = [edited];
     let mut conn = state.pool.acquire().await?;
     reactions::attach(&mut conn, session.user.id, &mut answer).await?;
     let [message] = answer;
@@ -861,24 +869,7 @@ async fn set_reaction(
     let emoji =
         ReactionEmoji::parse(&emoji).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     state.limit(RateLimitKind::Reactions, session.user.id)?;
-    let changed =
-        reactions::set(&state.pool, session.user.id, channel, message, &emoji, on).await?;
-    if let Some(rev) = changed.rev {
-        let change = ReactionChange {
-            channel_id: channel,
-            message_id: message,
-            rev,
-            reactions: changed.shared(),
-            user_id: session.user.id,
-            emoji,
-            added: on,
-        };
-        state.hub.publish_to(
-            channel,
-            &ServerFrame::ReactionChanged(change),
-            changed.audience,
-        );
-    }
+    let changed = crate::chat::react(&state, session.user.id, channel, message, emoji, on).await?;
     Ok(Json(ReactionsResponse {
         reactions: changed.mine,
         rev: changed.message_rev,
@@ -892,17 +883,8 @@ pub async fn delete_message(
 ) -> Result<Json<MessageDto>, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let message = parse_id::<MessageId>(&message)?;
-    let deleted = messaging::delete_message(&state.pool, session.user.id, channel, message).await?;
-    attachments::delete_objects(&state, &deleted.files).await;
-    if deleted.changed {
-        let (frame, audience) = crate::threads::updated(deleted.tombstone.clone());
-        state.hub.publish_to(channel, &frame, audience);
-    }
-    if let Some(thread) = deleted.thread.clone() {
-        let summary = ServerFrame::ThreadUpdated { thread };
-        state.hub.publish_to(channel, &summary, Audience::Threads);
-    }
-    Ok(Json(deleted.tombstone))
+    let tombstone = crate::chat::delete(&state, session.user.id, channel, message).await?;
+    Ok(Json(tombstone))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1197,7 +1179,7 @@ pub async fn attach_sticker(
 }
 
 /// An id from the path; a malformed one names nothing, so it is `NotFound`.
-fn parse_id<T: std::str::FromStr>(s: &str) -> Result<T, AppError> {
+pub(crate) fn parse_id<T: std::str::FromStr>(s: &str) -> Result<T, AppError> {
     s.parse().map_err(|_| AppError::NotFound)
 }
 
@@ -1209,8 +1191,13 @@ pub struct HistoryQuery {
 }
 
 impl HistoryQuery {
+    /// How many messages it asks for, at most.
+    pub(crate) fn limit(&self) -> u16 {
+        self.limit.unwrap_or(50)
+    }
+
     /// Which page it asks for (by channel seq, or in a thread by thread seq).
-    fn page(&self) -> Result<Page, AppError> {
+    pub(crate) fn page(&self) -> Result<Page, AppError> {
         let seq = |v: i64| Seq::try_from(v).map_err(|e| AppError::InvalidRequest(e.to_string()));
         match (self.before_seq, self.after_seq) {
             (None, None) => Ok(Page::Latest),
@@ -1417,56 +1404,25 @@ async fn post(
             (content.with_gif(gif), Some((gifs, choice)))
         }
     };
-    let outcome = messaging::post_message(
-        &state.pool,
+    let sent = crate::chat::post(
+        state,
         session.user.id,
         channel,
         req.client_message_id,
         content,
     )
     .await?;
-    let (status, posted) = match outcome {
-        PostOutcome::Created(posted) => {
-            if let Some((gifs, choice)) = chosen {
-                gifs.report_sent(
-                    state.pool.clone(),
-                    session.user.id,
-                    choice.gif_id,
-                    choice.query,
-                );
-            }
-            (StatusCode::CREATED, posted)
-        }
-        // Published again: the first attempt may have committed and then been cancelled
-        // (timeout, client disconnect) before it published. Clients drop duplicates by
-        // message id, so a second delivery is harmless; a missing one is not.
-        PostOutcome::Replayed(posted) => (StatusCode::OK, posted),
-    };
-    let messaging::Posted { message, thread } = posted;
-    // Post-commit only: the transaction is already durable.
-    match message.thread_root {
-        // A reply only in a thread: never as `message.created`, and only to apps that
-        // speak threads, with the thread's new summary (ADR-0015).
-        Some(_) if message.seq.is_none() => {
-            let reply = ServerFrame::ThreadReply {
-                message: message.clone(),
-            };
-            state.hub.publish_to(channel, &reply, Audience::Threads);
-            if let Some(thread) = thread {
-                let summary = ServerFrame::ThreadUpdated { thread };
-                state.hub.publish_to(channel, &summary, Audience::Threads);
-            }
-        }
-        _ => {
-            state.hub.publish(
-                channel,
-                &ServerFrame::MessageCreated {
-                    message: message.clone(),
-                },
-            );
-        }
+    if sent.created
+        && let Some((gifs, choice)) = chosen
+    {
+        gifs.report_sent(
+            state.pool.clone(),
+            session.user.id,
+            choice.gif_id,
+            choice.query,
+        );
     }
-    Ok((status, Json(message)).into_response())
+    Ok((sent.status(), Json(sent.message)).into_response())
 }
 
 /// Join a voice channel from this device (M2a), leaving any other.

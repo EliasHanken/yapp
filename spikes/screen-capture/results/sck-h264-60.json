@@ -1,0 +1,99 @@
+{
+  "scenario": {
+    "name": "sck-h264-60",
+    "fps": 60,
+    "codec": "h264",
+    "capture": "sck",
+    "content": "layers",
+    "seconds": 40,
+    "display": "2",
+    "watch_window": false,
+    "watch_display": "3",
+    "draw": "surface",
+    "warmup": 6,
+    "metal_check": false
+  },
+  "steady_seconds": 29.0,
+  "cpu_percent_of_one_core": {
+    "share": 9.6,
+    "watch": 4.1,
+    "WindowServer": 48.8,
+    "replayd": 2.9
+  },
+  "rss_mb_max": {
+    "share": 59.5,
+    "watch": 44.6
+  },
+  "footprint_mb_end": {
+    "share": 25.0,
+    "watch": 21.0
+  },
+  "livekit_container_cpu_percent_samples": [
+    8.33
+  ],
+  "load_average_1min": [
+    28.7,
+    33.9
+  ],
+  "gpu_device_utilization_pct_system": {
+    "mean": 16.2,
+    "max": 17
+  },
+  "share": {
+    "capture": "sck",
+    "codec": "h264",
+    "fps_target": 60,
+    "captured_frames": 2304,
+    "captured_fps": 55.44366032792479,
+    "encoder": "VideoToolbox",
+    "power_efficient_encoder": true,
+    "frames_encoded": 2277,
+    "frames_sent": 2277,
+    "key_frames": 2,
+    "encode_ms_per_frame": 5.262626262626263,
+    "sent_resolution": "1920x1080",
+    "sent_fps_now": 50.0,
+    "bitrate_kbps_avg": 1598.5369836088078,
+    "quality_limitation": "None",
+    "quality_limitation_durations": {
+      "none": 41.552,
+      "cpu": 0.0,
+      "other": 0.0,
+      "bandwidth": 0.0
+    }
+  },
+  "watch": {
+    "fps_target": 60,
+    "draw": "headless",
+    "frames_received": 2197,
+    "received_fps": 54.911057199352356,
+    "unique_frames": 2192,
+    "unreadable_frames": 2,
+    "expected_frames_at_target": 2400,
+    "missing_vs_target": 208,
+    "stalls_over_2_intervals": 74,
+    "max_gap_ms": 165.20974999999999,
+    "buffer": "native CVPixelBuffer (IOSurface-backed: true)",
+    "pixel_format": "420f",
+    "resolution": "1920x1080",
+    "arrive_delay_ms": {
+      "n": 2195,
+      "mean": 44.10296127562643,
+      "p50": 39.0,
+      "p95": 76.0,
+      "p99": 99.0,
+      "max": 132.0
+    },
+    "decoder": "VideoToolbox",
+    "power_efficient_decoder": false,
+    "frames_decoded": 2214,
+    "frames_dropped": 0,
+    "decode_ms_per_frame": 3.373686088527552,
+    "freeze_count": 0,
+    "total_freeze_s": 0.0,
+    "jitter_buffer_ms_avg": 15.363456639566396,
+    "nack": 0,
+    "pli": 0,
+    "packets_lost": 0
+  }
+}

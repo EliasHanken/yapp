@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use livekit::options::AudioEncoding;
 use livekit::prelude::*;
 use livekit::rtc_engine::lk_runtime::LkRuntime;
 use livekit::webrtc::audio_source::AudioSourceOptions;
@@ -17,8 +18,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
-    ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass, ShareFrames,
-    ShareTarget,
+    ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass, NoiseFrames,
+    PreviewSize, ShareFrames, ShareStarted, ShareTarget,
 };
 
 use crate::Audio;
@@ -33,6 +34,13 @@ use crate::stats::{self, Totals};
 
 /// How much of what is sent the headless source queues, in ms.
 const SOURCE_QUEUE_MS: u32 = 100;
+
+/// Opus's ceiling for the microphone, in bits per second. Without one, LiveKit's SDK
+/// sets 48 kbit/s (its MUSIC preset); 64 leaves Opus more bits for the same voice, for
+/// about 30 kbit/s more sent per speaker (RED sends each packet twice). The encoder runs
+/// at the ceiling (measured, tests/voice_bitrate.rs); whether people hear a difference
+/// is untested (docs/research/noise-suppression.md, "Crispness").
+const VOICE_BITRATE: u64 = 64_000;
 
 pub(crate) struct LiveKitCall {
     /// Shared with each stats read, whose future must stand alone (`'static`).
@@ -149,10 +157,7 @@ impl LiveKitCall {
         options.auto_subscribe = false;
         options.publish_tracks = vec![(
             LocalTrack::Audio(track.clone()),
-            TrackPublishOptions {
-                source: TrackSource::Microphone,
-                ..Default::default()
-            },
+            microphone_publish_options(),
         )];
         let (room, room_events) = Room::connect(&pass.url, &pass.token, options)
             .await
@@ -308,6 +313,16 @@ impl Call for LiveKitCall {
     /// back), so they're read on the runtime like mute is, not on a blocking thread.
     fn stats(&self) -> BoxFuture<'static, Result<MeasuredStats, CallError>> {
         let (room, totals) = (self.room.clone(), self.totals.clone());
+        // Only once the model has run in this call.
+        let noise_frames =
+            Some(self.noise.frames())
+                .filter(|f| f.frames > 0)
+                .map(|f| NoiseFrames {
+                    frames: f.frames,
+                    late: f.late,
+                    bursts: f.bursts,
+                    stood_in: f.stood_in,
+                });
         Box::pin(async move {
             let owners = owners(&room);
             let session = room
@@ -319,13 +334,14 @@ impl Call for LiveKitCall {
                 session.subscriber_stats.as_slice(),
             ];
             let mut totals = totals.lock().unwrap_or_else(|p| p.into_inner());
-            let (measured, now) = stats::measure(&lists, &owners, &totals, Instant::now());
+            let (mut measured, now) = stats::measure(&lists, &owners, &totals, Instant::now());
             *totals = now;
+            measured.noise_frames = noise_frames;
             Ok(measured)
         })
     }
 
-    fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<(), CallError>> {
+    fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
         let room = self.room.clone();
         let sharing = self.sharer.share(room, target);
         Box::pin(sharing)
@@ -342,6 +358,10 @@ impl Call for LiveKitCall {
 
     fn unwatch(&self, identity: &str) {
         self.watchers.unwatch(&self.room, identity);
+    }
+
+    fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
+        self.sharer.preview.set(preview);
     }
 
     fn hang_up(mut self: Box<Self>) -> BoxFuture<'static, ()> {
@@ -367,15 +387,18 @@ impl Drop for LiveKitCall {
     }
 }
 
-/// Who sends each remote audio track, by the track's id (what libwebrtc's stats call
-/// its `trackIdentifier`).
+/// Who sends each remote track, audio or video, by the track's id (what libwebrtc's
+/// stats call its `trackIdentifier`).
 fn owners(room: &Room) -> HashMap<String, String> {
     let mut owners = HashMap::new();
     for person in room.remote_participants().values() {
         for publication in person.track_publications().values() {
-            if let Some(RemoteTrack::Audio(track)) = publication.track() {
-                owners.insert(track.rtc_track().id(), person.identity().to_string());
-            }
+            let id = match publication.track() {
+                Some(RemoteTrack::Audio(track)) => track.rtc_track().id(),
+                Some(RemoteTrack::Video(track)) => track.rtc_track().id(),
+                None => continue,
+            };
+            owners.insert(id, person.identity().to_string());
         }
     }
     owners
@@ -463,6 +486,19 @@ fn end_of(reason: DisconnectReason) -> CallEnd {
         | DisconnectReason::RoomClosed => CallEnd::Removed,
         DisconnectReason::DuplicateIdentity => CallEnd::Replaced,
         _ => CallEnd::Lost,
+    }
+}
+
+/// How the microphone track is published: with [`VOICE_BITRATE`], and the SDK's DTX
+/// (next to nothing sent in pauses) and RED (each packet also carries the one before,
+/// so a single lost packet is recovered).
+fn microphone_publish_options() -> TrackPublishOptions {
+    TrackPublishOptions {
+        source: TrackSource::Microphone,
+        audio_encoding: Some(AudioEncoding {
+            max_bitrate: VOICE_BITRATE,
+        }),
+        ..Default::default()
     }
 }
 
@@ -562,6 +598,21 @@ mod tests {
         );
         assert!(!said.contains("secret"), "{said}");
         assert!(said.contains("<redacted>"));
+    }
+
+    #[test]
+    fn the_microphone_goes_out_with_room_for_a_clear_voice() {
+        let options = microphone_publish_options();
+        assert_eq!(options.source, TrackSource::Microphone);
+        let ceiling = options.audio_encoding.map(|e| e.max_bitrate);
+        assert_eq!(ceiling, Some(VOICE_BITRATE));
+        let default = livekit::options::audio::MUSIC.encoding.max_bitrate;
+        assert!(
+            ceiling.is_some_and(|c| c > default),
+            "more than the SDK's default"
+        );
+        assert!(options.dtx, "pauses still cost next to nothing");
+        assert!(options.red, "a single lost packet is still recovered");
     }
 
     #[test]

@@ -296,13 +296,10 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
-                let err = match result {
-                    Ok(Ok(())) => None,
-                    Ok(Err(e)) => Some(errors::user_message(&e, "the server")),
-                    Err(e) => Some(e.to_string()),
-                };
-                if let Some(e) = err {
-                    s.composer_error = Some(format!("Not deleted: {e}"));
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => s.show_failure(Some("Not deleted"), &e, cx),
+                    Err(e) => s.show_problem(format!("Not deleted: {e}")),
                 }
                 cx.notify();
             });

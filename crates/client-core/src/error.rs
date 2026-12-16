@@ -23,6 +23,9 @@ pub enum ClientError {
     WrongPassword,
     #[error("this invite can't be used: it is unknown, used up, revoked or expired")]
     InvalidInvite,
+    /// What was given isn't an invite link or code at all, so it never reached the server.
+    #[error("that isn't an invite link or code")]
+    NotAnInvite,
     #[error("that username is taken")]
     UsernameTaken,
     #[error("{0}")]
@@ -39,8 +42,12 @@ pub enum ClientError {
     ServerOutdated,
     #[error("{0}")]
     InvalidPassword(String),
+    /// `limit` says which limit was reached, when the server said.
     #[error("too many attempts; retry in {retry_after_s} s")]
-    RateLimited { retry_after_s: u64 },
+    RateLimited {
+        retry_after_s: u64,
+        limit: Option<yapp_protocol::http::RateLimitKind>,
+    },
     #[error("invalid message: {0}")]
     InvalidMessage(String),
     #[error("{0}")]
@@ -99,13 +106,72 @@ impl From<crate::api::ApiError> for ClientError {
             ApiError::Status {
                 code: ErrorCode::RateLimited,
                 retry_after_s,
+                limit,
                 ..
             } => ClientError::RateLimited {
-                retry_after_s: retry_after_s.unwrap_or(60),
+                retry_after_s: retry_after_s.unwrap_or(60).min(MAX_RETRY_AFTER_S),
+                limit,
             },
             other => ClientError::Server(other.to_string()),
         }
     }
 }
 
+/// The longest wait a server may ask for: a day. A larger `Retry-After` is a bug or
+/// hostile, and must not overflow a clock.
+pub const MAX_RETRY_AFTER_S: u64 = 24 * 60 * 60;
+
 pub type Result<T, E = ClientError> = std::result::Result<T, E>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::ApiError;
+    use yapp_protocol::http::{ErrorCode, RateLimitKind};
+
+    fn limited(retry_after_s: Option<u64>, limit: Option<RateLimitKind>) -> ApiError {
+        ApiError::Status {
+            status: 429,
+            code: ErrorCode::RateLimited,
+            message: "rate limited".into(),
+            retry_after_s,
+            limit,
+        }
+    }
+
+    #[test]
+    fn a_rate_limit_says_which_limit_and_how_long() {
+        let e = ClientError::from(limited(Some(231), Some(RateLimitKind::Calls)));
+        assert!(matches!(
+            e,
+            ClientError::RateLimited {
+                retry_after_s: 231,
+                limit: Some(RateLimitKind::Calls)
+            }
+        ));
+    }
+
+    #[test]
+    fn a_servers_wait_is_held_to_a_day() {
+        let e = ClientError::from(limited(Some(u64::MAX), None));
+        assert!(matches!(
+            e,
+            ClientError::RateLimited {
+                retry_after_s: 86_400,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_rate_limit_without_details_waits_a_minute_for_something_unnamed() {
+        let e = ClientError::from(limited(None, None));
+        assert!(matches!(
+            e,
+            ClientError::RateLimited {
+                retry_after_s: 60,
+                limit: None
+            }
+        ));
+    }
+}

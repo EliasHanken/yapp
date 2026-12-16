@@ -56,14 +56,13 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
-                let error = match result {
+                let what = if on { "Not saved" } else { "Not unsaved" };
+                match result {
                     Ok(Ok(())) => return,
-                    Ok(Err(e)) => errors::user_message(&e, "the server"),
-                    Err(e) => e.to_string(),
-                };
+                    Ok(Err(e)) => this.show_failure(Some(what), &e, cx),
+                    Err(e) => this.show_problem(format!("{what}: {e}")),
+                }
                 this.saved_ids.set(message, !on);
-                let what = if on { "saved" } else { "unsaved" };
-                this.composer_error = Some(format!("Not {what}: {error}"));
                 cx.notify();
             });
         })

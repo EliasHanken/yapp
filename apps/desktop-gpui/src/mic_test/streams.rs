@@ -19,11 +19,6 @@ const BLOCK_FRAMES: usize = 1024;
 pub struct Stream {
     _stream: cpal::Stream,
     broken: Arc<AtomicBool>,
-    /// Its frames a second.
-    pub rate: u32,
-    /// Whether it's the device asked for (`false`: that one wasn't found by name, and
-    /// this is the system default).
-    pub as_asked: bool,
 }
 
 impl Stream {
@@ -51,12 +46,26 @@ macro_rules! for_format {
     };
 }
 
-/// Opens the microphone named `name` (the default when it's `None` or not found) and
-/// hands each block it hears to `heard`, as interleaved frames of its channel count.
-pub fn open_input<F>(name: Option<&str>, heard: F) -> Result<Stream, String>
-where
-    F: FnMut(&[f32], usize) + Send + 'static,
-{
+/// A microphone or speakers picked, not yet open: what rate they'll run at is known.
+pub struct Picked {
+    device: cpal::Device,
+    config: cpal::StreamConfig,
+    format: SampleFormat,
+    /// The device's name.
+    pub name: String,
+    /// Its frames a second.
+    pub rate: u32,
+    /// Whether it's the device asked for (`false`: that one wasn't found by name, and
+    /// this is the system default).
+    pub as_asked: bool,
+}
+
+/// The rate both sides of the test run at when they can: the rate the noise suppressors
+/// work at, and one rate for both, so nothing has to be converted.
+const PREFERRED_RATE: u32 = 48_000;
+
+/// The microphone named `name` (the default when it's `None` or not found).
+pub fn input(name: Option<&str>) -> Result<Picked, String> {
     let host = cpal::default_host();
     let named = name.and_then(|name| {
         host.input_devices()
@@ -67,30 +76,16 @@ where
     let device = named
         .or_else(|| host.default_input_device())
         .ok_or("there's no microphone")?;
-    let config = device.default_input_config().map_err(|e| e.to_string())?;
-    let format = config.sample_format();
-    let config: cpal::StreamConfig = config.into();
-    let broken = Arc::new(AtomicBool::new(false));
-    let stream = for_format!(format, build_input(&device, &config, &broken, heard))?;
-    stream.play().map_err(|e| e.to_string())?;
-    Ok(Stream {
-        _stream: stream,
-        broken,
-        rate: config.sample_rate,
-        as_asked,
-    })
+    let default = device.default_input_config().map_err(|e| e.to_string())?;
+    let config = match device.supported_input_configs() {
+        Ok(ranges) => prefer_48k(default, ranges),
+        Err(_) => default,
+    };
+    Ok(picked(device, config, as_asked))
 }
 
-/// Opens the speakers named `name` (the default when it's `None` or not found), and
-/// plays what the filler `make_fill` makes for their rate gives for each block:
-/// interleaved frames of their channel count.
-pub fn open_output<F>(
-    name: Option<&str>,
-    make_fill: impl FnOnce(u32) -> F,
-) -> Result<Stream, String>
-where
-    F: FnMut(&mut [f32], usize) + Send + 'static,
-{
+/// The speakers named `name` (the default when it's `None` or not found).
+pub fn output(name: Option<&str>) -> Result<Picked, String> {
     let host = cpal::default_host();
     let named = name.and_then(|name| {
         host.output_devices()
@@ -101,19 +96,85 @@ where
     let device = named
         .or_else(|| host.default_output_device())
         .ok_or("there are no speakers")?;
-    let config = device.default_output_config().map_err(|e| e.to_string())?;
+    let default = device.default_output_config().map_err(|e| e.to_string())?;
+    let config = match device.supported_output_configs() {
+        Ok(ranges) => prefer_48k(default, ranges),
+        Err(_) => default,
+    };
+    Ok(picked(device, config, as_asked))
+}
+
+/// The device's own configuration, at [`PREFERRED_RATE`] if it offers that with the same
+/// channels and sample format.
+fn prefer_48k(
+    default: cpal::SupportedStreamConfig,
+    mut ranges: impl Iterator<Item = cpal::SupportedStreamConfigRange>,
+) -> cpal::SupportedStreamConfig {
+    if default.sample_rate() == PREFERRED_RATE {
+        return default;
+    }
+    ranges
+        .find(|r| {
+            r.channels() == default.channels()
+                && r.sample_format() == default.sample_format()
+                && (r.min_sample_rate()..=r.max_sample_rate()).contains(&PREFERRED_RATE)
+        })
+        .map_or(default, |r| r.with_sample_rate(PREFERRED_RATE))
+}
+
+fn picked(device: cpal::Device, config: cpal::SupportedStreamConfig, as_asked: bool) -> Picked {
+    let name = device
+        .description()
+        .map(|d| d.name().to_owned())
+        .unwrap_or_default();
     let format = config.sample_format();
     let config: cpal::StreamConfig = config.into();
-    let fill = make_fill(config.sample_rate);
-    let broken = Arc::new(AtomicBool::new(false));
-    let stream = for_format!(format, build_output(&device, &config, &broken, fill))?;
-    stream.play().map_err(|e| e.to_string())?;
-    Ok(Stream {
-        _stream: stream,
-        broken,
+    Picked {
+        device,
         rate: config.sample_rate,
+        config,
+        format,
+        name,
         as_asked,
-    })
+    }
+}
+
+impl Picked {
+    /// Opens it as a microphone, handing each block it hears to `heard`, as interleaved
+    /// frames of its channel count.
+    pub fn open_input<F>(&self, heard: F) -> Result<Stream, String>
+    where
+        F: FnMut(&[f32], usize) + Send + 'static,
+    {
+        let broken = Arc::new(AtomicBool::new(false));
+        let stream = for_format!(
+            self.format,
+            build_input(&self.device, &self.config, &broken, heard)
+        )?;
+        stream.play().map_err(|e| e.to_string())?;
+        Ok(Stream {
+            _stream: stream,
+            broken,
+        })
+    }
+
+    /// Opens it as speakers, playing what `fill` gives for each block: interleaved
+    /// frames of their channel count.
+    pub fn open_output<F>(&self, fill: F) -> Result<Stream, String>
+    where
+        F: FnMut(&mut [f32], usize) + Send + 'static,
+    {
+        let broken = Arc::new(AtomicBool::new(false));
+        let stream = for_format!(
+            self.format,
+            build_output(&self.device, &self.config, &broken, fill)
+        )?;
+        stream.play().map_err(|e| e.to_string())?;
+        Ok(Stream {
+            _stream: stream,
+            broken,
+        })
+    }
 }
 
 fn build_input<T>(

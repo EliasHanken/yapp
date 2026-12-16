@@ -191,7 +191,11 @@ async fn an_invite_link_joins_an_existing_account_to_a_workspace(pool: PgPool) {
 
     assert!(matches!(
         bob.join_workspace("not a link").await,
-        Err(ClientError::InvalidInvite)
+        Err(ClientError::NotAnInvite)
+    ));
+    assert!(matches!(
+        bob.join_workspace("").await,
+        Err(ClientError::NotAnInvite)
     ));
     let code = invite.link.rsplit_once("/i/").unwrap().1;
     let elsewhere = format!("https://elsewhere.example/i/{code}");
@@ -217,5 +221,54 @@ async fn an_invite_link_joins_an_existing_account_to_a_workspace(pool: PgPool) {
             .await
             .unwrap()
             .is_empty()
+    );
+}
+
+/// Behind a proxy, the inviter's app may reach the server on `127.0.0.1`; with
+/// `--public-origin` set, the links it makes name the address everyone else uses (#91),
+/// and the app still takes them as its own server's.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn invite_links_name_the_servers_public_origin(pool: PgPool) {
+    const PUBLIC: &str = "https://chat.example.org";
+    let config = yapp_server::app::Config {
+        public_origin: Some(PUBLIC.into()),
+        ..support::server_config()
+    };
+    let env = Env::with_config(pool, config).await;
+    let carol = env.client("carol").await;
+    let bob = env.client("bob").await;
+    let online = |c: &yapp_client_core::ClientHandle| c.connection() == ConnectionState::Online;
+    assert!(
+        eventually(Duration::from_secs(5), || async {
+            online(&carol) && online(&bob)
+        })
+        .await
+    );
+
+    let invite = carol
+        .create_workspace_invite(env.s.ws_b, 5, 24)
+        .await
+        .unwrap();
+    assert!(
+        invite.link.starts_with(&format!("{PUBLIC}/i/yapp_i_")),
+        "{} names the public origin",
+        invite.link
+    );
+
+    let code = invite.link.rsplit_once("/i/").unwrap().1;
+    let local = format!("{}/i/{code}", env.origin().as_str().trim_end_matches('/'));
+    assert!(
+        matches!(
+            bob.join_workspace("https://elsewhere.example/i/yapp_i_x")
+                .await,
+            Err(ClientError::Refused(_))
+        ),
+        "another server's link is still refused"
+    );
+    assert_eq!(bob.join_workspace(&invite.link).await.unwrap(), env.s.ws_b);
+    assert_eq!(
+        bob.join_workspace(&local).await.unwrap(),
+        env.s.ws_b,
+        "the address the app uses still counts as this server"
     );
 }

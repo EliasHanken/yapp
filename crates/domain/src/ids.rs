@@ -94,6 +94,19 @@ id_type!(
     StickerId
 );
 id_type!(
+    /// An app registered on an instance (ADR-0016). Not its manifest's id.
+    AppId
+);
+id_type!(
+    /// One app installed in one workspace.
+    InstallationId
+);
+id_type!(
+    /// One event for one installation (ADR-0016 section 4): the same on every retry, so a
+    /// bot deduplicates by it.
+    DeliveryId
+);
+id_type!(
     /// Client-generated idempotency key for a message send (ADR-0004).
     ClientMessageId
 );

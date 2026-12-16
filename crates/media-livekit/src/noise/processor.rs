@@ -18,6 +18,7 @@ use livekit::webrtc::native::capture_processing::CaptureProcessor;
 use super::budget::Budget;
 use super::clock::{self, Clock, SharedClock};
 use super::dfn3::Dfn3;
+use super::frames::{Counters, FrameCounts};
 use super::gain::Gain;
 use super::offload::{Offloaded, Timely};
 use super::resample::Resampler;
@@ -80,6 +81,8 @@ struct Shared {
     model: AtomicU8,
     /// What the processor and DFN3's hand-over time frames by.
     clock: SharedClock,
+    /// What became of the frames handed to DFN3.
+    frames: Counters,
 }
 
 /// Where DFN3 is, for a processor.
@@ -161,6 +164,11 @@ impl NoiseControl {
     pub(crate) fn running(&self) -> Running {
         Running::from_u8(self.0.running.load(Ordering::SeqCst))
     }
+
+    /// What became of the frames handed to DFN3 so far: late, in a burst, stood in for.
+    pub(crate) fn frames(&self) -> FrameCounts {
+        self.0.frames.read()
+    }
 }
 
 pub(crate) struct CaptureNoise {
@@ -212,6 +220,7 @@ impl CaptureNoise {
             offer: Mutex::new(None),
             model: AtomicU8::new(Model::NotLoaded as u8),
             clock,
+            frames: Counters::default(),
         });
         let mut processor = CaptureNoise {
             shared: shared.clone(),
@@ -335,10 +344,11 @@ impl CaptureNoise {
                     dfn3.restart();
                     self.used = Used::Dfn3;
                 }
-                let timely = dfn3.process(samples, &mut self.processed);
+                let handed = dfn3.process(samples, &mut self.processed);
                 samples.copy_from_slice(&self.processed);
+                self.shared.frames.note(handed);
                 // A missed frame in a burst isn't the model's fault: it had no time.
-                if self.dfn3_budget.record(timely == Timely::Late) {
+                if self.dfn3_budget.record(handed.timely == Timely::Late) {
                     self.dfn3_too_slow = true;
                 }
                 Running::Dfn3

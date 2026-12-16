@@ -180,9 +180,28 @@ fn golden_error() {
             error: ErrorDetail {
                 code: ErrorCode::NotFound,
                 message: "not found".into(),
+                limit: None,
             },
         },
     );
+    check(
+        "error_rate_limited",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::RateLimited,
+                message: "rate limited".into(),
+                limit: Some(RateLimitKind::Calls),
+            },
+        },
+    );
+}
+
+#[test]
+fn an_error_from_an_older_server_names_no_limit() {
+    let old: ErrorBody =
+        serde_json::from_str(r#"{"error":{"code":"rate_limited","message":"rate limited"}}"#)
+            .unwrap();
+    assert_eq!(old.error.limit, None);
 }
 
 #[test]
@@ -208,6 +227,7 @@ fn golden_gateway_frames() {
             session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
             presence: Presence::Online,
             max_attachment_bytes: None,
+            public_origin: None,
         }),
     );
     check(
@@ -219,6 +239,19 @@ fn golden_gateway_frames() {
             session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
             presence: Presence::Online,
             max_attachment_bytes: Some(25 * 1024 * 1024),
+            public_origin: None,
+        }),
+    );
+    check(
+        "frame_ready_with_public_origin",
+        &ServerFrame::Ready(Ready {
+            protocol: 1,
+            features: vec!["resume.v1".into()],
+            user: user(),
+            session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
+            presence: Presence::Online,
+            max_attachment_bytes: Some(25 * 1024 * 1024),
+            public_origin: Some("https://chat.example.org".into()),
         }),
     );
     check(
@@ -340,6 +373,7 @@ fn golden_sessions_and_password_change() {
             error: ErrorDetail {
                 code: ErrorCode::WrongPassword,
                 message: "current password is wrong".into(),
+                limit: None,
             },
         },
     );
@@ -422,6 +456,7 @@ fn golden_invites_and_registration() {
                 error: ErrorDetail {
                     code,
                     message: message.into(),
+                    limit: None,
                 },
             },
         );
@@ -543,6 +578,7 @@ fn workspace_management_types() {
             error: ErrorDetail {
                 code: ErrorCode::NameTaken,
                 message: "a channel with that name exists".into(),
+                limit: None,
             },
         },
     );
@@ -693,6 +729,7 @@ fn presence_types() {
             session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
             presence: Presence::Invisible,
             max_attachment_bytes: None,
+            public_origin: None,
         }),
     );
     check(

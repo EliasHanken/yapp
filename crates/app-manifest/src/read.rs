@@ -1,0 +1,446 @@
+//! From a parsed table to a [`Manifest`], checking every field and collecting every
+//! problem, each with its path.
+
+use std::collections::{BTreeSet, HashSet};
+
+use toml::{Table, Value};
+
+use crate::names::{check_key, check_name, one_line};
+use crate::{
+    Command, ConfigField, ConfigType, EventType, FORMAT, FieldError, HOST_API, Limits, Manifest,
+    ManifestErrors, ManifestId, Problem, Scope, Version, VersionReq, Widget, WidgetSlot, bounds,
+};
+
+const TOP: [&str; 12] = [
+    "manifest",
+    "id",
+    "name",
+    "version",
+    "description",
+    "host_api",
+    "scopes",
+    "events",
+    "commands",
+    "widgets",
+    "config",
+    "limits",
+];
+
+pub(crate) fn manifest(table: &Table) -> Result<Manifest, ManifestErrors> {
+    let mut r = Reader::default();
+    r.known(table, "", &TOP);
+
+    if let Some(format) = r.integer(table, "", "manifest", true)
+        && format != FORMAT
+    {
+        r.fail("manifest", Problem::UnsupportedFormat(format));
+    }
+    let id = r.parsed(table, "", "id", bounds::ID_CHARS, ManifestId::parse);
+    let name = r.text(table, "", "name", bounds::NAME_CHARS, true);
+    let version = r.parsed(table, "", "version", bounds::VERSION_CHARS, parse_version);
+    let description = r.text(table, "", "description", bounds::DESCRIPTION_CHARS, false);
+    let host_api = r.parsed(table, "", "host_api", bounds::VERSION_CHARS, parse_host_api);
+
+    let scopes = r.names(
+        table,
+        "scopes",
+        Scope::ALL.len(),
+        Scope::parse,
+        Problem::UnknownScope,
+    );
+    let granted: BTreeSet<Scope> = scopes.iter().map(|(_, s)| *s).collect();
+    let events = r.names(
+        table,
+        "events",
+        EventType::ALL.len(),
+        EventType::parse,
+        Problem::UnknownEvent,
+    );
+    for (path, event) in &events {
+        if let Some(scope) = event.required_scope()
+            && !granted.contains(&scope)
+        {
+            r.fail(path, Problem::NeedsScope(scope));
+        }
+    }
+
+    let commands = r.commands(table);
+    r.needs(&granted, "commands", !commands.is_empty(), Scope::Commands);
+    let widgets = r.widgets(table);
+    r.needs(&granted, "widgets", !widgets.is_empty(), Scope::Widgets);
+    let config = r.config(table);
+    let limits = r.limits(table);
+
+    if r.errors.is_empty()
+        && let (Some(id), Some(name), Some(version), Some(host_api)) = (id, name, version, host_api)
+    {
+        return Ok(Manifest {
+            id,
+            name,
+            version,
+            description,
+            host_api,
+            scopes: granted,
+            events: events.into_iter().map(|(_, e)| e).collect(),
+            commands,
+            widgets,
+            config,
+            limits,
+        });
+    }
+    Err(ManifestErrors::new(r.errors))
+}
+
+fn parse_version(text: &str) -> Result<Version, Problem> {
+    let version = Version::parse(text).map_err(|e| Problem::BadVersion(e.to_string()))?;
+    if version.build.is_empty() {
+        Ok(version)
+    } else {
+        // Build metadata doesn't count when comparing versions, so `1.0.0+a` and
+        // `1.0.0+b` would be two contents for one version.
+        Err(Problem::Invalid("can't carry build metadata (`+…`)"))
+    }
+}
+
+fn parse_host_api(text: &str) -> Result<VersionReq, Problem> {
+    let range = VersionReq::parse(text).map_err(|e| Problem::BadVersion(e.to_string()))?;
+    // semver writes a range out longer than it may be written (`1,1` becomes `^1, ^1`):
+    // bound the written-out form, the one canonical JSON holds, so it reads back.
+    if range.to_string().chars().count() > bounds::VERSION_CHARS {
+        return Err(Problem::TooLong {
+            max: bounds::VERSION_CHARS,
+        });
+    }
+    if range.matches(&HOST_API) {
+        Ok(range)
+    } else {
+        Err(Problem::HostApiUnsupported {
+            host: HOST_API.to_string(),
+        })
+    }
+}
+
+/// `prefix.key`, or `key` at the top.
+fn at(prefix: &str, key: &str) -> String {
+    if prefix.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{prefix}.{key}")
+    }
+}
+
+/// What an unknown name or key looked like, cut short so a huge one doesn't fill the
+/// error, and without hidden characters.
+fn shown(text: &str) -> String {
+    text.chars()
+        .filter(|c| !yapp_domain::has_hidden_characters(c.encode_utf8(&mut [0; 4])))
+        .take(40)
+        .collect()
+}
+
+/// Reads fields, collecting errors instead of stopping at the first.
+#[derive(Default)]
+struct Reader {
+    errors: Vec<FieldError>,
+}
+
+impl Reader {
+    fn fail(&mut self, field: &str, problem: Problem) {
+        self.errors.push(FieldError::new(field, problem));
+    }
+
+    /// Refuse every key `table` has beyond `keys`.
+    fn known(&mut self, table: &Table, prefix: &str, keys: &[&str]) {
+        for key in table.keys() {
+            if !keys.contains(&key.as_str()) {
+                self.fail(&at(prefix, &shown(key)), Problem::UnknownField);
+            }
+        }
+    }
+
+    fn value<'t>(
+        &mut self,
+        table: &'t Table,
+        prefix: &str,
+        key: &str,
+        required: bool,
+    ) -> Option<&'t Value> {
+        let value = table.get(key);
+        if value.is_none() && required {
+            self.fail(&at(prefix, key), Problem::Missing);
+        }
+        value
+    }
+
+    /// One line of text; `None` when absent, blank or wrong (and reported if it matters).
+    fn text(
+        &mut self,
+        table: &Table,
+        prefix: &str,
+        key: &str,
+        max: usize,
+        required: bool,
+    ) -> Option<String> {
+        let value = self.value(table, prefix, key, required)?;
+        let Some(text) = value.as_str() else {
+            self.fail(
+                &at(prefix, key),
+                Problem::WrongType {
+                    expected: "a string",
+                },
+            );
+            return None;
+        };
+        match one_line(text, max) {
+            Ok(Some(text)) => Some(text),
+            Ok(None) => {
+                if required {
+                    self.fail(&at(prefix, key), Problem::Empty);
+                }
+                None
+            }
+            Err(problem) => {
+                self.fail(&at(prefix, key), problem);
+                None
+            }
+        }
+    }
+
+    /// Required text that `parse` turns into something else.
+    fn parsed<T>(
+        &mut self,
+        table: &Table,
+        prefix: &str,
+        key: &str,
+        max: usize,
+        parse: impl FnOnce(&str) -> Result<T, Problem>,
+    ) -> Option<T> {
+        let text = self.text(table, prefix, key, max, true)?;
+        parse(&text)
+            .map_err(|problem| self.fail(&at(prefix, key), problem))
+            .ok()
+    }
+
+    fn integer(&mut self, table: &Table, prefix: &str, key: &str, required: bool) -> Option<i64> {
+        let value = self.value(table, prefix, key, required)?;
+        let integer = value.as_integer();
+        if integer.is_none() {
+            self.fail(
+                &at(prefix, key),
+                Problem::WrongType {
+                    expected: "a whole number",
+                },
+            );
+        }
+        integer
+    }
+
+    /// An optional limit, from 1 to `max`.
+    fn limit(&mut self, table: &Table, key: &str, max: i64) -> Option<u32> {
+        let value = self.integer(table, "limits", key, false)?;
+        let fits = (1..=max)
+            .contains(&value)
+            .then(|| u32::try_from(value).ok())
+            .flatten();
+        if fits.is_none() {
+            self.fail(&at("limits", key), Problem::OutOfRange { min: 1, max });
+        }
+        fits
+    }
+
+    fn boolean(&mut self, table: &Table, prefix: &str, key: &str) -> Option<bool> {
+        let value = self.value(table, prefix, key, false)?;
+        let boolean = value.as_bool();
+        if boolean.is_none() {
+            self.fail(
+                &at(prefix, key),
+                Problem::WrongType {
+                    expected: "true or false",
+                },
+            );
+        }
+        boolean
+    }
+
+    /// A top-level list of at most `max` items, each with its path; empty when absent.
+    fn list<'t>(&mut self, table: &'t Table, key: &str, max: usize) -> Vec<(String, &'t Value)> {
+        let Some(value) = table.get(key) else {
+            return Vec::new();
+        };
+        let Some(items) = value.as_array() else {
+            self.fail(key, Problem::WrongType { expected: "a list" });
+            return Vec::new();
+        };
+        if items.len() > max {
+            self.fail(key, Problem::TooMany { max });
+            return Vec::new();
+        }
+        items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| (format!("{key}[{i}]"), item))
+            .collect()
+    }
+
+    /// A list of tables, such as `[[commands]]`.
+    fn tables<'t>(&mut self, table: &'t Table, key: &str, max: usize) -> Vec<(String, &'t Table)> {
+        let mut tables = Vec::new();
+        for (path, item) in self.list(table, key, max) {
+            match item.as_table() {
+                Some(t) => tables.push((path, t)),
+                None => self.fail(
+                    &path,
+                    Problem::WrongType {
+                        expected: "a table",
+                    },
+                ),
+            }
+        }
+        tables
+    }
+
+    /// A list of known names, each at most once.
+    fn names<T: Copy + Ord>(
+        &mut self,
+        table: &Table,
+        key: &str,
+        max: usize,
+        parse: impl Fn(&str) -> Option<T>,
+        unknown: impl Fn(String) -> Problem,
+    ) -> Vec<(String, T)> {
+        let mut seen = BTreeSet::new();
+        let mut names = Vec::new();
+        for (path, item) in self.list(table, key, max) {
+            let Some(text) = item.as_str() else {
+                self.fail(
+                    &path,
+                    Problem::WrongType {
+                        expected: "a string",
+                    },
+                );
+                continue;
+            };
+            match parse(text) {
+                None => self.fail(&path, unknown(shown(text))),
+                Some(name) if !seen.insert(name) => self.fail(&path, Problem::Duplicate),
+                Some(name) => names.push((path, name)),
+            }
+        }
+        names
+    }
+
+    /// Report `field` needing `scope` when it's used without it.
+    fn needs(&mut self, granted: &BTreeSet<Scope>, field: &str, used: bool, scope: Scope) {
+        if used && !granted.contains(&scope) {
+            self.fail(field, Problem::NeedsScope(scope));
+        }
+    }
+
+    /// Report a name already used in its list.
+    fn unique(&mut self, seen: &mut HashSet<String>, path: &str, key: &str, name: &Option<String>) {
+        if let Some(name) = name
+            && !seen.insert(name.clone())
+        {
+            self.fail(&at(path, key), Problem::Duplicate);
+        }
+    }
+
+    fn commands(&mut self, table: &Table) -> Vec<Command> {
+        let mut seen = HashSet::new();
+        let mut commands = Vec::new();
+        for (path, t) in self.tables(table, "commands", bounds::COMMANDS) {
+            self.known(t, &path, &["name", "description", "usage"]);
+            let name = self.parsed(t, &path, "name", bounds::KEY_CHARS, named(check_name));
+            self.unique(&mut seen, &path, "name", &name);
+            let description = self.text(
+                t,
+                &path,
+                "description",
+                bounds::COMMAND_DESCRIPTION_CHARS,
+                true,
+            );
+            let usage = self.text(t, &path, "usage", bounds::USAGE_CHARS, false);
+            if let (Some(name), Some(description)) = (name, description) {
+                commands.push(Command {
+                    name,
+                    description,
+                    usage,
+                });
+            }
+        }
+        commands
+    }
+
+    fn widgets(&mut self, table: &Table) -> Vec<Widget> {
+        let mut seen = HashSet::new();
+        let mut widgets = Vec::new();
+        for (path, t) in self.tables(table, "widgets", bounds::WIDGETS) {
+            self.known(t, &path, &["id", "slot", "title"]);
+            let id = self.parsed(t, &path, "id", bounds::KEY_CHARS, named(check_name));
+            self.unique(&mut seen, &path, "id", &id);
+            let slot = self.parsed(t, &path, "slot", bounds::KEY_CHARS, |s| {
+                WidgetSlot::parse(s).ok_or(Problem::Invalid("must be `channel.details`"))
+            });
+            let title = self.text(t, &path, "title", bounds::TITLE_CHARS, true);
+            if let (Some(id), Some(slot), Some(title)) = (id, slot, title) {
+                widgets.push(Widget { id, slot, title });
+            }
+        }
+        widgets
+    }
+
+    fn config(&mut self, table: &Table) -> Vec<ConfigField> {
+        let mut seen = HashSet::new();
+        let mut fields = Vec::new();
+        for (path, t) in self.tables(table, "config", bounds::CONFIG_FIELDS) {
+            self.known(t, &path, &["key", "label", "type", "required"]);
+            let key = self.parsed(t, &path, "key", bounds::KEY_CHARS, named(check_key));
+            self.unique(&mut seen, &path, "key", &key);
+            let label = self.text(t, &path, "label", bounds::LABEL_CHARS, true);
+            let kind = self.parsed(t, &path, "type", bounds::KEY_CHARS, |s| {
+                ConfigType::parse(s)
+                    .ok_or(Problem::Invalid("must be `string`, `integer` or `boolean`"))
+            });
+            let required = self.boolean(t, &path, "required").unwrap_or(false);
+            if let (Some(key), Some(label), Some(kind)) = (key, label, kind) {
+                fields.push(ConfigField {
+                    key,
+                    label,
+                    kind,
+                    required,
+                });
+            }
+        }
+        fields
+    }
+
+    fn limits(&mut self, table: &Table) -> Limits {
+        let Some(value) = table.get("limits") else {
+            return Limits::default();
+        };
+        let Some(t) = value.as_table() else {
+            self.fail(
+                "limits",
+                Problem::WrongType {
+                    expected: "a table",
+                },
+            );
+            return Limits::default();
+        };
+        self.known(
+            t,
+            "limits",
+            &["writes_per_minute", "reads_per_minute", "writes_per_day"],
+        );
+        Limits {
+            writes_per_minute: self.limit(t, "writes_per_minute", bounds::WRITES_PER_MINUTE),
+            reads_per_minute: self.limit(t, "reads_per_minute", bounds::READS_PER_MINUTE),
+            writes_per_day: self.limit(t, "writes_per_day", bounds::WRITES_PER_DAY),
+        }
+    }
+}
+
+/// A name check that keeps the name.
+fn named(check: fn(&str) -> Result<(), Problem>) -> impl FnOnce(&str) -> Result<String, Problem> {
+    move |s| check(s).map(|()| s.to_owned())
+}

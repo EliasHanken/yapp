@@ -80,6 +80,7 @@ icons! {
     Muted => "mic-off",
     NewMessage => "message-circle-plus",
     Pending => "clock",
+    Limited => "timer",
     PrivateChannel => "lock",
     RateLimits => "gauge",
     Profile => "user",
@@ -96,6 +97,14 @@ icons! {
     SignOut => "log-out",
     Voice => "volume-2",
     NoiseSuppression => "audio-lines",
+    Share => "screen-share",
+    StopSharing => "screen-share-off",
+    Enlarge => "maximize-2",
+    Shrink => "minimize-2",
+    StopWatching => "eye-off",
+    ShowYourShare => "eye",
+    Window => "app-window",
+    Screen => "monitor",
 }
 
 /// Serves the bundled icons to GPUI (`Application::with_assets`).

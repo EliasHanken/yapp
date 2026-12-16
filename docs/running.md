@@ -48,7 +48,9 @@ Uploaded files are stored under `--data-dir` (default `./yapp-data`, or `YAPP_DA
 - Sharing a development server with friends through `tailscale serve` (or any other
   proxy on this machine)? Add `--trusted-proxy 127.0.0.1 --per-address-ipv6
   fd7a:115c:a1e0::/48`, or every friend shares one login limit as the proxy's address
-  (or, over IPv6, as the tailnet's one /64). See self-hosting.md, "Behind a reverse
+  (or, over IPv6, as the tailnet's one /64). Add `--public-origin
+  https://<machine>.<tailnet>.ts.net` too, or invite links made in your app name
+  `127.0.0.1`, which only works on your machine. See self-hosting.md, "Behind a reverse
   proxy instead".
 - The demo seed creates `alice`, `bob` and `carol`, with passwords
   `password-<name>-dev`.

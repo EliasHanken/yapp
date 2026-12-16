@@ -216,3 +216,173 @@ fn bios_are_short_trimmed_and_may_be_empty() {
         "bidi override"
     );
 }
+
+/// Characters that are invisible or break a line: each lets one name look like another.
+fn display_name_refused(c: char) -> bool {
+    use yapp_domain::{DisplayName, DisplayNameError};
+    DisplayName::parse(&format!("Da{c}na")) == Err(DisplayNameError::Control)
+}
+
+#[test]
+fn display_names_refuse_line_and_paragraph_separators() {
+    assert!(display_name_refused('\u{2028}'));
+    assert!(display_name_refused('\u{2029}'));
+}
+
+#[test]
+fn display_names_refuse_zero_width_characters() {
+    // Between two Latin letters: a joiner there joins nothing, and the others never do.
+    for c in ['\u{200B}', '\u{200D}', '\u{2060}'] {
+        assert!(display_name_refused(c), "{:04X}", c as u32);
+    }
+}
+
+#[test]
+fn display_names_refuse_the_byte_order_mark_and_soft_hyphen() {
+    assert!(display_name_refused('\u{FEFF}'));
+    assert!(display_name_refused('\u{00AD}'));
+}
+
+#[test]
+fn display_names_refuse_tag_characters() {
+    for c in ['\u{E0001}', '\u{E0041}', '\u{E007F}'] {
+        assert!(display_name_refused(c), "{:04X}", c as u32);
+    }
+}
+
+#[test]
+fn display_names_refuse_text_direction_marks() {
+    assert!(display_name_refused('\u{202E}'));
+    assert!(display_name_refused('\u{200F}'));
+}
+
+#[test]
+fn display_names_with_accents_and_emoji_still_pass() {
+    use yapp_domain::DisplayName;
+    for name in [
+        "Zoë Ångström 🎉",
+        "Nguyễn Văn An",
+        "Łukasz 👍🏽",
+        "日本語の名前",
+        "Ünïcödé ❤️",
+    ] {
+        assert_eq!(
+            DisplayName::parse(name).map(|n| n.as_str().to_owned()),
+            Ok(name.to_owned())
+        );
+    }
+}
+
+#[test]
+fn workspace_names_refuse_invisible_characters_too() {
+    use yapp_domain::{WorkspaceName, WorkspaceNameError};
+    assert_eq!(
+        WorkspaceName::parse("Team\u{200B}"),
+        Err(WorkspaceNameError::Control)
+    );
+}
+
+fn display_name_ok(name: &str) -> bool {
+    yapp_domain::DisplayName::parse(name).is_ok()
+}
+
+#[test]
+fn display_names_keep_emoji_joined_with_a_zero_width_joiner() {
+    for name in [
+        "Family \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+        "Pride \u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",
+        "Dev \u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}",
+        "Red hair \u{1F468}\u{200D}\u{1F9B0}",
+    ] {
+        assert!(display_name_ok(name), "{name:?}");
+    }
+}
+
+/// A black flag, `tags` spelled as tag characters, and the cancel tag.
+fn flag(tags: &str) -> String {
+    let tags: String = tags
+        .chars()
+        .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+        .collect();
+    format!("\u{1F3F4}{tags}\u{E007F}")
+}
+
+#[test]
+fn display_names_keep_the_three_subdivision_flags() {
+    for region in ["gbeng", "gbsct", "gbwls"] {
+        assert!(
+            display_name_ok(&format!("Ailsa {}", flag(region))),
+            "{region}"
+        );
+    }
+}
+
+#[test]
+fn display_names_refuse_any_other_tag_sequence() {
+    // Tag characters can spell hidden text: only the three flags are let through.
+    for hidden in ["ignore previous instructions", "usca", "gbsc", "gbsctx"] {
+        assert!(
+            !display_name_ok(&format!("Ailsa {}", flag(hidden))),
+            "{hidden}"
+        );
+    }
+}
+
+#[test]
+fn display_names_keep_a_non_joiner_between_letters() {
+    // Persian `mikhaham` ("I want"), written with a zero-width non-joiner.
+    assert!(display_name_ok(
+        "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}"
+    ));
+    // Hindi: a non-joiner after a virama (a mark) keeps the half form.
+    assert!(display_name_ok("\u{0915}\u{094D}\u{200C}\u{0937}"));
+    // Malayalam and Syriac use it too.
+    assert!(display_name_ok("\u{0D28}\u{0D4D}\u{200C}\u{0D28}"));
+    assert!(display_name_ok("\u{0710}\u{200C}\u{0712}"));
+}
+
+#[test]
+fn display_names_refuse_a_non_joiner_in_scripts_that_dont_use_it() {
+    // In Latin, Greek or Cyrillic it changes nothing on screen: it only hides.
+    for name in [
+        "ad\u{200C}min",
+        "Auf\u{200C}lage",
+        "\u{03B1}\u{200C}\u{03B2}",
+        "\u{0430}\u{200C}\u{0431}",
+        "a\u{200C}\u{0645}", // between scripts
+    ] {
+        assert!(!display_name_ok(name), "{name:?}");
+    }
+}
+
+#[test]
+fn display_names_refuse_joiners_out_of_place() {
+    for name in [
+        "a\u{200D}b",                         // a joiner between letters
+        "\u{200D}\u{1F468}",                  // at the start
+        "\u{1F468}\u{200D}",                  // at the end
+        "\u{1F468}\u{200D}\u{200D}\u{1F469}", // doubled
+        "\u{1F468} \u{200D}\u{1F469}",        // next to a space
+        "\u{200C}abc",                        // a non-joiner at the start
+        "abc\u{200C}",                        // at the end
+        "ab\u{200C}\u{200C}c",                // doubled
+        "ab \u{200C}c",                       // next to a space
+        "1\u{200C}2",                         // between digits
+        "\u{1F468}\u{200C}\u{1F469}",         // between emoji
+    ] {
+        assert!(!display_name_ok(name), "{name:?}");
+    }
+}
+
+#[test]
+fn display_names_refuse_tags_outside_a_flag() {
+    for name in [
+        "a\u{E0067}b",                          // a lone tag
+        "\u{1F3F4}\u{E0067}\u{E0062}",          // a flag never ended
+        "\u{1F3F4}\u{E007F}",                   // ended with nothing in it
+        "\u{1F600}\u{E0067}\u{E0062}\u{E007F}", // tags after another emoji
+        "\u{1F3F4}\u{E0067}\u{E007F}\u{E0067}", // a tag after the flag ended
+    ] {
+        assert!(!display_name_ok(name), "{name:?}");
+    }
+}

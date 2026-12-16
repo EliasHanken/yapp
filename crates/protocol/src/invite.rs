@@ -34,3 +34,22 @@ pub fn parse(input: &str) -> Option<InviteLink> {
         code: code.to_owned(),
     })
 }
+
+/// Whether the server `origin` names (`http://127.0.0.1:7171`, `http://localhost`,
+/// `http://[::1]:7171`) is the computer it's used on, so a link to it works for no one
+/// else.
+pub fn is_loopback(origin: &str) -> bool {
+    let rest = origin.trim();
+    let rest = rest.split_once("://").map_or(rest, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    let host = host.to_ascii_lowercase();
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => host == "localhost" || host.ends_with(".localhost"),
+    }
+}

@@ -19,7 +19,6 @@ use yapp_domain::{ChannelId, ChannelMedium};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::share::ShareKind;
 
-use crate::errors;
 use crate::form;
 use crate::icons::{Icon, Tooltip, icon, icon_button};
 use crate::popover;
@@ -312,19 +311,23 @@ impl Shell {
             .and_then(|s| s.quality())
     }
 
-    pub(crate) fn render_voice_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let channel = self.client.my_voice_channel()?;
-        let t = self.theme;
-        let c = t.colors;
-        let name = self
-            .workspaces
+    /// A call by the place it's in: its voice channel's name, or a conversation's people.
+    pub(crate) fn call_name(&self, channel: ChannelId) -> String {
+        self.workspaces
             .iter()
             .flat_map(|w| w.channels.iter())
             .find(|ch| ch.id == channel)
             .map(|ch| ch.name.clone())
             // A call in a direct or group conversation goes by its people.
             .or_else(|| self.direct_name(channel))
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn render_voice_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let channel = self.client.my_voice_channel()?;
+        let t = self.theme;
+        let c = t.colors;
+        let name = self.call_name(channel);
         let choice = self.client.voice_choice();
         let here = self.client.voice_here() == Some(channel);
         let call = self.client.call_state();
@@ -583,10 +586,8 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
-                        this.composer_error = Some(errors::user_message(&e, "the server"))
-                    }
-                    Err(e) => this.composer_error = Some(e.to_string()),
+                    Ok(Err(e)) => this.show_failure(None, &e, cx),
+                    Err(e) => this.show_problem(e.to_string()),
                 }
                 cx.notify();
             });

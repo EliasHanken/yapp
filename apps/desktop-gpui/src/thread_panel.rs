@@ -1,6 +1,8 @@
 //! The open thread, on the right in place of the details panel (ADR-0015): the message
-//! it's under, its replies (drawn like the channel's rows), and its own composer. Text
-//! sent there is queued like any message, so it goes out offline too.
+//! it's under, its replies (drawn like the channel's rows), and its own composer. It
+//! shows what the cache holds at once and catches up behind it; client-core keeps it
+//! caught up while it's open. Text sent there is queued like any message, so it goes
+//! out offline too, and what's typed and not sent is kept as the thread's draft.
 
 use std::time::Duration;
 
@@ -31,7 +33,7 @@ pub(crate) struct ThreadPanel {
     pub(crate) channel: ChannelId,
     pub(crate) root: MessageId,
     /// The message it's under, as this device holds it.
-    root_row: Option<MessageView>,
+    pub(crate) root_row: Option<MessageView>,
     pub(crate) list: MessageList,
     pub(crate) composer: ComposerState,
     /// Why the replies couldn't be fetched or a reply queued, until the next try.
@@ -47,8 +49,8 @@ impl ThreadPanel {
 }
 
 impl Shell {
-    /// Open the thread under `root` (a message in the open channel), fetch its newest
-    /// replies, and put the caret in its composer.
+    /// Open the thread under `root` (a message in the open channel) with the replies
+    /// held here and its draft, catch it up, and put the caret in its composer.
     pub(crate) fn open_thread(
         &mut self,
         root: &MessageView,
@@ -66,10 +68,11 @@ impl Shell {
             self.focus_composer_of(ComposeTarget::Thread, window, cx);
             return;
         }
+        self.leave_thread(cx);
         let view = match self.client.open_thread(channel, root_id) {
             Ok(view) => view,
             Err(e) => {
-                self.composer_error = Some(format!("Could not open the thread: {e}"));
+                self.show_problem(format!("Could not open the thread: {e}"));
                 cx.notify();
                 return;
             }
@@ -102,11 +105,13 @@ impl Shell {
             channel,
             root: root_id,
             root_row: Some(root.clone()),
-            list: MessageList::new(view),
+            list: MessageList::new_thread(view),
             composer: ComposerState::new(input),
             error: None,
             _subs: subs,
         });
+        self.restore_thread_draft(cx);
+        self.client.show_thread(Some((channel, root_id)));
         self.fetch_thread(channel, root_id, cx);
         self.focus_composer_of(ComposeTarget::Thread, window, cx);
         cx.notify();
@@ -114,13 +119,24 @@ impl Shell {
 
     /// Close the thread; the caret goes back to the channel's composer.
     pub(crate) fn close_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.thread = None;
+        self.leave_thread(cx);
         self.writing_in = ComposeTarget::Channel;
         self.focus_composer(window, cx);
         cx.notify();
     }
 
-    /// Fetch the newest replies: those sent while this device was away aren't pushed.
+    /// Close the thread, if one is open: keep what's typed in it, and stop keeping it
+    /// caught up.
+    pub(crate) fn leave_thread(&mut self, cx: &mut Context<Self>) {
+        if self.thread.is_none() {
+            return;
+        }
+        self.keep_thread_draft(cx);
+        self.thread = None;
+        self.client.show_thread(None);
+    }
+
+    /// Catch the replies up: those sent while this device was away aren't pushed.
     fn fetch_thread(&mut self, channel: ChannelId, root: MessageId, cx: &mut Context<Self>) {
         if self.fixture {
             return;
@@ -324,8 +340,8 @@ impl Shell {
         )
     }
 
-    /// The message the thread is under, at its top: who, when and what, without actions
-    /// (they're on its row in the channel).
+    /// The message the thread is under, at its top: who, when and everything it holds,
+    /// without actions (they're on its row in the channel).
     fn render_thread_root(&mut self, row: &MessageView, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
@@ -347,6 +363,23 @@ impl Shell {
             row.author.display_name,
             body.chars().take(280).collect::<String>()
         ));
+        // What the message holds, as in the channel: its text (custom emoji as images),
+        // then its files and GIF.
+        let text = (!row.body.trim().is_empty()).then(|| {
+            let rich = self.render_body_with_emoji(&row.body, c.ink);
+            div()
+                .text_size(px(t.size.body))
+                .line_height(px(MESSAGE_ROW))
+                .child(rich.unwrap_or_else(|| row.body.clone().into_any_element()))
+        });
+        let files = (!row.attachments.is_empty()).then(|| {
+            self.render_attachments(&row.attachments, cx)
+                .into_any_element()
+        });
+        let gif = row
+            .gif
+            .as_ref()
+            .map(|g| self.render_gif(g, row.local_id, cx));
         div()
             .id("thread-root")
             .role(Role::Article)
@@ -382,12 +415,9 @@ impl Shell {
                                     .child(time),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_size(px(t.size.body))
-                            .line_height(px(MESSAGE_ROW))
-                            .child(body),
-                    ),
+                    .children(text)
+                    .children(files)
+                    .children(gif),
             )
             .into_any_element()
     }

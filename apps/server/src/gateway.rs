@@ -1,6 +1,6 @@
 //! WebSocket gateway (ADR-0004, ADR-0007): hello → auth → ready → resume → live pump.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -51,7 +51,7 @@ impl Drop for TaskGauge {
 
 /// Best effort: a client that stopped reading never gets the close frame, and is
 /// dropped when the write times out.
-async fn close_with(socket: &mut WebSocket, code: u16, limit: Duration) {
+pub(crate) async fn close_with(socket: &mut WebSocket, code: u16, limit: Duration) {
     let frame = Message::Close(Some(CloseFrame {
         code,
         reason: Utf8Bytes::from_static(""),
@@ -60,7 +60,11 @@ async fn close_with(socket: &mut WebSocket, code: u16, limit: Duration) {
 }
 
 /// Every gateway write is bounded so a client that stops reading cannot pin a task.
-async fn send_bounded(socket: &mut WebSocket, msg: Message, limit: Duration) -> Result<(), ()> {
+pub(crate) async fn send_bounded(
+    socket: &mut WebSocket,
+    msg: Message,
+    limit: Duration,
+) -> Result<(), ()> {
     match tokio::time::timeout(limit, socket.send(msg)).await {
         Ok(Ok(())) => Ok(()),
         _ => Err(()),
@@ -169,6 +173,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
             session_expires_at: session.expires_at,
             presence: chosen,
             max_attachment_bytes: Some(state.config.max_attachment_bytes),
+            public_origin: state.config.public_origin.clone(),
         });
         send_frame(socket, &ready, state.config.send_timeout)
             .await
@@ -249,6 +254,9 @@ async fn resume(
     readable: &HashMap<ChannelId, Seq>,
     wants_threads: bool,
 ) -> Result<(), u16> {
+    // Channels sent `channel.reset`: their newest page brings the summaries in it, and
+    // the rest come when their thread is opened, so none are replayed one by one.
+    let mut reset = HashSet::new();
     for (channel, cursor) in &hello.resume {
         let Some(latest) = readable.get(channel).copied() else {
             send_frame(
@@ -266,7 +274,13 @@ async fn resume(
         // A client with nothing cached (cursor 0) only needs the newest page; replaying a
         // long history frame by frame would cost far more than one HTTP page.
         let fresh_and_long = cursor.get() == 0 && behind > i64::from(MAX_PAGE);
-        if behind < 0 || behind > state.config.replay_reset_threshold || fresh_and_long {
+        let threshold = state.config.replay_reset_threshold;
+        if behind < 0
+            || behind > threshold
+            || fresh_and_long
+            || (wants_threads && summaries_behind(state, *channel, hello).await? > threshold)
+        {
+            reset.insert(*channel);
             send_frame(
                 socket,
                 &ServerFrame::ChannelReset {
@@ -318,7 +332,10 @@ async fn resume(
                 *channel,
                 cursor.get() == 0,
                 since,
-                wants_threads,
+                Threads {
+                    replies: wants_threads,
+                    summaries: wants_threads && !reset.contains(channel),
+                },
             )
             .await?;
         }
@@ -326,10 +343,31 @@ async fn resume(
     Ok(())
 }
 
+/// How many of `channel`'s thread summaries changed since the client's revision cursor
+/// (counted up to just past the replay threshold).
+async fn summaries_behind(state: &AppState, channel: ChannelId, hello: &Hello) -> Result<i64, u16> {
+    let since = hello.revisions.get(&channel).copied().unwrap_or(0);
+    let cap = state.config.replay_reset_threshold.saturating_add(1);
+    crate::threads::changed_count(&state.pool, channel, since, cap)
+        .await
+        .map_err(|_| close::SERVER_RESTART)
+}
+
+/// What of threads a resumed connection is sent (ADR-0015).
+#[derive(Clone, Copy)]
+struct Threads {
+    /// Changes to replies only in a thread, as `thread.reply_updated`.
+    replies: bool,
+    /// The summaries that changed, as `thread.updated`.
+    summaries: bool,
+}
+
 /// Send the edits and deletes a client missed in `channel`, then `channel.revised`
 /// (ADR-0004 amendment). A client with nothing cached (`fresh`) fetches current state
 /// anyway, so it only gets the marker. Changes to thread-only replies go only to a
-/// client that speaks threads (`threads`), as `thread.reply_updated`.
+/// client that speaks threads, as `thread.reply_updated`, and so do the thread summaries
+/// that changed, as `thread.updated`, after them: a summary says how far its thread
+/// goes, so the client knows which replies it lacks (ADR-0015).
 async fn send_revisions(
     socket: &mut WebSocket,
     state: &AppState,
@@ -337,7 +375,7 @@ async fn send_revisions(
     channel: ChannelId,
     fresh: bool,
     since: Option<u64>,
-    threads: bool,
+    threads: Threads,
 ) -> Result<(), u16> {
     let up_to = messaging::last_rev(&state.pool, channel)
         .await
@@ -356,7 +394,7 @@ async fn send_revisions(
             for message in page {
                 after = message.rev;
                 let (frame, audience) = crate::threads::updated(message);
-                if audience == Audience::Threads && !threads {
+                if audience == Audience::Threads && !threads.replies {
                     continue;
                 }
                 send_frame(socket, &frame, state.config.send_timeout)
@@ -366,6 +404,9 @@ async fn send_revisions(
             if !more {
                 break;
             }
+        }
+        if threads.summaries {
+            send_thread_changes(socket, state, channel, since, up_to).await?;
         }
     }
     send_frame(
@@ -378,6 +419,35 @@ async fn send_revisions(
     )
     .await
     .map_err(|_| close::BAD_FRAME)
+}
+
+/// `thread.updated` for each of `channel`'s summaries that changed in `(since, up_to]`.
+async fn send_thread_changes(
+    socket: &mut WebSocket,
+    state: &AppState,
+    channel: ChannelId,
+    since: u64,
+    up_to: u64,
+) -> Result<(), u16> {
+    let mut after = since;
+    loop {
+        let (page, more) = crate::threads::changed(&state.pool, channel, after, up_to, MAX_PAGE)
+            .await
+            .map_err(|_| close::SERVER_RESTART)?;
+        for thread in page {
+            after = thread.rev;
+            send_frame(
+                socket,
+                &ServerFrame::ThreadUpdated { thread },
+                state.config.send_timeout,
+            )
+            .await
+            .map_err(|_| close::BAD_FRAME)?;
+        }
+        if !more {
+            return Ok(());
+        }
+    }
 }
 
 async fn kill_close(socket: &mut WebSocket, reason: KillReason, limit: Duration) -> u16 {

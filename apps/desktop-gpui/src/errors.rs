@@ -1,15 +1,23 @@
 //! What to tell people when a client call fails: advice, not internals.
 
+use std::time::Duration;
+
 use yapp_client_core::ClientError;
+use yapp_protocol::http::RateLimitKind;
 
 /// A sentence for `e`. `server` names the server in "can't reach" messages.
 pub fn user_message(e: &ClientError, server: &str) -> String {
     match e {
         ClientError::InvalidCredentials => "Wrong username or password.".into(),
         ClientError::WrongPassword => "The current password is wrong.".into(),
-        ClientError::RateLimited { retry_after_s } => {
-            format!("Too many attempts. Try again in {retry_after_s} s.")
-        }
+        ClientError::RateLimited {
+            retry_after_s,
+            limit,
+        } => format!(
+            "{}. Try again in {}.",
+            what_is_limited(*limit),
+            wait_clock(Duration::from_secs(*retry_after_s))
+        ),
         ClientError::Network(why) if why.contains("certificate") => format!(
             "Couldn't verify the certificate of {server}, so YAPP didn't connect. If you run \
              this server, check its certificate is valid for this address."
@@ -21,6 +29,9 @@ pub fn user_message(e: &ClientError, server: &str) -> String {
         ClientError::InvalidInvite => {
             "This invite can't be used. It may be used up, revoked or expired.".into()
         }
+        ClientError::NotAnInvite => "That doesn't look like an invite link. Paste the whole \
+                                     link, or the code starting with yapp_i_."
+            .into(),
         ClientError::UsernameTaken => "That username is taken.".into(),
         ClientError::InvalidPassword(why) | ClientError::InvalidAccount(why) => sentence(why),
         ClientError::Forbidden => "You don't have permission to do that.".into(),
@@ -32,6 +43,29 @@ pub fn user_message(e: &ClientError, server: &str) -> String {
         }
         other => sentence(&other.to_string()),
     }
+}
+
+/// What a limit holds back, in plain words, without a full stop.
+pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
+    match limit {
+        Some(RateLimitKind::Messages) => "You're sending messages too fast",
+        Some(RateLimitKind::Uploads) => "Too many uploads",
+        Some(RateLimitKind::Gifs) => "Too many GIF searches",
+        Some(RateLimitKind::NewConversations) => "Too many new conversations",
+        Some(RateLimitKind::Calls) => "Too many calls started",
+        Some(RateLimitKind::Reactions) => "Too many reactions",
+        Some(RateLimitKind::Search) => "Too many searches",
+        Some(RateLimitKind::Presence) => "Too many status changes",
+        Some(RateLimitKind::Voice) => "Too many mute and share changes",
+        Some(RateLimitKind::Unknown) | None => "Too many attempts",
+    }
+}
+
+/// A wait as minutes and seconds ("3:51", "0:09"), rounded up so it never shows 0:00
+/// while there's still time to wait.
+pub fn wait_clock(wait: Duration) -> String {
+    let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+    format!("{}:{:02}", secs / 60, secs % 60)
 }
 
 /// Capitalized, with a full stop.
@@ -56,8 +90,18 @@ mod tests {
                 "Wrong username or password.",
             ),
             (
-                ClientError::RateLimited { retry_after_s: 30 },
-                "Too many attempts. Try again in 30 s.",
+                ClientError::RateLimited {
+                    retry_after_s: 30,
+                    limit: None,
+                },
+                "Too many attempts. Try again in 0:30.",
+            ),
+            (
+                ClientError::RateLimited {
+                    retry_after_s: 231,
+                    limit: Some(RateLimitKind::Calls),
+                },
+                "Too many calls started. Try again in 3:51.",
             ),
             (
                 ClientError::Network("error sending request".into()),
@@ -78,12 +122,57 @@ mod tests {
             (ClientError::WrongPassword, "The current password is wrong."),
             (ClientError::UsernameTaken, "That username is taken."),
             (
+                ClientError::InvalidInvite,
+                "This invite can't be used. It may be used up, revoked or expired.",
+            ),
+            (
+                ClientError::NotAnInvite,
+                "That doesn't look like an invite link. Paste the whole link, or the code \
+                 starting with yapp_i_.",
+            ),
+            (
                 ClientError::InvalidAccount("username must be 2 to 32 characters".into()),
                 "Username must be 2 to 32 characters.",
             ),
         ];
         for (e, want) in cases {
             assert_eq!(user_message(&e, s), want);
+        }
+    }
+
+    #[test]
+    fn each_limit_says_what_was_limited() {
+        use RateLimitKind::*;
+        let cases = [
+            (Some(Messages), "You're sending messages too fast"),
+            (Some(Uploads), "Too many uploads"),
+            (Some(Gifs), "Too many GIF searches"),
+            (Some(NewConversations), "Too many new conversations"),
+            (Some(Calls), "Too many calls started"),
+            (Some(Reactions), "Too many reactions"),
+            (Some(Search), "Too many searches"),
+            (Some(Presence), "Too many status changes"),
+            (Some(Voice), "Too many mute and share changes"),
+            (Some(Unknown), "Too many attempts"),
+            (None, "Too many attempts"),
+        ];
+        for (limit, want) in cases {
+            assert_eq!(what_is_limited(limit), want, "{limit:?}");
+        }
+    }
+
+    #[test]
+    fn a_wait_reads_as_minutes_and_seconds_rounded_up() {
+        let cases = [
+            (Duration::from_secs(231), "3:51"),
+            (Duration::from_secs(9), "0:09"),
+            (Duration::from_millis(8_200), "0:09"),
+            (Duration::from_millis(1), "0:01"),
+            (Duration::ZERO, "0:00"),
+            (Duration::from_secs(3600), "60:00"),
+        ];
+        for (wait, want) in cases {
+            assert_eq!(wait_clock(wait), want, "{wait:?}");
         }
     }
 }

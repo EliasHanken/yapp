@@ -17,6 +17,7 @@ mod bridge;
 mod calls;
 mod channel_editor;
 mod composer;
+mod composer_notice;
 mod custom_emoji;
 mod details;
 mod draft_gif;
@@ -47,6 +48,7 @@ mod motion;
 mod muting;
 mod new_direct;
 mod new_item;
+mod notifications;
 mod palette;
 mod people;
 mod pins;
@@ -63,6 +65,9 @@ mod segmented;
 mod selectable_text;
 mod selection;
 mod settings;
+mod share;
+mod share_picker;
+mod share_video;
 mod shell;
 mod sign_in;
 mod sounds;
@@ -81,6 +86,7 @@ mod unread;
 mod user_card;
 mod views;
 mod voice;
+mod watching;
 mod welcome;
 
 use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, size};
@@ -128,6 +134,8 @@ fn main() {
     let app = gpui_platform::application().with_assets(icons::Assets);
     app.on_reopen(lifecycle::bring_back);
     app.run(move |cx: &mut App| {
+        // Before any window or notification: Windows toasts need an AppUserModelID.
+        cx.set_app_identity(notifications::APP_ID, notifications::APP_NAME);
         flags::register(cx);
         bind_keys(cx);
         text_input::bind_keys(cx);

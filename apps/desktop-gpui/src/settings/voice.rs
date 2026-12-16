@@ -1,5 +1,5 @@
 //! Voice settings for this device, in sections: Input (the microphone, its meter and
-//! "Check my mic"), Output (the speakers), Noise suppression, Mode (open mic or
+//! "Test my mic"), Output (the speakers), Noise suppression, Mode (open mic or
 //! push-to-talk and its key) and Advanced (input sensitivity), folded away at first.
 //!
 //! The microphone is opened for the meter while this page is open, and closed as it

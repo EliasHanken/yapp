@@ -8,8 +8,9 @@
 //! Frames reach client-core as they are decoded. On macOS the decoder (VideoToolbox)
 //! hands IOSurface-backed NV12 `CVPixelBuffer`s, the format GPUI's `surface` draws, and
 //! they are passed on as they are ([`PixelBuffer`]), without a copy. Anything else is
-//! kept as the decoder's I420 ([`Decoded`]) and converted to BGRA only for a frame the
-//! UI takes ([`bgra`]): a frame replaced before it is drawn costs no conversion.
+//! the decoder's I420, converted to BGRA here, on the reader's task: the UI thread only
+//! wraps the bytes. (A frame replaced before it is drawn was converted for nothing; a
+//! share is converted only while watched.)
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -168,24 +169,13 @@ fn share_frame(frame: &BoxVideoFrame) -> ShareFrame {
     ShareFrame {
         width,
         height,
-        // A software decoder's frame is I420 already: this takes a reference, no copy.
-        picture: Picture::Native(Arc::new(Decoded(buffer.to_i420()))),
+        // A software decoder's frame is I420 already: `to_i420` takes a reference.
+        picture: Picture::Bgra(Arc::new(bgra(&buffer.to_i420()))),
     }
 }
 
-/// A decoded frame kept as the decoder's I420, for [`bgra`].
-pub struct Decoded(I420Buffer);
-
-/// `frame`'s pixels as BGRA, rows of `width * 4` bytes: converted now, for a frame the
-/// UI draws that way (everywhere but macOS's `surface`).
-pub fn bgra(frame: &ShareFrame) -> Option<Arc<[u8]>> {
-    let Picture::Native(native) = &frame.picture else {
-        return match &frame.picture {
-            Picture::Bgra(pixels) => Some(pixels.clone()),
-            Picture::Native(_) => None,
-        };
-    };
-    let Decoded(buffer) = native.downcast_ref::<Decoded>()?;
+/// `buffer`'s pixels as BGRA, rows of `width * 4` bytes, top first.
+pub(crate) fn bgra(buffer: &I420Buffer) -> Vec<u8> {
     let (width, height) = (buffer.width(), buffer.height());
     let stride = width * 4;
     let mut bgra = vec![0u8; stride as usize * height as usize];
@@ -199,7 +189,7 @@ pub fn bgra(frame: &ShareFrame) -> Option<Arc<[u8]>> {
         width as i32,
         height as i32,
     );
-    Some(Arc::from(bgra))
+    bgra
 }
 
 /// A decoded frame as the decoder left it (macOS): an IOSurface-backed NV12
@@ -221,12 +211,41 @@ mod pixel {
 
     impl PixelBuffer {
         /// The decoder's own buffer behind `buffer`, if it has one.
-        pub(super) fn of(buffer: &dyn VideoBuffer) -> Option<PixelBuffer> {
+        pub(crate) fn of(buffer: &dyn VideoBuffer) -> Option<PixelBuffer> {
             let raw = buffer.as_native()?.get_cv_pixel_buffer();
             let raw = NonNull::new(raw.cast::<CVPixelBuffer>())?;
             // SAFETY: a live CVPixelBuffer owned by this frame. libwebrtc doesn't add a
             // reference for us, so we take our own for as long as we keep it.
             Some(PixelBuffer(unsafe { CFRetained::retain(raw) }))
+        }
+    }
+
+    impl PixelBuffer {
+        /// The top `rows` rows of its luma (its first plane, Y of NV12), and the bytes
+        /// from one row to the next; `None` if it can't be read.
+        pub(crate) fn top_luma(&self, rows: usize) -> Option<(Vec<u8>, usize)> {
+            use objc2_core_video::{
+                CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
+                CVPixelBufferGetHeightOfPlane, CVPixelBufferLockBaseAddress,
+                CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+            };
+            let buffer: &objc2_core_video::CVPixelBuffer = &self.0;
+            let read_only = CVPixelBufferLockFlags::ReadOnly;
+            // SAFETY: locked for reading as CoreVideo asks, and unlocked below.
+            if unsafe { CVPixelBufferLockBaseAddress(buffer, read_only) } != 0 {
+                return None;
+            }
+            let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0).cast::<u8>();
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0);
+            let rows = rows.min(CVPixelBufferGetHeightOfPlane(buffer, 0));
+            let luma = (!base.is_null()).then(|| {
+                // SAFETY: plane 0 holds `stride` bytes for each of its rows, and the
+                // buffer stays locked (so mapped) while they are copied.
+                unsafe { std::slice::from_raw_parts(base, stride * rows) }.to_vec()
+            });
+            // SAFETY: the lock taken above.
+            unsafe { CVPixelBufferUnlockBaseAddress(buffer, read_only) };
+            luma.map(|luma| (luma, stride))
         }
     }
 
@@ -270,21 +289,21 @@ mod tests {
     }
 
     #[test]
-    fn a_decoded_frame_is_converted_to_bgra_only_when_asked() {
+    fn a_decoded_frame_arrives_as_bgra_converted_off_the_ui_thread() {
         // Mid grey, then a full red: Y, U, V in BT.601 limited range.
         let grey = share_frame(&decoded(126, 128, 128));
         assert_eq!((grey.width, grey.height), (4, 2));
-        assert!(
-            matches!(grey.picture, Picture::Native(_)),
-            "not converted on arrival"
-        );
-        let pixels = bgra(&grey).expect("converted when taken");
+        let Picture::Bgra(pixels) = &grey.picture else {
+            panic!("converted as it arrives, on the reader's task");
+        };
         assert_eq!(pixels.len(), 4 * 2 * 4);
         for px in pixels.chunks(4) {
             assert!(px[0].abs_diff(128) <= 2 && px[1] == px[0] && px[2] == px[0]);
             assert_eq!(px[3], 255);
         }
-        let red = bgra(&share_frame(&decoded(82, 90, 240))).unwrap();
+        let Picture::Bgra(red) = share_frame(&decoded(82, 90, 240)).picture else {
+            panic!("bgra");
+        };
         assert!(
             red[2] > 240 && red[1] < 10 && red[0] < 10,
             "{:?}",

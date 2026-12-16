@@ -1,0 +1,502 @@
+//! Installations: an app in a workspace, approved by its owner or an admin, with a bot
+//! user and the bot's token. Every step is in the workspace's audit log.
+//!
+//! Only owners and admins manage installations: to members they are `Forbidden`, and to
+//! anyone outside the workspace they don't exist (`NotFound`).
+
+use sqlx::{FromRow, PgConnection, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
+use yapp_app_manifest::Manifest;
+use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
+use yapp_protocol::apps::{Approval, InstallAppRequest, InstallationDto, PendingUpgradeDto};
+use yapp_protocol::http::AuditAction;
+
+use crate::apps::outbox;
+use crate::apps::registry::{manifest_value, stored};
+use crate::apps::rules::{self, Upgrade};
+use crate::auth::{random_token, token_hash};
+use crate::error::AppError;
+use crate::moderation;
+use crate::profiles::user_dto;
+use crate::workspaces;
+
+/// Installations with their app, approved version, latest version and bot, filtered by
+/// `$where`. A macro so each query stays a `&'static str` literal.
+macro_rules! installations_where {
+    ($where:literal) => {
+        concat!(
+            "SELECT i.id, i.app_id, i.workspace_id, i.enabled, i.created_at, ",
+            "a.killed_at IS NOT NULL AS killed, v.version, v.manifest, v.scopes, ",
+            "l.version AS latest_version, l.scopes AS latest_scopes, l.id <> v.id AS pending, ",
+            "u.id AS bot_id, u.username AS bot_username, u.display_name AS bot_display_name, ",
+            "u.avatar_id AS bot_avatar ",
+            "FROM app_installations i JOIN apps a ON a.id = i.app_id ",
+            "JOIN app_versions v ON v.id = i.version_id JOIN users u ON u.id = i.bot_id ",
+            "CROSS JOIN LATERAL (SELECT lv.id, lv.version, lv.scopes FROM app_versions lv ",
+            "WHERE lv.app_id = i.app_id ORDER BY lv.ordinal DESC LIMIT 1) l WHERE ",
+            $where
+        )
+    };
+}
+
+/// Prefix of every bot token, so a leaked one is recognizable (sessions use `yapp_s_`).
+pub const BOT_TOKEN_PREFIX: &str = "yapp_b_";
+/// Tries at a free bot username (`poll-bot`, `poll-bot-2`, …) before giving up.
+const USERNAME_ATTEMPTS: u32 = 100;
+
+/// Is `user` a bot?
+pub async fn is_bot(db: &mut PgConnection, user: UserId) -> Result<bool, AppError> {
+    let kind: Option<String> = sqlx::query_scalar("SELECT kind FROM users WHERE id = $1")
+        .bind(user.as_uuid())
+        .fetch_optional(db)
+        .await?;
+    Ok(kind.as_deref() == Some("bot"))
+}
+
+/// An app's version, as stored.
+#[derive(FromRow)]
+struct VersionRow {
+    id: Uuid,
+    version: String,
+    manifest: String,
+}
+
+/// The latest version of `app`.
+async fn latest_version(db: &mut PgConnection, app: AppId) -> Result<VersionRow, AppError> {
+    Ok(sqlx::query_as(
+        "SELECT id, version, manifest FROM app_versions WHERE app_id = $1 \
+         ORDER BY ordinal DESC LIMIT 1",
+    )
+    .bind(app.as_uuid())
+    .fetch_one(db)
+    .await?)
+}
+
+/// Install `request`'s app into `workspace` as `actor`, an owner or admin, approving
+/// exactly the version and scopes they were shown. Returns the installation and its
+/// bot's token, which is never shown again.
+pub async fn install(
+    pool: &PgPool,
+    actor: UserId,
+    workspace: WorkspaceId,
+    request: &InstallAppRequest,
+) -> Result<(InstallationDto, String), AppError> {
+    let mut tx = pool.begin().await?;
+    workspaces::ensure_manager_in(&mut tx, actor, workspace).await?;
+    // Shared with other installs, exclusive with uploads and the kill switch: the
+    // version approved below stays the latest until this commits.
+    let killed: Option<bool> =
+        sqlx::query_scalar("SELECT killed_at IS NOT NULL FROM apps WHERE id = $1 FOR SHARE")
+            .bind(request.app_id.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await?;
+    if killed.ok_or(AppError::NotFound)? {
+        return Err(AppError::AppKilled);
+    }
+    let latest = latest_version(&mut tx, request.app_id).await?;
+    let manifest = stored(&latest.manifest)?;
+    if !rules::approval_matches(&request.approval, &latest.version, manifest.scopes()) {
+        return Err(AppError::ManifestChanged);
+    }
+
+    let bot = create_bot(&mut tx, &manifest).await?;
+    sqlx::query("INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, 'member')")
+        .bind(workspace.as_uuid())
+        .bind(bot.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    let id = InstallationId::new();
+    let inserted = sqlx::query(
+        "INSERT INTO app_installations (id, app_id, workspace_id, bot_id, version_id) \
+         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (app_id, workspace_id) DO NOTHING",
+    )
+    .bind(id.as_uuid())
+    .bind(request.app_id.as_uuid())
+    .bind(workspace.as_uuid())
+    .bind(bot.as_uuid())
+    .bind(latest.id)
+    .execute(&mut *tx)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        // Dropping the transaction takes back the bot made above.
+        return Err(AppError::AppInstalled(
+            "this app is already installed in this workspace",
+        ));
+    }
+    let token = set_token(&mut tx, id).await?;
+    outbox::member_joined(&mut tx, workspace, bot).await?;
+    outbox::app_installed(
+        &mut tx,
+        id,
+        &latest.version,
+        rules::scope_names(manifest.scopes()),
+    )
+    .await?;
+    let detail = rules::version_detail(manifest.name(), &latest.version, manifest.scopes());
+    moderation::record(
+        &mut tx,
+        workspace,
+        actor,
+        AuditAction::AppInstalled,
+        Some(bot),
+        &detail,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((installation_dto(pool, id).await?, token))
+}
+
+/// A new bot user for `manifest`'s app: named after it, with no usable password.
+async fn create_bot(db: &mut PgConnection, manifest: &Manifest) -> Result<UserId, AppError> {
+    let id = UserId::new();
+    for attempt in 1..=USERNAME_ATTEMPTS {
+        let username = rules::bot_username(manifest.id().last_segment(), attempt);
+        // `!` is not a password hash, so nothing verifies against it; sign-in also
+        // refuses bots outright.
+        let inserted = sqlx::query(
+            "INSERT INTO users (id, username, display_name, password_hash, kind) \
+             VALUES ($1, $2, $3, '!', 'bot') ON CONFLICT ((lower(username))) DO NOTHING",
+        )
+        .bind(id.as_uuid())
+        .bind(username.as_str())
+        .bind(manifest.name())
+        .execute(&mut *db)
+        .await?;
+        if inserted.rows_affected() == 1 {
+            return Ok(id);
+        }
+    }
+    Err(AppError::Internal(anyhow::anyhow!(
+        "no free username for a bot of {}",
+        manifest.id()
+    )))
+}
+
+/// Give `installation`'s bot a new token, replacing any it had. Returns the token.
+async fn set_token(
+    db: &mut PgConnection,
+    installation: InstallationId,
+) -> Result<String, AppError> {
+    let token = random_token(BOT_TOKEN_PREFIX)?;
+    sqlx::query(
+        "INSERT INTO bot_tokens (installation_id, token_hash) VALUES ($1, $2) \
+         ON CONFLICT (installation_id) DO UPDATE SET token_hash = $2, created_at = now()",
+    )
+    .bind(installation.as_uuid())
+    .bind(token_hash(&token))
+    .execute(db)
+    .await?;
+    Ok(token)
+}
+
+/// A new version of `app` was uploaded: move each installation to it if it asks for
+/// nothing that installation hasn't approved, or record that it waits for approval.
+pub(crate) async fn offer_version(
+    db: &mut PgConnection,
+    app: AppId,
+    version: Uuid,
+    manifest: &Manifest,
+) -> Result<(), AppError> {
+    let installed: Vec<(Uuid, Uuid, Uuid, Vec<String>)> = sqlx::query_as(
+        "SELECT i.id, i.workspace_id, i.bot_id, v.scopes FROM app_installations i \
+         JOIN app_versions v ON v.id = i.version_id WHERE i.app_id = $1 FOR UPDATE OF i",
+    )
+    .bind(app.as_uuid())
+    .fetch_all(&mut *db)
+    .await?;
+    let detail = rules::version_detail(
+        manifest.name(),
+        &manifest.version().to_string(),
+        manifest.scopes(),
+    );
+    for (installation, workspace, bot, approved) in installed {
+        let (workspace, bot) = (WorkspaceId::from_uuid(workspace), UserId::from_uuid(bot));
+        let action = match rules::upgrade(&rules::scopes_from(&approved), manifest.scopes()) {
+            Upgrade::Automatic => {
+                move_to(
+                    db,
+                    InstallationId::from_uuid(installation),
+                    bot,
+                    version,
+                    manifest,
+                )
+                .await?;
+                AuditAction::AppUpgraded
+            }
+            Upgrade::NeedsApproval => AuditAction::AppUpgradeRequested,
+        };
+        moderation::record_without_actor(db, workspace, action, Some(bot), &detail).await?;
+    }
+    Ok(())
+}
+
+/// Run `installation` on `version`; its bot takes the version's name.
+async fn move_to(
+    db: &mut PgConnection,
+    installation: InstallationId,
+    bot: UserId,
+    version: Uuid,
+    manifest: &Manifest,
+) -> Result<(), AppError> {
+    sqlx::query("UPDATE app_installations SET version_id = $2 WHERE id = $1")
+        .bind(installation.as_uuid())
+        .bind(version)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("UPDATE users SET display_name = $2 WHERE id = $1")
+        .bind(bot.as_uuid())
+        .bind(manifest.name())
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// What a manager's change needs to know about an installation.
+#[derive(FromRow)]
+struct Managed {
+    workspace_id: Uuid,
+    bot_id: Uuid,
+    version_id: Uuid,
+    manifest: String,
+}
+
+/// Lock `installation` for a change by `actor`, who must manage its workspace.
+async fn managed(
+    db: &mut PgConnection,
+    actor: UserId,
+    installation: InstallationId,
+) -> Result<Managed, AppError> {
+    let row: Option<Managed> = sqlx::query_as(
+        "SELECT i.workspace_id, i.bot_id, i.version_id, v.manifest \
+         FROM app_installations i JOIN app_versions v ON v.id = i.version_id \
+         WHERE i.id = $1 FOR UPDATE OF i",
+    )
+    .bind(installation.as_uuid())
+    .fetch_optional(&mut *db)
+    .await?;
+    let row = row.ok_or(AppError::NotFound)?;
+    workspaces::ensure_manager_in(db, actor, WorkspaceId::from_uuid(row.workspace_id)).await?;
+    Ok(row)
+}
+
+/// Approve the version `installation`'s app has waiting, exactly as `approval` names it.
+pub async fn approve_upgrade(
+    pool: &PgPool,
+    actor: UserId,
+    installation: InstallationId,
+    approval: &Approval,
+) -> Result<InstallationDto, AppError> {
+    let mut tx = pool.begin().await?;
+    // The app row first, shared, then the installation: the order an upload takes them
+    // in (app, then its installations), so the two never wait on each other in a
+    // deadlock. Holding the app also keeps an upload from landing mid-approval.
+    let app: Option<Uuid> =
+        sqlx::query_scalar("SELECT app_id FROM app_installations WHERE id = $1")
+            .bind(installation.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await?;
+    let app = AppId::from_uuid(app.ok_or(AppError::NotFound)?);
+    sqlx::query("SELECT 1 FROM apps WHERE id = $1 FOR SHARE")
+        .bind(app.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    // An installation never changes app, so `app` still holds once it's locked.
+    let row = managed(&mut tx, actor, installation).await?;
+    let latest = latest_version(&mut tx, app).await?;
+    if latest.id == row.version_id {
+        return Err(AppError::InvalidRequest(
+            "no version of this app is waiting for approval".into(),
+        ));
+    }
+    let manifest = stored(&latest.manifest)?;
+    if !rules::approval_matches(approval, &latest.version, manifest.scopes()) {
+        return Err(AppError::ManifestChanged);
+    }
+    let bot = UserId::from_uuid(row.bot_id);
+    move_to(&mut tx, installation, bot, latest.id, &manifest).await?;
+    let detail = rules::version_detail(manifest.name(), &latest.version, manifest.scopes());
+    let workspace = WorkspaceId::from_uuid(row.workspace_id);
+    moderation::record(
+        &mut tx,
+        workspace,
+        actor,
+        AuditAction::AppUpgradeApproved,
+        Some(bot),
+        &detail,
+    )
+    .await?;
+    tx.commit().await?;
+    installation_dto(pool, installation).await
+}
+
+/// Disable or enable `installation`. A disabled bot's token is refused and it gets no
+/// events; enabling resumes from then on.
+pub async fn set_enabled(
+    pool: &PgPool,
+    actor: UserId,
+    installation: InstallationId,
+    enabled: bool,
+) -> Result<InstallationDto, AppError> {
+    let mut tx = pool.begin().await?;
+    let row = managed(&mut tx, actor, installation).await?;
+    let changed =
+        sqlx::query("UPDATE app_installations SET enabled = $2 WHERE id = $1 AND enabled <> $2")
+            .bind(installation.as_uuid())
+            .bind(enabled)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    if changed > 0 {
+        let action = if enabled {
+            AuditAction::AppEnabled
+        } else {
+            AuditAction::AppDisabled
+        };
+        let name = stored(&row.manifest)?.name().to_owned();
+        let workspace = WorkspaceId::from_uuid(row.workspace_id);
+        moderation::record(
+            &mut tx,
+            workspace,
+            actor,
+            action,
+            Some(UserId::from_uuid(row.bot_id)),
+            &name,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    installation_dto(pool, installation).await
+}
+
+/// Replace `installation`'s bot token. The old one stops working at once.
+pub async fn rotate_token(
+    pool: &PgPool,
+    actor: UserId,
+    installation: InstallationId,
+) -> Result<String, AppError> {
+    let mut tx = pool.begin().await?;
+    let row = managed(&mut tx, actor, installation).await?;
+    let token = set_token(&mut tx, installation).await?;
+    let name = stored(&row.manifest)?.name().to_owned();
+    let workspace = WorkspaceId::from_uuid(row.workspace_id);
+    let bot = Some(UserId::from_uuid(row.bot_id));
+    moderation::record(
+        &mut tx,
+        workspace,
+        actor,
+        AuditAction::AppTokenRotated,
+        bot,
+        &name,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(token)
+}
+
+/// Uninstall: the installation and its token go, its bot leaves the workspace and its
+/// channels. The bot's user stays, so its messages keep an author. Returns the bot.
+pub async fn uninstall(
+    pool: &PgPool,
+    actor: UserId,
+    installation: InstallationId,
+) -> Result<UserId, AppError> {
+    let mut tx = pool.begin().await?;
+    let row = managed(&mut tx, actor, installation).await?;
+    let (workspace, bot) = (
+        WorkspaceId::from_uuid(row.workspace_id),
+        UserId::from_uuid(row.bot_id),
+    );
+    outbox::app_uninstalled(&mut tx, installation).await?;
+    sqlx::query("DELETE FROM app_installations WHERE id = $1")
+        .bind(installation.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    workspaces::remove_in(&mut tx, actor, workspace, bot).await?;
+    let name = stored(&row.manifest)?.name().to_owned();
+    moderation::record(
+        &mut tx,
+        workspace,
+        actor,
+        AuditAction::AppUninstalled,
+        Some(bot),
+        &name,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(bot)
+}
+
+/// The installations in `workspace`, for `actor`, an owner or admin.
+pub async fn list(
+    pool: &PgPool,
+    actor: UserId,
+    workspace: WorkspaceId,
+) -> Result<Vec<InstallationDto>, AppError> {
+    workspaces::ensure_manager(pool, actor, workspace).await?;
+    let rows: Vec<InstallationRow> = sqlx::query_as(installations_where!(
+        "i.workspace_id = $1 ORDER BY i.created_at, i.id"
+    ))
+    .bind(workspace.as_uuid())
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(InstallationRow::into_dto).collect()
+}
+
+/// `installation` as its managers see it (the caller checked they may).
+async fn installation_dto(
+    pool: &PgPool,
+    installation: InstallationId,
+) -> Result<InstallationDto, AppError> {
+    let row: InstallationRow = sqlx::query_as(installations_where!("i.id = $1"))
+        .bind(installation.as_uuid())
+        .fetch_one(pool)
+        .await?;
+    row.into_dto()
+}
+
+#[derive(FromRow)]
+struct InstallationRow {
+    id: Uuid,
+    app_id: Uuid,
+    workspace_id: Uuid,
+    enabled: bool,
+    created_at: OffsetDateTime,
+    killed: bool,
+    version: String,
+    manifest: String,
+    scopes: Vec<String>,
+    latest_version: String,
+    latest_scopes: Vec<String>,
+    pending: bool,
+    bot_id: Uuid,
+    bot_username: String,
+    bot_display_name: String,
+    bot_avatar: Option<Uuid>,
+}
+
+impl InstallationRow {
+    fn into_dto(self) -> Result<InstallationDto, AppError> {
+        Ok(InstallationDto {
+            id: InstallationId::from_uuid(self.id),
+            app_id: AppId::from_uuid(self.app_id),
+            workspace_id: WorkspaceId::from_uuid(self.workspace_id),
+            bot: user_dto(
+                self.bot_id,
+                self.bot_username,
+                self.bot_display_name,
+                self.bot_avatar,
+            ),
+            manifest: manifest_value(&self.manifest)?,
+            version: self.version,
+            scopes: self.scopes,
+            enabled: self.enabled,
+            killed: self.killed,
+            pending_upgrade: self.pending.then_some(PendingUpgradeDto {
+                version: self.latest_version,
+                scopes: self.latest_scopes,
+            }),
+            installed_at: self.created_at,
+        })
+    }
+}

@@ -20,11 +20,12 @@ use livekit::webrtc::native::capture_processing::CaptureProcessor;
 
 use super::clock::{self, SharedClock, TestClock};
 use super::dfn3::Dfn3;
+use super::frames::FrameCounts;
 use super::offload::Offloaded;
 use super::rnnoise::Rnnoise;
 use super::{CaptureNoise, FRAME, NoiseControl, Running, Suppressor};
 
-fn fixture(name: &str) -> Vec<f32> {
+pub(super) fn fixture(name: &str) -> Vec<f32> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(name);
@@ -40,11 +41,11 @@ fn fixture(name: &str) -> Vec<f32> {
 
 /// Where the fixture has noise alone: its first second (after the suppressors' first
 /// 300 ms, while they settle) and its last 0.4 s.
-fn noise_only(len: usize) -> Vec<std::ops::Range<usize>> {
+pub(super) fn noise_only(len: usize) -> Vec<std::ops::Range<usize>> {
     vec![14_400..48_000, len - 19_200..len]
 }
 
-fn power(x: &[f32], ranges: &[std::ops::Range<usize>]) -> f64 {
+pub(super) fn power(x: &[f32], ranges: &[std::ops::Range<usize>]) -> f64 {
     let (mut sum, mut n) = (0.0, 0);
     for r in ranges {
         for s in &x[r.clone()] {
@@ -55,7 +56,7 @@ fn power(x: &[f32], ranges: &[std::ops::Range<usize>]) -> f64 {
     sum / n as f64
 }
 
-fn db(ratio: f64) -> f64 {
+pub(super) fn db(ratio: f64) -> f64 {
     10.0 * ratio.log10()
 }
 
@@ -67,7 +68,7 @@ fn shifted(output: &[f32], lag: usize, len: usize) -> Vec<f32> {
 }
 
 /// The lag (in samples) at which `output` best matches `reference`.
-fn lag_of(output: &[f32], reference: &[f32]) -> usize {
+pub(super) fn lag_of(output: &[f32], reference: &[f32]) -> usize {
     let score = |lag: usize| -> f64 {
         reference
             .iter()
@@ -82,7 +83,7 @@ fn lag_of(output: &[f32], reference: &[f32]) -> usize {
 }
 
 /// Scale-invariant signal-to-distortion ratio of `estimate` against `reference`, in dB.
-fn si_sdr(estimate: &[f32], reference: &[f32]) -> f64 {
+pub(super) fn si_sdr(estimate: &[f32], reference: &[f32]) -> f64 {
     let dot: f64 = estimate
         .iter()
         .zip(reference)
@@ -99,15 +100,15 @@ fn si_sdr(estimate: &[f32], reference: &[f32]) -> f64 {
     db(target / noise)
 }
 
-struct Scores {
+pub(super) struct Scores {
     /// Noise taken out where there's no speech, in dB.
-    noise_removed: f64,
+    pub noise_removed: f64,
     /// SI-SDR of the output, and of the input, against the clean speech.
-    si_sdr: f64,
-    si_sdr_before: f64,
+    pub si_sdr: f64,
+    pub si_sdr_before: f64,
 }
 
-fn score(output: &[f32]) -> Scores {
+pub(super) fn score(output: &[f32]) -> Scores {
     let (noisy, clean) = (fixture("keyboard-noisy.wav"), fixture("keyboard-clean.wav"));
     let aligned = shifted(output, lag_of(output, &clean), clean.len());
     let quiet = noise_only(clean.len());
@@ -118,7 +119,7 @@ fn score(output: &[f32]) -> Scores {
     }
 }
 
-fn run(suppressor: &mut dyn Suppressor, input: &[f32]) -> Vec<f32> {
+pub(super) fn run(suppressor: &mut dyn Suppressor, input: &[f32]) -> Vec<f32> {
     let mut out = vec![0.0; input.len()];
     for (i, o) in input.chunks(FRAME).zip(out.chunks_mut(FRAME)) {
         suppressor.process(i, o);
@@ -166,7 +167,7 @@ fn processor(gain: bool) -> (CaptureNoise, NoiseControl, Arc<TestClock>) {
 }
 
 /// DFN3 on its thread, its hand-over going by `clock`.
-fn offloaded_dfn3(clock: SharedClock) -> Offloaded {
+pub(super) fn offloaded_dfn3(clock: SharedClock) -> Offloaded {
     Offloaded::start(clock, || Ok(Box::new(Dfn3::load()?))).unwrap()
 }
 
@@ -328,6 +329,35 @@ fn dfn3_too_slow_for_the_machine_falls_back_to_rnnoise_then_to_standard() {
     drop(release);
 }
 
+#[test]
+fn late_and_burst_frames_are_counted_for_the_call() {
+    // As above: DFN3 never answers. Frame 0 has nothing due; 1 to 3 are its start (a
+    // burst each, its wait running out); 4 to 7 are late; then RNNoise runs.
+    let clock = TestClock::stepping(Duration::from_micros(50));
+    let (mut processor, control) = CaptureNoise::with_clock(false, clock.clone());
+    let (stuck, release) = stuck();
+    control.offer_dfn3(Offloaded::start(clock.clone(), move || Ok(Box::new(stuck))));
+    control.want(true);
+    for chunk in fixture("keyboard-noisy.wav")[..FRAME * 12]
+        .to_vec()
+        .chunks_mut(FRAME)
+    {
+        clock.advance(Duration::from_millis(10));
+        processor.process_frame(chunk);
+    }
+    assert_eq!(control.running(), Running::Rnnoise);
+    assert_eq!(
+        control.frames(),
+        FrameCounts {
+            frames: 8,
+            late: 4,
+            bursts: 3,
+            stood_in: 7,
+        }
+    );
+    drop(release);
+}
+
 /// The fixture at 16 kHz (every third sample: it has little above 8 kHz), through
 /// `processor` set for Strong with DFN3 offered; at real time if `paced`. Returns the
 /// noise taken out of its first second, after 300 ms: the keyboard alone.
@@ -477,7 +507,7 @@ fn resuming_strong_sends_nothing_from_before_the_pause() {
 
 /// Counts allocations made on threads that ask it to, and says where the first was.
 #[allow(unsafe_code)]
-mod counting {
+pub(super) mod counting {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::backtrace::Backtrace;
     use std::cell::{Cell, RefCell};
@@ -528,7 +558,7 @@ mod counting {
     static ALLOCATOR: Counting = Counting;
 
     /// Allocations and frees on this thread while `f` runs, and where the first was.
-    pub(super) fn during(f: impl FnOnce()) -> (usize, Option<String>) {
+    pub(in crate::noise) fn during(f: impl FnOnce()) -> (usize, Option<String>) {
         COUNT.with(|c| c.set(Some(0)));
         f();
         let count = COUNT.with(|c| c.replace(None)).unwrap_or(0);

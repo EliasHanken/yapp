@@ -1,0 +1,109 @@
+{
+  "scenario": {
+    "name": "sck-vp8-60-image",
+    "fps": 60,
+    "codec": "vp8",
+    "capture": "sck",
+    "content": "layers",
+    "seconds": 40,
+    "display": "2",
+    "watch_window": true,
+    "watch_display": "3",
+    "draw": "image",
+    "warmup": 6,
+    "metal_check": false
+  },
+  "steady_seconds": 28.3,
+  "cpu_percent_of_one_core": {
+    "share": 106.8,
+    "watch": 12.0,
+    "WindowServer": 43.7,
+    "replayd": 2.4
+  },
+  "rss_mb_max": {
+    "share": 158.5,
+    "watch": 154.4
+  },
+  "footprint_mb_end": {
+    "share": 102.0,
+    "watch": 126.0
+  },
+  "livekit_container_cpu_percent_samples": [
+    0.57
+  ],
+  "load_average_1min": [
+    21.5,
+    24.3
+  ],
+  "gpu_device_utilization_pct_system": {
+    "mean": 16.0,
+    "max": 16
+  },
+  "share": {
+    "capture": "sck",
+    "codec": "vp8",
+    "fps_target": 60,
+    "captured_frames": 1873,
+    "captured_fps": 46.538651507405945,
+    "encoder": "libvpx",
+    "power_efficient_encoder": false,
+    "frames_encoded": 1717,
+    "frames_sent": 1717,
+    "key_frames": 2,
+    "encode_ms_per_frame": 9.754222481071636,
+    "sent_resolution": "1920x1080",
+    "sent_fps_now": 2.0,
+    "bitrate_kbps_avg": 2347.4079918180214,
+    "quality_limitation": "None",
+    "quality_limitation_durations": {
+      "other": 0.0,
+      "none": 40.236,
+      "cpu": 0.0,
+      "bandwidth": 0.0
+    }
+  },
+  "watch": {
+    "fps_target": 60,
+    "draw": "image",
+    "frames_received": 1607,
+    "received_fps": 46.57539896779302,
+    "unique_frames": 1607,
+    "unreadable_frames": 0,
+    "expected_frames_at_target": 2012,
+    "missing_vs_target": 405,
+    "stalls_over_2_intervals": 69,
+    "max_gap_ms": 486.58637500000003,
+    "buffer": "I420",
+    "pixel_format": "",
+    "resolution": "1920x1080",
+    "arrive_delay_ms": {
+      "n": 1607,
+      "mean": 40.61916614810205,
+      "p50": 27.0,
+      "p95": 92.0,
+      "p99": 347.0,
+      "max": 1003.0
+    },
+    "display_delay_ms": {
+      "n": 0,
+      "mean": null,
+      "p50": null,
+      "p95": null,
+      "p99": null,
+      "max": null
+    },
+    "frames_drawn": 0,
+    "convert_to_bgra_ms_per_frame": 4.039598630989421,
+    "decoder": "libvpx",
+    "power_efficient_decoder": false,
+    "frames_decoded": 1680,
+    "frames_dropped": 0,
+    "decode_ms_per_frame": 4.372878571428571,
+    "freeze_count": 15,
+    "total_freeze_s": 0.0,
+    "jitter_buffer_ms_avg": 33.85990952380953,
+    "nack": 0,
+    "pli": 0,
+    "packets_lost": 0
+  }
+}

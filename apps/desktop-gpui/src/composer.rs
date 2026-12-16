@@ -3,9 +3,10 @@
 //! messages is shown on the rows themselves.
 
 use gpui::{
-    Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder, px,
+    Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Role,
+    StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
+use yapp_client_core::cache::Timeline;
 use yapp_domain::{ChannelId, MessageBody, MessageId};
 
 use std::path::PathBuf;
@@ -13,7 +14,6 @@ use std::time::Duration;
 
 use crate::draft_gif::DraftGif;
 use crate::emoji_picker::ShortcodeMatches;
-use crate::errors;
 use crate::icons::{Icon, icon_button};
 use crate::mentions::MentionMatches;
 use crate::message_list::PENDING_GRACE_MS;
@@ -51,6 +51,10 @@ pub(crate) struct ComposerState {
     pub(crate) mention: Option<MentionMatches>,
     /// Emoji matching the `:shortcode` being typed.
     pub(crate) shortcode: Option<ShortcodeMatches>,
+    /// A draft just put in it, so its change isn't taken for typing.
+    pub(crate) restored_draft: Option<String>,
+    /// Saves its draft after a pause in typing.
+    pub(crate) draft_save: Option<Task<()>>,
 }
 
 impl ComposerState {
@@ -60,6 +64,8 @@ impl ComposerState {
             replying_to: None,
             mention: None,
             shortcode: None,
+            restored_draft: None,
+            draft_save: None,
         }
     }
 
@@ -112,6 +118,17 @@ impl Shell {
         }
     }
 
+    /// The timeline `target`'s composer writes in, if it's open.
+    pub(crate) fn timeline_of(&self, target: ComposeTarget) -> Option<Timeline> {
+        match target {
+            ComposeTarget::Channel => self.channel.map(Timeline::Channel),
+            ComposeTarget::Thread => self.thread.as_ref().map(|t| Timeline::Thread {
+                channel: t.channel,
+                root: t.root,
+            }),
+        }
+    }
+
     /// The composer you're writing in: the one focused last.
     pub(crate) fn writing_in(&self) -> ComposeTarget {
         self.writing_in
@@ -141,7 +158,7 @@ impl Shell {
             Sending::Now => {
                 // Check the text first, so a bad draft costs no upload.
                 if let Err(e) = MessageBody::parse_optional(&text) {
-                    self.composer_error = Some(format!("Can't send: {e}"));
+                    self.show_problem(format!("Can't send: {e}"));
                     cx.notify();
                     return;
                 }
@@ -160,11 +177,11 @@ impl Shell {
     ) {
         // Validate before clearing, so a rejected draft stays editable.
         if let Err(e) = MessageBody::parse(&text) {
-            self.composer_error = Some(format!("Can't send: {e}"));
+            self.show_problem(format!("Can't send: {e}"));
             cx.notify();
             return;
         }
-        self.composer_error = None;
+        self.drop_problem();
         self.composer.input.update(cx, |c, cx| c.clear(window, cx));
         let client = self.client.clone();
         let replying_to = self.composer.replying_to.take();
@@ -178,13 +195,18 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
-                let err = match result {
-                    Ok(Ok(_)) => None,
-                    Ok(Err(e)) => Some(e.to_string()),
-                    Err(e) => Some(e.to_string()),
+                let failed = match result {
+                    Ok(Ok(_)) => false,
+                    Ok(Err(e)) => {
+                        s.show_failure(Some("Not queued"), &e, cx);
+                        true
+                    }
+                    Err(e) => {
+                        s.show_problem(format!("Not queued: {e}"));
+                        true
+                    }
                 };
-                if let Some(e) = err {
-                    s.composer_error = Some(format!("Not queued: {e}"));
+                if failed {
                     // Keep answering, unless another reply was begun or the channel
                     // changed meanwhile (a reply answers a message in its own channel).
                     if s.composer.replying_to.is_none() && s.channel == Some(channel) {
@@ -217,7 +239,7 @@ impl Shell {
             return;
         }
         self.sending = true;
-        self.composer_error = None;
+        self.drop_problem();
         let files: Vec<PathBuf> = self.pending_files.iter().map(|f| f.path.clone()).collect();
         let client = self.client.clone();
         let reply_to = self.composer.replying_to.as_ref().map(|r| r.id);
@@ -249,13 +271,8 @@ impl Shell {
                 s.sending = false;
                 match result {
                     Ok(Ok(())) => s.clear_sent(channel, sent_gif, reply_to, window, cx),
-                    Ok(Err(e)) => {
-                        s.composer_error = Some(format!(
-                            "Not sent: {}",
-                            errors::user_message(&e, "the server")
-                        ))
-                    }
-                    Err(e) => s.composer_error = Some(format!("Not sent: {e}")),
+                    Ok(Err(e)) => s.show_failure(Some("Not sent"), &e, cx),
+                    Err(e) => s.show_problem(format!("Not sent: {e}")),
                 }
                 cx.notify();
             });
@@ -296,10 +313,10 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let focused = self.composer.input.focus_handle(cx).is_focused(window);
-        let hint = match (&self.composer_error, self.typing_line()) {
-            (Some(e), _) => div().text_color(c.danger).child(e.clone()),
-            (None, Some(typing)) => div().text_color(c.ink).child(typing),
-            (None, None) => div().text_color(c.ink_muted).child(HINT),
+        let hint = match (self.render_composer_notice(cx), self.typing_line()) {
+            (Some(notice), _) => notice,
+            (None, Some(typing)) => div().text_color(c.ink).child(typing).into_any_element(),
+            (None, None) => div().text_color(c.ink_muted).child(HINT).into_any_element(),
         };
         div()
             .flex_none()
@@ -369,9 +386,6 @@ impl Shell {
                 div()
                     .pt(Theme::space(1))
                     .text_size(px(t.size.caption))
-                    .when(self.composer_error.is_some(), |d| {
-                        d.font_weight(FontWeight::MEDIUM)
-                    })
                     .child(hint),
             )
     }

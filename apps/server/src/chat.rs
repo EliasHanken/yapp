@@ -1,0 +1,155 @@
+//! Changes to messages and reactions: committed, then published to everyone reading the
+//! channel. The one path people and bots share (ADR-0016), so a bot's message reaches
+//! the hub, search and threads exactly as a person's does. Callers authorize and count
+//! their own limits first; each function here still runs its repository's checks. Events
+//! for bots are written in each change's transaction; the sender is woken after commit.
+
+use axum::http::StatusCode;
+use yapp_domain::{
+    AttachmentId, ChannelId, ClientMessageId, MessageBody, MessageId, ReactionEmoji, UserId,
+};
+use yapp_protocol::gateway::{ReactionChange, ServerFrame};
+use yapp_protocol::http::MessageDto;
+
+use crate::app::AppState;
+use crate::attachments;
+use crate::error::AppError;
+use crate::hub::Audience;
+use crate::messaging::{self, Content, GifEdit, PostOutcome};
+use crate::reactions::{self, Changed};
+
+/// What [`post`] did: `created` is false when the same `client_message_id` had already
+/// posted it.
+pub struct Sent {
+    pub created: bool,
+    pub message: MessageDto,
+}
+
+impl Sent {
+    /// `201 Created` for a new message, `200 OK` for a replay.
+    pub fn status(&self) -> StatusCode {
+        if self.created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        }
+    }
+}
+
+/// Post `content` as `author`'s message in `channel` and publish it.
+pub async fn post(
+    state: &AppState,
+    author: UserId,
+    channel: ChannelId,
+    client_message_id: ClientMessageId,
+    content: Content,
+) -> Result<Sent, AppError> {
+    let outcome =
+        messaging::post_message(&state.pool, author, channel, client_message_id, content).await?;
+    // A replay is published again: the first attempt may have committed and then been
+    // cancelled (timeout, client disconnect) before it published. Clients drop
+    // duplicates by message id, so a second delivery is harmless; a missing one is not.
+    state.events_queued();
+    let (created, posted) = match outcome {
+        PostOutcome::Created(posted) => (true, posted),
+        PostOutcome::Replayed(posted) => (false, posted),
+    };
+    let messaging::Posted { message, thread } = posted;
+    // Post-commit only: the transaction is already durable.
+    match message.thread_root {
+        // A reply only in a thread: never as `message.created`, and only to apps that
+        // speak threads, with the thread's new summary (ADR-0015).
+        Some(_) if message.seq.is_none() => {
+            let reply = ServerFrame::ThreadReply {
+                message: message.clone(),
+            };
+            state.hub.publish_to(channel, &reply, Audience::Threads);
+            if let Some(thread) = thread {
+                let summary = ServerFrame::ThreadUpdated { thread };
+                state.hub.publish_to(channel, &summary, Audience::Threads);
+            }
+        }
+        _ => {
+            state.hub.publish(
+                channel,
+                &ServerFrame::MessageCreated {
+                    message: message.clone(),
+                },
+            );
+        }
+    }
+    Ok(Sent { created, message })
+}
+
+/// Edit `editor`'s own `message` and publish the new text. The answer leaves reactions
+/// out, as the shared frame does.
+pub async fn edit(
+    state: &AppState,
+    editor: UserId,
+    channel: ChannelId,
+    message: MessageId,
+    text: Option<MessageBody>,
+    remove: &[AttachmentId],
+    gif: GifEdit,
+) -> Result<MessageDto, AppError> {
+    let edited =
+        messaging::edit_message(&state.pool, editor, channel, message, text, remove, gif).await?;
+    state.events_queued();
+    attachments::delete_objects(state, &edited.files).await;
+    let (frame, audience) = crate::threads::updated(edited.message.clone());
+    state.hub.publish_to(channel, &frame, audience);
+    Ok(edited.message)
+}
+
+/// Delete `message` as `actor` (see [`messaging::delete_message`] for who may) and
+/// publish the tombstone, and the thread's new summary if it was a reply in one.
+pub async fn delete(
+    state: &AppState,
+    actor: UserId,
+    channel: ChannelId,
+    message: MessageId,
+) -> Result<MessageDto, AppError> {
+    let deleted = messaging::delete_message(&state.pool, actor, channel, message).await?;
+    state.events_queued();
+    attachments::delete_objects(state, &deleted.files).await;
+    if deleted.changed {
+        let (frame, audience) = crate::threads::updated(deleted.tombstone.clone());
+        state.hub.publish_to(channel, &frame, audience);
+    }
+    if let Some(thread) = deleted.thread.clone() {
+        let summary = ServerFrame::ThreadUpdated { thread };
+        state.hub.publish_to(channel, &summary, Audience::Threads);
+    }
+    Ok(deleted.tombstone)
+}
+
+/// Add (`on`) or remove `actor`'s `emoji` on `message`, and publish the change if there
+/// was one.
+pub async fn react(
+    state: &AppState,
+    actor: UserId,
+    channel: ChannelId,
+    message: MessageId,
+    emoji: ReactionEmoji,
+    on: bool,
+) -> Result<Changed, AppError> {
+    let changed = reactions::set(&state.pool, actor, channel, message, &emoji, on).await?;
+    state.events_queued();
+    if let Some(rev) = changed.rev {
+        let change = ReactionChange {
+            channel_id: channel,
+            message_id: message,
+            rev,
+            reactions: changed.shared(),
+            user_id: actor,
+            emoji,
+            added: on,
+        };
+        state.hub.publish_to(
+            channel,
+            &ServerFrame::ReactionChanged(change),
+            changed.audience,
+        );
+    }
+    Ok(changed)
+}

@@ -21,6 +21,13 @@ const RESET_FRAMES: usize = 10;
 /// Never take more than this away, in dB: 100 is no limit.
 const ATTENUATION_LIMIT_DB: f32 = 100.0;
 
+/// How hard libDF's post-filter works (0 is off): it turns down further what the model
+/// already turned down, and leaves what it kept. 0.02, libDF's own default, takes 9 dB
+/// more of a real keyboard out of the pauses (45 to 54 dB, 24 clips) and keeps the
+/// speech as it was (SI-SDR within 0.1 dB). 0.1 takes 4 dB more and costs up to 0.2 dB
+/// of SI-SDR (docs/research/noise-suppression.md, "Key clicks").
+const POST_FILTER_BETA: f32 = 0.02;
+
 pub(crate) struct Dfn3 {
     model: DfTract,
     /// The frame scaled to -1..1, as the model wants it, and its output.
@@ -31,10 +38,21 @@ pub(crate) struct Dfn3 {
 impl Dfn3 {
     /// Sets the model up (about 60 ms, and 50 MB at peak): not on the audio thread.
     pub(crate) fn load() -> Result<Self, String> {
+        Dfn3::set_up(POST_FILTER_BETA)
+    }
+
+    /// [`Self::load`] with the post-filter at `beta` (0 is off), to compare.
+    #[cfg(test)]
+    pub(crate) fn load_with_post_filter(beta: f32) -> Result<Self, String> {
+        Dfn3::set_up(beta)
+    }
+
+    fn set_up(post_filter_beta: f32) -> Result<Self, String> {
         let params = DfParams::from_bytes(MODEL).map_err(|e| format!("reading the model: {e}"))?;
         // Thresholds that make every stage run on every frame.
         let runtime = RuntimeParams::default_with_ch(1)
             .with_atten_lim(ATTENUATION_LIMIT_DB)
+            .with_post_filter(post_filter_beta)
             .with_thresholds(-100.0, 100.0, 100.0);
         let model =
             DfTract::new(params, &runtime).map_err(|e| format!("setting the model up: {e}"))?;

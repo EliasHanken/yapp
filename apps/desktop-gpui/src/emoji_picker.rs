@@ -744,11 +744,11 @@ impl Shell {
             }
             return;
         }
-        // The channel's draft is kept, and others told you're typing there.
+        // Each composer's draft is kept; others are told you're typing in the channel.
+        if !self.keep_draft(target, &text, cx) {
+            return;
+        }
         if target == ComposeTarget::Channel {
-            if !self.keep_draft(&text, cx) {
-                return;
-            }
             self.tell_typing(&text);
         }
         self.suggest(target, &text, cursor, cx);

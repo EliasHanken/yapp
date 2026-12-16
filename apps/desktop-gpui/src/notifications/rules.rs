@@ -1,0 +1,877 @@
+//! When a system notification is due. Pure: the shell hands in what arrived and what it
+//! sees now, and gets back what to show or take away ([`Post`]); nothing here touches
+//! the system.
+//!
+//! The rules follow the `message` and `ring_incoming` sounds (docs/design/sounds.md):
+//! a direct or group conversation you haven't muted, a mention of you anywhere, a call
+//! ringing you. Never your own messages, those of people you blocked, anything under
+//! Do Not Disturb, or what was already there when the app connected.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use yapp_client_core::NotificationPrefs;
+use yapp_domain::{ChannelId, UserId};
+
+use super::text::{self, Content, Where};
+
+/// One notification per conversation this often, at most: a burst of messages shows
+/// its first, and the next after a pause replaces it.
+pub const BURST: Duration = Duration::from_secs(5);
+
+/// What a notification is about. As its tag, it makes a newer one replace it and says
+/// what a click opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tag {
+    Message(ChannelId),
+    Call(RingId),
+}
+
+/// One call ringing you: its conversation, and when it started ringing (the server's
+/// time, Unix milliseconds), which tells it from a later call there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RingId {
+    pub channel: ChannelId,
+    pub since_ms: i64,
+}
+
+impl Tag {
+    pub fn encode(self) -> String {
+        match self {
+            Tag::Message(ch) => format!("message:{ch}"),
+            Tag::Call(c) => format!("call:{}:{}", c.channel, c.since_ms),
+        }
+    }
+
+    pub fn parse(tag: &str) -> Option<Tag> {
+        let (kind, rest) = tag.split_once(':')?;
+        match kind {
+            "message" => Some(Tag::Message(rest.parse().ok()?)),
+            "call" => {
+                let (channel, since) = rest.split_once(':')?;
+                Some(Tag::Call(RingId {
+                    channel: channel.parse().ok()?,
+                    since_ms: since.parse().ok()?,
+                }))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A notification to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub tag: Tag,
+    pub title: String,
+    pub body: String,
+}
+
+/// What to do with the system's notifications.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Post {
+    Show(Notice),
+    Dismiss(Tag),
+}
+
+/// What the rules need to know besides the message.
+#[derive(Debug, Clone, Copy)]
+pub struct Situation {
+    pub me: UserId,
+    /// YAPP's window is in front.
+    pub focused: bool,
+    /// The channel or conversation open in it.
+    pub open: Option<ChannelId>,
+    pub dnd: bool,
+    pub prefs: NotificationPrefs,
+}
+
+/// The channel or conversation messages arrived in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub channel: ChannelId,
+    pub at: Where,
+    /// You muted it.
+    pub muted: bool,
+}
+
+impl Place {
+    /// A direct or group conversation.
+    fn direct(&self) -> bool {
+        matches!(self.at, Where::Direct | Where::Group(_))
+    }
+}
+
+/// A message that arrived since the channel was last looked at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arrival {
+    /// Where it is in the channel; `None` for a message outside the channel's sequence
+    /// (a thread reply), which never notifies here.
+    pub seq: Option<i64>,
+    pub author: UserId,
+    /// The author's name as shown.
+    pub sender: String,
+    /// You blocked the author.
+    pub blocked: bool,
+    pub mentions_you: bool,
+    /// The record a call leaves; the ring was the call's notification.
+    pub call_record: bool,
+    pub content: Content,
+}
+
+/// A call ringing you.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ring {
+    pub id: RingId,
+    pub caller: String,
+    /// You blocked the caller.
+    pub blocked: bool,
+    /// The group conversation's name; `None` for a one-to-one call.
+    pub group: Option<String>,
+}
+
+/// What a click on a notification asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Click {
+    /// Open the conversation.
+    Open(ChannelId),
+    /// Show the call's ring card.
+    ShowCall(RingId),
+    Answer(RingId),
+    Decline(RingId),
+}
+
+impl Click {
+    /// Whether it brings YAPP to the front (declining doesn't).
+    pub fn brings_back(self) -> bool {
+        !matches!(self, Click::Decline(_))
+    }
+}
+
+/// The action ids of a call notification's buttons.
+pub const ANSWER: &str = "answer";
+pub const DECLINE: &str = "decline";
+
+/// `click` as it stands with the calls ringing you now: one for a call that has stopped
+/// ringing (an old notification left behind) at most opens its conversation, so it can
+/// never start a new call or decline a later one.
+pub fn still_current(click: Click, ringing: &[RingId]) -> Option<Click> {
+    let ringing_now = |id: RingId| ringing.contains(&id);
+    match click {
+        Click::Open(_) => Some(click),
+        Click::ShowCall(id) | Click::Answer(id) if !ringing_now(id) => {
+            Some(Click::Open(id.channel))
+        }
+        Click::Decline(id) if !ringing_now(id) => None,
+        _ => Some(click),
+    }
+}
+
+/// What clicking the notification tagged `tag` (or its button `action`) asks for.
+pub fn clicked(tag: &str, action: Option<&str>) -> Option<Click> {
+    match (Tag::parse(tag)?, action) {
+        (Tag::Message(ch), None) => Some(Click::Open(ch)),
+        (Tag::Call(c), None) => Some(Click::ShowCall(c)),
+        (Tag::Call(c), Some(ANSWER)) => Some(Click::Answer(c)),
+        (Tag::Call(c), Some(DECLINE)) => Some(Click::Decline(c)),
+        _ => None,
+    }
+}
+
+/// Turns arrivals and rings into notifications. Remembers what the connection caught up
+/// on, how far each channel was looked at, and what it showed.
+#[derive(Debug, Default)]
+pub struct Notices {
+    /// Per channel, the newest message the server had when this connection came online
+    /// (`ClientHandle::caught_up_to`); `None` while offline. Up to there was caught up
+    /// on connecting: a baseline, not news.
+    caught_up: Option<BTreeMap<ChannelId, i64>>,
+    /// The newest message looked at, per channel.
+    seen: HashMap<ChannelId, i64>,
+    /// When each conversation last showed a notification.
+    shown_at: HashMap<ChannelId, Instant>,
+    /// Conversations whose message notification may still be up.
+    showing: HashSet<ChannelId>,
+    /// Calls ringing you, as of the last look.
+    ringing: BTreeSet<RingId>,
+    /// Those that showed a notification.
+    rings_shown: HashSet<RingId>,
+}
+
+impl Notices {
+    /// The connection came online, the server having had up to `caught_up` in each
+    /// channel then.
+    pub fn online(&mut self, caught_up: BTreeMap<ChannelId, i64>) {
+        self.caught_up = Some(caught_up);
+    }
+
+    /// The connection dropped: what it catches up on when back is no news.
+    pub fn offline(&mut self) {
+        self.caught_up = None;
+    }
+
+    /// Where to look for new messages in `channel`, read up to `read_to`: after what
+    /// was read or already looked at.
+    pub fn after(&self, channel: ChannelId, read_to: i64) -> i64 {
+        self.seen
+            .get(&channel)
+            .map_or(read_to, |seen| read_to.max(*seen))
+    }
+
+    /// Messages arrived in `place`: `new` are others' messages after [`Notices::after`],
+    /// in any order. At most one notification, for the newest that deserves one.
+    pub fn messages(
+        &mut self,
+        place: &Place,
+        new: &[Arrival],
+        s: &Situation,
+        at: Instant,
+    ) -> Vec<Post> {
+        // Looked at now, whatever comes of it: what was silenced stays silent.
+        if let Some(newest) = new.iter().filter_map(|a| a.seq).max() {
+            let seen = self.seen.entry(place.channel).or_insert(newest);
+            *seen = (*seen).max(newest);
+        }
+        let Some(caught_up) = &self.caught_up else {
+            return Vec::new();
+        };
+        // A channel that appeared after connecting had nothing to catch up on.
+        let mark = caught_up.get(&place.channel).copied().unwrap_or(0);
+        let looking = s.focused && s.open == Some(place.channel);
+        if !s.prefs.messages() || s.dnd || looking {
+            return Vec::new();
+        }
+        let due = new
+            .iter()
+            .filter(|a| a.seq.is_some_and(|seq| seq > mark) && deserves(place, a, s.me))
+            .max_by_key(|a| a.seq);
+        let Some(a) = due else {
+            return Vec::new();
+        };
+        let burst = (self.shown_at.get(&place.channel))
+            .is_some_and(|last| at.saturating_duration_since(*last) < BURST);
+        if burst {
+            return Vec::new();
+        }
+        self.shown_at.insert(place.channel, at);
+        self.showing.insert(place.channel);
+        vec![Post::Show(Notice {
+            tag: Tag::Message(place.channel),
+            title: text::title(&a.sender, &place.at),
+            body: text::body(&a.content, a.mentions_you, s.prefs.previews),
+        })]
+    }
+
+    /// The calls ringing you now: a notification for each that started ringing, and
+    /// away with those that stopped.
+    pub fn rings(&mut self, now: &[Ring], s: &Situation) -> Vec<Post> {
+        let ringing: BTreeSet<RingId> = now.iter().map(|r| r.id).collect();
+        let mut posts: Vec<Post> = (self.ringing.difference(&ringing))
+            .filter(|id| self.rings_shown.remove(*id))
+            .map(|id| Post::Dismiss(Tag::Call(*id)))
+            .collect();
+        let quiet = !s.prefs.rings() || s.dnd || s.focused;
+        for ring in now.iter().filter(|r| !self.ringing.contains(&r.id)) {
+            if quiet || ring.blocked {
+                continue;
+            }
+            let (title, body) = text::ring(&ring.caller, ring.group.as_deref());
+            self.rings_shown.insert(ring.id);
+            posts.push(Post::Show(Notice {
+                tag: Tag::Call(ring.id),
+                title,
+                body,
+            }));
+        }
+        self.ringing = ringing;
+        posts
+    }
+
+    /// You read `channel` (here or elsewhere): its notification has done its job.
+    pub fn read(&mut self, channel: ChannelId) -> Vec<Post> {
+        match self.showing.remove(&channel) {
+            true => vec![Post::Dismiss(Tag::Message(channel))],
+            false => Vec::new(),
+        }
+    }
+}
+
+/// A message for you: not yours or from someone you blocked, and in a conversation you
+/// haven't muted (muting one silences it all), or mentioning you in a channel (muted or
+/// not).
+fn deserves(place: &Place, a: &Arrival, me: UserId) -> bool {
+    let for_you = match place.direct() {
+        true => !place.muted,
+        false => a.mentions_you,
+    };
+    a.author != me && !a.blocked && !a.call_record && for_you
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(n: u128) -> uuid::Uuid {
+        uuid::Uuid::from_u128(n)
+    }
+
+    fn channel(n: u128) -> ChannelId {
+        ChannelId::from_uuid(id(n))
+    }
+
+    fn me() -> UserId {
+        UserId::from_uuid(id(1))
+    }
+
+    fn bob() -> UserId {
+        UserId::from_uuid(id(2))
+    }
+
+    fn away() -> Situation {
+        Situation {
+            me: me(),
+            focused: false,
+            open: None,
+            dnd: false,
+            prefs: NotificationPrefs::default(),
+        }
+    }
+
+    fn dm(n: u128) -> Place {
+        Place {
+            channel: channel(n),
+            at: Where::Direct,
+            muted: false,
+        }
+    }
+
+    fn group(n: u128) -> Place {
+        Place {
+            at: Where::Group("Bob, Carol".into()),
+            ..dm(n)
+        }
+    }
+
+    fn general() -> Place {
+        Place {
+            channel: channel(50),
+            at: Where::Channel {
+                name: "general".into(),
+                workspace: "Acme".into(),
+            },
+            muted: false,
+        }
+    }
+
+    fn muted(p: Place) -> Place {
+        Place { muted: true, ..p }
+    }
+
+    /// Bob's message `seq`.
+    fn from_bob(seq: i64, text: &str) -> Arrival {
+        Arrival {
+            seq: Some(seq),
+            author: bob(),
+            sender: "Bob".into(),
+            blocked: false,
+            mentions_you: false,
+            call_record: false,
+            content: Content {
+                text: text.into(),
+                ..Content::default()
+            },
+        }
+    }
+
+    fn mention(a: Arrival) -> Arrival {
+        Arrival {
+            mentions_you: true,
+            ..a
+        }
+    }
+
+    /// Online, every channel caught up to `seq`.
+    fn mark(channels: &[u128], seq: i64) -> BTreeMap<ChannelId, i64> {
+        channels.iter().map(|&n| (channel(n), seq)).collect()
+    }
+
+    /// Online with nothing to catch up on, the clock at `t0`.
+    fn online() -> (Notices, Instant) {
+        let mut n = Notices::default();
+        n.online(BTreeMap::new());
+        (n, Instant::now())
+    }
+
+    fn shown(posts: &[Post]) -> Vec<(String, String)> {
+        posts
+            .iter()
+            .filter_map(|p| match p {
+                Post::Show(n) => Some((n.title.clone(), n.body.clone())),
+                Post::Dismiss(_) => None,
+            })
+            .collect()
+    }
+
+    fn after(t0: Instant, ms: u64) -> Instant {
+        t0 + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn a_direct_message_notifies_with_who_and_what() {
+        let (mut n, t0) = online();
+        let posts = n.messages(&dm(7), &[from_bob(3, "lunch?")], &away(), t0);
+        assert_eq!(
+            posts,
+            vec![Post::Show(Notice {
+                tag: Tag::Message(channel(7)),
+                title: "Bob".into(),
+                body: "lunch?".into(),
+            })]
+        );
+    }
+
+    #[test]
+    fn a_group_conversation_notifies_unless_muted() {
+        let (mut n, t0) = online();
+        let posts = n.messages(&group(7), &[from_bob(3, "hi all")], &away(), t0);
+        assert_eq!(
+            shown(&posts),
+            [("Bob in Bob, Carol".into(), "hi all".into())]
+        );
+        let posts = n.messages(&muted(group(8)), &[from_bob(3, "hi")], &away(), t0);
+        assert_eq!(posts, vec![], "muted");
+        let posts = n.messages(&muted(dm(9)), &[from_bob(3, "hi")], &away(), t0);
+        assert_eq!(posts, vec![], "a muted one-to-one");
+    }
+
+    #[test]
+    fn a_channel_notifies_only_for_a_mention_which_gets_through_a_mute() {
+        let (mut n, t0) = online();
+        let chatter = n.messages(&general(), &[from_bob(3, "morning")], &away(), t0);
+        assert_eq!(chatter, vec![], "chatter in a channel");
+        let posts = n.messages(
+            &muted(general()),
+            &[mention(from_bob(4, "@me look"))],
+            &away(),
+            t0,
+        );
+        assert_eq!(
+            shown(&posts),
+            [("Bob in #general (Acme)".into(), "@me look".into())]
+        );
+    }
+
+    #[test]
+    fn of_several_new_messages_the_newest_that_deserves_it_shows() {
+        let (mut n, t0) = online();
+        let new = [
+            from_bob(9, "and more chatter"),
+            mention(from_bob(8, "@me this one")),
+            from_bob(7, "chatter"),
+        ];
+        let posts = n.messages(&general(), &new, &away(), t0);
+        assert_eq!(
+            shown(&posts),
+            [("Bob in #general (Acme)".into(), "@me this one".into())]
+        );
+    }
+
+    #[test]
+    fn not_while_you_are_looking_at_that_conversation() {
+        let (mut n, t0) = online();
+        let looking = Situation {
+            focused: true,
+            open: Some(channel(7)),
+            ..away()
+        };
+        assert_eq!(
+            n.messages(&dm(7), &[from_bob(3, "hi")], &looking, t0),
+            vec![]
+        );
+        // In front, but another conversation open: it notifies.
+        let elsewhere = Situation {
+            open: Some(channel(8)),
+            ..looking
+        };
+        let posts = n.messages(&dm(7), &[from_bob(4, "hi")], &elsewhere, t0);
+        assert_eq!(shown(&posts).len(), 1);
+        // Open but YAPP not in front: it notifies.
+        let behind = Situation {
+            focused: false,
+            open: Some(channel(9)),
+            ..away()
+        };
+        let posts = n.messages(&dm(9), &[from_bob(4, "hi")], &behind, t0);
+        assert_eq!(shown(&posts).len(), 1);
+    }
+
+    #[test]
+    fn never_for_your_own_messages_or_people_you_blocked() {
+        let (mut n, t0) = online();
+        let mine = Arrival {
+            author: me(),
+            ..from_bob(3, "sent from my phone")
+        };
+        assert_eq!(n.messages(&dm(7), &[mine], &away(), t0), vec![]);
+        let blocked = Arrival {
+            blocked: true,
+            ..mention(from_bob(4, "@me hey"))
+        };
+        assert_eq!(n.messages(&dm(8), &[blocked], &away(), t0), vec![]);
+    }
+
+    #[test]
+    fn not_for_the_record_a_call_leaves() {
+        let (mut n, t0) = online();
+        let record = Arrival {
+            call_record: true,
+            ..from_bob(3, "Missed call")
+        };
+        assert_eq!(n.messages(&dm(7), &[record], &away(), t0), vec![]);
+    }
+
+    #[test]
+    fn do_not_disturb_and_the_setting_silence_messages() {
+        let (mut n, t0) = online();
+        let dnd = Situation {
+            dnd: true,
+            ..away()
+        };
+        assert_eq!(n.messages(&dm(7), &[from_bob(3, "hi")], &dnd, t0), vec![]);
+        let off = Situation {
+            prefs: NotificationPrefs {
+                on: false,
+                ..NotificationPrefs::default()
+            },
+            ..away()
+        };
+        assert_eq!(n.messages(&dm(8), &[from_bob(3, "hi")], &off, t0), vec![]);
+    }
+
+    #[test]
+    fn what_was_silenced_stays_silent_afterwards() {
+        // Looked at under Do Not Disturb: not news once it's over.
+        let (mut n, t0) = online();
+        let dnd = Situation {
+            dnd: true,
+            ..away()
+        };
+        n.messages(&dm(7), &[from_bob(3, "hi")], &dnd, t0);
+        assert_eq!(n.after(channel(7), 0), 3);
+        assert_eq!(n.after(channel(7), 5), 5, "read further than that");
+        assert_eq!(n.after(channel(8), 2), 2, "never looked at");
+    }
+
+    #[test]
+    fn with_previews_off_only_who_and_where_show() {
+        let (mut n, t0) = online();
+        let private = Situation {
+            prefs: NotificationPrefs {
+                previews: false,
+                ..NotificationPrefs::default()
+            },
+            ..away()
+        };
+        let posts = n.messages(&dm(7), &[from_bob(3, "my PIN is 4321")], &private, t0);
+        assert_eq!(shown(&posts), [("Bob".into(), "New message".into())]);
+        let posts = n.messages(
+            &general(),
+            &[mention(from_bob(4, "@me my PIN is 4321"))],
+            &private,
+            t0,
+        );
+        assert_eq!(
+            shown(&posts),
+            [("Bob in #general (Acme)".into(), "Mentioned you".into())]
+        );
+    }
+
+    #[test]
+    fn a_burst_in_one_conversation_shows_once_until_it_pauses() {
+        let (mut n, t0) = online();
+        let s = away();
+        assert_eq!(
+            shown(&n.messages(&dm(7), &[from_bob(1, "a")], &s, t0)).len(),
+            1
+        );
+        let burst = n.messages(&dm(7), &[from_bob(2, "b")], &s, after(t0, 1000));
+        assert_eq!(burst, vec![]);
+        // Another conversation isn't held back by it.
+        let other = n.messages(&dm(8), &[from_bob(1, "c")], &s, after(t0, 1500));
+        assert_eq!(shown(&other).len(), 1);
+        let later = n.messages(&dm(7), &[from_bob(3, "d")], &s, after(t0, 6000));
+        assert_eq!(
+            later,
+            vec![Post::Show(Notice {
+                tag: Tag::Message(channel(7)),
+                title: "Bob".into(),
+                body: "d".into(),
+            })],
+            "same tag: it replaces the first"
+        );
+    }
+
+    #[test]
+    fn what_was_caught_up_on_connecting_is_a_baseline() {
+        let mut n = Notices::default();
+        let t0 = Instant::now();
+        let s = away();
+        // Not online yet: nothing is news.
+        assert_eq!(n.messages(&dm(7), &[from_bob(1, "old")], &s, t0), vec![]);
+        // The server had up to 3 in each when this connection came online.
+        n.online(mark(&[7, 8, 9], 3));
+        // Sent while the app was closed, replayed now that it connected.
+        let backlog = [from_bob(3, "while away"), from_bob(2, "earlier")];
+        assert_eq!(n.messages(&dm(8), &backlog, &s, t0), vec![]);
+        // Past the mark: it arrived live.
+        let posts = n.messages(&dm(9), &[from_bob(4, "live")], &s, t0);
+        assert_eq!(shown(&posts), [("Bob".into(), "live".into())]);
+    }
+
+    #[test]
+    fn the_backlog_is_told_by_sequence_not_by_any_clock() {
+        // The rules see no timestamps: however far this device's clock is off, ahead or
+        // behind, a message is backlog exactly when the server had it on connecting.
+        let mut n = Notices::default();
+        let t0 = Instant::now();
+        n.online(mark(&[7], 10));
+        let backlog = n.messages(&dm(7), &[from_bob(10, "at the mark")], &away(), t0);
+        assert_eq!(backlog, vec![]);
+        let live = n.messages(&dm(7), &[from_bob(11, "just past it")], &away(), t0);
+        assert_eq!(shown(&live).len(), 1);
+    }
+
+    #[test]
+    fn a_channel_that_appeared_after_connecting_has_no_backlog() {
+        let mut n = Notices::default();
+        n.online(mark(&[7], 10));
+        let posts = n.messages(
+            &dm(8),
+            &[from_bob(1, "hi, new here")],
+            &away(),
+            Instant::now(),
+        );
+        assert_eq!(shown(&posts).len(), 1);
+    }
+
+    #[test]
+    fn a_message_without_a_place_in_the_channel_is_passed_over() {
+        // Thread replies carry no channel seq: they neither notify here nor move what
+        // was looked at.
+        let (mut n, t0) = online();
+        let unsequenced = Arrival {
+            seq: None,
+            ..from_bob(0, "in a thread")
+        };
+        assert_eq!(
+            n.messages(&dm(7), std::slice::from_ref(&unsequenced), &away(), t0),
+            vec![]
+        );
+        assert_eq!(n.after(channel(7), 0), 0);
+        let posts = n.messages(&dm(7), &[unsequenced, from_bob(2, "hi")], &away(), t0);
+        assert_eq!(shown(&posts), [("Bob".into(), "hi".into())]);
+    }
+
+    #[test]
+    fn reconnecting_takes_a_fresh_mark() {
+        let (mut n, t0) = online();
+        let s = away();
+        n.offline();
+        assert_eq!(n.messages(&dm(7), &[from_bob(1, "hi")], &s, t0), vec![]);
+        n.online(mark(&[8, 9], 5));
+        let missed = n.messages(&dm(8), &[from_bob(5, "missed")], &s, t0);
+        assert_eq!(missed, vec![], "sent while offline");
+        let posts = n.messages(&dm(9), &[from_bob(6, "live")], &s, t0);
+        assert_eq!(shown(&posts).len(), 1);
+    }
+
+    #[test]
+    fn reading_a_conversation_takes_its_notification_away() {
+        let (mut n, t0) = online();
+        n.messages(&dm(7), &[from_bob(3, "hi")], &away(), t0);
+        assert_eq!(
+            n.read(channel(7)),
+            vec![Post::Dismiss(Tag::Message(channel(7)))]
+        );
+        assert_eq!(n.read(channel(7)), vec![], "once");
+        assert_eq!(n.read(channel(8)), vec![], "never shown");
+    }
+
+    #[test]
+    fn a_muted_conversation_is_silent_even_for_a_mention() {
+        // Unlike a channel, where a mention gets through a mute.
+        let (mut n, t0) = online();
+        let m = mention(from_bob(3, "@me hey"));
+        assert_eq!(
+            n.messages(&muted(dm(7)), std::slice::from_ref(&m), &away(), t0),
+            vec![]
+        );
+        assert_eq!(n.messages(&muted(group(8)), &[m], &away(), t0), vec![]);
+    }
+
+    /// The call ringing you in conversation `n`, started at `since` (ms).
+    fn call(n: u128, since: i64) -> RingId {
+        RingId {
+            channel: channel(n),
+            since_ms: since,
+        }
+    }
+
+    fn ring(n: u128) -> Ring {
+        Ring {
+            id: call(n, 1000),
+            caller: "Bob".into(),
+            blocked: false,
+            group: None,
+        }
+    }
+
+    #[test]
+    fn a_call_notifies_once_and_goes_away_when_it_stops_ringing() {
+        let mut n = Notices::default();
+        let s = away();
+        let posts = n.rings(&[ring(7)], &s);
+        assert_eq!(
+            posts,
+            vec![Post::Show(Notice {
+                tag: Tag::Call(call(7, 1000)),
+                title: "Bob is calling you".into(),
+                body: "Voice call".into(),
+            })]
+        );
+        assert_eq!(n.rings(&[ring(7)], &s), vec![], "still the same ring");
+        assert_eq!(
+            n.rings(&[], &s),
+            vec![Post::Dismiss(Tag::Call(call(7, 1000)))]
+        );
+        assert_eq!(n.rings(&[], &s), vec![]);
+    }
+
+    #[test]
+    fn another_call_in_the_same_conversation_replaces_the_last() {
+        let mut n = Notices::default();
+        let s = away();
+        n.rings(&[ring(7)], &s);
+        let again = Ring {
+            id: call(7, 5000),
+            ..ring(7)
+        };
+        let posts = n.rings(&[again], &s);
+        assert_eq!(posts[0], Post::Dismiss(Tag::Call(call(7, 1000))));
+        assert!(matches!(&posts[1], Post::Show(notice) if notice.tag == Tag::Call(call(7, 5000))));
+    }
+
+    #[test]
+    fn a_call_ringing_when_the_app_connects_notifies() {
+        // You can still answer it: not a baseline, unlike messages.
+        let mut n = Notices::default();
+        assert_eq!(shown(&n.rings(&[ring(7)], &away())).len(), 1);
+    }
+
+    #[test]
+    fn a_call_is_quiet_in_front_under_do_not_disturb_blocked_or_set_off() {
+        let mut n = Notices::default();
+        let focused = Situation {
+            focused: true,
+            ..away()
+        };
+        assert_eq!(n.rings(&[ring(1)], &focused), vec![], "its card shows");
+        let dnd = Situation {
+            dnd: true,
+            ..away()
+        };
+        assert_eq!(n.rings(&[ring(2)], &dnd), vec![]);
+        let calls_off = Situation {
+            prefs: NotificationPrefs {
+                calls: false,
+                ..NotificationPrefs::default()
+            },
+            ..away()
+        };
+        assert_eq!(n.rings(&[ring(3)], &calls_off), vec![]);
+        let blocked = Ring {
+            blocked: true,
+            ..ring(4)
+        };
+        assert_eq!(n.rings(&[blocked], &away()), vec![]);
+        // None of them showed, so none needs taking away.
+        assert_eq!(n.rings(&[], &away()), vec![]);
+    }
+
+    #[test]
+    fn tags_round_trip_and_clicks_say_what_to_open() {
+        for tag in [Tag::Message(channel(7)), Tag::Call(call(8, 1234))] {
+            assert_eq!(Tag::parse(&tag.encode()), Some(tag));
+        }
+        assert_eq!(Tag::parse("message:not-a-uuid"), None);
+        assert_eq!(
+            Tag::parse(&format!("call:{}", channel(8))),
+            None,
+            "no call id"
+        );
+        assert_eq!(Tag::parse("nonsense"), None);
+        let msg = Tag::Message(channel(7)).encode();
+        assert_eq!(clicked(&msg, None), Some(Click::Open(channel(7))));
+        let c = call(8, 1234);
+        let tag = Tag::Call(c).encode();
+        assert_eq!(clicked(&tag, None), Some(Click::ShowCall(c)));
+        assert_eq!(clicked(&tag, Some(ANSWER)), Some(Click::Answer(c)));
+        assert_eq!(clicked(&tag, Some(DECLINE)), Some(Click::Decline(c)));
+        assert_eq!(clicked(&tag, Some("other")), None);
+        assert_eq!(
+            clicked(&msg, Some(ANSWER)),
+            None,
+            "messages have no buttons"
+        );
+    }
+
+    #[test]
+    fn a_click_on_a_call_still_ringing_does_what_it_says() {
+        let c = call(8, 1234);
+        let now = [c];
+        for click in [Click::ShowCall(c), Click::Answer(c), Click::Decline(c)] {
+            assert_eq!(still_current(click, &now), Some(click));
+        }
+        let open = Click::Open(channel(7));
+        assert_eq!(still_current(open, &[]), Some(open));
+    }
+
+    #[test]
+    fn a_stale_answer_only_opens_the_conversation() {
+        // The ring is over (an old notification left behind): answering would start a
+        // new call that rings the other person.
+        let c = call(8, 1234);
+        assert_eq!(
+            still_current(Click::Answer(c), &[]),
+            Some(Click::Open(channel(8)))
+        );
+        assert_eq!(
+            still_current(Click::ShowCall(c), &[]),
+            Some(Click::Open(channel(8)))
+        );
+    }
+
+    #[test]
+    fn a_stale_decline_does_nothing() {
+        assert_eq!(still_current(Click::Decline(call(8, 1234)), &[]), None);
+    }
+
+    #[test]
+    fn a_click_for_an_earlier_call_in_a_conversation_ringing_again_is_stale() {
+        let old = call(8, 1234);
+        let now = [call(8, 9999)];
+        assert_eq!(
+            still_current(Click::Answer(old), &now),
+            Some(Click::Open(channel(8)))
+        );
+        assert_eq!(still_current(Click::Decline(old), &now), None);
+    }
+
+    #[test]
+    fn only_decline_leaves_yapp_behind() {
+        let c = call(8, 1234);
+        assert!(!Click::Decline(c).brings_back());
+        assert!(Click::Answer(c).brings_back());
+        assert!(Click::Open(channel(8)).brings_back());
+    }
+}

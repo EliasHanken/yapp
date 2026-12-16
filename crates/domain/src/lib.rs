@@ -15,8 +15,8 @@ pub use custom_emoji::{
     CustomEmojiName, CustomEmojiNameError, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE,
 };
 pub use ids::{
-    AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, IdParseError, InviteId, MessageId,
-    ProfileImageId, SessionId, StickerId, UserId, WorkspaceId,
+    AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId, IdParseError,
+    InstallationId, InviteId, MessageId, ProfileImageId, SessionId, StickerId, UserId, WorkspaceId,
 };
 pub use mention::{mention_at, mention_being_typed, mentions};
 pub use model::{
@@ -34,5 +34,5 @@ pub use text::{
     MAX_BIO_CHARS, MAX_BIO_LINES, MAX_BODY_BYTES, MAX_BODY_CHARS, MAX_CHANNEL_NAME_CHARS,
     MAX_DISPLAY_NAME_CHARS, MAX_FILE_NAME_BYTES, MAX_PASSWORD_CHARS, MAX_WORKSPACE_NAME_CHARS,
     MIN_PASSWORD_CHARS, MessageBody, NewPassword, PasswordError, Username, UsernameError,
-    WorkspaceName, WorkspaceNameError, clean_file_name,
+    WorkspaceName, WorkspaceNameError, clean_file_name, has_hidden_characters,
 };

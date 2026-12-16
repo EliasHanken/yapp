@@ -16,11 +16,12 @@ use livekit::webrtc::rtp_parameters::DegradationPreference;
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use tokio::sync::Mutex;
-use yapp_client_core::call::{CallError, CallEvent, CallEvents, ShareTarget};
+use yapp_client_core::call::{CallError, CallEvent, CallEvents, ShareStarted, ShareTarget};
 
-use crate::capture::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource};
+use crate::capture::{
+    Capture, CaptureError, FrameOut, FrameSize, OpenSource, Preview, ScreenSource,
+};
 use encoding::{CODEC, ScreenEncoding, screen_encoding};
-pub use watch::{Decoded, bgra};
 #[cfg(target_os = "macos")]
 pub use watch::{PixelBuffer, pixel_buffer};
 
@@ -32,6 +33,8 @@ pub(crate) struct Sharer {
     now: Arc<Mutex<Option<Published>>>,
     /// Counts shares, so a late word from an old capture doesn't end the next one.
     shares: Arc<AtomicU64>,
+    /// Where your share is drawn for you, for each capture in this call.
+    pub(crate) preview: Preview,
 }
 
 /// A share that is up.
@@ -51,6 +54,7 @@ impl Sharer {
             events,
             now: Arc::default(),
             shares: Arc::default(),
+            preview: Preview::default(),
         }
     }
 
@@ -60,19 +64,25 @@ impl Sharer {
         &self,
         room: Arc<Room>,
         target: ShareTarget,
-    ) -> impl Future<Output = Result<(), CallError>> + Send + 'static {
-        let (now, screens, events, shares) = (
+    ) -> impl Future<Output = Result<ShareStarted, CallError>> + Send + 'static {
+        let (now, screens, events, shares, preview) = (
             self.now.clone(),
             self.screens.clone(),
             self.events.clone(),
             self.shares.clone(),
+            self.preview.clone(),
         );
+        // Numbered now, not once the lock is had: a stop (or another share) asked for
+        // after this one, while it still waits behind an earlier one, calls it off.
+        let share = shares.fetch_add(1, Ordering::SeqCst) + 1;
         let starting = tokio::spawn(async move {
             let mut now = now.lock().await;
             if let Some(old) = now.take() {
                 unpublish(&room, old).await;
             }
-            let share = shares.fetch_add(1, Ordering::SeqCst) + 1;
+            if shares.load(Ordering::SeqCst) != share {
+                return Err(CallError::ShareCancelled);
+            }
             let ended_by = shares.clone();
             let ended = move |why| {
                 // Only for the share still up: a stopped one's capture may say so late.
@@ -84,16 +94,15 @@ impl Sharer {
                 let shares = shares.clone();
                 move || shares.load(Ordering::SeqCst) == share
             };
-            let published = publish(&room, screens, target, ended, wanted).await?;
+            let (published, started) =
+                publish(&room, screens, target, preview, ended, wanted).await?;
             // The call closed while this started (`drop_share` couldn't reach it).
             if shares.load(Ordering::SeqCst) != share {
                 unpublish(&room, published).await;
-                return Err(CallError::Share(
-                    "the call ended while sharing started".into(),
-                ));
+                return Err(CallError::ShareCancelled);
             }
             *now = Some(published);
-            Ok(())
+            Ok(started)
         });
         async move {
             starting
@@ -105,9 +114,11 @@ impl Sharer {
     /// Stop the share, if there is one.
     pub(crate) fn stop(&self, room: Arc<Room>) -> impl Future<Output = ()> + Send + 'static {
         let (now, shares) = (self.now.clone(), self.shares.clone());
+        // Counted before waiting for the lock: a share still starting holds it (perhaps
+        // with the system's picker open), and sees from this that it was called off.
+        shares.fetch_add(1, Ordering::SeqCst);
         let stopping = tokio::spawn(async move {
             let mut now = now.lock().await;
-            shares.fetch_add(1, Ordering::SeqCst);
             if let Some(old) = now.take() {
                 unpublish(&room, old).await;
             }
@@ -126,16 +137,20 @@ impl Sharer {
     }
 }
 
-/// Find `target`, publish its track, then start capturing into it.
+/// Find `target`, publish its track, then start capturing into it, each frame offered
+/// to `preview` too.
 async fn publish(
     room: &Room,
     screens: Arc<dyn ScreenSource>,
     target: ShareTarget,
+    preview: Preview,
     ended: impl Fn(yapp_client_core::call::ShareEnd) + Send + Sync + 'static,
-    wanted: impl Fn() -> bool + Send + 'static,
-) -> Result<Published, CallError> {
+    wanted: impl Fn() -> bool + Send + Sync + 'static,
+) -> Result<(Published, ShareStarted), CallError> {
     // Finding a window asks the window server: not on an async worker.
-    let opened = tokio::task::spawn_blocking(move || screens.open(target))
+    let wanted = Arc::new(wanted);
+    let still_wanted = wanted.clone();
+    let opened = tokio::task::spawn_blocking(move || screens.open(target, &*still_wanted))
         .await
         .map_err(|e| CallError::Share(format!("finding it stopped: {e}")))?
         .map_err(capture_error)?;
@@ -144,6 +159,9 @@ async fn publish(
         return Err(capture_error(CaptureError::Cancelled));
     }
     let size = opened.size();
+    let started = ShareStarted {
+        shows_this_app: opened.shows_this_app(),
+    };
     let encoding = screen_encoding(size.width, size.height);
     let resolution = VideoResolution {
         width: encoding.width,
@@ -165,9 +183,10 @@ async fn publish(
             height: encoding.height,
         },
         ended,
-    );
+    )
+    .with_preview(preview);
     // Starting capture waits for ScreenCaptureKit's answer: not on an async worker.
-    let capture = tokio::task::spawn_blocking(move || start_if_wanted(opened, out, wanted))
+    let capture = tokio::task::spawn_blocking(move || start_if_wanted(opened, out, &*wanted))
         .await
         .map_err(|e| CallError::Share(format!("starting capture stopped: {e}")));
     let capture = match capture.and_then(|c| c.map_err(capture_error)) {
@@ -186,21 +205,24 @@ async fn publish(
         max_bitrate = encoding.max_bitrate,
         "sharing"
     );
-    Ok(Published {
+    let published = Published {
         publication,
         _capture: capture,
         #[cfg(target_os = "macos")]
         _awake: crate::capture::mac::KeepAwake::new("sharing your screen in a call"),
-    })
+    };
+    Ok((published, started))
 }
 
 /// Start capturing `opened` into `out`, unless the share was called off meanwhile (the
-/// call ended): then nothing is captured, not even for a moment (macOS shows that it
-/// records the screen).
+/// call ended). On macOS nothing is then captured, not even for a moment (macOS shows
+/// that it records the screen). On Windows and Linux the capturer already ran while
+/// opening, to learn the size from a first frame, so the system's capture border can
+/// show from the pick; calling off here only means no frame is sent.
 fn start_if_wanted(
     opened: Box<dyn OpenSource>,
     out: FrameOut,
-    wanted: impl Fn() -> bool,
+    wanted: &dyn Fn() -> bool,
 ) -> Result<Capture, CaptureError> {
     if !wanted() {
         return Err(CaptureError::Cancelled);
@@ -241,7 +263,10 @@ fn publish_options(encoding: ScreenEncoding) -> TrackPublishOptions {
 }
 
 fn capture_error(e: CaptureError) -> CallError {
-    CallError::Share(e.to_string())
+    match e {
+        CaptureError::Cancelled => CallError::ShareCancelled,
+        e => CallError::Share(e.to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -259,6 +284,10 @@ mod tests {
                 width: 640,
                 height: 360,
             }
+        }
+
+        fn shows_this_app(&self) -> bool {
+            false
         }
 
         fn start(self: Box<Self>, _: FrameOut) -> Result<Capture, CaptureError> {
@@ -285,11 +314,23 @@ mod tests {
             )
         };
         let started = Arc::new(AtomicBool::new(false));
-        let called_off = start_if_wanted(Box::new(Fake(started.clone())), out(), || false);
+        let called_off = start_if_wanted(Box::new(Fake(started.clone())), out(), &|| false);
         assert_eq!(called_off.err(), Some(CaptureError::Cancelled));
         assert!(!started.load(Ordering::SeqCst), "nothing captured");
-        start_if_wanted(Box::new(Fake(started.clone())), out(), || true).unwrap();
+        start_if_wanted(Box::new(Fake(started.clone())), out(), &|| true).unwrap();
         assert!(started.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_picker_closed_without_a_choice_is_called_off_not_failed() {
+        assert!(matches!(
+            capture_error(CaptureError::Cancelled),
+            CallError::ShareCancelled
+        ));
+        assert!(matches!(
+            capture_error(CaptureError::NotFound),
+            CallError::Share(why) if why.contains("isn't there")
+        ));
     }
 
     #[test]

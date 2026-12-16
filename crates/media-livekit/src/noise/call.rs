@@ -4,15 +4,16 @@
 //! control, on the microphone track) and ours (the processor), without republishing
 //! anything. A watch every [`EVERY`] follows what the processor does: when it gave up,
 //! libwebrtc's suppressor takes over, and the call hears what runs whenever that
-//! changes.
+//! changes. The watch also sums up DFN3's late frames in the log while they happen.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 use yapp_client_core::call::{CallEvent, CallEvents, NoiseSuppression};
 
+use super::frames::{FrameCounts, LateLog};
 use super::{Chain, NoiseControl, active, chain, chain_running};
 
 /// How often what the processor does is looked at.
@@ -38,6 +39,7 @@ struct State {
     chain: Option<Chain>,
     /// What the call was last told runs.
     told: Option<NoiseSuppression>,
+    late_log: LateLog,
 }
 
 impl CallNoise {
@@ -57,6 +59,7 @@ impl CallNoise {
                 preset,
                 chain: None,
                 told: None,
+                late_log: LateLog::default(),
             }),
         }));
         noise.apply(preset);
@@ -75,6 +78,11 @@ impl CallNoise {
         self.check();
     }
 
+    /// What became of the frames handed to DFN3 in this call so far.
+    pub(crate) fn frames(&self) -> FrameCounts {
+        self.0.control.frames()
+    }
+
     /// Follows what the processor does, every [`EVERY`], until aborted.
     pub(crate) fn watch(&self) -> JoinHandle<()> {
         let noise = self.clone();
@@ -84,13 +92,15 @@ impl CallNoise {
             loop {
                 ticks.tick().await;
                 noise.check();
+                let frames = noise.frames();
+                noise.lock().late_log.log(Instant::now(), frames);
             }
         })
     }
 
     /// Brings libwebrtc's part in line with what the processor does, and tells the call
     /// what runs if that changed.
-    fn check(&self) {
+    pub(crate) fn check(&self) {
         let running = self.0.control.running();
         let mut state = self.lock();
         let wanted = chain_running(state.preset, running);

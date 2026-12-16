@@ -1,0 +1,288 @@
+//! The bot API (ADR-0016 sections 3 and 6). Every request is checked in one order:
+//!
+//! 1. the installation is enabled and its app not switched off (by [`super::bot`], when
+//!    the token is read);
+//! 2. the installation's limits ([`super::limits`]): every request counts, a read
+//!    against the read budget and a write against the write budget, before anything
+//!    else is looked up, so a bot that is refused over and over still runs out;
+//! 3. the scope for the action is approved;
+//! 4. the rule in [`crate::authz`] holds for the bot's user, unchanged, as for a person
+//!    doing the same (reading needs read access; posting, editing, deleting and
+//!    reacting need what posting needs): a channel it can't read is the same `404` as
+//!    one that doesn't exist;
+//! 5. the action's own rule (only its own messages).
+//!
+//! The change itself then goes through [`crate::chat`], the path people's changes take.
+
+use std::collections::HashSet;
+use std::time::Instant;
+
+use sqlx::PgConnection;
+use uuid::Uuid;
+use yapp_app_manifest::Scope;
+use yapp_domain::{ChannelId, MessageBody, MessageId, ReactionEmoji, UserId};
+use yapp_protocol::apps::BotSelfDto;
+use yapp_protocol::bot::{
+    BotAuthorDto, BotEditRequest, BotHistoryResponse, BotMemberDto, BotMembersResponse,
+    BotMessageDto, BotPostRequest,
+};
+use yapp_protocol::http::MessageDto;
+
+use crate::app::AppState;
+use crate::apps::bot::BotPrincipal;
+use crate::apps::limits::Use;
+use crate::chat::{self, Sent};
+use crate::error::AppError;
+use crate::messaging::{self, Content, GifEdit, Page};
+use crate::{authz, workspaces};
+
+/// Step 3: refuse unless `scope` is approved.
+fn require(bot: &BotPrincipal, scope: Scope) -> Result<(), AppError> {
+    if bot.scopes.contains(&scope) {
+        Ok(())
+    } else {
+        Err(AppError::MissingScope(scope))
+    }
+}
+
+/// Step 4, for reading a channel.
+async fn may_read(
+    conn: &mut PgConnection,
+    bot: &BotPrincipal,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    if authz::can_read(conn, bot.user.id, channel).await? {
+        Ok(())
+    } else {
+        Err(AppError::NotFound)
+    }
+}
+
+/// Step 4, for writing in a channel: what people need to post, edit, delete or react.
+async fn may_post(
+    conn: &mut PgConnection,
+    bot: &BotPrincipal,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    if authz::can_post(conn, bot.user.id, channel).await? {
+        Ok(())
+    } else {
+        Err(AppError::NotFound)
+    }
+}
+
+/// Step 5 for edits and deletes: `message` is in `channel` (`404` if not) and the bot's
+/// own (`403` if someone else's).
+async fn own_message(
+    conn: &mut PgConnection,
+    bot: &BotPrincipal,
+    channel: ChannelId,
+    message: MessageId,
+) -> Result<(), AppError> {
+    let author: Option<Uuid> =
+        sqlx::query_scalar("SELECT author_id FROM messages WHERE id = $1 AND channel_id = $2")
+            .bind(message.as_uuid())
+            .bind(channel.as_uuid())
+            .fetch_optional(conn)
+            .await?;
+    match author {
+        None => Err(AppError::NotFound),
+        Some(a) if a == bot.user.id.as_uuid() => Ok(()),
+        Some(_) => Err(AppError::Forbidden),
+    }
+}
+
+/// Step 2.
+fn count(state: &AppState, bot: &BotPrincipal, what: Use) -> Result<(), AppError> {
+    let budget = state.config.bot_limits.lowered_by(bot.asked);
+    state
+        .bot_limiter
+        .take(bot.installation, budget, what, Instant::now())
+        .map_err(AppError::BotLimited)
+}
+
+/// `GET /v1/bot/me`.
+pub fn me(state: &AppState, bot: &BotPrincipal) -> Result<BotSelfDto, AppError> {
+    count(state, bot, Use::Read)?;
+    Ok(bot.to_dto())
+}
+
+/// A page of `channel`'s history.
+pub async fn history(
+    state: &AppState,
+    bot: &BotPrincipal,
+    channel: ChannelId,
+    page: Page,
+    limit: u16,
+) -> Result<BotHistoryResponse, AppError> {
+    count(state, bot, Use::Read)?;
+    require(bot, Scope::MessagesRead)?;
+    may_read(&mut *state.pool.acquire().await?, bot, channel).await?;
+    let (messages, has_more) =
+        messaging::history(&state.pool, bot.user.id, channel, page, limit).await?;
+    Ok(BotHistoryResponse {
+        messages: bot_messages(&mut *state.pool.acquire().await?, &messages).await?,
+        has_more,
+    })
+}
+
+/// Post a plain-text message.
+pub async fn post(
+    state: &AppState,
+    bot: &BotPrincipal,
+    channel: ChannelId,
+    req: BotPostRequest,
+) -> Result<(axum::http::StatusCode, BotMessageDto), AppError> {
+    count(state, bot, Use::Write(channel))?;
+    require(bot, Scope::MessagesWrite)?;
+    may_post(&mut *state.pool.acquire().await?, bot, channel).await?;
+    let content = Content::new(&req.body, Vec::new())?
+        .replying_to(req.reply_to)
+        .in_thread(req.thread_root);
+    let sent: Sent =
+        chat::post(state, bot.user.id, channel, req.client_message_id, content).await?;
+    Ok((sent.status(), one(state, sent.message).await?))
+}
+
+/// New text for one of its own messages.
+pub async fn edit(
+    state: &AppState,
+    bot: &BotPrincipal,
+    channel: ChannelId,
+    message: MessageId,
+    req: BotEditRequest,
+) -> Result<BotMessageDto, AppError> {
+    count(state, bot, Use::Write(channel))?;
+    require(bot, Scope::MessagesWrite)?;
+    {
+        let mut conn = state.pool.acquire().await?;
+        may_post(&mut conn, bot, channel).await?;
+        own_message(&mut conn, bot, channel, message).await?;
+    }
+    let text = MessageBody::parse_optional(&req.body)
+        .map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    let edited = chat::edit(
+        state,
+        bot.user.id,
+        channel,
+        message,
+        text,
+        &[],
+        GifEdit::Keep,
+    )
+    .await?;
+    one(state, edited).await
+}
+
+/// Delete one of its own messages.
+pub async fn delete(
+    state: &AppState,
+    bot: &BotPrincipal,
+    channel: ChannelId,
+    message: MessageId,
+) -> Result<BotMessageDto, AppError> {
+    count(state, bot, Use::Write(channel))?;
+    require(bot, Scope::MessagesWrite)?;
+    {
+        let mut conn = state.pool.acquire().await?;
+        may_post(&mut conn, bot, channel).await?;
+        own_message(&mut conn, bot, channel, message).await?;
+    }
+    let tombstone = chat::delete(state, bot.user.id, channel, message).await?;
+    one(state, tombstone).await
+}
+
+/// Add (`on`) or remove its own `emoji` on `message`.
+pub async fn react(
+    state: &AppState,
+    bot: &BotPrincipal,
+    channel: ChannelId,
+    message: MessageId,
+    emoji: &str,
+    on: bool,
+) -> Result<(), AppError> {
+    count(state, bot, Use::Write(channel))?;
+    require(bot, Scope::ReactionsWrite)?;
+    may_post(&mut *state.pool.acquire().await?, bot, channel).await?;
+    let emoji = ReactionEmoji::parse(emoji).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    chat::react(state, bot.user.id, channel, message, emoji, on).await?;
+    Ok(())
+}
+
+/// Everyone in its workspace, and whether each is a bot.
+pub async fn members(state: &AppState, bot: &BotPrincipal) -> Result<BotMembersResponse, AppError> {
+    count(state, bot, Use::Read)?;
+    require(bot, Scope::MembersRead)?;
+    let mut conn = state.pool.acquire().await?;
+    if workspaces::role_of(&mut conn, bot.user.id, bot.workspace)
+        .await?
+        .is_none()
+    {
+        return Err(AppError::NotFound);
+    }
+    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
+        "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' \
+         FROM memberships m JOIN users u ON u.id = m.user_id \
+         WHERE m.workspace_id = $1 ORDER BY lower(u.username)",
+    )
+    .bind(bot.workspace.as_uuid())
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(BotMembersResponse {
+        members: rows
+            .into_iter()
+            .map(|(id, username, display_name, avatar, bot)| BotMemberDto {
+                id: UserId::from_uuid(id),
+                username,
+                display_name,
+                avatar: avatar.map(yapp_domain::ProfileImageId::from_uuid),
+                bot,
+            })
+            .collect(),
+    })
+}
+
+/// `message` as bots see it.
+async fn one(state: &AppState, message: MessageDto) -> Result<BotMessageDto, AppError> {
+    let mut conn = state.pool.acquire().await?;
+    let mut shown = bot_messages(&mut conn, std::slice::from_ref(&message)).await?;
+    shown.pop().ok_or(AppError::NotFound)
+}
+
+/// `messages` as bots see them.
+pub(crate) async fn bot_messages(
+    conn: &mut PgConnection,
+    messages: &[MessageDto],
+) -> Result<Vec<BotMessageDto>, AppError> {
+    let authors: Vec<Uuid> = messages.iter().map(|m| m.author.id.as_uuid()).collect();
+    let bots: HashSet<Uuid> =
+        sqlx::query_scalar("SELECT id FROM users WHERE id = ANY($1) AND kind = 'bot'")
+            .bind(&authors)
+            .fetch_all(conn)
+            .await?
+            .into_iter()
+            .collect();
+    Ok(messages
+        .iter()
+        .map(|m| bot_message(m, bots.contains(&m.author.id.as_uuid())))
+        .collect())
+}
+
+/// `m` as bots see it, its author a bot or not.
+pub(crate) fn bot_message(m: &MessageDto, author_is_bot: bool) -> BotMessageDto {
+    BotMessageDto {
+        id: m.id,
+        channel_id: m.channel_id,
+        seq: m.seq,
+        thread_root: m.thread_root,
+        reply_to: m.reply_to.as_ref().map(|r| r.id),
+        author: BotAuthorDto {
+            id: m.author.id,
+            bot: author_is_bot,
+        },
+        body: m.body.clone(),
+        created_at: m.created_at,
+        edited_at: m.edited_at,
+        deleted: m.deleted,
+    }
+}
