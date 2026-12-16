@@ -1,6 +1,6 @@
 # ADR-0010: Extension model
 
-- Status: deferred (direction recorded; decided in M3)
+- Status: superseded by [ADR-0016](0016-extensions.md) (decided in M3)
 - Date: 2026-12-13
 
 ## Direction

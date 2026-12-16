@@ -1,23 +1,27 @@
 //! Generated frames in place of a capture, for bots and tests: nothing on screen is
 //! read, and no permission is needed.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use livekit::webrtc::prelude::I420Buffer;
 use yapp_client_core::call::{ShareEnd, SharePicking, ShareSource, ShareSupport, ShareTarget};
 
-use super::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource};
+use super::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, fit_within};
 
 /// Shares a picture of moving grey bars, `size` big at `fps`, whatever is asked for.
-/// It changes every frame, so the encoder always has something to send.
+/// It changes every frame, so the encoder always has something to send. Clones are the
+/// same "window": resizing or closing one does it to all.
 #[derive(Debug, Clone)]
 pub struct TestPattern {
-    size: FrameSize,
+    /// Its size now; [`TestPattern::resize`] changes it.
+    size: Arc<Mutex<FrameSize>>,
     fps: u32,
     /// The captures running, to end them with [`TestPattern::close`].
     running: Arc<Mutex<Vec<Running>>>,
+    /// Painting threads still running, stopped or not.
+    painting: Arc<AtomicUsize>,
 }
 
 #[derive(Debug)]
@@ -29,10 +33,23 @@ struct Running {
 impl TestPattern {
     pub fn new(size: FrameSize, fps: u32) -> Self {
         TestPattern {
-            size,
+            size: Arc::new(Mutex::new(size)),
             fps: fps.max(1),
             running: Arc::default(),
+            painting: Arc::default(),
         }
+    }
+
+    /// Resize it, as a window is: captures running paint the new size from their next
+    /// frame, scaled down to fit their share as a real capture's frames are.
+    pub fn resize(&self, size: FrameSize) {
+        *self.size.lock().unwrap_or_else(|p| p.into_inner()) = size;
+    }
+
+    /// How many of its painting threads still run: none once every capture of it has
+    /// stopped (dropped or closed) and its thread has seen that.
+    pub fn painting(&self) -> usize {
+        self.painting.load(Ordering::SeqCst)
     }
 
     /// End every share of it as if the window shared had closed.
@@ -68,6 +85,7 @@ impl ScreenSource for TestPattern {
         ShareSupport {
             picking: SharePicking::List,
             system_audio: false,
+            picker_closes: true,
         }
     }
 
@@ -89,7 +107,7 @@ impl ScreenSource for TestPattern {
 
 impl OpenSource for TestPattern {
     fn size(&self) -> FrameSize {
-        self.size
+        *self.size.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
@@ -103,12 +121,32 @@ impl OpenSource for TestPattern {
             });
         }
         let every = Duration::from_secs(1) / self.fps;
-        let painting = stop.clone();
+        let (until, size) = (stop.clone(), self.size.clone());
+        let painting = Painting::new(self.painting.clone());
         std::thread::Builder::new()
             .name("yapp-test-pattern".into())
-            .spawn(move || paint(&out, every, &painting))
+            .spawn(move || {
+                let _painting = painting;
+                paint(&out, &size, every, &until);
+            })
             .map_err(|e| CaptureError::Failed(format!("couldn't start the pattern: {e}")))?;
         Ok(Capture::new(StopOnDrop(stop)))
+    }
+}
+
+/// Counts a painting thread for as long as it lives (also if it panics).
+struct Painting(Arc<AtomicUsize>);
+
+impl Painting {
+    fn new(count: Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Painting(count)
+    }
+}
+
+impl Drop for Painting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -120,14 +158,16 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// Paint frames into `out` every `every` until `stop`.
-fn paint(out: &FrameOut, every: Duration, stop: &AtomicBool) {
-    let FrameSize { width, height } = out.size();
+/// Paint frames of `size` (as it is at each frame) into `out` every `every` until
+/// `stop`.
+fn paint(out: &FrameOut, size: &Mutex<FrameSize>, every: Duration, stop: &AtomicBool) {
     let mut next = Instant::now();
     for n in 0u64.. {
         if stop.load(Ordering::SeqCst) {
             return;
         }
+        let now = *size.lock().unwrap_or_else(|p| p.into_inner());
+        let FrameSize { width, height } = fit_within(now, out.size());
         let mut buffer = I420Buffer::new(width, height);
         let (stride_y, _, _) = buffer.strides();
         let (y, u, v) = buffer.data_mut();
@@ -164,5 +204,62 @@ mod tests {
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].target, ShareTarget::Screen(1));
         assert_eq!(sources[0].title, "Test pattern");
+    }
+
+    fn out(size: FrameSize) -> FrameOut {
+        use livekit::webrtc::video_source::VideoResolution;
+        use livekit::webrtc::video_source::native::NativeVideoSource;
+        let resolution = VideoResolution {
+            width: size.width,
+            height: size.height,
+        };
+        FrameOut::new(NativeVideoSource::new(resolution, true), size, |_| {})
+    }
+
+    /// Whether `pattern`'s painters all stop within a second.
+    fn stops_painting(pattern: &TestPattern) -> bool {
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until {
+            if pattern.painting() == 0 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    // A video source needs a runtime to be made in.
+    #[tokio::test]
+    async fn a_pattern_paints_until_its_capture_is_dropped_or_its_window_closes() {
+        let size = FrameSize {
+            width: 64,
+            height: 32,
+        };
+        let pattern = TestPattern::new(size, 30);
+        assert_eq!(pattern.painting(), 0);
+        let open = |p: &TestPattern| p.open(ShareTarget::Screen(1), &|| true).unwrap();
+
+        let capture = open(&pattern).start(out(size)).unwrap();
+        assert_eq!(pattern.painting(), 1);
+        drop(capture);
+        assert!(stops_painting(&pattern), "dropped: its thread ends");
+
+        let _capture = open(&pattern).start(out(size)).unwrap();
+        assert_eq!(pattern.painting(), 1);
+        pattern.close();
+        assert!(stops_painting(&pattern), "closed: its thread ends");
+    }
+
+    #[test]
+    fn a_resized_pattern_opens_at_its_new_size() {
+        let pattern = TestPattern::default();
+        let small = FrameSize {
+            width: 640,
+            height: 480,
+        };
+        let shared = pattern.clone();
+        pattern.resize(small);
+        let open = shared.open(ShareTarget::Screen(1), &|| true).unwrap();
+        assert_eq!(open.size(), small, "clones are the same window");
     }
 }

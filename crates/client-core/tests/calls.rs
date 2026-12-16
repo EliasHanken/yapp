@@ -1374,6 +1374,7 @@ fn going_well(bob: yapp_domain::UserId) -> MeasuredStats {
                 },
             },
         ],
+        ..MeasuredStats::default()
     }
 }
 
@@ -1436,6 +1437,7 @@ async fn how_a_call_is_doing_is_sampled_and_announced_when_it_changes(pool: PgPo
                 user: env.s.bob,
                 reception: mine.people[0].reception,
             }],
+            ..CallStats::default()
         },
         "people are ours only, by user"
     );

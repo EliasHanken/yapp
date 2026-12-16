@@ -7,11 +7,14 @@
 //!   feeds (`trackIdentifier` is that track's id). Jitter as RTP reports it; loss and
 //!   bitrate from how the totals moved since the last sample.
 //! - What you send: the `outbound-rtp` audio streams' bytes, and their codec.
+//! - Screen shares' video, sent and received: [`share`].
 //!
 //! libwebrtc leaves out what it hasn't measured, and the SDK reads a missing field as
 //! zero: so each value is only taken when its own count says it was measured (responses
 //! to consent checks, RTCP round trips, packets received), and rates need a sample
 //! before.
+
+mod share;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -27,6 +30,7 @@ pub(crate) struct Totals {
     sent: Option<u64>,
     /// Each audio stream heard, by SSRC.
     heard: HashMap<u32, Heard>,
+    video: share::VideoTotals,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -38,7 +42,7 @@ struct Heard {
 }
 
 /// One sample from each peer connection's stats (`lists`, publisher first), with
-/// `owners` naming who sends each remote track (by its id). Returns the numbers and the
+/// `owners` naming who sends each remote track, audio or video (by its id). Returns the numbers and the
 /// totals for the next sample.
 pub(crate) fn measure(
     lists: &[&[RtcStats]],
@@ -92,6 +96,9 @@ pub(crate) fn measure(
         })
         .collect();
     people.sort_by(|a, b| a.identity.cmp(&b.identity));
+    let all: Vec<&RtcStats> = lists.iter().flat_map(|list| list.iter()).collect();
+    let (share_sent, shares, video) = share::measure(&all, owners, &before.video, elapsed);
+    totals.video = video;
     let measured = MeasuredStats {
         round_trip: lists.iter().find_map(|list| round_trip(list)),
         sent_bitrate,
@@ -100,6 +107,8 @@ pub(crate) fn measure(
         // Not from libwebrtc: the call adds it (`crate::call`).
         noise_frames: None,
         people,
+        share_sent,
+        shares,
     };
     (measured, totals)
 }

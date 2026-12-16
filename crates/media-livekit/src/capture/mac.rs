@@ -20,7 +20,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use block2::RcBlock;
-use dispatch2::{DispatchQueue, DispatchRetained, MainThreadBound, run_on_main};
+use dispatch2::{DispatchQueue, DispatchRetained, run_on_main};
 use livekit::webrtc::video_frame::native::NativeBuffer;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -67,6 +67,8 @@ fn support(recent_enough: bool) -> ShareSupport {
         true => ShareSupport {
             picking: SharePicking::System,
             system_audio: false,
+            // `SCContentSharingPicker` has no way to dismiss it (see `Waiting`).
+            picker_closes: false,
         },
         false => ShareSupport::unavailable("Sharing needs macOS 14.4 or later."),
     }
@@ -141,38 +143,38 @@ enum Answer {
 /// Screen Recording permission, and nothing is listed or captured before they choose.
 ///
 /// The picker is AppKit UI, so it is shown from the main thread, whose run loop GPUI
-/// runs; this thread only waits for the answer, until the share is no longer `wanted`
-/// (then the picker is put away unanswered).
+/// runs; this thread only waits for the answer, until the share is no longer `wanted`.
+/// The app can't close the picker, so the person answers or cancels it there.
 fn pick(wanted: &dyn Fn() -> bool) -> Result<Retained<SCContentFilter>, CaptureError> {
     let (tx, rx) = mpsc::channel();
-    let observer = run_on_main(move |mtm| {
-        let observer = PickerObserver::new(tx);
-        // SAFETY: the shared picker and a fresh configuration, used as documented, on
-        // the main thread; the observer is kept alive until it is removed below.
-        unsafe {
-            let config = SCContentSharingPickerConfiguration::<objc2::runtime::AnyObject>::new();
-            config.setAllowedPickerModes(
-                SCContentSharingPickerMode::SingleWindow
-                    | SCContentSharingPickerMode::SingleDisplay,
-            );
-            let picker = SCContentSharingPicker::sharedPicker();
-            picker.setDefaultConfiguration(&config);
-            picker.addObserver(ProtocolObject::from_ref(&*observer));
-            picker.setActive(true);
-            picker.present();
-        }
-        MainThreadBound::new(observer, mtm)
+    run_on_main(move |_| {
+        OBSERVER.with(|observer| {
+            let observer = observer.get_or_init(PickerObserver::new);
+            let observe = observer.waiting().ask(tx);
+            // SAFETY: the shared picker and a fresh configuration, used as documented, on
+            // the main thread; the observer lives in `OBSERVER` for good.
+            unsafe {
+                let picker = SCContentSharingPicker::sharedPicker();
+                if observe {
+                    let config =
+                        SCContentSharingPickerConfiguration::<objc2::runtime::AnyObject>::new();
+                    config.setAllowedPickerModes(
+                        SCContentSharingPickerMode::SingleWindow
+                            | SCContentSharingPickerMode::SingleDisplay,
+                    );
+                    picker.setDefaultConfiguration(&config);
+                    picker.addObserver(ProtocolObject::from_ref(&**observer));
+                    picker.setActive(true);
+                }
+                picker.present();
+            }
+        });
     });
+    // Called off or given up, the picker stays open (macOS can't close it), and the
+    // observer on it until it answers: that answer finds nobody waiting and is thrown
+    // away (`Waiting`), so it never starts a share.
     let answer = answer_unless_called_off(&rx, wanted, PICK_WAIT);
-    run_on_main(move |mtm| {
-        let observer = observer.into_inner(mtm);
-        // SAFETY: as above. Inactive, the picker is put away, answered or not.
-        unsafe {
-            let picker = SCContentSharingPicker::sharedPicker();
-            picker.removeObserver(ProtocolObject::from_ref(&*observer));
-            picker.setActive(false);
-        }
-    });
+    drop(rx);
     match answer {
         Ok(Answer::Picked(Picked(filter))) => leaving_us_out(filter),
         Ok(Answer::Cancelled) | Err(NoAnswer::CalledOff) => Err(CaptureError::Cancelled),
@@ -251,8 +253,83 @@ fn picked_window(filter: &SCContentFilter) -> Option<u32> {
     }
 }
 
+/// Who waits for the system's picker, kept on the main thread. macOS gives an app no way
+/// to close the picker (`SCContentSharingPicker` has `present` and `active`, nothing
+/// to dismiss it; `setActive(false)` leaves it on screen), so a share called off while
+/// it is open leaves it there: the observer stays until the picker answers or is
+/// cancelled, and that answer is thrown away. A share asked for meanwhile takes over
+/// the open picker.
+#[derive(Debug)]
+struct Waiting<T> {
+    /// The share waiting for the answer; `None` once answered, or called off (then the
+    /// receiver is gone and a send fails).
+    waiter: Option<mpsc::Sender<T>>,
+    /// Whether our observer is on the picker.
+    observing: bool,
+}
+
+impl<T> Default for Waiting<T> {
+    fn default() -> Self {
+        Waiting {
+            waiter: None,
+            observing: false,
+        }
+    }
+}
+
+impl<T> Waiting<T> {
+    /// A share waits for the picker's answer at `waiter`. Returns whether the observer
+    /// has to be put on the picker (it isn't on it yet).
+    fn ask(&mut self, waiter: mpsc::Sender<T>) -> bool {
+        self.waiter = Some(waiter);
+        !std::mem::replace(&mut self.observing, true)
+    }
+
+    /// The picker answered (or was cancelled): to the share waiting, if it still is.
+    /// Returns whether it was waiting; an answer nobody waits for is thrown away.
+    fn answer(&mut self, answer: T) -> bool {
+        self.waiter
+            .take()
+            .is_some_and(|waiter| waiter.send(answer).is_ok())
+    }
+
+    /// Whether to take the observer off the picker now: once answered, and no share
+    /// asked again since.
+    fn let_go(&mut self) -> bool {
+        let now = self.observing && self.waiter.is_none();
+        if now {
+            self.observing = false;
+        }
+        now
+    }
+}
+
 pub struct ObserverIvars {
-    answer: std::sync::Mutex<Option<mpsc::Sender<Answer>>>,
+    waiting: std::sync::Mutex<Waiting<Answer>>,
+}
+
+thread_local! {
+    /// The one observer of the system's picker, made when first needed (main thread).
+    static OBSERVER: std::cell::OnceCell<Retained<PickerObserver>> =
+        const { std::cell::OnceCell::new() };
+}
+
+/// Take the observer off the picker, if it has answered and no share asked since.
+/// Main thread only.
+fn let_go_of_picker() {
+    OBSERVER.with(|observer| {
+        let Some(observer) = observer.get() else {
+            return;
+        };
+        if observer.waiting().let_go() {
+            // SAFETY: the shared picker on the main thread, and an observer added to it.
+            unsafe {
+                let picker = SCContentSharingPicker::sharedPicker();
+                picker.removeObserver(ProtocolObject::from_ref(&**observer));
+                picker.setActive(false);
+            }
+        }
+    });
 }
 
 define_class!(
@@ -287,24 +364,28 @@ define_class!(
 );
 
 impl PickerObserver {
-    fn new(answer: mpsc::Sender<Answer>) -> Retained<Self> {
+    fn new() -> Retained<Self> {
         let this = Self::alloc().set_ivars(ObserverIvars {
-            answer: std::sync::Mutex::new(Some(answer)),
+            waiting: std::sync::Mutex::new(Waiting::default()),
         });
         // SAFETY: NSObject's init on a freshly allocated instance.
         unsafe { msg_send![super(this), init] }
     }
 
-    /// The first answer counts; the picker may say more, which goes nowhere.
-    fn answer(&self, answer: Answer) {
-        let mut slot = self
-            .ivars()
-            .answer
+    fn waiting(&self) -> std::sync::MutexGuard<'_, Waiting<Answer>> {
+        self.ivars()
+            .waiting
             .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        if let Some(tx) = slot.take() {
-            let _ = tx.send(answer);
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The picker's answer, to the share waiting if one still is; then, once the picker
+    /// is done telling its observers, off it.
+    fn answer(&self, answer: Answer) {
+        if !self.waiting().answer(answer) {
+            tracing::debug!("the system's picker answered a share no longer wanted");
         }
+        DispatchQueue::main().exec_async(let_go_of_picker);
     }
 }
 
@@ -687,9 +768,57 @@ mod tests {
     }
 
     #[test]
+    fn the_pickers_answer_goes_to_the_share_waiting_and_then_the_observer_lets_go() {
+        let mut waiting = Waiting::default();
+        let (tx, rx) = mpsc::channel();
+        assert!(waiting.ask(tx), "the observer goes on the picker");
+        assert!(!waiting.let_go(), "not before the answer");
+        assert!(waiting.answer(1));
+        assert_eq!(rx.try_recv(), Ok(1));
+        assert!(!waiting.answer(2), "only the first answer counts");
+        assert!(waiting.let_go(), "answered: off the picker");
+        assert!(!waiting.let_go(), "once");
+    }
+
+    #[test]
+    fn a_late_answer_to_a_share_called_off_is_thrown_away_and_only_then_let_go() {
+        let mut waiting = Waiting::default();
+        let (tx, rx) = mpsc::channel::<u32>();
+        assert!(waiting.ask(tx));
+        drop(rx); // Called off: the share stopped waiting, the picker is still open.
+        assert!(!waiting.let_go(), "kept on the picker until it answers");
+        assert!(
+            !waiting.answer(1),
+            "nobody waits: thrown away, no share starts"
+        );
+        assert!(waiting.let_go());
+    }
+
+    #[test]
+    fn a_share_asked_for_while_the_picker_is_still_open_takes_its_answer() {
+        let mut waiting = Waiting::default();
+        let (old, gone) = mpsc::channel::<u32>();
+        assert!(waiting.ask(old));
+        drop(gone);
+        let (tx, rx) = mpsc::channel();
+        assert!(!waiting.ask(tx), "the observer is on the picker already");
+        assert!(waiting.answer(7));
+        assert_eq!(rx.try_recv(), Ok(7));
+
+        // Asked again between an answer and letting go: the observer stays.
+        let (tx, _rx) = mpsc::channel();
+        assert!(!waiting.ask(tx));
+        assert!(!waiting.let_go(), "a share waits again");
+    }
+
+    #[test]
     fn on_a_recent_macos_the_system_picks_and_on_an_older_one_it_says_why() {
         assert_eq!(support(true).picking, SharePicking::System);
         assert!(!support(true).system_audio, "not yet (M2b decision 4)");
+        assert!(
+            !support(true).picker_closes,
+            "macOS gives no way to close its picker"
+        );
         assert_eq!(
             support(false).picking,
             SharePicking::Unavailable("Sharing needs macOS 14.4 or later.".into())

@@ -225,6 +225,9 @@ pub struct Shell {
     pub(crate) sounds: crate::sounds::Sounds,
     /// Checks back when a call you started would stop ringing unanswered.
     pub(crate) call_timeout: Option<Task<()>>,
+    /// Messages and calls for you while you aren't looking (see `notifications.rs`);
+    /// `None` when this run shows none.
+    pub(crate) notifications: Option<crate::notifications::Notices>,
     /// Your screen share, as the "You're sharing" bar follows it (see `share.rs`).
     pub(crate) your_share: crate::share::YourShare,
     /// The newest picture of each share you watch (see `share_video.rs`).
@@ -374,6 +377,8 @@ impl Shell {
                 !cfg!(test) && !fixture && crate::sounds::Sounds::allowed_by_env(),
             ),
             call_timeout: None,
+            // Never in tests or a fixture.
+            notifications: (!cfg!(test) && !fixture).then(Default::default),
             your_share: Default::default(),
             share_videos: Default::default(),
             enlarged_share: None,
@@ -391,6 +396,7 @@ impl Shell {
         if !shell.window_active {
             shell.note_mentions_seen();
         }
+        shell.start_notifications(cx);
         if let Some((ws, ch)) = shell.initial_channel() {
             shell.ws_ix = ws;
             shell.select_channel(ch, cx);
@@ -464,6 +470,7 @@ impl Shell {
                 let unread_before = self.unread_of(channel_id);
                 self.refresh_unread(channel_id);
                 self.message_sound(channel_id, unread_before);
+                self.notify_messages(channel_id, cx);
                 if self.channel == Some(channel_id) {
                     self.refresh_list();
                     self.mark_seen_if_watching(cx);
@@ -477,7 +484,10 @@ impl Shell {
                     self.refresh_thread_list();
                 }
             }
-            Some(ClientEvent::ReadChanged { channel_id }) => self.refresh_unread(channel_id),
+            Some(ClientEvent::ReadChanged { channel_id }) => {
+                self.refresh_unread(channel_id);
+                self.notification_read(channel_id, cx);
+            }
             Some(ClientEvent::ThreadChanged { channel_id, root }) => {
                 if self
                     .thread
@@ -520,7 +530,8 @@ impl Shell {
             // Incoming calls (their cards, the stage) and who declined your call are
             // read while rendering; the ring itself is a sound.
             Some(ClientEvent::RingChanged { .. } | ClientEvent::DeclinesChanged { .. }) => {
-                self.observe_sounds(cx)
+                self.observe_sounds(cx);
+                self.notify_rings(cx);
             }
             // Settings' Voice page reads the devices and noise suppression while
             // rendering: redraw it if open.
@@ -554,6 +565,7 @@ impl Shell {
                     self.stickers_changed(None, cx);
                     self.load_saved_ids(cx);
                 }
+                self.notifications_connection(&state);
                 self.connection = state;
             }
             Some(ClientEvent::ChannelsChanged) | None => {
@@ -561,6 +573,7 @@ impl Shell {
                 self.channel_members.forget();
                 self.channels_changed(cx);
                 self.observe_sounds(cx);
+                self.notify_rings(cx);
                 // Events were dropped: your share's news among them, perhaps.
                 if ev.is_none() {
                     self.your_share.changed(self.client.screen_share());

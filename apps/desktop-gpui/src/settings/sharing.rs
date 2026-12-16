@@ -91,6 +91,7 @@ mod tests {
         ShareSupport {
             picking,
             system_audio: false,
+            picker_closes: true,
         }
     }
 

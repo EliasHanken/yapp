@@ -83,6 +83,9 @@ fn support(portal: bool) -> ShareSupport {
             false => SharePicking::List,
         },
         system_audio: false,
+        // Our own picker closes; the portal's request ends with its capturer. (Not yet
+        // seen on screen under Wayland.)
+        picker_closes: true,
     }
 }
 

@@ -307,7 +307,7 @@ impl Driver {
                             continue;
                         }
                         FromCall::Sample(stats::Sampling::Done(sample)) => {
-                            stats::sampled(&self.sh, sample);
+                            stats::sampled(&self.sh, *sample);
                             continue;
                         }
                         FromCall::HoldOver => {

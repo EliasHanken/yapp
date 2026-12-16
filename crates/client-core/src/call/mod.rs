@@ -42,7 +42,8 @@ pub use share::{
     ShareSource, ShareStop, ShareSupport, ShareTarget,
 };
 pub use stats::{
-    CallQuality, CallStats, MeasuredPerson, MeasuredStats, NoiseFrames, PersonStats, Reception,
+    CallQuality, CallStats, MeasuredPerson, MeasuredShare, MeasuredStats, NoiseFrames, PersonStats,
+    Reception, ShareStats, ShareVideo,
 };
 
 use crate::client::ClientHandle;
