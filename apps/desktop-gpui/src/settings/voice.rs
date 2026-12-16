@@ -3,7 +3,7 @@
 //! push-to-talk and its key) and Advanced (input sensitivity), folded away at first.
 //!
 //! The microphone is opened for the meter while this page is open, and closed as it
-//! closes ([`VoicePage::closed`]).
+//! closes ([`VoicePage::closed`]); the page says so, as the system may show it in use.
 
 mod advanced;
 mod devices;
@@ -126,6 +126,21 @@ pub(super) fn cancel_talk_key_capture(capturing: &mut bool, cx: &mut gpui::App) 
         false
     }
 }
+
+/// What the push-to-talk key row says, and whether it offers to clear the key: only
+/// once one is set, and not while waiting for one (Escape backs out of that).
+fn talk_key_row(capturing: bool, key: Option<&str>) -> (String, bool) {
+    match (capturing, key) {
+        (true, _) => ("Press a key… (Escape cancels)".to_owned(), false),
+        (false, Some(key)) => (key_label(key), true),
+        (false, None) => ("Not set".to_owned(), false),
+    }
+}
+
+/// Under Input: the meter keeps the microphone open while the page is, and the
+/// system may show it in use.
+const MIC_IN_USE_NOTE: &str = "The meter listens to your microphone while this page is open, \
+     so your system may show it in use.";
 
 /// Why changing a voice setting didn't work.
 fn voice_error(e: &yapp_client_core::ClientError) -> String {
@@ -288,6 +303,15 @@ impl SettingsPanel {
         self.after_voice_change(job, voice_error, cx);
     }
 
+    /// Back to no push-to-talk key ("Not set").
+    fn clear_talk_key(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.set_push_to_talk_key(None).await });
+        self.after_voice_change(job, voice_error, cx);
+    }
+
     fn after_voice_change(
         &mut self,
         job: tokio::task::JoinHandle<Result<(), yapp_client_core::ClientError>>,
@@ -366,6 +390,7 @@ impl SettingsPanel {
             .flex_col()
             .gap(Theme::space(3))
             .child(section_label("Input", &t))
+            .child(caption(MIC_IN_USE_NOTE, &t))
             .when(listed, |d| {
                 d.child(self.render_device("Microphone", &mic, &devices.inputs, &devices.input, cx))
             })
@@ -421,14 +446,10 @@ impl SettingsPanel {
                  needs system permission and comes later."
             }
         };
-        let key = match (
+        let (key, may_clear) = talk_key_row(
             self.voice.capturing_talk_key,
-            self.client.push_to_talk_key(),
-        ) {
-            (true, _) => "Press a key… (Escape cancels)".to_owned(),
-            (false, Some(key)) => key_label(&key),
-            (false, None) => "Not set".to_owned(),
-        };
+            self.client.push_to_talk_key().as_deref(),
+        );
         let key_row = labelled(
             "Key",
             div()
@@ -443,7 +464,13 @@ impl SettingsPanel {
                             cx.notify();
                         },
                     )),
-                ),
+                )
+                .when(may_clear, |d| {
+                    d.child(
+                        form::link("talk-key-clear", "Clear", c.muted, &t)
+                            .on_click(cx.listener(|this, _, _, cx| this.clear_talk_key(cx))),
+                    )
+                }),
             &t,
         );
         div()
@@ -489,6 +516,17 @@ impl SettingsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_set_talk_key_can_be_cleared_but_not_while_choosing_one() {
+        assert_eq!(talk_key_row(false, Some("f9")), ("F9".to_owned(), true));
+        assert_eq!(talk_key_row(false, None), ("Not set".to_owned(), false));
+        assert_eq!(
+            talk_key_row(true, Some("f9")),
+            ("Press a key… (Escape cancels)".to_owned(), false),
+            "while waiting for a key, only Escape backs out"
+        );
+    }
 
     #[test]
     fn a_device_that_went_away_is_named_as_a_device() {

@@ -244,6 +244,9 @@ async fn push_to_talk_is_kept_on_this_device_and_gates_the_microphone(pool: PgPo
     alice.set_talking(true);
     alice.set_push_to_talk_key(Some("f14")).await.unwrap();
     assert!(!alice.mic_open(), "so did changing the key");
+
+    alice.set_push_to_talk_key(None).await.unwrap();
+    assert_eq!(alice.push_to_talk_key(), None, "the key can be cleared");
 }
 
 /// What `c` shows `user` sharing in `channel`, if anything.
