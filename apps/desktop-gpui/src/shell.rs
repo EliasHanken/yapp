@@ -2392,6 +2392,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.profile_images.set_scale(window.scale_factor());
         let t = self.theme;
         let c = t.colors;
         let root = div()

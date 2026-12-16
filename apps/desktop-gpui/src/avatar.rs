@@ -1,20 +1,29 @@
 //! Profile pictures (M1 slice 7b). A person without one gets their initials on a
 //! color of their own, stable across devices because it comes from their id.
-//! Avatars are softly rounded squares, YAPP's shape, not circles.
+//! Avatars are softly rounded squares, YAPP's shape, not circles. A picture is drawn
+//! from a copy made at the exact pixels it covers ([`rendition`]), so it stays sharp.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ObjectFit, ParentElement as _, Styled as _,
-    StyledImage as _, div, hsla, img, px, white,
+    AnyElement, Context, FontWeight, ImageSource, IntoElement, ObjectFit, ParentElement as _,
+    RenderImage, Styled as _, StyledImage as _, div, hsla, img, px, white,
 };
+use tokio::sync::Semaphore;
 use unicode_segmentation::UnicodeSegmentation as _;
 use yapp_client_core::ClientHandle;
 use yapp_domain::{ProfileImageId, UserId};
 use yapp_protocol::http::UserDto;
 
 use crate::attachments::LocalFile;
+
+pub mod rendition;
+
+/// Pictures being shrunk at once: an original can be a big photo, so a screen full of
+/// new faces decodes two at a time instead of all together.
+static DECODES: Semaphore = Semaphore::const_new(2);
 use crate::shell::Shell;
 
 /// Up to two letters for a name: the first of its first two words ("Alice Liddell"
@@ -65,25 +74,42 @@ pub fn initials_lift(size: f32) -> f32 {
     initials_size(size) * 0.05
 }
 
-/// Local copies of profile pictures and banners, fetched once each. A view keeps one
-/// and asks it for paths while rendering.
-#[derive(Default)]
+/// A profile picture made for one size.
+enum Picture {
+    Loading,
+    Ready(Arc<RenderImage>),
+    Failed,
+}
+
+/// Profile pictures and banners, fetched once each; pictures are made at the size
+/// they're drawn on this display. A view keeps one, tells it the display's scale as it
+/// renders ([`set_scale`](Self::set_scale)), and asks it for images.
 pub struct ProfileImages {
     files: HashMap<ProfileImageId, LocalFile>,
+    pictures: HashMap<(ProfileImageId, u32), Picture>,
+    scale: f32,
+}
+
+impl Default for ProfileImages {
+    fn default() -> Self {
+        Self {
+            files: HashMap::new(),
+            pictures: HashMap::new(),
+            scale: 1.0,
+        }
+    }
 }
 
 impl ProfileImages {
-    /// The image's local path if it's already here (never fetches: for rendering code
-    /// that called [`get`](Self::get) earlier in the frame).
-    pub fn ready(&self, id: ProfileImageId) -> Option<PathBuf> {
-        match self.files.get(&id) {
-            Some(LocalFile::Ready(path)) => Some(path.clone()),
-            _ => None,
-        }
+    /// The window's scale factor (2 on Retina); pictures asked for after this are made
+    /// for it.
+    pub fn set_scale(&mut self, scale: f32) {
+        self.scale = scale;
     }
 
     /// The image's local path if it's here; otherwise start fetching it, and redraw
-    /// the view (whose cache `slot` finds) when it arrives.
+    /// the view (whose cache `slot` finds) when it arrives. For banners: a picture
+    /// goes through [`picture`](Self::picture).
     pub fn get<V: 'static>(
         &mut self,
         id: ProfileImageId,
@@ -120,19 +146,108 @@ impl ProfileImages {
         .detach();
         None
     }
+
+    /// The picture made for `size` points if it's ready (never starts one: for
+    /// rendering code whose view called [`picture`](Self::picture) earlier).
+    pub fn ready_picture(&self, id: ProfileImageId, size: f32) -> Option<Arc<RenderImage>> {
+        match self.pictures.get(&(id, self.side(size))) {
+            Some(Picture::Ready(image)) => Some(image.clone()),
+            _ => None,
+        }
+    }
+
+    /// The picture made for `size` points if it's ready; otherwise fetch the original
+    /// (once) and make it, and redraw the view (whose cache `slot` finds) when done.
+    pub fn picture<V: 'static>(
+        &mut self,
+        id: ProfileImageId,
+        size: f32,
+        client: &ClientHandle,
+        rt: &tokio::runtime::Handle,
+        cx: &mut Context<V>,
+        slot: fn(&mut V) -> &mut ProfileImages,
+    ) -> Option<Arc<RenderImage>> {
+        let key = (id, self.side(size));
+        match self.pictures.get(&key) {
+            Some(Picture::Ready(image)) => return Some(image.clone()),
+            Some(_) => return None,
+            None => {}
+        }
+        self.pictures.insert(key, Picture::Loading);
+        let job = rt.spawn(make_picture(client.clone(), id, key.1));
+        cx.spawn(async move |this, cx| {
+            let state = match job.await {
+                Ok(Some(image)) => Picture::Ready(Arc::new(image)),
+                Ok(None) => Picture::Failed,
+                Err(e) => {
+                    log::warn!("making a profile picture: {e}");
+                    Picture::Failed
+                }
+            };
+            let _ = this.update(cx, |view, cx| {
+                slot(view).pictures.insert(key, state);
+                cx.notify();
+            });
+        })
+        .detach();
+        None
+    }
+
+    fn side(&self, size: f32) -> u32 {
+        rendition::side_px(size, self.scale)
+    }
 }
 
-/// `user`'s picture (from `picture`, its local copy if here) at `size`, or their
-/// initials on their color.
-pub fn avatar(user: &UserDto, picture: Option<PathBuf>, size: f32) -> AnyElement {
+/// Fetch picture `id` (kept on disk after the first time) and make it `side` pixels
+/// across, off the UI thread. `None` (logged) if it can't be had.
+async fn make_picture(client: ClientHandle, id: ProfileImageId, side: u32) -> Option<RenderImage> {
+    let path = client
+        .profile_image_file(id)
+        .await
+        .inspect_err(|e| log::warn!("fetching a profile picture: {e}"))
+        .ok()?;
+    // Held while decoding; the semaphore is never closed.
+    let _turn = DECODES.acquire().await.ok()?;
+    let made = tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(&path)
+            .inspect_err(|e| log::warn!("reading a profile picture: {e}"))
+            .ok()?;
+        let frames = rendition::rendition(&bytes, side)
+            .inspect_err(|e| log::warn!("making a profile picture: {e}"))
+            .ok()?;
+        Some(render_image(frames))
+    })
+    .await;
+    made.inspect_err(|e| log::warn!("making a profile picture: {e}"))
+        .ok()
+        .flatten()
+}
+
+/// Frames in RGBA order as a GPUI image, which wants BGRA.
+fn render_image(mut frames: Vec<image::Frame>) -> RenderImage {
+    for frame in &mut frames {
+        for pixel in frame.buffer_mut().pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+    }
+    RenderImage::new(frames)
+}
+
+/// `user`'s picture (`picture`, if made, for this `size`) at `size`, or their initials
+/// on their color.
+pub fn avatar(user: &UserDto, picture: Option<Arc<RenderImage>>, size: f32) -> AnyElement {
     let frame = div()
         .flex_none()
         .size(px(size))
         .rounded(px(corner(size)))
         .overflow_hidden();
-    if let Some(path) = picture {
+    if let Some(picture) = picture {
         return frame
-            .child(img(path).size_full().object_fit(ObjectFit::Cover))
+            .child(
+                img(ImageSource::Render(picture))
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
             .into_any_element();
     }
     let name = if user.display_name.is_empty() {
@@ -167,7 +282,9 @@ impl Shell {
     ) -> AnyElement {
         let picture = user.avatar.and_then(|id| {
             self.profile_images
-                .get(id, &self.client, &self.rt, cx, |s| &mut s.profile_images)
+                .picture(id, size, &self.client, &self.rt, cx, |s| {
+                    &mut s.profile_images
+                })
         });
         avatar(user, picture, size)
     }
