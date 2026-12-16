@@ -441,7 +441,7 @@ impl Api {
     }
 
     /// Authenticated GET of `path`, decoding the JSON reply.
-    async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
+    pub(crate) async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
         let resp = self
             .http
             .get(join(&self.base, path))
@@ -453,7 +453,7 @@ impl Api {
     }
 
     /// Authenticated request with a JSON body.
-    async fn send_json(
+    pub(crate) async fn send_json(
         &self,
         method: reqwest::Method,
         path: &str,

@@ -9853,6 +9853,8 @@ dependencies = [
  "tokio",
  "tracing-subscriber",
  "url",
+ "yapp-app-manifest",
+ "yapp-bot",
  "yapp-client-core",
  "yapp-domain",
  "yapp-fixtures",

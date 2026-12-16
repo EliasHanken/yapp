@@ -6,6 +6,7 @@
 
 mod api;
 mod appearance;
+mod apps;
 mod backlog;
 pub mod cache;
 pub mod call;
