@@ -3,14 +3,15 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, actions, div, list, prelude::FluentBuilder, px, relative,
+    MouseButton, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, actions, div, list, prelude::FluentBuilder, px, relative,
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
@@ -20,7 +21,7 @@ use yapp_client_core::cache::{
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed};
 use yapp_domain::{AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId};
 
-use crate::attachments::{LocalFile, PendingFile};
+use crate::attachments::LocalFile;
 use crate::avatar::ProfileImages;
 use crate::bench;
 use crate::composer::ComposeTarget;
@@ -62,6 +63,10 @@ actions!(
     yapp,
     [
         ToggleSearch,
+        /// ⌘J: the composer's actions palette.
+        ToggleActions,
+        /// ⌘U: pick files to send with the message.
+        AttachFiles,
         NextChannel,
         PrevChannel,
         NextUnread,
@@ -201,7 +206,15 @@ pub struct Shell {
     /// Whether the window has focus: reading only counts while it does.
     pub(crate) window_active: bool,
     /// Files picked or dropped to go with the next message.
-    pub(crate) pending_files: Vec<PendingFile>,
+    /// The ⌘J palette, while it's open (#165).
+    pub(crate) actions: Option<crate::composer_palette::ActionsPalette>,
+    /// Where a press outside closed the palette, so the ⌘J button under it doesn't
+    /// open it again on the same press.
+    pub(crate) actions_closed_at: Option<gpui::Point<Pixels>>,
+    /// Pasted images' temporary copies, by path, while a draft holds them.
+    pub(crate) pasted: HashMap<PathBuf, tempfile::TempDir>,
+    /// The channel composer's drafts in the channels you're not in (#165).
+    pub(crate) parked_drafts: yapp_client_core::composer::Drafts,
     /// GIFs picked to go with the next message, one per channel.
     pub(crate) draft_gifs: crate::draft_gif::DraftGifs,
     /// A draft with files or a GIF is being sent (another send waits for it).
@@ -396,7 +409,10 @@ impl Shell {
             new_after: None,
             window_active: window.is_window_active(),
             motion_checked: None,
-            pending_files: Vec::new(),
+            actions: None,
+            actions_closed_at: None,
+            pasted: HashMap::new(),
+            parked_drafts: Default::default(),
             draft_gifs: Default::default(),
             sending: false,
             local_files: HashMap::new(),
@@ -718,8 +734,7 @@ impl Shell {
         }
         self.text_selection = None;
         if self.channel != Some(channel) {
-            // A reply answers a message in its own channel, and a thread is under one.
-            self.composer.replying_to = None;
+            // A thread is under one channel (a reply and files stay with the draft).
             self.leave_thread(cx);
             self.drop_problem();
             self.writing_in = ComposeTarget::Channel;
@@ -732,11 +747,10 @@ impl Shell {
             self.views.insert(prev, list.view);
         }
         self.channel = Some(channel);
+        let placeholder = self.composer_placeholder();
+        (self.composer.input).update(cx, |input, cx| input.set_placeholder(placeholder, cx));
         self.highlighted = None;
         self.loading_older = false;
-        if !self.sending {
-            self.pending_files.clear();
-        }
         // An edit belongs to the channel being left.
         self.editing = None;
         match crate::views::take_or_open(
@@ -879,6 +893,7 @@ impl Shell {
         use crate::escape::Layer;
         match layer {
             Layer::Panel => self.modal.is_some(),
+            Layer::Actions => self.actions.is_some(),
             Layer::StatusMenu => self.status_menu.is_open(),
             Layer::ProfileCard => self.profile_card.is_open(),
             Layer::CallDetails => {
@@ -900,7 +915,7 @@ impl Shell {
             }
             Layer::Reply => self
                 .composer(self.writing_in)
-                .is_some_and(|c| c.replying_to.is_some()),
+                .is_some_and(|c| c.replying_to().is_some()),
             Layer::Thread => self.thread.is_some(),
             Layer::Selection => self.text_selection.is_some(),
             Layer::Highlight => self.highlighted.is_some(),
@@ -2477,6 +2492,10 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &ToggleSearch, window, cx| this.toggle_search(window, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &ToggleActions, window, cx| this.toggle_actions(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &AttachFiles, _, cx| this.pick_files(cx)))
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_settings(window, cx)),
             )
