@@ -12,6 +12,7 @@ use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::apps::http as apps;
 use crate::auth::{LoginBackoff, LoginLimiter};
 use crate::error::AppError;
 pub use crate::gifs::GifProvider;
@@ -349,6 +350,20 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/rate-limits", get(http::rate_limit_hits))
         .route("/v1/people", get(http::list_people))
         .route("/v1/workspaces/{id}/members", get(http::list_members))
+        .route("/v1/apps", get(apps::mine).post(apps::register))
+        .route("/v1/apps/{id}", get(apps::get_app).delete(apps::delete_app))
+        .route("/v1/apps/{id}/versions", post(apps::upload))
+        .route("/v1/apps/{id}/killed", axum::routing::put(apps::set_killed))
+        .route(
+            "/v1/workspaces/{id}/apps",
+            get(apps::list_installations).post(apps::install),
+        )
+        .route("/v1/installations/{id}", delete(apps::uninstall))
+        .route("/v1/installations/{id}/approve", post(apps::approve))
+        .route("/v1/installations/{id}/disable", post(apps::disable))
+        .route("/v1/installations/{id}/enable", post(apps::enable))
+        .route("/v1/installations/{id}/token", post(apps::rotate_token))
+        .route("/v1/bot/me", get(apps::bot_me))
         .route(
             "/v1/workspaces/{id}/members/{user_id}/role",
             axum::routing::put(http::set_role),

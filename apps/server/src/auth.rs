@@ -108,7 +108,9 @@ pub async fn login(
     meta: SessionMeta<'_>,
 ) -> Result<(String, SessionRow, UserDto), AppError> {
     let row: Option<(Uuid, String, String, String, Option<Uuid>)> = sqlx::query_as(
-        "SELECT id, username, display_name, password_hash, avatar_id FROM users WHERE lower(username) = $1",
+        // Bots never sign in (ADR-0016): to a sign-in, a bot is no account at all.
+        "SELECT id, username, display_name, password_hash, avatar_id FROM users \
+         WHERE lower(username) = $1 AND kind = 'person'",
     )
     .bind(username.as_str())
     .fetch_optional(pool)

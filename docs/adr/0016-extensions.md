@@ -78,8 +78,9 @@ details later slices build on, so they can be built in parallel without guessing
    | **kill switch** (instance admin) | Marks the app killed: every installation behaves as disabled, and new installs are refused. Only an instance admin lifts it; the developer can't. |
 
 9. **Audit.** Each step writes an audit log entry in the installation's workspace, never
-   with a token or secret in it: `app_installed`, `app_upgrade_requested` (no actor: the
-   developer may not be a member), `app_upgrade_approved`, `app_disabled`,
+   with a token or secret in it: `app_installed`, `app_upgraded` (a version that asks for
+   nothing new) and `app_upgrade_requested` (neither has an actor: the developer may not
+   be a member), `app_upgrade_approved`, `app_disabled`,
    `app_enabled`, `app_token_rotated`, `app_uninstalled`, and `app_killed` and
    `app_unkilled` in every workspace that has the app installed (actor: the instance
    admin). The detail names the app, the version and, for installs and upgrades, the

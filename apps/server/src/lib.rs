@@ -4,6 +4,7 @@
 //! (see `authz`). A resource the caller may not see is reported as not found.
 
 pub mod app;
+pub mod apps;
 pub mod attachments;
 pub mod auth;
 pub mod authz;

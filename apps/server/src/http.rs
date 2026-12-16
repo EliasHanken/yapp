@@ -68,7 +68,7 @@ impl FromRequestParts<AppState> for AuthedSession {
 }
 
 /// Map a JSON extraction failure to our error format.
-fn json_error(r: JsonRejection) -> AppError {
+pub(crate) fn json_error(r: JsonRejection) -> AppError {
     if r.status() == StatusCode::PAYLOAD_TOO_LARGE {
         AppError::PayloadTooLarge
     } else {
@@ -215,7 +215,10 @@ pub async fn account(
 }
 
 /// Deny-by-default gate for instance administration.
-async fn require_instance_admin(state: &AppState, session: &AuthedSession) -> Result<(), AppError> {
+pub(crate) async fn require_instance_admin(
+    state: &AppState,
+    session: &AuthedSession,
+) -> Result<(), AppError> {
     if invites::is_instance_admin(&state.pool, session.user.id).await? {
         Ok(())
     } else {
@@ -1197,7 +1200,7 @@ pub async fn attach_sticker(
 }
 
 /// An id from the path; a malformed one names nothing, so it is `NotFound`.
-fn parse_id<T: std::str::FromStr>(s: &str) -> Result<T, AppError> {
+pub(crate) fn parse_id<T: std::str::FromStr>(s: &str) -> Result<T, AppError> {
     s.parse().map_err(|_| AppError::NotFound)
 }
 

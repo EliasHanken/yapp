@@ -1,0 +1,16 @@
+{
+  "app": {
+    "id": "01900000-0000-7000-8000-000000000016",
+    "manifest": {
+      "host_api": "^1",
+      "id": "com.example.poll",
+      "manifest": 1,
+      "name": "Poll",
+      "scopes": [
+        "messages:read"
+      ],
+      "version": "1.0.0"
+    }
+  },
+  "webhook_secret": "yapp_whsec_example"
+}

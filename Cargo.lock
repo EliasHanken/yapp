@@ -10039,6 +10039,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "yapp-app-manifest",
  "yapp-domain",
  "yapp-protocol",
  "yapp-server",

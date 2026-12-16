@@ -41,8 +41,11 @@ pub async fn open(
     }
     let others: Vec<Uuid> = others.into_iter().collect();
     let reachable: i64 = sqlx::query_scalar(
+        // Only people: a bot is never in a conversation (ADR-0016), so to this it is
+        // someone you can't reach.
         "SELECT count(DISTINCT m2.user_id) FROM memberships m1 \
          JOIN memberships m2 ON m2.workspace_id = m1.workspace_id \
+         JOIN users u ON u.id = m2.user_id AND u.kind = 'person' \
          WHERE m1.user_id = $1 AND m2.user_id = ANY($2)",
     )
     .bind(me.as_uuid())

@@ -94,6 +94,14 @@ id_type!(
     StickerId
 );
 id_type!(
+    /// An app registered on an instance (ADR-0016). Not its manifest's id.
+    AppId
+);
+id_type!(
+    /// One app installed in one workspace.
+    InstallationId
+);
+id_type!(
     /// Client-generated idempotency key for a message send (ADR-0004).
     ClientMessageId
 );
