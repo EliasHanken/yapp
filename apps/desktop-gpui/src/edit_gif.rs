@@ -4,13 +4,14 @@
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_protocol::http::{GifChange, GifDto};
 
 use crate::emoji_picker::EmojiTarget;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 
 /// What an edit does to the message's GIF, and the GIF it had.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,7 +92,7 @@ impl Shell {
             div()
                 .id(id)
                 .role(Role::Button)
-                .tab_stop(true)
+                .map(reachable)
                 .text_color(c.accent_text)
                 .cursor_pointer()
                 .hover(|s| s.underline())

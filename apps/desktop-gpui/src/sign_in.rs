@@ -16,6 +16,7 @@ use crate::shell::input_colors;
 use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::focus::reachable;
 
 /// Emitted with the new client once signing in (or creating the account) succeeds.
 pub struct SignedIn(pub ClientHandle);
@@ -364,7 +365,7 @@ impl Render for SignIn {
                         div()
                             .id("switch-mode")
                             .role(Role::Button)
-                            .tab_stop(true)
+                            .map(reachable)
                             .text_size(px(t.size.small))
                             .text_color(c.accent_text)
                             .cursor_pointer()

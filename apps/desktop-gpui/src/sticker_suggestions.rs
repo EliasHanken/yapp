@@ -8,7 +8,8 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, img, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, img,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::Stickers;
 use yapp_domain::ChannelId;
@@ -16,6 +17,7 @@ use yapp_protocol::http::StickerDto;
 
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 
 /// A sticker, with its image once here.
 pub(crate) type Listed = (StickerDto, Option<PathBuf>);
@@ -177,7 +179,7 @@ impl Shell {
                 .id(SharedString::from(format!("suggested-{}", sticker.id)))
                 .role(Role::ListBoxOption)
                 .aria_label(SharedString::from(format!("Send sticker {}", sticker.name)))
-                .tab_stop(true)
+                .map(reachable)
                 .size(px(SUGGESTION))
                 .flex()
                 .items_center()

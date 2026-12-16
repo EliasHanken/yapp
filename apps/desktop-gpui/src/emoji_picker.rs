@@ -25,6 +25,7 @@ use crate::shell::{ModalKind, Shell};
 use crate::sticker_shelves::{StickerEvent, StickerShelves};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 
 /// Search shows at most this many matches.
 const MAX_RESULTS: usize = 80;
@@ -305,7 +306,7 @@ impl EmojiPicker {
                     .role(Role::Tab)
                     .aria_label(name)
                     .aria_selected(active)
-                    .tab_stop(true)
+                    .map(reachable)
                     .size(px(30.0))
                     .flex()
                     .items_center()
@@ -356,7 +357,7 @@ impl EmojiPicker {
                 .id(("picker-kind", i))
                 .role(Role::Tab)
                 .aria_selected(active)
-                .tab_stop(true)
+                .map(reachable)
                 .px(Theme::space(2))
                 .py(px(2.0))
                 .rounded(px(t.radius.sm))
@@ -399,7 +400,7 @@ impl EmojiPicker {
                 .role(Role::RadioButton)
                 .aria_label(SharedString::from(format!("Skin tone: {name}")))
                 .aria_selected(active)
-                .tab_stop(true)
+                .map(reachable)
                 .size(px(26.0))
                 .flex()
                 .items_center()
@@ -506,7 +507,7 @@ impl Render for EmojiPicker {
                 .id(("emoji", i))
                 .role(Role::Button)
                 .aria_label(cell.label())
-                .tab_stop(true)
+                .map(reachable)
                 .size(px(CELL))
                 .flex()
                 .items_center()

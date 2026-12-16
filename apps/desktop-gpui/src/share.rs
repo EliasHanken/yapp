@@ -15,6 +15,7 @@ use crate::icons::{Icon, icon};
 use crate::share_picker::{SharePickerDialog, SharePickerEvent};
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 
 /// What pressing the stage's share button does.
@@ -297,7 +298,7 @@ impl Shell {
                         .id("sharing-stop")
                         .role(Role::Button)
                         .aria_label(stop)
-                        .tab_stop(true)
+                        .map(reachable)
                         .flex_none()
                         .px(Theme::space(3))
                         .py(px(3.0))

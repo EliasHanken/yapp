@@ -18,6 +18,7 @@ use yapp_client_core::composer::{
 use crate::composer::{ComposeTarget, ComposerState};
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 
 impl Shell {
     /// The sources the composers' lists draw on: who can read the open channel, emoji
@@ -193,7 +194,7 @@ impl Shell {
                 .role(Role::ListBoxOption)
                 .aria_label(SharedString::from(action.spoken.clone()))
                 .aria_selected(lit)
-                .tab_stop(true)
+                .map(reachable)
                 .flex()
                 .items_center()
                 .px(Theme::space(2))

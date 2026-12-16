@@ -20,6 +20,7 @@ use crate::message_actions::last_editable;
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{Cancel, MESSAGE_ROW, Submit, TextInput};
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 
 /// A message being edited in place.
@@ -199,7 +200,7 @@ impl Shell {
             div()
                 .id(id)
                 .role(Role::Button)
-                .tab_stop(true)
+                .map(reachable)
                 .text_color(c.accent_text)
                 .cursor_pointer()
                 .hover(|s| s.underline())

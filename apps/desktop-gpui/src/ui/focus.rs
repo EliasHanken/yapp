@@ -160,4 +160,38 @@ mod tests {
             "the click didn't move focus to the button or the dialog"
         );
     }
+
+    /// `.tab_stop(true)` on an element, with no `.focusable()` just before it: the
+    /// mistake #118 and #177 fixed, as `file:line`.
+    fn bare_tab_stops(dir: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).expect("a source folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                bare_tab_stops(&path, found);
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("a source file");
+            let lines: Vec<&str> = source.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                let before = i.checked_sub(1).map(|j| lines[j].trim());
+                if line.trim() == ".tab_stop(true)" && before != Some(".focusable()") {
+                    found.push(format!("{}:{}", path.display(), i + 1));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_control_is_a_tab_stop_without_a_focus_handle() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        bare_tab_stops(&src, &mut found);
+        assert!(
+            found.is_empty(),
+            "use `.map(reachable)` instead of `.tab_stop(true)` alone: {found:#?}"
+        );
+    }
 }

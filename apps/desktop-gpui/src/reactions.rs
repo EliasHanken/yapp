@@ -16,6 +16,7 @@ use crate::flags;
 use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 
 /// The quick set offered by React.
@@ -60,7 +61,7 @@ impl Shell {
                 .role(Role::Button)
                 .aria_label(SharedString::from(describe(r)))
                 .aria_selected(me)
-                .tab_stop(true)
+                .map(reachable)
                 .flex()
                 .items_center()
                 .gap(px(4.0))
@@ -126,7 +127,7 @@ impl Shell {
                     .id(SharedString::from(format!("quick-{local_id}-{emoji}")))
                     .role(Role::Button)
                     .aria_label(SharedString::from(format!("React with {emoji}")))
-                    .tab_stop(true)
+                    .map(reachable)
                     .size(px(30.0))
                     .flex()
                     .items_center()

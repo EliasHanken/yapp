@@ -3,7 +3,8 @@
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::cache::{DeliveryState, MessageView, ThreadSummary};
@@ -13,6 +14,7 @@ use crate::icons::{Icon, icon};
 use crate::message_list::moment_label;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 
 /// How many repliers the line names.
 const NAMED: usize = 2;
@@ -92,7 +94,7 @@ impl Shell {
                 .id(("thread-summary", local_id as u64 as usize))
                 .role(Role::Link)
                 .aria_label(label)
-                .tab_stop(true)
+                .map(reachable)
                 .mt(px(2.0))
                 .flex()
                 .items_center()

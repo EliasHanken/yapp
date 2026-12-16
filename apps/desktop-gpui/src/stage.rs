@@ -22,6 +22,7 @@ use crate::share::share_button;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::focus::reachable;
 use crate::ui::tooltip::Tooltip;
 use crate::voice::{describe, speaking_ring};
 use crate::watching::ShareTile;
@@ -121,7 +122,7 @@ fn stage_button(
         .id(id)
         .role(Role::Button)
         .aria_label(label)
-        .tab_stop(true)
+        .map(reachable)
         .size(px(40.0))
         .flex_none()
         .flex()
