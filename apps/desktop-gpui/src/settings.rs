@@ -14,6 +14,7 @@ use yapp_client_core::ClientHandle;
 use yapp_domain::{InviteId, SessionId, WorkspaceId};
 use yapp_protocol::http::{InviteDto, RateLimitHitDto, SessionDto, UserDto};
 
+use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::icons::{Icon, icon, icon_button};
@@ -23,6 +24,7 @@ use crate::shell::input_colors;
 use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
 
+mod appearance;
 mod check;
 mod notifications;
 mod safety;
@@ -37,6 +39,7 @@ pub enum SettingsTab {
     Account,
     Devices,
     Blocked,
+    Appearance,
     Voice,
     Sharing,
     Sounds,
@@ -68,6 +71,7 @@ impl SettingsTab {
             TabGroup {
                 title: "This device",
                 tabs: vec![
+                    SettingsTab::Appearance,
                     SettingsTab::Voice,
                     SettingsTab::Sharing,
                     SettingsTab::Sounds,
@@ -91,7 +95,8 @@ impl SettingsTab {
             SettingsTab::Profile => Icon::Profile,
             SettingsTab::Account => Icon::Account,
             SettingsTab::Devices => Icon::Devices,
-            SettingsTab::Blocked => Icon::Blocked,
+            SettingsTab::Blocked => Icon::Block,
+            SettingsTab::Appearance => Icon::Appearance,
             SettingsTab::Voice => Icon::Mic,
             SettingsTab::Sharing => Icon::Share,
             SettingsTab::Sounds => Icon::Voice,
@@ -107,6 +112,7 @@ impl SettingsTab {
             SettingsTab::Account => "Account",
             SettingsTab::Devices => "Devices",
             SettingsTab::Blocked => "Blocked",
+            SettingsTab::Appearance => "Appearance",
             SettingsTab::Voice => "Voice",
             SettingsTab::Sharing => "Sharing",
             SettingsTab::Sounds => "Sounds",
@@ -119,8 +125,10 @@ impl SettingsTab {
 
 pub enum SettingsEvent {
     Dismiss,
-    /// Sign this device out (the shell owns the session).
+    /// Sign this device out (the shell owns the session, and asks first).
     SignOut,
+    /// Ask this before doing it (the shell shows the question).
+    Confirm(Confirmation),
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
@@ -156,6 +164,8 @@ pub struct SettingsPanel {
     sounds_result: Option<String>,
     /// Why the last notification setting didn't save.
     notifications_result: Option<String>,
+    /// Why the last appearance choice didn't save.
+    appearance_result: Option<String>,
     tab: SettingsTab,
     profile: Entity<ProfileEditor>,
     focus: FocusHandle,
@@ -211,6 +221,7 @@ impl SettingsPanel {
             voice,
             sounds_result: None,
             notifications_result: None,
+            appearance_result: None,
             tab: SettingsTab::Profile,
             profile,
             focus: cx.focus_handle(),
@@ -221,6 +232,19 @@ impl SettingsPanel {
         panel.load_invites_if_admin(cx);
         panel.load_blocked(cx);
         panel
+    }
+
+    /// Draw in `theme` from now on, with everything this panel holds: the appearance
+    /// changed while it's open.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        let colors = input_colors(&theme);
+        for input in self.fields() {
+            input.update(cx, |i, cx| i.set_colors(colors, cx));
+        }
+        self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
+        self.voice.set_theme(theme, cx);
+        cx.notify();
     }
 
     /// `unix_seconds` as a date and time in the system time zone.
@@ -293,6 +317,20 @@ impl SettingsPanel {
         }));
     }
 
+    /// Revoke `invite`, once you've said yes.
+    fn ask_to_revoke_invite(&mut self, invite: &InviteDto, cx: &mut Context<Self>) {
+        let ask = asks::revoke_invite(
+            invite.workspace_name.as_deref(),
+            invite.uses,
+            invite.max_uses,
+        );
+        let id = invite.id;
+        let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
+            this.revoke_invite(id, cx)
+        });
+        cx.emit(SettingsEvent::Confirm(confirmation));
+    }
+
     fn revoke_invite(&mut self, id: InviteId, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = self.rt.spawn(async move { client.revoke_invite(id).await });
@@ -335,6 +373,15 @@ impl SettingsPanel {
                 cx.notify();
             });
         }));
+    }
+
+    /// Sign out the device `session`, once you've said yes.
+    fn ask_to_revoke(&mut self, session: &SessionDto, cx: &mut Context<Self>) {
+        let ask = asks::sign_out_device(&session_title(session));
+        let id = session.id;
+        let confirmation =
+            Confirmation::new(ask, cx, move |this: &mut Self, _, cx| this.revoke(id, cx));
+        cx.emit(SettingsEvent::Confirm(confirmation));
     }
 
     fn revoke(&mut self, id: SessionId, cx: &mut Context<Self>) {
@@ -415,7 +462,7 @@ impl SettingsPanel {
                 Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
                 Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
                     list.iter().enumerate().map(|(i, s)| {
-                        let id = s.id;
+                        let session = s.clone();
                         let signed_in = jiff::Timestamp::from_second(s.created_at.unix_timestamp())
                             .map(|ts| {
                                 ts.to_zoned(self.tz.clone())
@@ -458,9 +505,9 @@ impl SettingsPanel {
                                     .text_size(px(t.size.small))
                                     .text_color(c.danger)
                                     .cursor_pointer()
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| this.revoke(id, cx)),
-                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.ask_to_revoke(&session, cx)
+                                    }))
                                     .child("Sign out")
                             })
                     }),
@@ -487,50 +534,48 @@ impl SettingsPanel {
                 Remote::Loaded(list) if list.is_empty() => {
                     div().text_color(c.ink_muted).child("No open invites.")
                 }
-                Remote::Loaded(list) => {
-                    div().flex().flex_col().gap(Theme::space(2)).children(
-                        list.iter().enumerate().map(|(i, inv)| {
-                            let id = inv.id;
-                            let place = inv.workspace_name.clone().unwrap_or("No workspace".into());
-                            let detail = format!(
-                                "{}/{} used · expires {}",
-                                inv.uses,
-                                inv.max_uses,
-                                self.local_time(inv.expires_at.unix_timestamp())
-                            );
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(Theme::space(3))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .child(div().font_weight(FontWeight::MEDIUM).child(place))
-                                        .child(
-                                            div()
-                                                .text_size(px(t.size.caption))
-                                                .text_color(c.ink_muted)
-                                                .child(detail),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id(("revoke-invite", i))
-                                        .role(Role::Button)
-                                        .tab_stop(true)
-                                        .text_size(px(t.size.small))
-                                        .text_color(c.danger)
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.revoke_invite(id, cx)
-                                        }))
-                                        .child("Revoke"),
-                                )
-                        }),
-                    )
-                }
+                Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
+                    list.iter().enumerate().map(|(i, inv)| {
+                        let invite = inv.clone();
+                        let place = inv.workspace_name.clone().unwrap_or("No workspace".into());
+                        let detail = format!(
+                            "{}/{} used · expires {}",
+                            inv.uses,
+                            inv.max_uses,
+                            self.local_time(inv.expires_at.unix_timestamp())
+                        );
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(Theme::space(3))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().font_weight(FontWeight::MEDIUM).child(place))
+                                    .child(
+                                        div()
+                                            .text_size(px(t.size.caption))
+                                            .text_color(c.ink_muted)
+                                            .child(detail),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(("revoke-invite", i))
+                                    .role(Role::Button)
+                                    .tab_stop(true)
+                                    .text_size(px(t.size.small))
+                                    .text_color(c.danger)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.ask_to_revoke_invite(&invite, cx)
+                                    }))
+                                    .child("Revoke"),
+                            )
+                    }),
+                ),
             };
         let result = self.invite_result.clone().map(|r| match r {
             Ok(msg) => div().text_color(c.ink_muted).child(msg),
@@ -755,6 +800,7 @@ impl Render for SettingsPanel {
             SettingsTab::Account => self.render_password(window, cx).into_any_element(),
             SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
             SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),
+            SettingsTab::Appearance => self.render_appearance(cx).into_any_element(),
             SettingsTab::Voice => self.render_voice(cx).into_any_element(),
             SettingsTab::Sharing => self.render_sharing().into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
@@ -840,7 +886,7 @@ mod tests {
         };
         let device = TabGroup {
             title: "This device",
-            tabs: vec![Voice, Sharing, Sounds, Notifications],
+            tabs: vec![Appearance, Voice, Sharing, Sounds, Notifications],
         };
         assert_eq!(
             SettingsTab::groups(false),

@@ -192,7 +192,18 @@ impl ProfileEditor {
         cx.notify();
     }
 
-    fn image(
+    /// Draw in `theme` from now on.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        let colors = input_colors(&theme);
+        for input in [&self.name, &self.bio] {
+            input.update(cx, |i, cx| i.set_colors(colors, cx));
+        }
+        cx.notify();
+    }
+
+    /// The banner's local copy, fetching it if needed.
+    fn banner(
         &mut self,
         id: Option<yapp_domain::ProfileImageId>,
         cx: &mut Context<Self>,
@@ -206,8 +217,11 @@ impl ProfileEditor {
     fn render_preview(&mut self, profile: &ProfileDto, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let banner = self.image(profile.banner, cx);
-        let picture = self.image(profile.user.avatar, cx);
+        let banner = self.banner(profile.banner, cx);
+        let picture = profile.user.avatar.and_then(|id| {
+            self.images
+                .picture(id, AVATAR, &self.client, &self.rt, cx, |e| &mut e.images)
+        });
         let ring = 3.0;
         div()
             .rounded(px(t.radius.md))
@@ -322,6 +336,7 @@ impl ProfileEditor {
 
 impl Render for ProfileEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.images.set_scale(window.scale_factor());
         let t = self.theme;
         let c = t.colors;
         let profile = match &self.profile {

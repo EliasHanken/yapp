@@ -165,6 +165,32 @@ pub fn secondary_button(
         .child(label)
 }
 
+/// The button that does something that can't be undone (Delete, Ban, Sign out), in
+/// the danger colour.
+pub fn danger_button(id: &'static str, label: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
+    let c = t.colors;
+    let label = label.into();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .tab_stop(true)
+        .px(Theme::space(4))
+        .py(Theme::space(2))
+        .rounded(px(t.radius.md))
+        .border_1()
+        .border_color(c.danger)
+        .bg(c.danger)
+        .text_color(c.surface_base)
+        .font_weight(FontWeight::SEMIBOLD)
+        .flex()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.9))
+        .focus_visible(|s| s.border_color(c.focus_ring))
+        .child(label)
+}
+
 /// Why `password` can't be chosen as a password (`confirm` is the second entry), checked
 /// before asking the server.
 pub fn check_new_password(password: &str, confirm: &str) -> Result<(), String> {

@@ -53,6 +53,25 @@ async fn a_person_registers_an_app_and_sees_its_secret_once(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn only_instance_admins_register_apps(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let bob = c.login("bob").await;
+    let r = c
+        .post_json(
+            &bob,
+            "/v1/apps",
+            &json!({ "manifest": manifest("1.0.0", &SCOPES) }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let mine: ListAppsResponse = c.get(&bob, "/v1/apps").await.json().await.unwrap();
+    assert!(mine.apps.is_empty(), "nothing was registered");
+
+    c.make_developer(&bob).await;
+    c.registered(&bob).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn an_invalid_manifest_is_refused_field_by_field(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let bob = c.login("bob").await;
@@ -555,11 +574,12 @@ async fn the_kill_switch_stops_every_installation_and_only_instance_admins_hold_
     let app = c.registered(&bob).await.app.id;
     let in_a = c.installed(&alice, c.s.ws_a, app).await;
     let in_b = c.installed(&carol, c.s.ws_b, app).await;
+    c.set_instance_admin("bob", false).await;
 
     assert_eq!(
         c.set_killed(&bob, app, true).await.status(),
         StatusCode::FORBIDDEN,
-        "not even its developer"
+        "not even its developer, once no longer an instance admin"
     );
     assert_eq!(
         c.set_killed(&alice, app, true).await.status(),

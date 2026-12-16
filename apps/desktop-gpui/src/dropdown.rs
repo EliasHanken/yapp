@@ -102,6 +102,12 @@ impl Dropdown {
         }
     }
 
+    /// Draw in `theme` from now on.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
     /// The options and which is picked now; a change only redraws.
     pub fn set_options(
         &mut self,

@@ -193,6 +193,16 @@ impl Ctx {
             .await
             .unwrap()
     }
+
+    /// Wait until no live event is queued. The sender removes a row only after the
+    /// webhook has answered, so a test that saw the answer can still see the row.
+    async fn drained(&self, what: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.queued().await > 0 {
+            assert!(Instant::now() < deadline, "{what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
 }
 
 fn kinds(envelopes: &[EventEnvelope]) -> Vec<&'static str> {
@@ -342,7 +352,7 @@ async fn a_failed_delivery_is_retried_with_the_same_id_while_its_lane_waits(pool
             signing::signature(&app.webhook_secret, ts, &r.body)
         );
     }
-    assert_eq!(c.queued().await, 0, "delivered events leave the queue");
+    c.drained("delivered events leave the queue").await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -381,11 +391,7 @@ async fn an_event_the_bot_may_no_longer_see_is_dropped_unsent(pool: PgPool) {
         .unwrap();
     assert!(r.status().is_success());
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while c.queued().await > 0 {
-        assert!(Instant::now() < deadline, "the event is dropped");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    c.drained("the event is dropped").await;
     let attempts = hook.received().len();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(hook.received().len(), attempts, "and never tried again");

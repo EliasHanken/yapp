@@ -20,6 +20,7 @@ use yapp_domain::{ChannelId, MessageId, ReactionEmoji};
 use yapp_protocol::http::{GifDto, StickerDto};
 
 use crate::composer::ComposeTarget;
+use crate::flags;
 use crate::gif_shelf::{GifEvent, GifShelf};
 use crate::shell::{ModalKind, Shell};
 use crate::sticker_shelves::{StickerEvent, StickerShelves};
@@ -43,6 +44,8 @@ pub enum EmojiEvent {
         query: Option<String>,
     },
     Dismiss,
+    /// Ask this before doing it (the shell shows the question).
+    Confirm(crate::confirm::Confirmation),
 }
 
 /// What the picker shows, when it has stickers: everything, or one kind.
@@ -178,8 +181,12 @@ impl EmojiPicker {
         ];
         if let Some(stickers) = &stickers {
             subs.push(cx.subscribe(stickers, |_, _, ev: &StickerEvent, cx| {
-                let StickerEvent::Picked(sticker) = ev;
-                cx.emit(EmojiEvent::Sticker(sticker.clone()));
+                cx.emit(match ev {
+                    StickerEvent::Picked(sticker) => EmojiEvent::Sticker(sticker.clone()),
+                    StickerEvent::Confirm(confirmation) => {
+                        EmojiEvent::Confirm(confirmation.clone())
+                    }
+                });
             }));
         }
         if let Some(gifs) = &gifs {
@@ -487,9 +494,9 @@ impl Render for EmojiPicker {
         let tone = self.tone;
         let cells = shown.into_iter().enumerate().map(|(i, cell)| {
             let face = match &cell {
-                Cell::Standard(e) => div()
-                    .child(emoji::in_tone(e, tone).as_str())
-                    .into_any_element(),
+                Cell::Standard(e) => {
+                    flags::word(emoji::in_tone(e, tone).as_str()).into_any_element()
+                }
                 Cell::Custom(_, Some(path)) => img(path.clone()).size(px(26.0)).into_any_element(),
                 Cell::Custom(name, None) => div()
                     .text_size(px(t.size.caption))
@@ -689,6 +696,10 @@ impl Shell {
             window,
             move |this, _, ev: &EmojiEvent, window, cx| {
                 match ev {
+                    // The picker stays open under the question.
+                    EmojiEvent::Confirm(confirmation) => {
+                        return this.ask(confirmation.clone(), window, cx);
+                    }
                     EmojiEvent::Picked(picked) => this.emoji_picked(target, picked, cx),
                     EmojiEvent::Sticker(sticker) => this.send_sticker(sticker.clone(), cx),
                     EmojiEvent::Gif { gif, query } => match target {
@@ -839,9 +850,7 @@ impl Shell {
         let choices = matches.found.iter().enumerate().map(|(i, cell)| {
             let (face, code) = match cell {
                 Cell::Standard(e) => (
-                    div()
-                        .child(emoji::in_tone(e, tone).as_str())
-                        .into_any_element(),
+                    flags::word(emoji::in_tone(e, tone).as_str()).into_any_element(),
                     e.shortcode().unwrap_or_else(|| e.name()).to_owned(),
                 ),
                 Cell::Custom(name, image) => (
