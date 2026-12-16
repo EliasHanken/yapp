@@ -49,8 +49,13 @@ async fn post(http: &reqwest::Client, env: &Env, token: &str, path: &str, body: 
     r.json().await.unwrap_or(Value::Null)
 }
 
-/// alice registers and installs a poll app with `/poll`, and gets its bot's token.
+/// alice (an instance admin: only they register apps, ADR-0016 §1) registers and
+/// installs a poll app with `/poll`, and gets its bot's token.
 async fn poll_bot(env: &Env, http: &reqwest::Client) -> String {
+    sqlx::query("UPDATE users SET instance_admin = true WHERE username = 'alice'")
+        .execute(&env.pool)
+        .await
+        .unwrap();
     let login = post(
         http,
         env,
