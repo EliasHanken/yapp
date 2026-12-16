@@ -82,6 +82,7 @@ mod stage;
 mod status;
 mod sticker_shelves;
 mod sticker_suggestions;
+mod suggestions;
 mod text_input;
 mod text_layout;
 mod text_model;

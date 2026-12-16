@@ -7,6 +7,8 @@
 //!   are kept, and the input grows up to a row limit and then scrolls to the cursor;
 //! - Enter emits [`Submit`], Escape emits [`Cancel`], edits emit [`Changed`], moving the
 //!   caret or selection without editing emits [`CaretMoved`];
+//! - while a list is open over it ([`TextInput::set_list_open`]), ↑ ↓ Home End and Enter
+//!   are the list's: they emit [`Navigate`] instead (Tab always does, in multi-line);
 //! - colors come from the YAPP theme;
 //! - a public API ([`TextInput::new`], [`TextInput::text`], [`TextInput::clear`]);
 //! - the demo wrapper and its `main` are removed.
@@ -32,6 +34,7 @@ use crate::text_layout::{
     LaidLine, Layout, MeasureKey, TextMetrics, lay_out, runs_for, selection_quads,
 };
 use crate::text_model::{BULLET, Mask, line_for_offset, line_starts, normalize_pasted, reveal};
+use yapp_client_core::composer::ListKey;
 
 actions!(
     text_input,
@@ -68,8 +71,9 @@ pub struct Cancel;
 pub struct Changed;
 /// The caret or selection moved without the text changing.
 pub struct CaretMoved;
-/// Tab was pressed in a multi-line input (single-line ones leave Tab to their form).
-pub struct TabPressed;
+/// A key for the list open over the input (#142): Tab in a multi-line input (single-line
+/// ones leave Tab to their form), and ↑ ↓ Home End Enter while a list is open.
+pub struct Navigate(pub ListKey);
 /// Images or files were pasted into an input that [accepts files](TextInput::accepts_files).
 pub struct PastedFiles(pub Vec<PastedFile>);
 
@@ -147,7 +151,7 @@ pub fn bind_keys(cx: &mut App) {
 const MULTILINE: &str = "TextInput && multiline";
 
 impl EventEmitter<Submit> for TextInput {}
-impl EventEmitter<TabPressed> for TextInput {}
+impl EventEmitter<Navigate> for TextInput {}
 impl EventEmitter<Cancel> for TextInput {}
 impl EventEmitter<Changed> for TextInput {}
 impl EventEmitter<CaretMoved> for TextInput {}
@@ -174,6 +178,8 @@ pub struct TextInput {
     accepts_files: bool,
     /// What assistive technology calls the field; its placeholder when `None`.
     label: Option<SharedString>,
+    /// A list is open over it: ↑ ↓ Home End and Enter move in it (see [`Navigate`]).
+    list_open: bool,
     /// The text-run nodes of the last accessibility tree, to read positions a screen
     /// reader sends back (see `a11y.rs`).
     a11y_runs: a11y::RunIds,
@@ -226,12 +232,18 @@ impl TextInput {
     /// Home/End go to the start/end of the current hard line (the whole text when
     /// single-line).
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
+        if self.send_to_list(ListKey::Home, cx) {
+            return;
+        }
         let starts = line_starts(&self.content);
         let line = line_for_offset(&starts, self.cursor_offset());
         self.move_to(starts[line], window, cx);
     }
 
     fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
+        if self.send_to_list(ListKey::End, cx) {
+            return;
+        }
         let starts = line_starts(&self.content);
         let line = line_for_offset(&starts, self.cursor_offset());
         let end = starts
@@ -264,6 +276,9 @@ impl TextInput {
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        if self.send_to_list(ListKey::Up, cx) {
+            return;
+        }
         if self.content.is_empty() {
             cx.emit(EmptyUp);
             return;
@@ -272,6 +287,9 @@ impl TextInput {
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+        if self.send_to_list(ListKey::Down, cx) {
+            return;
+        }
         self.move_to(self.vertical_target(1.), window, cx);
     }
 
@@ -527,6 +545,7 @@ impl TextInput {
             accepts_files: false,
             label: None,
             a11y_runs: Default::default(),
+            list_open: false,
         }
     }
 
@@ -619,12 +638,27 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Whether a list is open over it, so ↑ ↓ Home End and Enter go to the list.
+    pub fn set_list_open(&mut self, open: bool) {
+        self.list_open = open;
+    }
+
+    /// Send `key` to the list open over the input, if there is one (not while composing
+    /// with an IME). Returns whether it went there.
+    fn send_to_list(&mut self, key: ListKey, cx: &mut Context<Self>) -> bool {
+        let to_list = self.list_open && self.marked_range.is_none();
+        if to_list {
+            cx.emit(Navigate(key));
+        }
+        to_list
+    }
+
     fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(TabPressed);
+        cx.emit(Navigate(ListKey::Tab));
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
-        if self.marked_range.is_none() {
+        if self.marked_range.is_none() && !self.send_to_list(ListKey::Enter, cx) {
             cx.emit(Submit);
         }
     }
@@ -1129,6 +1163,69 @@ mod tests {
         });
         let input = host.read_with(cx, |h, _| h.input.clone());
         (input, cx)
+    }
+
+    /// The keys `input`'s owner hears about, as words, while `keys` are pressed in it.
+    fn heard(
+        input: &Entity<TextInput>,
+        cx: &mut gpui::VisualTestContext,
+        keys: &str,
+    ) -> Vec<String> {
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (a, b, c) = (heard.clone(), heard.clone(), heard.clone());
+        let _subs = cx.update(|_, cx| {
+            [
+                cx.subscribe(input, move |_, key: &Navigate, _| {
+                    a.borrow_mut().push(format!("{:?}", key.0))
+                }),
+                cx.subscribe(input, move |_, _: &Submit, _| {
+                    b.borrow_mut().push("Submit".to_owned())
+                }),
+                cx.subscribe(input, move |_, _: &EmptyUp, _| {
+                    c.borrow_mut().push("EmptyUp".to_owned())
+                }),
+            ]
+        });
+        cx.simulate_keystrokes(keys);
+        heard.take()
+    }
+
+    #[gpui::test]
+    fn with_a_list_open_the_arrows_and_enter_are_the_lists(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (input, cx) = show(cx, |cx| {
+            TextInput::new("Message", colors(), cx)
+                .multiline(5)
+                .with_text("hi @al")
+        });
+        cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
+        assert_eq!(heard(&input, cx, "tab enter"), ["Tab", "Submit"]);
+
+        input.update(cx, |i, _| i.set_list_open(true));
+        assert_eq!(
+            heard(&input, cx, "up down home end tab enter"),
+            ["Up", "Down", "Home", "End", "Tab", "Enter"],
+            "nothing sent"
+        );
+        assert_eq!(input.read_with(cx, |i, _| i.text().to_owned()), "hi @al");
+
+        input.update(cx, |i, _| i.set_list_open(false));
+        assert_eq!(
+            heard(&input, cx, "home"),
+            Vec::<String>::new(),
+            "the caret's again"
+        );
+        assert_eq!(input.read_with(cx, |i, _| i.cursor()), 0);
+    }
+
+    #[gpui::test]
+    fn up_in_an_empty_input_still_asks_to_edit_the_last_message(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (input, cx) = show(cx, |cx| {
+            TextInput::new("Message", colors(), cx).multiline(5)
+        });
+        cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
+        assert_eq!(heard(&input, cx, "up"), ["EmptyUp"]);
     }
 
     fn act(

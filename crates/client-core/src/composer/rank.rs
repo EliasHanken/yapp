@@ -1,0 +1,74 @@
+//! How well a query matches an action: the start of a term beats the start of a word
+//! in it, which beats anywhere in it. Case is ignored.
+
+/// How a query matched, best first (the derived order is the ranking).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MatchKind {
+    /// The term starts with it (`po` in `poll`). An empty query matches everything so.
+    Prefix,
+    /// A word inside the term starts with it (`sm` in `Alice Smith`, `up` in `thumbs_up`).
+    WordStart,
+    /// It's somewhere inside the term (`ll` in `poll`).
+    Substring,
+}
+
+/// How `query` matches `term`, if at all.
+pub fn match_kind(query: &str, term: &str) -> Option<MatchKind> {
+    let query = query.to_lowercase();
+    let term = term.to_lowercase();
+    if term.starts_with(&query) {
+        return Some(MatchKind::Prefix);
+    }
+    // A word starts after anything that isn't a letter or digit (a space, `_`, `-`).
+    let mut word_starts = term
+        .char_indices()
+        .filter(|(_, c)| !c.is_alphanumeric())
+        .map(|(at, c)| at + c.len_utf8());
+    if word_starts.any(|at| term.get(at..).is_some_and(|w| w.starts_with(&query))) {
+        return Some(MatchKind::WordStart);
+    }
+    term.contains(&query).then_some(MatchKind::Substring)
+}
+
+/// The best way `query` matches any of `terms`.
+pub fn best_match<S: AsRef<str>>(query: &str, terms: &[S]) -> Option<MatchKind> {
+    terms
+        .iter()
+        .filter_map(|t| match_kind(query, t.as_ref()))
+        .min()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_prefix_beats_a_word_start_beats_a_substring() {
+        assert_eq!(match_kind("po", "poll"), Some(MatchKind::Prefix));
+        assert_eq!(
+            match_kind("PO", "Poll"),
+            Some(MatchKind::Prefix),
+            "case ignored"
+        );
+        assert_eq!(match_kind("sm", "Alice Smith"), Some(MatchKind::WordStart));
+        assert_eq!(match_kind("up", "thumbs_up"), Some(MatchKind::WordStart));
+        assert_eq!(match_kind("ll", "poll"), Some(MatchKind::Substring));
+        assert_eq!(match_kind("x", "poll"), None);
+        assert!(MatchKind::Prefix < MatchKind::WordStart);
+        assert!(MatchKind::WordStart < MatchKind::Substring);
+    }
+
+    #[test]
+    fn an_empty_query_matches_everything_as_a_prefix() {
+        assert_eq!(match_kind("", "anything"), Some(MatchKind::Prefix));
+    }
+
+    #[test]
+    fn the_best_term_counts() {
+        let terms = ["bob", "Bob Alder"];
+        assert_eq!(best_match("al", &terms), Some(MatchKind::WordStart));
+        assert_eq!(best_match("bo", &terms), Some(MatchKind::Prefix));
+        assert_eq!(best_match("z", &terms), None);
+        assert_eq!(best_match::<&str>("a", &[]), None);
+    }
+}

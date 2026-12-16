@@ -22,7 +22,7 @@ use crate::mention_pills;
 use crate::message_list::{MessageList, PENDING_GRACE_MS, time_label};
 use crate::selectable_text::SelectableText;
 use crate::shell::{Shell, input_colors};
-use crate::text_input::{Cancel, CaretMoved, Changed, MESSAGE_ROW, Submit, TabPressed, TextInput};
+use crate::text_input::{Cancel, CaretMoved, Changed, MESSAGE_ROW, Navigate, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::icon_button::icon_button;
 
@@ -94,8 +94,8 @@ impl Shell {
             cx.subscribe(&input, |this, _, _: &CaretMoved, cx| {
                 this.refresh_suggestions(ComposeTarget::Thread, cx)
             }),
-            cx.subscribe(&input, |this, _, _: &TabPressed, cx| {
-                this.accept_first_match(ComposeTarget::Thread, cx)
+            cx.subscribe_in(&input, window, |this, _, key: &Navigate, window, cx| {
+                this.list_key(ComposeTarget::Thread, key.0, window, cx)
             }),
             cx.subscribe_in(&input, window, |this, _, _: &Cancel, window, cx| {
                 this.escape(window, cx);
@@ -187,7 +187,7 @@ impl Shell {
     }
 
     /// The thread's composer's text goes into the outbox, as a reply in the thread.
-    fn submit_in_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn submit_in_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = self.thread.as_mut() else {
             return;
         };
@@ -457,8 +457,7 @@ impl Shell {
             .px(Theme::space(4))
             .pb(Theme::space(3))
             .children(self.render_reply_bar(ComposeTarget::Thread, cx))
-            .children(self.render_shortcode_matches(ComposeTarget::Thread, cx))
-            .children(self.render_mention_matches(ComposeTarget::Thread, cx))
+            .children(self.render_suggestions(ComposeTarget::Thread, cx))
             .child(
                 div()
                     .id("thread-composer")

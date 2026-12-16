@@ -1,12 +1,13 @@
-//! Apps' slash commands in the composer (M3 slice 5): which ones match what's being
-//! typed, and whether a draft is a command to send as an interaction rather than a
-//! message. Pure, so the app's views only draw what these say.
+//! Apps' slash commands in the composer (M3 slice 5): whether a draft is a command to
+//! send as an interaction rather than a message, and what Tab and Enter do with the
+//! list of commands open over it (#163's rules). Which commands match what's typed is
+//! the composer's action engine (`composer::sources::AppCommands`). Pure, so the app's
+//! views only draw what these say.
+
+use std::ops::Range;
 
 use yapp_domain::InstallationId;
 use yapp_protocol::interactions::CommandDto;
-
-/// How many commands are suggested at most.
-pub const MAX_SUGGESTED: usize = 8;
 
 /// The name being typed after a `/` at the very start of a draft, before any space:
 /// `Some("po")` for `/po`, `Some("")` for `/`. `None` once the name is done or the draft
@@ -16,15 +17,24 @@ pub fn command_being_typed(text: &str) -> Option<&str> {
     (!name.contains(char::is_whitespace)).then_some(name)
 }
 
-/// Commands whose name starts with `query`, case ignored, in the server's order (by
-/// bot), at most [`MAX_SUGGESTED`].
-pub fn matching_commands<'a>(query: &str, commands: &'a [CommandDto]) -> Vec<&'a CommandDto> {
-    let query = query.to_lowercase();
-    commands
-        .iter()
-        .filter(|c| c.name.starts_with(&query))
-        .take(MAX_SUGGESTED)
-        .collect()
+/// Where the `/name` a draft starts with is (after any leading space), slash included.
+pub fn name_range(text: &str) -> Option<Range<usize>> {
+    let start = text.len() - text.trim_start().len();
+    let name = text[start..].strip_prefix('/')?;
+    let end = start + 1 + name.find(char::is_whitespace).unwrap_or(name.len());
+    Some(start..end)
+}
+
+/// `text` naming `name` instead of the `/name` it starts with (after any leading
+/// space), keeping what follows; a space after the name when nothing does, so typing
+/// goes on with its arguments. `/po` becomes `/poll `, `/poll Lunch?` stays itself.
+pub fn with_name(text: &str, name: &str) -> String {
+    let Some(range) = name_range(text) else {
+        return format!("/{name} ");
+    };
+    let rest = &text[range.end..];
+    let rest = if rest.is_empty() { " " } else { rest };
+    format!("{}/{name}{rest}", &text[..range.start])
 }
 
 /// A command picked from the suggestions: which app's, by installation, since two apps
@@ -41,6 +51,13 @@ impl PickedCommand {
             installation_id: command.installation_id,
             name: command.name.clone(),
         }
+    }
+
+    /// The command it names among `commands`, if its app still offers it.
+    pub fn find_in<'a>(&self, commands: &'a [CommandDto]) -> Option<&'a CommandDto> {
+        commands
+            .iter()
+            .find(|c| c.installation_id == self.installation_id && c.name == self.name)
     }
 }
 
@@ -87,16 +104,24 @@ pub fn draft_command<'a>(
 }
 
 /// The list of commands open over the composer, if any.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Offered<'a> {
     Nothing,
-    /// Those matching the `/name` being typed.
-    Suggestions(&'a [CommandDto]),
+    /// Those matching the `/name` being typed: the one highlighted, and whether the
+    /// person moved the highlight there (↑↓ or the pointer) rather than it being first.
+    Suggestions {
+        highlighted: &'a CommandDto,
+        chosen: bool,
+    },
     /// Those sharing the name used, to pick the one meant: nothing runs until one is.
-    Choice(&'a [CommandDto]),
+    /// The highlight starts on none of them; `highlighted` once the person moves to one.
+    Choice {
+        found: Vec<&'a CommandDto>,
+        highlighted: Option<&'a CommandDto>,
+    },
 }
 
-/// Taking the first suggestion (Tab, or Enter on an unfinished name).
+/// Taking a command from the list (Tab, or Enter on an unfinished name).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Completion<'a> {
     /// The draft becomes this command.
@@ -105,25 +130,45 @@ pub enum Completion<'a> {
     Choose(Vec<&'a CommandDto>),
 }
 
-/// Take the first of `suggested`, unless another of the channel's `commands` has its
-/// name: then those are offered to choose from.
-pub fn complete<'a>(
-    suggested: &'a [CommandDto],
-    commands: &'a [CommandDto],
-) -> Option<Completion<'a>> {
-    let first = suggested.first()?;
-    let same: Vec<&CommandDto> = commands.iter().filter(|c| c.name == first.name).collect();
-    Some(if same.len() > 1 {
-        Completion::Choose(same)
-    } else {
-        Completion::Take(first)
-    })
+/// Take the command highlighted in what's `offered`, unless the person didn't choose it
+/// and another of the channel's `commands` has its name: then those are offered to
+/// choose from. Nothing is taken from a choice until the person moves to one.
+pub fn complete<'a>(offered: Offered<'a>, commands: &'a [CommandDto]) -> Option<Completion<'a>> {
+    match offered {
+        Offered::Nothing => None,
+        Offered::Suggestions {
+            highlighted,
+            chosen: true,
+        }
+        | Offered::Choice {
+            highlighted: Some(highlighted),
+            ..
+        } => Some(Completion::Take(highlighted)),
+        Offered::Suggestions {
+            highlighted,
+            chosen: false,
+        } => {
+            let same: Vec<&CommandDto> = commands
+                .iter()
+                .filter(|c| c.name == highlighted.name)
+                .collect();
+            Some(if same.len() > 1 {
+                Completion::Choose(same)
+            } else {
+                Completion::Take(highlighted)
+            })
+        }
+        Offered::Choice {
+            found,
+            highlighted: None,
+        } => (!found.is_empty()).then_some(Completion::Choose(found)),
+    }
 }
 
 /// What Enter does with a draft in the channel's composer.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Enter<'a> {
-    /// Commands are suggested: take this one, the first, as Tab does.
+    /// Commands are offered: take this one, the one highlighted, as Tab does.
     Complete(&'a CommandDto),
     /// Send this as a message: not a command (`//text` is the literal `/text`).
     Message(&'a str),
@@ -143,16 +188,10 @@ pub fn on_enter<'a>(
     picked: Option<&PickedCommand>,
     offered: Offered<'a>,
 ) -> Enter<'a> {
-    match offered {
-        Offered::Suggestions(suggested) => match complete(suggested, commands) {
-            Some(Completion::Take(command)) => return Enter::Complete(command),
-            Some(Completion::Choose(found)) => return Enter::Choose(found),
-            None => {}
-        },
-        Offered::Choice(found) if !found.is_empty() => {
-            return Enter::Choose(found.iter().collect());
-        }
-        Offered::Choice(_) | Offered::Nothing => {}
+    match complete(offered, commands) {
+        Some(Completion::Take(command)) => return Enter::Complete(command),
+        Some(Completion::Choose(found)) => return Enter::Choose(found),
+        None => {}
     }
     let start = text.trim_start();
     if start.starts_with("//") {
@@ -207,24 +246,31 @@ mod tests {
     }
 
     #[test]
-    fn suggestions_match_the_start_of_the_name() {
-        let all = [
-            command("poll", "Poll"),
-            command("pin", "Pins"),
-            command("roll", "Dice"),
-        ];
-        let names = |q: &str| -> Vec<String> {
-            matching_commands(q, &all)
-                .into_iter()
-                .map(|c| c.name.clone())
-                .collect()
-        };
-        assert_eq!(names("p"), ["poll", "pin"]);
-        assert_eq!(names("PO"), ["poll"]);
-        assert_eq!(names(""), ["poll", "pin", "roll"]);
-        assert!(names("x").is_empty());
-        let many: Vec<CommandDto> = (0..12).map(|i| command(&format!("c{i}"), "B")).collect();
-        assert_eq!(matching_commands("c", &many).len(), MAX_SUGGESTED);
+    fn the_name_is_the_slash_and_what_follows_up_to_a_space() {
+        assert_eq!(name_range("/poll Lunch?"), Some(0..5));
+        assert_eq!(name_range("  /po"), Some(2..5));
+        assert_eq!(name_range("/"), Some(0..1));
+        assert_eq!(name_range("hi /poll"), None);
+    }
+
+    #[test]
+    fn taking_a_command_puts_its_name_in_and_keeps_the_rest() {
+        assert_eq!(with_name("/po", "poll"), "/poll ");
+        assert_eq!(with_name("/", "poll"), "/poll ");
+        assert_eq!(
+            with_name("/poll Lunch? | Pizza", "poll"),
+            "/poll Lunch? | Pizza"
+        );
+        assert_eq!(with_name("  /pol x", "poll"), "  /poll x");
+        assert_eq!(with_name("not one", "poll"), "/poll ");
+    }
+
+    #[test]
+    fn a_pick_is_found_only_while_its_app_offers_it() {
+        let all = [command("poll", "Poll"), command("poll", "Other")];
+        let other = PickedCommand::of(&all[1]);
+        assert_eq!(other.find_in(&all), Some(&all[1]));
+        assert_eq!(other.find_in(&all[..1]), None);
     }
 
     fn uses(d: DraftCommand<'_>) -> Option<(String, String)> {
@@ -294,16 +340,19 @@ mod tests {
         );
     }
 
-    fn suggested(query: &str, all: &[CommandDto]) -> Vec<CommandDto> {
-        matching_commands(query, all).into_iter().cloned().collect()
+    /// The list over `/…` with `highlighted` lit where it started (not moved to).
+    fn first(highlighted: &CommandDto) -> Offered<'_> {
+        Offered::Suggestions {
+            highlighted,
+            chosen: false,
+        }
     }
 
     #[test]
     fn enter_completes_an_unfinished_name_and_never_posts_an_unknown_one() {
         let all = [command("poll", "Poll"), command("roll", "Dice")];
-        let po = suggested("po", &all);
         assert_eq!(
-            on_enter("/po", &all, None, Offered::Suggestions(&po)),
+            on_enter("/po", &all, None, first(&all[0])),
             Enter::Complete(&all[0]),
             "as Tab"
         );
@@ -345,21 +394,34 @@ mod tests {
             command("poll", "Other"),
             command("pomodoro", "Tomato"),
         ];
-        let po = suggested("po", &all);
-        let Enter::Choose(found) = on_enter("/po", &all, None, Offered::Suggestions(&po)) else {
+        let Enter::Choose(found) = on_enter("/po", &all, None, first(&all[0])) else {
             panic!("a name two apps have is chosen, not completed");
         };
         assert_eq!(found, [&all[0], &all[1]]);
         assert_eq!(
-            complete(&po, &all),
+            complete(first(&all[0]), &all),
             Some(Completion::Choose(vec![&all[0], &all[1]])),
             "Tab too"
         );
 
-        // Enter again with the choice open: still nothing sent, the choice stays.
+        // Enter again with the choice open and nothing moved to: still nothing sent,
+        // the choice stays.
         let choice: Vec<CommandDto> = found.into_iter().cloned().collect();
-        let again = on_enter("/po", &all, None, Offered::Choice(&choice));
+        let open = |highlighted| Offered::Choice {
+            found: choice.iter().collect(),
+            highlighted,
+        };
+        let again = on_enter("/po", &all, None, open(None));
         assert_eq!(again, Enter::Choose(vec![&choice[0], &choice[1]]));
+        assert_eq!(
+            complete(open(None), &all),
+            Some(Completion::Choose(vec![&choice[0], &choice[1]]))
+        );
+        // Moving to one and pressing Enter (or Tab) is the person's pick.
+        assert_eq!(
+            on_enter("/po", &all, None, open(Some(&choice[1]))),
+            Enter::Complete(&choice[1])
+        );
         assert!(matches!(
             on_enter("/poll Lunch?", &all, None, Offered::Nothing),
             Enter::Choose(c) if c.len() == 2
@@ -375,10 +437,19 @@ mod tests {
         assert_eq!(command.installation_id, all[1].installation_id);
 
         // A name only one app has completes, even among shared ones.
-        let pom = suggested("pom", &all);
         assert_eq!(
-            on_enter("/pom", &all, None, Offered::Suggestions(&pom)),
+            on_enter("/pom", &all, None, first(&all[2])),
             Enter::Complete(&all[2])
+        );
+
+        // Moving the highlight to one of the shared names is choosing it.
+        let chosen = Offered::Suggestions {
+            highlighted: &all[1],
+            chosen: true,
+        };
+        assert_eq!(
+            on_enter("/po", &all, None, chosen),
+            Enter::Complete(&all[1])
         );
     }
 }

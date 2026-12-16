@@ -3,20 +3,18 @@
 //! messages is shown on the rows themselves.
 
 use gpui::{
-    Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Role,
+    App, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
 use yapp_client_core::cache::Timeline;
+use yapp_client_core::composer::Suggesting;
 use yapp_domain::{ChannelId, MessageBody, MessageId};
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::app_commands::CommandMatches;
 use crate::draft_gif::DraftGif;
-use crate::emoji_picker::ShortcodeMatches;
 use crate::icons::Icon;
-use crate::mentions::MentionMatches;
 use crate::message_list::PENDING_GRACE_MS;
 use crate::replies::ReplyTarget;
 use crate::shell::Shell;
@@ -49,12 +47,9 @@ pub(crate) struct ComposerState {
     pub(crate) input: Entity<TextInput>,
     /// The message its next send answers.
     pub(crate) replying_to: Option<ReplyTarget>,
-    /// People suggested for the `@name` being typed.
-    pub(crate) mention: Option<MentionMatches>,
-    /// Emoji matching the `:shortcode` being typed.
-    pub(crate) shortcode: Option<ShortcodeMatches>,
-    /// Apps' commands matching the `/name` being typed (the channel's composer only).
-    pub(crate) command: Option<CommandMatches>,
+    /// The list open over it: people for `@name`, emoji for `:code`, commands for
+    /// `/name` (#165's action engine). Set through [`ComposerState::show`].
+    suggestions: Option<Suggesting>,
     /// The command picked from those suggestions: which app's, since two may share a name.
     pub(crate) picked_command: Option<yapp_client_core::commands::PickedCommand>,
     /// A draft just put in it, so its change isn't taken for typing.
@@ -68,9 +63,7 @@ impl ComposerState {
         ComposerState {
             input,
             replying_to: None,
-            mention: None,
-            shortcode: None,
-            command: None,
+            suggestions: None,
             picked_command: None,
             restored_draft: None,
             draft_save: None,
@@ -79,14 +72,34 @@ impl ComposerState {
 
     /// Whether it shows suggestions (names, emoji or commands).
     pub(crate) fn suggesting(&self) -> bool {
-        self.mention.is_some() || self.shortcode.is_some() || self.command.is_some()
+        self.suggestions.is_some()
+    }
+
+    /// The list open over it, if any.
+    pub(crate) fn suggestions(&self) -> Option<&Suggesting> {
+        self.suggestions.as_ref()
+    }
+
+    pub(crate) fn suggestions_mut(&mut self) -> Option<&mut Suggesting> {
+        self.suggestions.as_mut()
+    }
+
+    /// The open list, taken out (to update it).
+    pub(crate) fn take_suggestions(&mut self) -> Option<Suggesting> {
+        self.suggestions.take()
+    }
+
+    /// Show `list` over it (or none): while one is open, the input's ↑ ↓ Home End and
+    /// Enter move in it.
+    pub(crate) fn show(&mut self, list: Option<Suggesting>, cx: &mut App) {
+        let open = list.is_some();
+        self.suggestions = list;
+        self.input.update(cx, |input, _| input.set_list_open(open));
     }
 
     /// Drop its suggestions.
-    pub(crate) fn stop_suggesting(&mut self) {
-        self.mention = None;
-        self.shortcode = None;
-        self.command = None;
+    pub(crate) fn stop_suggesting(&mut self, cx: &mut App) {
+        self.show(None, cx);
     }
 }
 
@@ -343,9 +356,7 @@ impl Shell {
                 d.child(self.render_pending_files(cx))
             })
             .children(self.render_reply_bar(ComposeTarget::Channel, cx))
-            .children(self.render_shortcode_matches(ComposeTarget::Channel, cx))
-            .children(self.render_mention_matches(ComposeTarget::Channel, cx))
-            .children(self.render_command_matches(cx))
+            .children(self.render_suggestions(ComposeTarget::Channel, cx))
             .children(self.render_sticker_suggestions(cx))
             .child(
                 // A group: the message input inside is the text field assistive technology

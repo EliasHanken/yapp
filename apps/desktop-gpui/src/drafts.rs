@@ -103,6 +103,8 @@ impl Shell {
     ) {
         self.composer.draft_save = None;
         self.composer.restored_draft = None;
+        // A list for what was typed there doesn't belong here.
+        self.composer.stop_suggesting(cx);
         let typed = self.composer.input.read(cx).text().to_owned();
         if let Some(from) = from {
             self.drafts.put(Timeline::Channel(from), typed.clone());
