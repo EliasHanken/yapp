@@ -2,17 +2,18 @@
 //! are in `ui::button`.
 
 use gpui::{
-    AnyElement, App, Div, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, actions, div,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, div,
     prelude::FluentBuilder as _, px,
 };
 
+use yapp_client_core::composer::ListKey;
 use yapp_domain::NewPassword;
 
 use crate::errors;
 use crate::icons::{Icon, icon};
-use crate::text_input::TextInput;
+use crate::text_input::{Navigate, TextInput};
 use crate::theme::Theme;
 
 actions!(yapp_form, [FocusNextField, FocusPrevField]);
@@ -75,6 +76,41 @@ pub fn step_focus_within(scope: &FocusHandle, forward: bool, window: &mut Window
 
 /// The most tab stops [`step_focus_within`] walks through.
 const MAX_TAB_STOPS: usize = 512;
+
+/// Make `dialog` a dialog whose root tracks `scope`: Tab and Shift+Tab walk through its
+/// controls and wrap round inside it (see [`step_focus_within`]). Focus `scope` when it
+/// opens so the keys reach it.
+///
+/// Only controls with a focus handle are tab stops: a [`TextInput`], an element with
+/// `track_focus`, or one with an id and `.focusable()`. `.tab_stop(true)` alone gives an
+/// element no handle, so Tab passes it by (#118).
+pub fn trap_focus(dialog: Stateful<Div>, scope: &FocusHandle) -> Stateful<Div> {
+    let (next, prev) = (scope.clone(), scope.clone());
+    dialog
+        .key_context(KEY_CONTEXT)
+        .track_focus(scope)
+        .on_action(move |_: &FocusNextField, window, cx| step_focus_within(&next, true, window, cx))
+        .on_action(move |_: &FocusPrevField, window, cx| {
+            step_focus_within(&prev, false, window, cx)
+        })
+}
+
+/// Let Tab move on from the multi-line `input`, which otherwise keeps Tab for a
+/// suggestion list (it has none here): to the next control of its form. Keep the
+/// subscription as long as the input.
+pub fn tab_moves_on_from<V: 'static>(
+    input: &Entity<TextInput>,
+    window: &Window,
+    cx: &mut Context<V>,
+) -> Subscription {
+    cx.subscribe_in(input, window, |_, input, key: &Navigate, window, cx| {
+        if key.0 == ListKey::Tab {
+            input
+                .focus_handle(cx)
+                .dispatch_action(&FocusNextField, window, cx);
+        }
+    })
+}
 
 /// A labelled text field. The label also names the input for assistive technology.
 pub fn field(
@@ -407,6 +443,111 @@ mod tests {
             step_focus_within(&scope, false, window, cx);
         });
         assert!(focused(cx, |t| &t.first), "and inside, it just steps");
+    }
+
+    /// A dialog shaped like Settings (#118), with a control behind it: a menu entry, a
+    /// one-line field, a multi-line one and a button, in that tab order.
+    struct Dialog {
+        scope: FocusHandle,
+        menu: FocusHandle,
+        name: Entity<TextInput>,
+        bio: Entity<TextInput>,
+        _sub: gpui::Subscription,
+    }
+
+    impl Render for Dialog {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(true);
+            let stop = |id: &'static str| {
+                div()
+                    .id(id)
+                    .focusable()
+                    .tab_stop(true)
+                    .w(px(20.))
+                    .h(px(20.))
+            };
+            div().child(stop("behind")).child(
+                trap_focus(div().id("dialog"), &self.scope)
+                    .child(stop("menu").track_focus(&self.menu))
+                    .child(self.name.clone())
+                    .child(self.bio.clone())
+                    .child(crate::ui::button::primary_button("save", "Save", true, &t).focusable()),
+            )
+        }
+    }
+
+    /// What has focus in `view`'s window, by the name the test gave it.
+    fn focused_in(view: &Entity<Dialog>, cx: &mut gpui::VisualTestContext) -> &'static str {
+        cx.update(|window, cx| {
+            let d = view.read(cx);
+            if d.scope.is_focused(window) {
+                return "dialog";
+            }
+            if d.name.focus_handle(cx).is_focused(window) {
+                return "name";
+            }
+            if d.bio.focus_handle(cx).is_focused(window) {
+                return "bio";
+            }
+            if d.menu.is_focused(window) {
+                return "menu";
+            }
+            match window.focused(cx) {
+                None => "nothing",
+                // The only other control in it.
+                Some(_) if d.scope.contains_focused(window, cx) => "save",
+                Some(_) => "behind",
+            }
+        })
+    }
+
+    #[gpui::test]
+    fn tab_walks_every_control_in_a_dialog_and_wraps_inside_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            bind_keys(cx);
+            crate::text_input::bind_keys(cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let colors = crate::shell::input_colors(&Theme::load(true));
+            let name = cx.new(|cx| TextInput::new("Name", colors, cx));
+            let bio = cx.new(|cx| TextInput::new("Bio", colors, cx).multiline(4));
+            let sub = tab_moves_on_from(&bio, window, cx);
+            Dialog {
+                scope: cx.focus_handle(),
+                menu: cx.focus_handle().tab_stop(true),
+                name,
+                bio,
+                _sub: sub,
+            }
+        });
+        cx.run_until_parked();
+        // Opening the dialog focuses the dialog itself, as Settings does.
+        cx.update(|window, cx| {
+            let scope = view.read(cx).scope.clone();
+            window.focus(&scope, cx);
+        });
+        cx.run_until_parked();
+
+        let mut walked = Vec::new();
+        for _ in 0..5 {
+            cx.simulate_keystrokes("tab");
+            walked.push(focused_in(&view, cx));
+        }
+        assert_eq!(
+            walked,
+            ["menu", "name", "bio", "save", "menu"],
+            "Tab reaches the menu, both fields (out of the multi-line one too) and the \
+             button, then wraps to the menu without reaching what's behind"
+        );
+
+        cx.simulate_keystrokes("tab tab");
+        assert_eq!(focused_in(&view, cx), "bio");
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(
+            focused_in(&view, cx),
+            "name",
+            "Shift+Tab leaves the bio too"
+        );
     }
 
     #[test]

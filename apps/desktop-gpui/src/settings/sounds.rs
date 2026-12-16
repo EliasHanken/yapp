@@ -90,6 +90,7 @@ impl SettingsPanel {
                 .role(Role::RadioButton)
                 .aria_label(SharedString::from(format!("Volume: {label}")))
                 .aria_selected(selected)
+                .when(prefs.on, |d| d.focusable())
                 .tab_stop(prefs.on)
                 .px(Theme::space(3))
                 .py(px(4.0))

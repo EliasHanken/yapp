@@ -529,7 +529,8 @@ impl TextInput {
     ) -> Self {
         Self {
             colors,
-            focus_handle: cx.focus_handle(),
+            // A tab stop, so Tab reaches it in dialogs that walk their controls (#118).
+            focus_handle: cx.focus_handle().tab_stop(true),
             content: "".into(),
             placeholder: placeholder.into(),
             selected_range: 0..0,
