@@ -246,7 +246,9 @@ async fn a_command_reaches_its_bot_whose_answer_posts_in_the_channel(pool: PgPoo
     let c = Ctx::with_config(pool, quick()).await;
     let alice = c.login("alice").await;
     let bob = c.login("bob").await;
-    let poll = c.command_app(&alice, "com.example.poll", &[], POLL).await;
+    let poll = c
+        .command_app(&alice, "com.example.poll", &["messages:write"], POLL)
+        .await;
     let mut bot = gateway(&c, &poll.token).await;
     let mut bobs = c.gateway(&bob).await;
 
@@ -375,7 +377,9 @@ async fn an_interaction_is_answered_once_by_its_own_bot_in_time(pool: PgPool) {
     let c = Ctx::with_config(pool, config).await;
     let alice = c.login("alice").await;
     let bob = c.login("bob").await;
-    let poll = c.command_app(&alice, "com.example.poll", &[], POLL).await;
+    let poll = c
+        .command_app(&alice, "com.example.poll", &["messages:write"], POLL)
+        .await;
     let other = c
         .command_app(&alice, "com.example.other", &["messages:write"], ROLL)
         .await;

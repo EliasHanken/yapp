@@ -11,6 +11,7 @@
 mod a11y_tree;
 mod app_commands;
 mod app_components;
+mod app_widgets;
 mod appearance;
 mod attachments;
 mod avatar;

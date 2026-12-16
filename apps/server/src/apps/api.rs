@@ -39,7 +39,7 @@ use crate::messaging::{self, Content, Page, Revision};
 use crate::{authz, workspaces};
 
 /// Step 3: refuse unless `scope` is approved.
-fn require(bot: &BotPrincipal, scope: Scope) -> Result<(), AppError> {
+pub(crate) fn require(bot: &BotPrincipal, scope: Scope) -> Result<(), AppError> {
     if bot.scopes.contains(&scope) {
         Ok(())
     } else {
@@ -61,7 +61,7 @@ async fn may_read(
 }
 
 /// Step 4, for writing in a channel: what people need to post, edit, delete or react.
-async fn may_post(
+pub(crate) async fn may_post(
     conn: &mut PgConnection,
     bot: &BotPrincipal,
     channel: ChannelId,
@@ -95,7 +95,7 @@ async fn own_message(
 }
 
 /// Step 2.
-fn count(state: &AppState, bot: &BotPrincipal, what: Use) -> Result<(), AppError> {
+pub(crate) fn count(state: &AppState, bot: &BotPrincipal, what: Use) -> Result<(), AppError> {
     let budget = state.config.bot_limits.lowered_by(bot.asked);
     state
         .bot_limiter
@@ -150,7 +150,10 @@ pub async fn post(
 
 /// Components a bot sends, checked; any at all need `commands`, since clicks come to it
 /// as interactions.
-fn components(bot: &BotPrincipal, sent: Vec<ComponentDto>) -> Result<Components, AppError> {
+pub(crate) fn components(
+    bot: &BotPrincipal,
+    sent: Vec<ComponentDto>,
+) -> Result<Components, AppError> {
     if !sent.is_empty() {
         require(bot, Scope::Commands)?;
     }

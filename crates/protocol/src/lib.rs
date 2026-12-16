@@ -14,3 +14,4 @@ pub mod interactions;
 pub mod invite;
 pub mod share;
 pub mod version;
+pub mod widgets;

@@ -339,6 +339,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::StickersChanged(_)
                         | ClientEvent::TypingChanged { .. }
                         | ClientEvent::InteractionsChanged { .. }
+                        | ClientEvent::WidgetsChanged { .. }
                         // The channel's own messages only: replies in threads aren't tailed.
                         | ClientEvent::ThreadChanged { .. },
                     ) => false,

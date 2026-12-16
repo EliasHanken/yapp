@@ -360,8 +360,9 @@ and answers it once, within 3 seconds.
   claim back, so the bot may try again before expiry (the interaction's id is the post's
   idempotency key, so a post that did land is not doubled).
   - `{}` acknowledges without a word.
-  - `{"body": "…", "components": [...]}` posts a message in the channel as the bot (the
-    bot must be able to post there).
+  - `{"body": "…", "components": [...]}` posts a message in the channel as the bot.
+    Posting is posting: it needs `messages:write` (and components `commands`) whatever
+    the interaction came under, and the bot must be able to post there.
   - `{"body": "…", "ephemeral": true}` is only for the person: sent over the person's own
     connections as `message.ephemeral`, never stored and never sent to anyone else, and
     only while the person can still read the channel. It is text alone (no components).
@@ -376,6 +377,43 @@ and answers it once, within 3 seconds.
   styles are refused; unknown fields are ignored. Clients draw them in their own style,
   as text: never markup. Editing a message with `components` replaces them (`[]`
   removes them); leaving `components` out keeps them. Deleting a message removes them.
+- **Widget buttons** (M3 slice 6, section 8) are interactions too:
+  `{"type":"widget_button","installation_id","widget_id","custom_id"}`, under the
+  `widgets` scope; the event's action is `kind` `widget_button` (`widget_id`,
+  `custom_id`). The button must be in that widget's content as set in that channel. A
+  widgets-only app answers only to the person or with a bare acknowledgement: an
+  answer in the channel needs `messages:write`, and its components `commands`.
+
+### 8. Widgets (M3 slice 6)
+
+A widget is a section an app adds to a channel's Details panel, declared in its manifest
+(`[[widgets]]`, `slot = "channel.details"`, a title). Its bot sets what it shows per
+channel; the app draws it natively, in its own style.
+
+- **Setting it**: `PUT /v1/bot/channels/{id}/widgets/{widget_id}` with
+  `{"content": [...]}` replaces what it shows there (its `rev` goes up by one), and
+  `DELETE` the same path clears it. Checked in the bot API's order: a write against the
+  installation's limits (as a post in that channel), the `widgets` scope, the bot may
+  post in the channel, then the widget is declared in the approved manifest (else `404`).
+- **Content** is a list of host components, each `{"type": …}`:
+  - `heading` (`text`, one line, up to 80 characters)
+  - `text` (`text`, up to 1,000 characters on up to 10 lines)
+  - `list` (`items`: nodes; lists nest at most two deep)
+  - `key_value` (`rows` of `key`, up to 80 characters, and `value`, up to 200)
+  - `progress` (`value` of `max`, `max` from 1 to 1,000,000, an optional `label`)
+  - `button` (as a message's: `custom_id`, `label`, `style`; at most 5, ids unique)
+  - `divider`
+
+  At most 64 nodes in all (rows and items count) and 4,000 characters of text. No hidden
+  characters anywhere (line breaks only in `text`). Unknown kinds or styles are refused;
+  unknown fields are ignored. There is no markup, no link or image, nothing a client
+  would fetch: clients draw text as text.
+- **Seeing it**: `GET /v1/channels/{id}/widgets` (anyone who can read the channel) lists
+  the widgets set there by installations that are enabled, not killed, approved for
+  `widgets`, whose bot can read the channel and whose approved manifest still declares
+  the widget, with its title and bot. Setting or clearing one sends `widgets.changed`
+  (the channel id) to the channel's readers, who fetch again. Widgets go with their
+  installation or channel.
 
 ## Alternatives considered
 

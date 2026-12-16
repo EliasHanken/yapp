@@ -177,6 +177,7 @@ impl Shell {
                         .child(property_row("Members", count, &t))
                         .child(property_row("Notify", notify_label(ch.muted), &t)),
                 )
+                .children(self.render_widgets(cx))
                 .child(divider())
                 .child(match members {
                     Remote::Loading => section_label("Members", &t).into_any_element(),

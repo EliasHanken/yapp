@@ -186,6 +186,19 @@ fn golden_events() {
                 },
             }),
         ),
+        (
+            "event_interaction_widget_button",
+            Event::Interaction(InteractionData {
+                interaction_id: InteractionId::from_uuid(uid(73)),
+                channel_id: channel(),
+                user: dana(),
+                expires_at: datetime!(2026-12-16 10:15:33.123 UTC),
+                action: InteractionAction::WidgetButton {
+                    widget_id: "poll".into(),
+                    custom_id: "vote:pizza".into(),
+                },
+            }),
+        ),
     ];
     for (name, event) in cases {
         let env = envelope(event);
