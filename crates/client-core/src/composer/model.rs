@@ -1,9 +1,9 @@
 //! The composer's state as one model (#165): its text and caret, the chip over it
 //! (replying or editing), the files attached, the open suggestion list, and a draft per
-//! channel and thread. In memory; keeping drafts across restarts stays with the desktop
-//! app's draft store until the composer view moves onto this model.
+//! channel and thread. In memory: the desktop app keeps the text across restarts too.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use super::action::{ActionKey, Effect};
 use super::context::{ActionContext, Chip};
@@ -14,13 +14,25 @@ use super::suggesting::Suggesting;
 use crate::cache::Timeline;
 use crate::commands::PickedCommand;
 
-/// A file attached to the draft, as the tray shows it.
+/// A file attached to the draft, as its card shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attachment {
+    /// Where it is on this device: what's uploaded, and what tells two files apart.
+    pub path: PathBuf,
     pub name: String,
     pub bytes: u64,
-    /// Whether it's an image (shown as a preview rather than a file card).
+    /// Whether it's an image (its card shows a thumbnail).
     pub image: bool,
+}
+
+/// What attaching a file did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attached {
+    Added,
+    /// That file is attached already.
+    AlreadyThere,
+    /// The draft carries as many files as a message may.
+    Full,
 }
 
 /// What's being written in one place: kept while you're elsewhere.
@@ -66,8 +78,13 @@ impl Composer {
         self.cursor
     }
 
-    pub fn chip(&self) -> Option<Chip> {
-        self.draft.chip
+    pub fn chip(&self) -> Option<&Chip> {
+        self.draft.chip.as_ref()
+    }
+
+    /// The chip, taken off the draft (it's being sent).
+    pub fn take_chip(&mut self) -> Option<Chip> {
+        self.draft.chip.take()
     }
 
     pub fn attachments(&self) -> &[Attachment] {
@@ -77,6 +94,10 @@ impl Composer {
     /// The suggestion list open over it, if any.
     pub fn suggesting(&self) -> Option<&Suggesting> {
         self.list.as_ref()
+    }
+
+    pub fn suggesting_mut(&mut self) -> Option<&mut Suggesting> {
+        self.list.as_mut()
     }
 
     /// The text is now `text` with the caret at `cursor`: the list follows what's being
@@ -108,13 +129,27 @@ impl Composer {
         self.draft.chip = chip;
     }
 
-    pub fn attach(&mut self, file: Attachment) {
-        self.draft.attachments.push(file);
+    /// Attach `file`, unless it is already or the draft has `max` files.
+    pub fn attach(&mut self, file: Attachment, max: usize) -> Attached {
+        let files = &mut self.draft.attachments;
+        if files.iter().any(|f| f.path == file.path) {
+            Attached::AlreadyThere
+        } else if files.len() >= max {
+            Attached::Full
+        } else {
+            files.push(file);
+            Attached::Added
+        }
     }
 
     /// Take the file at `index` off the draft.
     pub fn detach(&mut self, index: usize) -> Option<Attachment> {
         (index < self.draft.attachments.len()).then(|| self.draft.attachments.remove(index))
+    }
+
+    /// The files at `paths` were sent: they're no longer the draft's.
+    pub fn forget_files(&mut self, paths: &[PathBuf]) {
+        forget_files(&mut self.draft, paths);
     }
 
     /// A key for the open list; [`ListOutcome::Unhandled`] when none is open.
@@ -196,6 +231,31 @@ impl Drafts {
     pub fn get(&self, timeline: Timeline) -> Option<&Draft> {
         self.by_timeline.get(&timeline)
     }
+
+    /// The files at `paths` were sent from `timeline`'s draft while you were elsewhere.
+    pub fn forget_files(&mut self, timeline: Timeline, paths: &[PathBuf]) {
+        self.change(timeline, |draft| forget_files(draft, paths));
+    }
+
+    /// The chip of `timeline`'s draft was sent while you were elsewhere.
+    pub fn forget_chip(&mut self, timeline: Timeline) {
+        self.change(timeline, |draft| draft.chip = None);
+    }
+
+    fn change(&mut self, timeline: Timeline, f: impl FnOnce(&mut Draft)) {
+        if let Some(draft) = self.by_timeline.get_mut(&timeline) {
+            f(draft);
+            if draft.is_empty() {
+                self.by_timeline.remove(&timeline);
+            }
+        }
+    }
+}
+
+fn forget_files(draft: &mut Draft, paths: &[PathBuf]) {
+    draft
+        .attachments
+        .retain(|f| !paths.iter().any(|p| Path::new(p) == f.path));
 }
 
 #[cfg(test)]
@@ -203,7 +263,7 @@ mod tests {
     use super::*;
     use crate::composer::sources::People;
     use crate::composer::sources::testing::in_channel;
-    use crate::composer::{Action, Section, Session, Trigger, Visual};
+    use crate::composer::{Action, ChipMessage, Section, Session, Trigger, Visual};
     use yapp_domain::{ChannelId, MessageId, UserId};
     use yapp_protocol::http::UserDto;
 
@@ -285,6 +345,7 @@ mod tests {
             trailing: None,
             visual: Visual::None,
             spoken: "Send later".into(),
+            keys: None,
             terms: vec!["Send later".into()],
             effect: Effect::Run,
         };
@@ -302,22 +363,68 @@ mod tests {
         assert_eq!(composer.pick(0, &mut Recents::default()), None, "closed");
     }
 
-    #[test]
-    fn the_chip_and_attachments_are_part_of_the_draft() {
-        let mut composer = Composer::default();
-        let message = MessageId::new();
-        composer.set_chip(Some(Chip::Reply(message)));
-        assert_eq!(composer.chip(), Some(Chip::Reply(message)));
-        let file = |name: &str| Attachment {
+    fn reply_to(author: &str) -> Chip {
+        Chip::Reply(ChipMessage {
+            id: MessageId::new(),
+            author: author.into(),
+            snippet: "flags show in colour now".into(),
+        })
+    }
+
+    fn file(name: &str) -> Attachment {
+        Attachment {
+            path: PathBuf::from("/tmp").join(name),
             name: name.into(),
             bytes: 2048,
             image: name.ends_with(".png"),
-        };
-        composer.attach(file("a.png"));
-        composer.attach(file("b.pdf"));
+        }
+    }
+
+    #[test]
+    fn the_chip_and_attachments_are_part_of_the_draft() {
+        let mut composer = Composer::default();
+        let markus = reply_to("Markus");
+        composer.set_chip(Some(markus.clone()));
+        assert_eq!(composer.chip(), Some(&markus));
+        assert_eq!(composer.attach(file("a.png"), 10), Attached::Added);
+        assert_eq!(composer.attach(file("b.pdf"), 10), Attached::Added);
         assert_eq!(composer.detach(0), Some(file("a.png")));
         assert_eq!(composer.attachments(), [file("b.pdf")]);
         assert_eq!(composer.detach(5), None);
+        assert_eq!(composer.take_chip(), Some(markus), "sent with the message");
+        assert_eq!(composer.chip(), None);
+    }
+
+    #[test]
+    fn a_file_is_attached_once_and_only_up_to_the_limit() {
+        let mut composer = Composer::default();
+        assert_eq!(composer.attach(file("a.png"), 2), Attached::Added);
+        assert_eq!(composer.attach(file("a.png"), 2), Attached::AlreadyThere);
+        assert_eq!(composer.attach(file("b.png"), 2), Attached::Added);
+        assert_eq!(composer.attach(file("c.png"), 2), Attached::Full);
+        assert_eq!(composer.attachments().len(), 2);
+    }
+
+    #[test]
+    fn files_sent_are_forgotten_here_or_where_you_left_them() {
+        let channel = Timeline::Channel(ChannelId::new());
+        let other = Timeline::Channel(ChannelId::new());
+        let mut composer = Composer::default();
+        composer.attach(file("a.png"), 10);
+        composer.attach(file("b.pdf"), 10);
+        composer.set_chip(Some(reply_to("Ann")));
+        let sent = vec![file("a.png").path];
+        composer.forget_files(&sent);
+        assert_eq!(composer.attachments(), [file("b.pdf")]);
+
+        // Sent from `channel`, but you had moved on to `other` meanwhile.
+        let mut drafts = Drafts::default();
+        composer.switch(&mut drafts, channel, other);
+        drafts.forget_files(channel, &[file("b.pdf").path]);
+        drafts.forget_chip(channel);
+        composer.switch(&mut drafts, other, channel);
+        assert!(composer.attachments().is_empty());
+        assert_eq!(composer.chip(), None);
     }
 
     #[test]
@@ -334,8 +441,8 @@ mod tests {
         let mut composer = Composer::default();
 
         typed(&mut composer, &people, "half a thought @a");
-        let reply = Chip::Reply(MessageId::new());
-        composer.set_chip(Some(reply));
+        let reply = reply_to("Markus");
+        composer.set_chip(Some(reply.clone()));
         composer.switch(&mut drafts, a, thread);
         assert_eq!(composer.text(), "", "the thread has none yet");
         assert!(composer.suggesting().is_none(), "the list stays behind");
@@ -346,7 +453,7 @@ mod tests {
         composer.switch(&mut drafts, b, a);
         assert_eq!(composer.text(), "half a thought @a");
         assert_eq!(composer.cursor(), composer.text().len(), "caret at the end");
-        assert_eq!(composer.chip(), Some(reply));
+        assert_eq!(composer.chip(), Some(&reply));
         assert_eq!(
             drafts.get(thread).map(|d| d.text.as_str()),
             Some("in the thread")

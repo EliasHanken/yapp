@@ -1,5 +1,5 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (a question, a panel, a menu, an enlarged share, an edit, quick reactions,
+//! press (a question, a panel, the actions palette, a menu, an enlarged share, an edit, quick reactions,
 //! suggestions, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
@@ -13,6 +13,7 @@ use crate::shell::Shell;
 pub(crate) enum Layer {
     Confirm,
     Panel,
+    Actions,
     StatusMenu,
     CallDetails,
     EnlargedShare,
@@ -29,9 +30,10 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 14] = [
+    const TOP_FIRST: [Layer; 15] = [
         Layer::Confirm,
         Layer::Panel,
+        Layer::Actions,
         Layer::StatusMenu,
         Layer::CallDetails,
         Layer::EnlargedShare,
@@ -60,6 +62,7 @@ impl Shell {
         };
         match layer {
             Layer::Panel => self.close_modal(window, cx),
+            Layer::Actions => self.close_actions(window, cx),
             Layer::StatusMenu => self.status_menu.close(),
             Layer::CallDetails => self.call_details.close(),
             Layer::EnlargedShare => self.enlarged_share = None,
