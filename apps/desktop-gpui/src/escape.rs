@@ -1,5 +1,5 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (a panel, a menu, an enlarged share, an edit, quick reactions, a pending delete,
+//! press (a question, a panel, a menu, an enlarged share, an edit, quick reactions,
 //! suggestions, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
@@ -11,13 +11,13 @@ use crate::shell::Shell;
 /// What can be open, topmost first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Layer {
+    Confirm,
     Panel,
     StatusMenu,
     CallDetails,
     EnlargedShare,
     Edit,
     QuickReactions,
-    PendingDelete,
     Suggestions,
     DraftGif,
     Reply,
@@ -28,13 +28,13 @@ pub(crate) enum Layer {
 
 impl Layer {
     const TOP_FIRST: [Layer; 13] = [
+        Layer::Confirm,
         Layer::Panel,
         Layer::StatusMenu,
         Layer::CallDetails,
         Layer::EnlargedShare,
         Layer::Edit,
         Layer::QuickReactions,
-        Layer::PendingDelete,
         Layer::Suggestions,
         Layer::DraftGif,
         Layer::Reply,
@@ -62,7 +62,7 @@ impl Shell {
             Layer::EnlargedShare => self.enlarged_share = None,
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.reacting = None,
-            Layer::PendingDelete => self.confirm_delete = None,
+            Layer::Confirm => self.answered(crate::confirm::Answer::No, window, cx),
             Layer::Suggestions => {
                 let writing_in = self.writing_in();
                 if let Some(composer) = self.composer_mut(writing_in) {
@@ -89,7 +89,13 @@ mod tests {
     #[test]
     fn the_topmost_open_layer_goes_first() {
         assert_eq!(topmost(|_| false), None);
-        assert_eq!(topmost(|_| true), Some(Layer::Panel));
+        assert_eq!(topmost(|_| true), Some(Layer::Confirm));
+        let open = [Layer::Panel, Layer::Confirm];
+        assert_eq!(
+            topmost(|l| open.contains(&l)),
+            Some(Layer::Confirm),
+            "a question over a dialog goes first"
+        );
         let open = [Layer::Highlight, Layer::Selection, Layer::Edit];
         assert_eq!(topmost(|l| open.contains(&l)), Some(Layer::Edit));
         let open = [Layer::Highlight, Layer::Reply, Layer::Suggestions];

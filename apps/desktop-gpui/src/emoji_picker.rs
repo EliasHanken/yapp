@@ -43,6 +43,8 @@ pub enum EmojiEvent {
         query: Option<String>,
     },
     Dismiss,
+    /// Ask this before doing it (the shell shows the question).
+    Confirm(crate::confirm::Confirmation),
 }
 
 /// What the picker shows, when it has stickers: everything, or one kind.
@@ -178,8 +180,12 @@ impl EmojiPicker {
         ];
         if let Some(stickers) = &stickers {
             subs.push(cx.subscribe(stickers, |_, _, ev: &StickerEvent, cx| {
-                let StickerEvent::Picked(sticker) = ev;
-                cx.emit(EmojiEvent::Sticker(sticker.clone()));
+                cx.emit(match ev {
+                    StickerEvent::Picked(sticker) => EmojiEvent::Sticker(sticker.clone()),
+                    StickerEvent::Confirm(confirmation) => {
+                        EmojiEvent::Confirm(confirmation.clone())
+                    }
+                });
             }));
         }
         if let Some(gifs) = &gifs {
@@ -689,6 +695,10 @@ impl Shell {
             window,
             move |this, _, ev: &EmojiEvent, window, cx| {
                 match ev {
+                    // The picker stays open under the question.
+                    EmojiEvent::Confirm(confirmation) => {
+                        return this.ask(confirmation.clone(), window, cx);
+                    }
                     EmojiEvent::Picked(picked) => this.emoji_picked(target, picked, cx),
                     EmojiEvent::Sticker(sticker) => this.send_sticker(sticker.clone(), cx),
                     EmojiEvent::Gif { gif, query } => match target {
