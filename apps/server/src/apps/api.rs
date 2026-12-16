@@ -2,11 +2,15 @@
 //!
 //! 1. the installation is enabled and its app not switched off (by [`super::bot`], when
 //!    the token is read);
-//! 2. the scope for the action is approved;
-//! 3. the read rule in [`crate::authz`] holds for the bot's user, unchanged: a channel
-//!    it can't read is the same `404` as one that doesn't exist;
-//! 4. the action's own rule (only its own messages);
-//! 5. the installation's limits ([`super::limits`]), counted only now.
+//! 2. the installation's limits ([`super::limits`]): every request counts, a read
+//!    against the read budget and a write against the write budget, before anything
+//!    else is looked up, so a bot that is refused over and over still runs out;
+//! 3. the scope for the action is approved;
+//! 4. the rule in [`crate::authz`] holds for the bot's user, unchanged, as for a person
+//!    doing the same (reading needs read access; posting, editing, deleting and
+//!    reacting need what posting needs): a channel it can't read is the same `404` as
+//!    one that doesn't exist;
+//! 5. the action's own rule (only its own messages).
 //!
 //! The change itself then goes through [`crate::chat`], the path people's changes take.
 
@@ -32,7 +36,7 @@ use crate::error::AppError;
 use crate::messaging::{self, Content, GifEdit, Page};
 use crate::{authz, workspaces};
 
-/// Step 2: refuse unless `scope` is approved.
+/// Step 3: refuse unless `scope` is approved.
 fn require(bot: &BotPrincipal, scope: Scope) -> Result<(), AppError> {
     if bot.scopes.contains(&scope) {
         Ok(())
@@ -41,7 +45,7 @@ fn require(bot: &BotPrincipal, scope: Scope) -> Result<(), AppError> {
     }
 }
 
-/// Step 3, for a channel.
+/// Step 4, for reading a channel.
 async fn may_read(
     conn: &mut PgConnection,
     bot: &BotPrincipal,
@@ -54,7 +58,7 @@ async fn may_read(
     }
 }
 
-/// Step 3, for posting.
+/// Step 4, for writing in a channel: what people need to post, edit, delete or react.
 async fn may_post(
     conn: &mut PgConnection,
     bot: &BotPrincipal,
@@ -67,7 +71,7 @@ async fn may_post(
     }
 }
 
-/// Step 4 for edits and deletes: `message` is in `channel` (`404` if not) and the bot's
+/// Step 5 for edits and deletes: `message` is in `channel` (`404` if not) and the bot's
 /// own (`403` if someone else's).
 async fn own_message(
     conn: &mut PgConnection,
@@ -88,7 +92,7 @@ async fn own_message(
     }
 }
 
-/// Step 5.
+/// Step 2.
 fn count(state: &AppState, bot: &BotPrincipal, what: Use) -> Result<(), AppError> {
     let budget = state.config.bot_limits.lowered_by(bot.asked);
     state
@@ -111,9 +115,9 @@ pub async fn history(
     page: Page,
     limit: u16,
 ) -> Result<BotHistoryResponse, AppError> {
+    count(state, bot, Use::Read)?;
     require(bot, Scope::MessagesRead)?;
     may_read(&mut *state.pool.acquire().await?, bot, channel).await?;
-    count(state, bot, Use::Read)?;
     let (messages, has_more) =
         messaging::history(&state.pool, bot.user.id, channel, page, limit).await?;
     Ok(BotHistoryResponse {
@@ -129,12 +133,12 @@ pub async fn post(
     channel: ChannelId,
     req: BotPostRequest,
 ) -> Result<(axum::http::StatusCode, BotMessageDto), AppError> {
+    count(state, bot, Use::Write(channel))?;
     require(bot, Scope::MessagesWrite)?;
     may_post(&mut *state.pool.acquire().await?, bot, channel).await?;
     let content = Content::new(&req.body, Vec::new())?
         .replying_to(req.reply_to)
         .in_thread(req.thread_root);
-    count(state, bot, Use::Write(channel))?;
     let sent: Sent =
         chat::post(state, bot.user.id, channel, req.client_message_id, content).await?;
     Ok((sent.status(), one(state, sent.message).await?))
@@ -148,15 +152,15 @@ pub async fn edit(
     message: MessageId,
     req: BotEditRequest,
 ) -> Result<BotMessageDto, AppError> {
+    count(state, bot, Use::Write(channel))?;
     require(bot, Scope::MessagesWrite)?;
     {
         let mut conn = state.pool.acquire().await?;
-        may_read(&mut conn, bot, channel).await?;
+        may_post(&mut conn, bot, channel).await?;
         own_message(&mut conn, bot, channel, message).await?;
     }
     let text = MessageBody::parse_optional(&req.body)
         .map_err(|e| AppError::InvalidRequest(e.to_string()))?;
-    count(state, bot, Use::Write(channel))?;
     let edited = chat::edit(
         state,
         bot.user.id,
@@ -177,13 +181,13 @@ pub async fn delete(
     channel: ChannelId,
     message: MessageId,
 ) -> Result<BotMessageDto, AppError> {
+    count(state, bot, Use::Write(channel))?;
     require(bot, Scope::MessagesWrite)?;
     {
         let mut conn = state.pool.acquire().await?;
-        may_read(&mut conn, bot, channel).await?;
+        may_post(&mut conn, bot, channel).await?;
         own_message(&mut conn, bot, channel, message).await?;
     }
-    count(state, bot, Use::Write(channel))?;
     let tombstone = chat::delete(state, bot.user.id, channel, message).await?;
     one(state, tombstone).await
 }
@@ -197,16 +201,17 @@ pub async fn react(
     emoji: &str,
     on: bool,
 ) -> Result<(), AppError> {
-    require(bot, Scope::ReactionsWrite)?;
-    may_read(&mut *state.pool.acquire().await?, bot, channel).await?;
-    let emoji = ReactionEmoji::parse(emoji).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     count(state, bot, Use::Write(channel))?;
+    require(bot, Scope::ReactionsWrite)?;
+    may_post(&mut *state.pool.acquire().await?, bot, channel).await?;
+    let emoji = ReactionEmoji::parse(emoji).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     chat::react(state, bot.user.id, channel, message, emoji, on).await?;
     Ok(())
 }
 
 /// Everyone in its workspace, and whether each is a bot.
 pub async fn members(state: &AppState, bot: &BotPrincipal) -> Result<BotMembersResponse, AppError> {
+    count(state, bot, Use::Read)?;
     require(bot, Scope::MembersRead)?;
     let mut conn = state.pool.acquire().await?;
     if workspaces::role_of(&mut conn, bot.user.id, bot.workspace)
@@ -215,7 +220,6 @@ pub async fn members(state: &AppState, bot: &BotPrincipal) -> Result<BotMembersR
     {
         return Err(AppError::NotFound);
     }
-    count(state, bot, Use::Read)?;
     let rows: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
         "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' \
          FROM memberships m JOIN users u ON u.id = m.user_id \

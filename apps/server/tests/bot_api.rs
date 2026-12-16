@@ -514,7 +514,7 @@ async fn the_permission_matrix(pool: PgPool) {
 // --- Limits ---
 
 #[sqlx::test(migrations = "./migrations")]
-async fn over_a_limit_is_429_with_retry_after_and_a_manifest_only_lowers_limits(pool: PgPool) {
+async fn every_request_counts_and_over_a_limit_is_429_with_retry_after(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let alice = c.login("alice").await;
     let ws = c.s.ws_a;
@@ -543,28 +543,45 @@ async fn over_a_limit_is_429_with_retry_after_and_a_manifest_only_lowers_limits(
     c.bot_posted(&plain.token, channels[1], "elsewhere is fine")
         .await;
 
-    // Two writes a minute, as the manifest asks; a refused request isn't counted.
+    // Two writes a minute, as the manifest asks.
     let slow = c
         .bot_app(
             &alice,
             "com.example.slow",
             &FOUR,
-            "[limits]\nwrites_per_minute = 2\nreads_per_minute = 1\n",
+            "[limits]\nwrites_per_minute = 2\nreads_per_minute = 3\n",
         )
         .await;
-    let r = c.bot_post(&slow.token, ChannelId::new(), "nowhere").await;
-    assert_eq!(r.status(), StatusCode::NOT_FOUND);
     c.bot_posted(&slow.token, channels[0], "1").await;
     c.bot_posted(&slow.token, channels[1], "2").await;
     let (wait, why) = over(c.bot_post(&slow.token, channels[2], "3").await).await;
     assert!((55..=60).contains(&wait), "{wait}");
     assert!(why.contains("writes a minute"), "{why}");
-    // Reads are their own budget.
-    let history = format!("/channels/{}/messages", channels[0]);
-    let r = c.bot_call(&slow.token, Method::GET, &history, None).await;
-    assert_eq!(r.status(), StatusCode::OK);
-    let (_, why) = over(c.bot_call(&slow.token, Method::GET, &history, None).await).await;
+
+    // Reads are their own budget, and a refused request counts too: hammering a channel
+    // it can't read ends in 429, not endless 404s that each cost the database.
+    let private = format!("/channels/{}/messages", c.s.a_private);
+    for _ in 0..3 {
+        let r = c.bot_call(&slow.token, Method::GET, &private, None).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+    let (_, why) = over(c.bot_call(&slow.token, Method::GET, &private, None).await).await;
     assert!(why.contains("reads a minute"), "{why}");
+
+    // So does a refused write.
+    let prober = c
+        .bot_app(
+            &alice,
+            "com.example.prober",
+            &FOUR,
+            "[limits]\nwrites_per_minute = 2\n",
+        )
+        .await;
+    for _ in 0..2 {
+        let r = c.bot_post(&prober.token, ChannelId::new(), "nowhere").await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+    over(c.bot_post(&prober.token, channels[0], "here").await).await;
 
     // A day's quota.
     let daily = c

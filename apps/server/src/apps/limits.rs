@@ -1,7 +1,7 @@
 //! The bot API's limits (ADR-0016 section 6): per installation, writes a minute, writes a
 //! day, writes a second in each channel, and reads a minute. The instance sets them; an
-//! app's manifest may ask for less, never more. A request is counted only once it has
-//! passed every other check, and only when every window it falls in has room.
+//! app's manifest may ask for less, never more. Every request is counted, before anything
+//! else about it is checked, when every window it falls in has room.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -149,10 +149,14 @@ impl BotLimiter {
         }
         let mut refused: Option<Refused> = None;
         for &(counter, max, span, limit) in &windows {
-            let hits = all.entry((installation, counter)).or_default();
-            trim(hits, now, span);
-            if hits.len() >= max as usize {
-                let oldest = hits.front().copied().unwrap_or(now);
+            // Looked up, not inserted: a refused request leaves no window behind.
+            let held = all.get_mut(&(installation, counter)).map_or(0, |hits| {
+                trim(hits, now, span);
+                hits.len()
+            });
+            if held >= max as usize {
+                let hits = all.get(&(installation, counter));
+                let oldest = hits.and_then(|h| h.front()).copied().unwrap_or(now);
                 let wait = span.saturating_sub(now.duration_since(oldest));
                 let retry_after_s = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
                 let retry_after_s = retry_after_s.max(1);
