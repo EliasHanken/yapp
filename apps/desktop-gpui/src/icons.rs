@@ -51,6 +51,7 @@ icons! {
     Add => "plus",
     AtSign => "at-sign",
     Attach => "paperclip",
+    Appearance => "sun-moon",
     Ban => "ban",
     Block => "user-x",
     Unblock => "user-check",

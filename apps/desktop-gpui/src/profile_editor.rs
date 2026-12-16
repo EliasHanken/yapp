@@ -192,6 +192,16 @@ impl ProfileEditor {
         cx.notify();
     }
 
+    /// Draw in `theme` from now on.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        let colors = input_colors(&theme);
+        for input in [&self.name, &self.bio] {
+            input.update(cx, |i, cx| i.set_colors(colors, cx));
+        }
+        cx.notify();
+    }
+
     /// The banner's local copy, fetching it if needed.
     fn banner(
         &mut self,
