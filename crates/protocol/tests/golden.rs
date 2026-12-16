@@ -31,6 +31,7 @@ fn user() -> UserDto {
         username: "alice".into(),
         display_name: "Alice".into(),
         avatar: None,
+        bot: false,
     }
 }
 
@@ -1344,6 +1345,7 @@ fn thread() -> ThreadDto {
             username: "bob".into(),
             display_name: "Bob".into(),
             avatar: None,
+            bot: false,
         }],
         rev: 9,
     }

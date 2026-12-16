@@ -5,7 +5,8 @@ CREATE TABLE users (
     id           BLOB PRIMARY KEY,
     username     TEXT NOT NULL,
     display_name TEXT NOT NULL,
-    avatar_id    BLOB
+    avatar_id    BLOB,
+    bot          INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE workspaces (

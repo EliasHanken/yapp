@@ -391,6 +391,7 @@ mod tests {
             username: name.into(),
             display_name: display.into(),
             avatar: None,
+            bot: false,
         };
         assert_eq!(person_name(Some(&user("bob", "Bob"))), "Bob");
         assert_eq!(person_name(Some(&user("bob", " "))), "bob");

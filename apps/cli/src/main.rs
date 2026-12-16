@@ -593,6 +593,7 @@ mod tests {
                 username: "a".into(),
                 display_name: "A".into(),
                 avatar: None,
+                bot: false,
             },
             body: format!("m{seq}"),
             created_at_ms: 0,

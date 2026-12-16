@@ -86,7 +86,13 @@ pub async fn authenticate(pool: &PgPool, token: &str) -> Result<BotPrincipal, Ap
         return Err(AppError::AppDisabled);
     }
     Ok(BotPrincipal {
-        user: user_dto(row.bot_id, row.username, row.display_name, row.avatar_id),
+        user: user_dto(
+            row.bot_id,
+            row.username,
+            row.display_name,
+            row.avatar_id,
+            true,
+        ),
         installation: InstallationId::from_uuid(row.installation_id),
         app: AppId::from_uuid(row.app_id),
         workspace: WorkspaceId::from_uuid(row.workspace_id),

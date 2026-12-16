@@ -224,6 +224,20 @@ pub async fn get(pool: &PgPool, app: AppId) -> Result<AppDto, AppError> {
     row.map(app_dto).ok_or(AppError::NotFound)?
 }
 
+/// The app registered under the manifest id `manifest_id` (`com.example.poll`), as
+/// [`get`] shows it: an admin holding a manifest finds what to install.
+pub async fn by_manifest_id(pool: &PgPool, manifest_id: &str) -> Result<AppDto, AppError> {
+    let row: Option<(Uuid, bool, String)> = sqlx::query_as(concat!(
+        "SELECT a.id, a.killed_at IS NOT NULL, ",
+        latest_manifest!(),
+        " FROM apps a WHERE a.manifest_id = $1"
+    ))
+    .bind(manifest_id)
+    .fetch_optional(pool)
+    .await?;
+    row.map(app_dto).ok_or(AppError::NotFound)?
+}
+
 /// The apps `developer` registered, oldest first.
 pub async fn mine(pool: &PgPool, developer: UserId) -> Result<Vec<AppDto>, AppError> {
     let rows: Vec<(Uuid, bool, String)> = sqlx::query_as(concat!(

@@ -799,6 +799,7 @@ mod tests {
                 username: "x".into(),
                 display_name: "X".into(),
                 avatar: None,
+                bot: false,
             },
             role,
         }

@@ -359,6 +359,7 @@ mod tests {
             username: name.to_lowercase(),
             display_name: name.to_owned(),
             avatar: None,
+            bot: false,
         }
     }
 

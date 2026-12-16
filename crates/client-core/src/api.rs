@@ -429,7 +429,7 @@ impl Api {
     }
 
     /// A request with no body whose answer has none either.
-    async fn send(&self, method: reqwest::Method, path: &str) -> Result<(), ApiError> {
+    pub(crate) async fn send(&self, method: reqwest::Method, path: &str) -> Result<(), ApiError> {
         let resp = self
             .http
             .request(method, join(&self.base, path))

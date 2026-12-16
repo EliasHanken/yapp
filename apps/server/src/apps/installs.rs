@@ -9,7 +9,9 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_app_manifest::Manifest;
 use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
-use yapp_protocol::apps::{Approval, InstallAppRequest, InstallationDto, PendingUpgradeDto};
+use yapp_protocol::apps::{
+    Approval, DeliveryDto, InstallAppRequest, InstallationDto, PendingUpgradeDto,
+};
 use yapp_protocol::http::AuditAction;
 
 use crate::apps::outbox;
@@ -30,7 +32,7 @@ macro_rules! installations_where {
             "a.killed_at IS NOT NULL AS killed, v.version, v.manifest, v.scopes, ",
             "l.version AS latest_version, l.scopes AS latest_scopes, l.id <> v.id AS pending, ",
             "u.id AS bot_id, u.username AS bot_username, u.display_name AS bot_display_name, ",
-            "u.avatar_id AS bot_avatar ",
+            "u.avatar_id AS bot_avatar, i.last_delivery_at, i.last_delivery_error ",
             "FROM app_installations i JOIN apps a ON a.id = i.app_id ",
             "JOIN app_versions v ON v.id = i.version_id JOIN users u ON u.id = i.bot_id ",
             "CROSS JOIN LATERAL (SELECT lv.id, lv.version, lv.scopes FROM app_versions lv ",
@@ -473,6 +475,8 @@ struct InstallationRow {
     bot_username: String,
     bot_display_name: String,
     bot_avatar: Option<Uuid>,
+    last_delivery_at: Option<OffsetDateTime>,
+    last_delivery_error: Option<String>,
 }
 
 impl InstallationRow {
@@ -486,6 +490,7 @@ impl InstallationRow {
                 self.bot_username,
                 self.bot_display_name,
                 self.bot_avatar,
+                true,
             ),
             manifest: manifest_value(&self.manifest)?,
             version: self.version,
@@ -497,6 +502,10 @@ impl InstallationRow {
                 scopes: self.latest_scopes,
             }),
             installed_at: self.created_at,
+            last_delivery: self.last_delivery_at.map(|at| DeliveryDto {
+                at,
+                error: self.last_delivery_error,
+            }),
         })
     }
 }

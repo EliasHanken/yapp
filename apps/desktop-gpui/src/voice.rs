@@ -249,6 +249,7 @@ impl Shell {
             username: String::new(),
             display_name: "…".into(),
             avatar: None,
+            bot: false,
         });
         let level = self.speaking_level(state.user_id);
         let speaking = level.is_some();

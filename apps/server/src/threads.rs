@@ -109,7 +109,8 @@ macro_rules! summary_columns {
     () => {
         "t.root_id, t.channel_id, t.last_seq, t.reply_count, t.last_reply_at, t.rev, \
          (SELECT coalesce(json_agg(json_build_object('id', ru.id, 'username', ru.username, \
-             'display_name', ru.display_name, 'avatar', ru.avatar_id) ORDER BY r.ord), '[]') \
+             'display_name', ru.display_name, 'avatar', ru.avatar_id, \
+             'bot', ru.kind = 'bot') ORDER BY r.ord), '[]') \
           FROM unnest(t.repliers) WITH ORDINALITY AS r(id, ord) \
           JOIN users ru ON ru.id = r.id) AS repliers "
     };

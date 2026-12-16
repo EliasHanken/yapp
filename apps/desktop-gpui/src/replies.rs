@@ -230,6 +230,7 @@ mod tests {
                     username: "alice".into(),
                     display_name: "Alice".into(),
                     avatar: None,
+                    bot: false,
                 },
                 body: body.into(),
                 deleted,

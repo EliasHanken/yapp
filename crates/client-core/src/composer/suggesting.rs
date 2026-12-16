@@ -150,6 +150,7 @@ mod tests {
             username: username.into(),
             display_name: username.into(),
             avatar: None,
+            bot: false,
         }
     }
 

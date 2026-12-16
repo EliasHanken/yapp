@@ -77,6 +77,17 @@ pub async fn get_app(
     Ok(Json(registry::get(&state.pool, app).await?))
 }
 
+/// `GET /v1/apps/lookup/{manifest_id}`: an app by its manifest's id.
+pub async fn lookup_app(
+    State(state): State<AppState>,
+    _session: AuthedSession,
+    Path(manifest_id): Path<String>,
+) -> Result<Json<AppDto>, AppError> {
+    Ok(Json(
+        registry::by_manifest_id(&state.pool, &manifest_id).await?,
+    ))
+}
+
 pub async fn upload(
     State(state): State<AppState>,
     session: AuthedSession,

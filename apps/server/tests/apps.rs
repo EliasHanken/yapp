@@ -98,6 +98,28 @@ async fn a_manifest_id_belongs_to_whoever_registered_it_first(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn anyone_signed_in_finds_an_app_by_its_manifest_id(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let registered = c.registered(&c.login("bob").await).await.app;
+    let alice = c.login("alice").await;
+
+    let r = c.get(&alice, "/v1/apps/lookup/com.example.poll").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let found: AppDto = r.json().await.unwrap();
+    assert_eq!(found, registered, "its latest manifest, never its secret");
+
+    let r = c.get(&alice, "/v1/apps/lookup/com.example.nothing").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = c
+        .http
+        .get(c.url("/v1/apps/lookup/com.example.poll"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn only_the_developer_uploads_versions_and_they_only_go_up(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let bob = c.login("bob").await;
@@ -174,7 +196,9 @@ async fn an_admin_installs_an_app_and_its_bot_joins_as_a_member(pool: PgPool) {
     assert!(token.starts_with("yapp_b_"));
     assert_eq!(installation.bot.username, "poll-bot");
     assert_eq!(installation.bot.display_name, "Poll");
+    assert!(installation.bot.bot);
     assert_eq!(installation.version, "1.0.0");
+    assert_eq!(installation.last_delivery, None, "nothing sent yet");
     assert_eq!(installation.scopes, SCOPES);
     assert!(installation.enabled);
     assert_eq!(installation.pending_upgrade, None);
@@ -199,6 +223,15 @@ async fn an_admin_installs_an_app_and_its_bot_joins_as_a_member(pool: PgPool) {
         .find(|m| m.user.id == installation.bot.id)
         .expect("the bot is a member");
     assert_eq!(member.role, yapp_domain::Role::Member);
+    assert!(member.user.bot, "shown as a bot");
+    assert!(
+        members
+            .members
+            .iter()
+            .filter(|m| m.user.id != installation.bot.id)
+            .all(|m| !m.user.bot),
+        "people aren't"
+    );
 
     // Its token says who it is and what it may do.
     let me: BotSelfDto = c.bot_me(&token).await.json().await.unwrap();

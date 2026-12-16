@@ -217,6 +217,10 @@ pub struct UserDto {
     /// Their profile picture (`GET /v1/profile-images/{id}`); none shows initials.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<ProfileImageId>,
+    /// An app's bot, not a person (M3, ADR-0016): shown with a Bot badge wherever it
+    /// appears. Left out for people.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bot: bool,
 }
 
 /// A person's profile: `GET /v1/users/{id}/profile` (people who share a workspace or

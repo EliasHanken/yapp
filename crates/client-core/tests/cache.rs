@@ -28,6 +28,7 @@ fn user(name: &str) -> UserDto {
         username: name.into(),
         display_name: name.into(),
         avatar: None,
+        bot: false,
     }
 }
 
@@ -111,6 +112,33 @@ async fn apply_is_idempotent() {
     assert_eq!(d1.inserted, 10);
     assert_eq!(d2.inserted, 0);
     assert_eq!(f.cache.open_channel(f.x).unwrap().len(), 10);
+}
+
+#[tokio::test]
+async fn a_bot_stays_a_bot_in_the_cache() {
+    let f = fixture().await;
+    let bot = UserDto {
+        bot: true,
+        ..user("poll-bot")
+    };
+    let person = user("a");
+    let asked = msg(f.x, 1, &bot, "Lunch? Pizza or sushi");
+    let mut answer = msg(f.x, 2, &person, "pizza");
+    answer.reply_to = Some(yapp_protocol::http::ReplyRef {
+        id: asked.id,
+        seq: asked.seq,
+        thread_seq: None,
+    });
+    f.cache.apply_messages(vec![asked, answer]).await.unwrap();
+    let rows = f.cache.open_channel(f.x).unwrap().rows(0..2).unwrap();
+    assert_eq!(
+        rows.iter().map(|m| m.author.bot).collect::<Vec<_>>(),
+        [true, false]
+    );
+    let quoted = rows[1].reply_to.as_ref().unwrap().held.as_ref().unwrap();
+    assert!(quoted.author.bot, "quoted, still a bot");
+    assert_eq!(f.cache.user(bot.id).unwrap().unwrap(), bot);
+    assert!(!f.cache.user(person.id).unwrap().unwrap().bot);
 }
 
 #[tokio::test]
@@ -597,6 +625,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              ALTER TABLE messages DROP COLUMN poll;
              ALTER TABLE messages DROP COLUMN poll_rev;
              ALTER TABLE messages DROP COLUMN silent;
+             ALTER TABLE users DROP COLUMN bot;
              PRAGMA user_version = 16;",
         )
         .unwrap();
@@ -703,7 +732,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 22);
+    assert_eq!(version, 23);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -841,6 +870,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              ALTER TABLE messages DROP COLUMN poll_rev;
              ALTER TABLE messages DROP COLUMN silent;
              DROP TABLE prefs;
+             ALTER TABLE users DROP COLUMN bot;
              ALTER TABLE users DROP COLUMN avatar_id;
              ALTER TABLE messages DROP COLUMN edited_at_ms;
              ALTER TABLE messages DROP COLUMN deleted;

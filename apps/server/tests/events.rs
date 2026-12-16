@@ -1013,3 +1013,53 @@ async fn a_webhook_that_keeps_timing_out_is_paused(pool: PgPool) {
         "paused after three timeouts"
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_installation_shows_its_admins_how_its_last_delivery_went(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let (_, broken) = Hook::start(usize::MAX).await;
+    let (_, working) = Hook::start(0).await;
+    let (_, failing) = c
+        .hooked_app(
+            &alice,
+            "com.example.broken",
+            &["messages:read"],
+            MESSAGE_EVENTS,
+            Some(broken),
+        )
+        .await;
+    let (_, fine) = c
+        .hooked_app(
+            &alice,
+            "com.example.fine",
+            &["messages:read"],
+            MESSAGE_EVENTS,
+            Some(working),
+        )
+        .await;
+    c.says(&alice, c.s.a_general, "hello").await;
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (failing, fine) = loop {
+        let failing = c.installation(&alice, failing.installation.id).await;
+        let fine = c.installation(&alice, fine.installation.id).await;
+        if failing.last_delivery.is_some() && fine.last_delivery.is_some() {
+            break (failing, fine);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "both tried: {failing:?} {fine:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let failed = failing.last_delivery.unwrap();
+    assert_eq!(
+        failed.error.as_deref(),
+        Some("HTTP 500"),
+        "why, in a few words"
+    );
+    let delivered = fine.last_delivery.unwrap();
+    assert_eq!(delivered.error, None);
+    assert!(delivered.at <= time::OffsetDateTime::now_utc());
+}

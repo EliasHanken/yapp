@@ -322,6 +322,7 @@ mod tests {
                 username: format!("{bot}-bot"),
                 display_name: bot.into(),
                 avatar: None,
+                bot: true,
             },
         }
     }

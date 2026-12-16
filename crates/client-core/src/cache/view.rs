@@ -26,7 +26,7 @@ macro_rules! select_rows {
          coalesce(qu.username, ''), coalesce(qu.display_name, ''), qu.avatar_id, q.body, q.deleted, \
          q.attachments, m.channel_id, m.gif, q.gif IS NOT NULL, m.call, \
          m.thread_root, m.thread_seq, t.reply_count, t.last_reply_at_ms, t.repliers, \
-         m.components, m.poll, m.silent \
+         m.components, m.poll, m.silent, coalesce(u.bot, 0), coalesce(qu.bot, 0) \
          FROM messages m \
          LEFT JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages q ON q.id = m.reply_to \
@@ -221,6 +221,7 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
             username: r.get(4)?,
             display_name: r.get(5)?,
             avatar: opt_uuid_at(r, 12)?.map(ProfileImageId::from_uuid),
+            bot: r.get(36)?,
         },
         body: r.get(6)?,
         created_at_ms: r.get(7)?,
@@ -260,7 +261,7 @@ fn map_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ThreadSummary>> 
     }))
 }
 
-/// Columns 14 to 23 of [`SELECT_ROWS`].
+/// Columns 14 to 23, and 37, of [`SELECT_ROWS`].
 fn map_quote(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Quote>> {
     let Some(id) = opt_uuid_at(r, 14)? else {
         return Ok(None);
@@ -275,6 +276,7 @@ fn map_quote(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Quote>> {
                 username: r.get(18)?,
                 display_name: r.get(19)?,
                 avatar: opt_uuid_at(r, 20)?.map(ProfileImageId::from_uuid),
+                bot: r.get(37)?,
             },
             body: r.get(21)?,
             deleted: r.get(22)?,
