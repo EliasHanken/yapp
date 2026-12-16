@@ -18,6 +18,8 @@ mod avatar;
 mod bench;
 mod blocking;
 mod bridge;
+mod call_controls;
+mod call_details;
 mod calls;
 mod channel_editor;
 mod composer;
@@ -154,6 +156,7 @@ fn main() {
         dropdown::bind_keys(cx);
         confirm::bind_keys(cx);
         ui::menu::bind_keys(cx);
+        call_controls::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         cx.open_window(
