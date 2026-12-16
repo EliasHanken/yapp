@@ -6,9 +6,11 @@
 //! rule: they are checked in addition to it, never instead of it. A bot never signs in;
 //! it uses its own token on the bot API ([`bot`]).
 
+pub mod api;
 pub mod bot;
 pub mod http;
 pub mod installs;
+pub mod limits;
 pub mod registry;
 pub mod rules;
 

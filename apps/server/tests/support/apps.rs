@@ -1,0 +1,168 @@
+//! Helpers for tests of apps and their bots (M3): registering, installing, approving,
+//! and switching apps off. Included by the tests that need them (`#[path]`), so their
+//! names don't clash with other tests' own helpers.
+#![allow(dead_code)]
+
+use reqwest::StatusCode;
+use serde_json::json;
+use yapp_domain::{AppId, InstallationId, WorkspaceId};
+use yapp_protocol::apps::{
+    InstallAppResponse, InstallationDto, ListInstallationsResponse, RegisterAppResponse,
+};
+use yapp_protocol::http::{AuditAction, AuditLogResponse};
+
+use crate::support::Ctx;
+
+/// A manifest for `com.example.poll` at `version`, asking for `scopes`.
+pub fn manifest(version: &str, scopes: &[&str]) -> String {
+    manifest_for("com.example.poll", version, scopes, "")
+}
+
+/// A manifest for the app `id` at `version`, asking for `scopes`, with `more` (TOML
+/// tables such as `[limits]`) at the end.
+pub fn manifest_for(id: &str, version: &str, scopes: &[&str], more: &str) -> String {
+    let scopes: Vec<String> = scopes.iter().map(|s| format!("{s:?}")).collect();
+    format!(
+        "manifest = 1\nid = \"{id}\"\nname = \"Poll\"\nversion = \"{version}\"\n\
+         host_api = \"^1\"\nscopes = [{}]\n{more}",
+        scopes.join(", ")
+    )
+}
+
+pub const SCOPES: [&str; 2] = ["messages:read", "messages:write"];
+
+impl Ctx {
+    /// Register the app `id` as `token`'s person, asking for `scopes` (and `more`), and
+    /// install it into `ws_a` with all of them approved.
+    pub async fn bot_app(
+        &self,
+        token: &str,
+        id: &str,
+        scopes: &[&str],
+        more: &str,
+    ) -> InstallAppResponse {
+        let r = self
+            .register(token, &manifest_for(id, "1.0.0", scopes, more))
+            .await;
+        assert_eq!(r.status(), StatusCode::OK, "register {id}");
+        let app: RegisterAppResponse = r.json().await.unwrap();
+        let r = self
+            .install(token, self.s.ws_a, app.app.id, "1.0.0", scopes)
+            .await;
+        assert_eq!(r.status(), StatusCode::OK, "install {id}");
+        r.json().await.unwrap()
+    }
+
+    pub async fn register(&self, token: &str, toml: &str) -> reqwest::Response {
+        self.post_json(token, "/v1/apps", &json!({ "manifest": toml }))
+            .await
+    }
+
+    /// Register the poll app as `token`'s person, at 1.0.0 with [`SCOPES`].
+    pub async fn registered(&self, token: &str) -> RegisterAppResponse {
+        let r = self.register(token, &manifest("1.0.0", &SCOPES)).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json().await.unwrap()
+    }
+
+    pub async fn upload(&self, token: &str, app: AppId, toml: &str) -> reqwest::Response {
+        self.post_json(
+            token,
+            &format!("/v1/apps/{app}/versions"),
+            &json!({ "manifest": toml }),
+        )
+        .await
+    }
+
+    pub async fn install(
+        &self,
+        token: &str,
+        ws: WorkspaceId,
+        app: AppId,
+        version: &str,
+        scopes: &[&str],
+    ) -> reqwest::Response {
+        self.post_json(
+            token,
+            &format!("/v1/workspaces/{ws}/apps"),
+            &json!({ "app_id": app, "version": version, "scopes": scopes }),
+        )
+        .await
+    }
+
+    /// Install `app` at 1.0.0 with [`SCOPES`] into `ws` as `token`'s person.
+    pub async fn installed(&self, token: &str, ws: WorkspaceId, app: AppId) -> InstallAppResponse {
+        let r = self.install(token, ws, app, "1.0.0", &SCOPES).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json().await.unwrap()
+    }
+
+    pub async fn installation(&self, token: &str, id: InstallationId) -> InstallationDto {
+        let list: ListInstallationsResponse = self
+            .get(token, &format!("/v1/workspaces/{}/apps", self.s.ws_a))
+            .await
+            .json()
+            .await
+            .unwrap();
+        list.installations
+            .into_iter()
+            .find(|i| i.id == id)
+            .expect("installed")
+    }
+
+    pub async fn act(&self, token: &str, id: InstallationId, what: &str) -> reqwest::Response {
+        self.post_json(token, &format!("/v1/installations/{id}/{what}"), &json!({}))
+            .await
+    }
+
+    pub async fn approve(
+        &self,
+        token: &str,
+        id: InstallationId,
+        version: &str,
+        scopes: &[&str],
+    ) -> reqwest::Response {
+        self.post_json(
+            token,
+            &format!("/v1/installations/{id}/approve"),
+            &json!({ "version": version, "scopes": scopes }),
+        )
+        .await
+    }
+
+    pub async fn bot_me(&self, bot_token: &str) -> reqwest::Response {
+        self.get(bot_token, "/v1/bot/me").await
+    }
+
+    pub async fn audit(&self, token: &str, ws: WorkspaceId) -> Vec<(AuditAction, String)> {
+        let log: AuditLogResponse = self
+            .get(token, &format!("/v1/workspaces/{ws}/audit"))
+            .await
+            .json()
+            .await
+            .unwrap();
+        log.entries
+            .into_iter()
+            .map(|e| (e.action, e.detail))
+            .collect()
+    }
+
+    pub async fn make_instance_admin(&self, name: &str) {
+        let name = yapp_domain::Username::parse(name).unwrap();
+        assert!(
+            yapp_server::invites::set_instance_admin(&self.pool, &name, true)
+                .await
+                .unwrap()
+        );
+    }
+
+    pub async fn set_killed(&self, token: &str, app: AppId, killed: bool) -> reqwest::Response {
+        self.http
+            .put(self.url(&format!("/v1/apps/{app}/killed")))
+            .bearer_auth(token)
+            .json(&json!({ "killed": killed }))
+            .send()
+            .await
+            .unwrap()
+    }
+}

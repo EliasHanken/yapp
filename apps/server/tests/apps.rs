@@ -3,146 +3,22 @@
 //! enabling, uninstalling, upgrades that need approval, and the instance kill switch.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/apps.rs"]
+mod app_support;
 mod support;
 
+use app_support::{SCOPES, manifest};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use support::{Ctx, error_code};
-use yapp_domain::{AppId, InstallationId, WorkspaceId};
+use yapp_domain::{AppId, InstallationId};
 use yapp_protocol::apps::{
     AppDto, BotSelfDto, BotTokenResponse, InstallAppResponse, InstallationDto, ListAppsResponse,
-    ListInstallationsResponse, RegisterAppResponse,
+    ListInstallationsResponse,
 };
-use yapp_protocol::http::{AuditAction, AuditLogResponse, ListMembersResponse};
-
-/// A manifest for `com.example.poll` at `version`, asking for `scopes`.
-fn manifest(version: &str, scopes: &[&str]) -> String {
-    let scopes: Vec<String> = scopes.iter().map(|s| format!("{s:?}")).collect();
-    format!(
-        "manifest = 1\nid = \"com.example.poll\"\nname = \"Poll\"\nversion = \"{version}\"\n\
-         host_api = \"^1\"\nscopes = [{}]\n",
-        scopes.join(", ")
-    )
-}
-
-const SCOPES: [&str; 2] = ["messages:read", "messages:write"];
-
-impl Ctx {
-    async fn register(&self, token: &str, toml: &str) -> reqwest::Response {
-        self.post_json(token, "/v1/apps", &json!({ "manifest": toml }))
-            .await
-    }
-
-    /// Register the poll app as `token`'s person, at 1.0.0 with [`SCOPES`].
-    async fn registered(&self, token: &str) -> RegisterAppResponse {
-        let r = self.register(token, &manifest("1.0.0", &SCOPES)).await;
-        assert_eq!(r.status(), StatusCode::OK);
-        r.json().await.unwrap()
-    }
-
-    async fn upload(&self, token: &str, app: AppId, toml: &str) -> reqwest::Response {
-        self.post_json(
-            token,
-            &format!("/v1/apps/{app}/versions"),
-            &json!({ "manifest": toml }),
-        )
-        .await
-    }
-
-    async fn install(
-        &self,
-        token: &str,
-        ws: WorkspaceId,
-        app: AppId,
-        version: &str,
-        scopes: &[&str],
-    ) -> reqwest::Response {
-        self.post_json(
-            token,
-            &format!("/v1/workspaces/{ws}/apps"),
-            &json!({ "app_id": app, "version": version, "scopes": scopes }),
-        )
-        .await
-    }
-
-    /// Install `app` at 1.0.0 with [`SCOPES`] into `ws` as `token`'s person.
-    async fn installed(&self, token: &str, ws: WorkspaceId, app: AppId) -> InstallAppResponse {
-        let r = self.install(token, ws, app, "1.0.0", &SCOPES).await;
-        assert_eq!(r.status(), StatusCode::OK);
-        r.json().await.unwrap()
-    }
-
-    async fn installation(&self, token: &str, id: InstallationId) -> InstallationDto {
-        let list: ListInstallationsResponse = self
-            .get(token, &format!("/v1/workspaces/{}/apps", self.s.ws_a))
-            .await
-            .json()
-            .await
-            .unwrap();
-        list.installations
-            .into_iter()
-            .find(|i| i.id == id)
-            .expect("installed")
-    }
-
-    async fn act(&self, token: &str, id: InstallationId, what: &str) -> reqwest::Response {
-        self.post_json(token, &format!("/v1/installations/{id}/{what}"), &json!({}))
-            .await
-    }
-
-    async fn approve(
-        &self,
-        token: &str,
-        id: InstallationId,
-        version: &str,
-        scopes: &[&str],
-    ) -> reqwest::Response {
-        self.post_json(
-            token,
-            &format!("/v1/installations/{id}/approve"),
-            &json!({ "version": version, "scopes": scopes }),
-        )
-        .await
-    }
-
-    async fn bot_me(&self, bot_token: &str) -> reqwest::Response {
-        self.get(bot_token, "/v1/bot/me").await
-    }
-
-    async fn audit(&self, token: &str, ws: WorkspaceId) -> Vec<(AuditAction, String)> {
-        let log: AuditLogResponse = self
-            .get(token, &format!("/v1/workspaces/{ws}/audit"))
-            .await
-            .json()
-            .await
-            .unwrap();
-        log.entries
-            .into_iter()
-            .map(|e| (e.action, e.detail))
-            .collect()
-    }
-
-    async fn make_instance_admin(&self, name: &str) {
-        let name = yapp_domain::Username::parse(name).unwrap();
-        assert!(
-            yapp_server::invites::set_instance_admin(&self.pool, &name, true)
-                .await
-                .unwrap()
-        );
-    }
-
-    async fn set_killed(&self, token: &str, app: AppId, killed: bool) -> reqwest::Response {
-        self.http
-            .put(self.url(&format!("/v1/apps/{app}/killed")))
-            .bearer_auth(token)
-            .json(&json!({ "killed": killed }))
-            .send()
-            .await
-            .unwrap()
-    }
-}
+use yapp_protocol::http::{AuditAction, ListMembersResponse};
 
 fn actions(log: &[(AuditAction, String)]) -> Vec<AuditAction> {
     log.iter().map(|(a, _)| *a).collect()

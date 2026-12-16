@@ -12,6 +12,7 @@ pub mod blocks;
 pub mod calls;
 pub mod channel_members;
 pub mod channel_settings;
+pub mod chat;
 pub mod client_addr;
 pub mod config;
 pub mod custom_emoji;

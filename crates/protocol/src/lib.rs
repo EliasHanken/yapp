@@ -5,6 +5,7 @@
 //! freeze the serialized form.
 
 pub mod apps;
+pub mod bot;
 pub mod gateway;
 pub mod http;
 pub mod invite;

@@ -1,0 +1,327 @@
+//! The bot API's limits (ADR-0016 section 6): per installation, writes a minute, writes a
+//! day, writes a second in each channel, and reads a minute. The instance sets them; an
+//! app's manifest may ask for less, never more. Every request is counted, before anything
+//! else about it is checked, when every window it falls in has room.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use yapp_app_manifest::bounds;
+use yapp_domain::{ChannelId, InstallationId};
+
+const SECOND: Duration = Duration::from_secs(1);
+const MINUTE: Duration = Duration::from_secs(60);
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// What one installation may do through the bot API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budget {
+    pub writes_per_minute: u32,
+    pub reads_per_minute: u32,
+    pub writes_per_day: u32,
+    /// Writes a second in any one channel.
+    pub channel_writes_per_second: u32,
+}
+
+impl Default for Budget {
+    /// The instance's own limits, as the ADR sets them.
+    fn default() -> Self {
+        let fit = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
+        Budget {
+            writes_per_minute: fit(bounds::WRITES_PER_MINUTE),
+            reads_per_minute: fit(bounds::READS_PER_MINUTE),
+            writes_per_day: fit(bounds::WRITES_PER_DAY),
+            channel_writes_per_second: 1,
+        }
+    }
+}
+
+impl Budget {
+    /// This budget, lowered wherever the app `asked` for less; asking for more changes
+    /// nothing.
+    pub fn lowered_by(self, asked: Asked) -> Budget {
+        let low = |own: u32, asked: Option<u32>| asked.map_or(own, |a| a.min(own));
+        Budget {
+            writes_per_minute: low(self.writes_per_minute, asked.writes_per_minute),
+            reads_per_minute: low(self.reads_per_minute, asked.reads_per_minute),
+            writes_per_day: low(self.writes_per_day, asked.writes_per_day),
+            channel_writes_per_second: self.channel_writes_per_second,
+        }
+    }
+}
+
+/// The lower limits an app's approved version asks for (its manifest's `[limits]`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Asked {
+    pub writes_per_minute: Option<u32>,
+    pub reads_per_minute: Option<u32>,
+    pub writes_per_day: Option<u32>,
+}
+
+impl From<&yapp_app_manifest::Limits> for Asked {
+    fn from(l: &yapp_app_manifest::Limits) -> Self {
+        Asked {
+            writes_per_minute: l.writes_per_minute,
+            reads_per_minute: l.reads_per_minute,
+            writes_per_day: l.writes_per_day,
+        }
+    }
+}
+
+/// What a request does, for counting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Use {
+    Read,
+    /// Writing in a channel (posting, editing, deleting, reacting).
+    Write(ChannelId),
+}
+
+/// A request over a limit: when to try again, and which limit it was, in words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refused {
+    pub retry_after_s: u64,
+    pub limit: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Counter {
+    Reads,
+    WritesMinute,
+    WritesDay,
+    Channel(ChannelId),
+}
+
+/// Sliding windows per installation, in memory (like the per-person limits: a restart
+/// forgets them).
+#[derive(Debug, Default)]
+pub struct BotLimiter {
+    windows: Mutex<HashMap<(InstallationId, Counter), VecDeque<Instant>>>,
+}
+
+/// Past this many windows, empty ones are swept out before counting.
+const SWEEP_ABOVE: usize = 10_000;
+
+impl BotLimiter {
+    /// Count `what` for `installation` at `now` if every window it falls in has room;
+    /// otherwise count nothing and say when the fullest one has room again.
+    pub fn take(
+        &self,
+        installation: InstallationId,
+        budget: Budget,
+        what: Use,
+        now: Instant,
+    ) -> Result<(), Refused> {
+        let windows: Vec<(Counter, u32, Duration, &'static str)> = match what {
+            Use::Read => vec![(
+                Counter::Reads,
+                budget.reads_per_minute,
+                MINUTE,
+                "reads a minute",
+            )],
+            Use::Write(channel) => vec![
+                (
+                    Counter::Channel(channel),
+                    budget.channel_writes_per_second,
+                    SECOND,
+                    "writes a second in one channel",
+                ),
+                (
+                    Counter::WritesMinute,
+                    budget.writes_per_minute,
+                    MINUTE,
+                    "writes a minute",
+                ),
+                (
+                    Counter::WritesDay,
+                    budget.writes_per_day,
+                    DAY,
+                    "writes a day",
+                ),
+            ],
+        };
+        let mut all = self.windows.lock().unwrap_or_else(|p| p.into_inner());
+        if all.len() > SWEEP_ABOVE {
+            all.retain(|(_, counter), hits| {
+                trim(hits, now, span(*counter));
+                !hits.is_empty()
+            });
+        }
+        let mut refused: Option<Refused> = None;
+        for &(counter, max, span, limit) in &windows {
+            // Looked up, not inserted: a refused request leaves no window behind.
+            let held = all.get_mut(&(installation, counter)).map_or(0, |hits| {
+                trim(hits, now, span);
+                hits.len()
+            });
+            if held >= max as usize {
+                let hits = all.get(&(installation, counter));
+                let oldest = hits.and_then(|h| h.front()).copied().unwrap_or(now);
+                let wait = span.saturating_sub(now.duration_since(oldest));
+                let retry_after_s = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+                let retry_after_s = retry_after_s.max(1);
+                if refused.is_none_or(|r| r.retry_after_s < retry_after_s) {
+                    refused = Some(Refused {
+                        retry_after_s,
+                        limit,
+                    });
+                }
+            }
+        }
+        if let Some(r) = refused {
+            return Err(r);
+        }
+        for (counter, ..) in windows {
+            all.entry((installation, counter))
+                .or_default()
+                .push_back(now);
+        }
+        Ok(())
+    }
+}
+
+fn span(counter: Counter) -> Duration {
+    match counter {
+        Counter::Reads | Counter::WritesMinute => MINUTE,
+        Counter::WritesDay => DAY,
+        Counter::Channel(_) => SECOND,
+    }
+}
+
+fn trim(hits: &mut VecDeque<Instant>, now: Instant, span: Duration) {
+    while hits.front().is_some_and(|t| now.duration_since(*t) >= span) {
+        hits.pop_front();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn budget(per_minute: u32, per_day: u32, per_second: u32, reads: u32) -> Budget {
+        Budget {
+            writes_per_minute: per_minute,
+            reads_per_minute: reads,
+            writes_per_day: per_day,
+            channel_writes_per_second: per_second,
+        }
+    }
+
+    #[test]
+    fn a_manifest_only_lowers_the_instance_limits() {
+        let own = Budget::default();
+        assert_eq!(
+            (
+                own.writes_per_minute,
+                own.reads_per_minute,
+                own.writes_per_day
+            ),
+            (30, 120, 5_000)
+        );
+        let asked = Asked {
+            writes_per_minute: Some(5),
+            reads_per_minute: Some(10_000),
+            writes_per_day: None,
+        };
+        let lowered = own.lowered_by(asked);
+        assert_eq!(lowered.writes_per_minute, 5);
+        assert_eq!(
+            lowered.reads_per_minute, 120,
+            "asking for more changes nothing"
+        );
+        assert_eq!(lowered.writes_per_day, 5_000);
+        assert_eq!(lowered.channel_writes_per_second, 1);
+    }
+
+    #[test]
+    fn one_write_a_second_per_channel_and_other_channels_are_free() {
+        let l = BotLimiter::default();
+        let (i, a, b) = (InstallationId::new(), ChannelId::new(), ChannelId::new());
+        let t = Instant::now();
+        let own = budget(30, 5_000, 1, 120);
+        assert!(l.take(i, own, Use::Write(a), t).is_ok());
+        let r = l.take(i, own, Use::Write(a), t).unwrap_err();
+        assert_eq!(
+            (r.retry_after_s, r.limit),
+            (1, "writes a second in one channel")
+        );
+        assert!(l.take(i, own, Use::Write(b), t).is_ok());
+        assert!(l.take(i, own, Use::Write(a), t + SECOND).is_ok());
+    }
+
+    #[test]
+    fn writes_a_minute_count_across_channels_and_say_when_to_retry() {
+        let l = BotLimiter::default();
+        let i = InstallationId::new();
+        let t = Instant::now();
+        let own = budget(2, 5_000, 1, 120);
+        assert!(l.take(i, own, Use::Write(ChannelId::new()), t).is_ok());
+        let later = t + Duration::from_secs(20);
+        assert!(l.take(i, own, Use::Write(ChannelId::new()), later).is_ok());
+        let r = l
+            .take(i, own, Use::Write(ChannelId::new()), later)
+            .unwrap_err();
+        assert_eq!((r.retry_after_s, r.limit), (40, "writes a minute"));
+        assert!(
+            l.take(i, own, Use::Write(ChannelId::new()), t + MINUTE)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_refused_write_counts_nowhere() {
+        let l = BotLimiter::default();
+        let (i, a) = (InstallationId::new(), ChannelId::new());
+        let t = Instant::now();
+        let own = budget(1, 5_000, 1, 120);
+        assert!(l.take(i, own, Use::Write(a), t).is_ok());
+        // Over the minute's limit, in another channel: that channel's second stays free.
+        let b = ChannelId::new();
+        assert!(l.take(i, own, Use::Write(b), t).is_err());
+        let roomy = budget(30, 5_000, 1, 120);
+        assert!(l.take(i, roomy, Use::Write(b), t).is_ok());
+    }
+
+    #[test]
+    fn the_daily_quota_holds_after_the_minute_clears_and_the_longest_wait_is_named() {
+        let l = BotLimiter::default();
+        let i = InstallationId::new();
+        let t = Instant::now();
+        let own = budget(1, 2, 1, 120);
+        assert!(l.take(i, own, Use::Write(ChannelId::new()), t).is_ok());
+        assert!(
+            l.take(i, own, Use::Write(ChannelId::new()), t + MINUTE)
+                .is_ok()
+        );
+        let at = t + 2 * MINUTE;
+        let r = l
+            .take(i, own, Use::Write(ChannelId::new()), at)
+            .unwrap_err();
+        assert_eq!(r.limit, "writes a day");
+        assert_eq!(r.retry_after_s, (DAY - 2 * MINUTE).as_secs());
+
+        // The minute and the day both full: waiting out the minute wouldn't do.
+        let k = InstallationId::new();
+        let tight = budget(1, 1, 1, 120);
+        assert!(l.take(k, tight, Use::Write(ChannelId::new()), t).is_ok());
+        let r = l
+            .take(k, tight, Use::Write(ChannelId::new()), t + SECOND)
+            .unwrap_err();
+        assert_eq!(r.limit, "writes a day");
+    }
+
+    #[test]
+    fn reads_and_writes_are_counted_apart_and_per_installation() {
+        let l = BotLimiter::default();
+        let (i, j) = (InstallationId::new(), InstallationId::new());
+        let t = Instant::now();
+        let own = budget(1, 5_000, 1, 1);
+        assert!(l.take(i, own, Use::Read, t).is_ok());
+        assert_eq!(
+            l.take(i, own, Use::Read, t).unwrap_err().limit,
+            "reads a minute"
+        );
+        assert!(l.take(i, own, Use::Write(ChannelId::new()), t).is_ok());
+        assert!(l.take(j, own, Use::Read, t).is_ok());
+    }
+}
