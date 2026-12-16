@@ -9,7 +9,7 @@ use support::proxy::FaultProxy;
 use support::{Env, PW, eventually};
 use url::Url;
 use yapp_client_core::cache::DeliveryState;
-use yapp_client_core::{ClientHandle, ConnectionState};
+use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ClientMessageId, MessageBody};
 
 const T: Duration = Duration::from_secs(15);
@@ -481,4 +481,34 @@ async fn switching_accounts_in_one_data_dir_leaves_nothing_behind(pool: PgPool) 
     .await
     .unwrap();
     assert_eq!(live, 0);
+}
+
+/// A server or network that stops answering without closing the connection (#181):
+/// the app says it's offline within a few link checks, not after the 50 s idle limit,
+/// and comes back once the link answers again.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_link_that_goes_silent_is_noticed_and_reconnected(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let config = ClientConfig {
+        link_check: Duration::from_secs(1),
+        ..env.config(origin, "alice")
+    };
+    let alice = ClientHandle::login(config, "alice", PW).await.unwrap();
+    online(&alice).await;
+
+    // The server still hears alice, but nothing it says reaches her.
+    proxy.set_blackhole_downstream(true);
+    assert!(
+        eventually(Duration::from_secs(10), || async {
+            matches!(alice.connection(), ConnectionState::Offline { .. })
+        })
+        .await,
+        "still {:?}",
+        alice.connection()
+    );
+
+    proxy.set_blackhole_downstream(false);
+    online(&alice).await;
 }

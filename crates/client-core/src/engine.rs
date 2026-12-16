@@ -27,8 +27,6 @@ use crate::presence::Presences;
 use crate::reads::PendingReads;
 use crate::session::SessionStorage;
 
-/// The server pings every 20 s; silence for this long means the link is dead.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(50);
 const RECONNECT_BASE_MS: u64 = 250;
 const RECONNECT_CAP_MS: u64 = 30_000;
 const SEND_RETRY_BASE_MS: i64 = 500;
@@ -48,6 +46,8 @@ pub(crate) struct Shared {
     pub(crate) reads_wake: Notify,
     pub(crate) cancel: CancellationToken,
     pub(crate) request_timeout: Duration,
+    /// How often the gateway link is checked ([`crate::ClientConfig::link_check`]).
+    pub(crate) link_check: Duration,
     pub(crate) cache_path: PathBuf,
     /// The saved-session slot; `None` for an offline handle, which has no session.
     pub(crate) storage: Option<SessionStorage>,
@@ -274,25 +274,42 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
     if ws.send(Message::Text(text.into())).await.is_err() {
         return Outcome::Retry;
     }
+    // A link can die without closing (a server or network that stops answering), so
+    // check it: ping at each tick, and drop it if nothing came since the last one.
+    let mut check = tokio::time::interval(sh.link_check);
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    check.tick().await;
+    let mut heard = true;
     loop {
         let next = tokio::select! {
-            n = tokio::time::timeout(IDLE_TIMEOUT, ws.next()) => n,
+            n = ws.next() => n,
+            _ = check.tick() => {
+                if !heard {
+                    tracing::debug!("gateway link check unanswered");
+                    return Outcome::Retry;
+                }
+                heard = false;
+                // Every server answers pings (RFC 6455), so any link that's alive says
+                // something before the next tick.
+                let ping = ws.send(Message::Ping(Default::default()));
+                if !matches!(tokio::time::timeout(sh.link_check, ping).await, Ok(Ok(()))) {
+                    return Outcome::Retry;
+                }
+                continue;
+            }
             () = sh.cancel.cancelled() => {
                 let _ = ws.close(None).await;
                 return Outcome::Retry;
             }
         };
+        heard = true;
         let msg = match next {
-            Ok(Some(Ok(m))) => m,
-            Ok(Some(Err(e))) => {
+            Some(Ok(m)) => m,
+            Some(Err(e)) => {
                 tracing::debug!(error = %e, "gateway read failed");
                 return Outcome::Retry;
             }
-            Ok(None) => return Outcome::Retry,
-            Err(_) => {
-                tracing::debug!("gateway idle timeout");
-                return Outcome::Retry;
-            }
+            None => return Outcome::Retry,
         };
         match msg {
             Message::Text(t) => match ServerFrame::decode(&t) {
@@ -314,7 +331,7 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
                     _ => Outcome::Retry,
                 };
             }
-            // Pings are answered by tungstenite while reading.
+            // Pings are answered by tungstenite while reading; pongs answer our checks.
             _ => {}
         }
     }

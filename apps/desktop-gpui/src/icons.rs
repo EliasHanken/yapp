@@ -106,6 +106,7 @@ icons! {
     ShowYourShare => "eye",
     Window => "app-window",
     Screen => "monitor",
+    Offline => "wifi-off",
 }
 
 /// Serves the bundled icons to GPUI (`Application::with_assets`).
