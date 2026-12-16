@@ -155,8 +155,13 @@ pub struct AppState {
     pub voice_limiter: Arc<LoginLimiter>,
     /// The bot API's per-installation limits.
     pub bot_limiter: Arc<crate::apps::limits::BotLimiter>,
-    /// Rung after a change queues events for bots, so they go out at once.
+    /// Rung after a change queues events for bots, so webhooks go out at once.
     pub events_waiting: Arc<tokio::sync::Notify>,
+    /// Bumped after a change queues events for bots, so the bot gateway's connections
+    /// look at once.
+    pub bot_events: Arc<tokio::sync::watch::Sender<u64>>,
+    /// The bot gateway's connections, one per installation.
+    pub bot_gateways: Arc<crate::apps::gateway::BotGateways>,
     /// Who hit a per-user limit lately, for instance admins.
     pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
@@ -175,6 +180,12 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Tell both ways of delivery that a change queued events for bots.
+    pub(crate) fn events_queued(&self) {
+        self.events_waiting.notify_one();
+        self.bot_events.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
     pub fn new(pool: PgPool) -> Self {
         Self::with_config(pool, Config::default())
     }
@@ -217,6 +228,8 @@ impl AppState {
             )),
             bot_limiter: Arc::default(),
             events_waiting: Arc::default(),
+            bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
+            bot_gateways: Arc::default(),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
             media: config.media.clone(),
@@ -427,6 +440,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/installations/{id}/enable", post(apps::enable))
         .route("/v1/installations/{id}/token", post(apps::rotate_token))
         .route("/v1/bot/me", get(apps::bot_me))
+        .route("/v1/bot/gateway", get(crate::apps::gateway::upgrade))
         .route("/v1/bot/members", get(apps::bot_members))
         .route(
             "/v1/bot/channels/{id}/messages",

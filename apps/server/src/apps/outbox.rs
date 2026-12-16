@@ -82,10 +82,19 @@ const IN_WORKSPACE: &str = concat!(
 /// Whether installation `$1` may receive `kind` about itself.
 const ITSELF: &str = concat!(recipient_columns!(), "WHERE i.id = $1 AND ", may_receive!());
 
+/// Whether installation `$1`, being removed, may be told: only by webhook, since its
+/// bot's token goes with it and the gateway can't be reached.
+const LEAVING: &str = concat!(
+    recipient_columns!(),
+    "WHERE i.id = $1 AND a.webhook_url IS NOT NULL AND ",
+    may_receive!()
+);
+
 enum Scope {
     Channel(ChannelId),
     Workspace(WorkspaceId),
     Installation(InstallationId),
+    Leaving(InstallationId),
 }
 
 async fn recipients(
@@ -98,6 +107,7 @@ async fn recipients(
         Scope::Channel(c) => (IN_CHANNEL, c.as_uuid()),
         Scope::Workspace(w) => (IN_WORKSPACE, w.as_uuid()),
         Scope::Installation(i) => (ITSELF, i.as_uuid()),
+        Scope::Leaving(i) => (LEAVING, i.as_uuid()),
     };
     Ok(sqlx::query_as(sql)
         .bind(id)
@@ -330,7 +340,7 @@ pub async fn app_uninstalled(
         .execute(&mut *conn)
         .await?;
     let kind = EventType::AppUninstalled;
-    let to = recipients(conn, Scope::Installation(installation), kind, None).await?;
+    let to = recipients(conn, Scope::Leaving(installation), kind, None).await?;
     let event = Event::AppUninstalled(AppUninstalledData {});
     enqueue(conn, &to, None, None, &event).await
 }

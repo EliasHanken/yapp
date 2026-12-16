@@ -49,7 +49,7 @@ pub async fn post(
     // A replay is published again: the first attempt may have committed and then been
     // cancelled (timeout, client disconnect) before it published. Clients drop
     // duplicates by message id, so a second delivery is harmless; a missing one is not.
-    state.events_waiting.notify_one();
+    state.events_queued();
     let (created, posted) = match outcome {
         PostOutcome::Created(posted) => (true, posted),
         PostOutcome::Replayed(posted) => (false, posted),
@@ -94,7 +94,7 @@ pub async fn edit(
 ) -> Result<MessageDto, AppError> {
     let edited =
         messaging::edit_message(&state.pool, editor, channel, message, text, remove, gif).await?;
-    state.events_waiting.notify_one();
+    state.events_queued();
     attachments::delete_objects(state, &edited.files).await;
     let (frame, audience) = crate::threads::updated(edited.message.clone());
     state.hub.publish_to(channel, &frame, audience);
@@ -110,7 +110,7 @@ pub async fn delete(
     message: MessageId,
 ) -> Result<MessageDto, AppError> {
     let deleted = messaging::delete_message(&state.pool, actor, channel, message).await?;
-    state.events_waiting.notify_one();
+    state.events_queued();
     attachments::delete_objects(state, &deleted.files).await;
     if deleted.changed {
         let (frame, audience) = crate::threads::updated(deleted.tombstone.clone());
@@ -134,7 +134,7 @@ pub async fn react(
     on: bool,
 ) -> Result<Changed, AppError> {
     let changed = reactions::set(&state.pool, actor, channel, message, &emoji, on).await?;
-    state.events_waiting.notify_one();
+    state.events_queued();
     if let Some(rev) = changed.rev {
         let change = ReactionChange {
             channel_id: channel,
