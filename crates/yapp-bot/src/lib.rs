@@ -1,0 +1,60 @@
+//! `yapp-bot`: build YAPP bots in Rust (M3, ADR-0016).
+//!
+//! A bot is an app installed into a workspace. It gets **events** (what happened, as far
+//! as its scopes and channels allow) by the **bot gateway**, a WebSocket it opens itself,
+//! or by **signed webhooks**; it answers through the **bot API** with its token.
+//!
+//! - [`Bot`]: handlers for commands, buttons, selects and other events, and
+//!   [`Bot::run`] to run them on the gateway ([`gateway`]: resumes after a drop and
+//!   reconnects with backoff) or [`Bot::handle_webhook`] behind any HTTP server.
+//! - [`Interaction`]: someone used the bot; answer once, within three seconds, in the
+//!   channel or only to them.
+//! - [`Client`]: the bot API (post, edit, delete, react, list members, set a widget).
+//! - [`webhook`]: verifying a webhook's signature (constant time, both secrets during a
+//!   rotation, a five-minute replay window).
+//! - [`types`]: the event and widget types, from `yapp-protocol`.
+//!
+//! **Secrets are never printed.** [`BotToken`] and [`WebhookSecret`] have a redacting
+//! `Debug` and no `Display`; errors never carry them. Read the token from an
+//! environment variable or a `0600` file ([`BotToken::from_env`],
+//! [`BotToken::from_file`]), never from a command-line flag. One caution about logs:
+//! the WebSocket library logs frames' bytes at `trace`, and the gateway's first frame
+//! holds the token, so keep `tungstenite` at `info` or quieter (the demo bot and
+//! `yapp-cli app new`'s template do).
+
+pub mod api;
+pub mod bot;
+pub mod dedup;
+pub mod error;
+pub mod gateway;
+pub mod interaction;
+pub mod message;
+pub mod secret;
+mod tls;
+pub mod webhook;
+
+pub use api::{Client, Page};
+pub use bot::{Bot, Dispatched};
+pub use error::{Error, Result};
+pub use interaction::Interaction;
+pub use message::Message;
+pub use secret::{BotToken, WebhookSecret};
+pub use webhook::{WebhookRequest, WebhookVerifier};
+
+/// The wire types a bot handles, from `yapp-protocol` (not copies, so they can't drift).
+pub mod types {
+    pub use yapp_domain::{
+        AppId, ChannelId, DeliveryId, InstallationId, InteractionId, MessageId, UserId, WorkspaceId,
+    };
+    pub use yapp_protocol::apps::BotSelfDto;
+    pub use yapp_protocol::bot::{BotAuthorDto, BotHistoryResponse, BotMemberDto, BotMessageDto};
+    pub use yapp_protocol::events::{
+        AppInstalledData, AppUninstalledData, EVENT_VERSION, Event, EventEnvelope,
+        MemberJoinedData, MessageDeletedData, MessageEventData, ReactionAddedData,
+    };
+    pub use yapp_protocol::http::ErrorCode;
+    pub use yapp_protocol::interactions::{
+        ButtonStyle, ComponentDto, InteractionAction, InteractionData, SelectDto, SelectOptionDto,
+    };
+    pub use yapp_protocol::widgets::{KeyValueRow, WidgetDto, WidgetNode};
+}

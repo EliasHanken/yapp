@@ -1,0 +1,275 @@
+//! The bot gateway client (ADR-0016 section 6): a WebSocket the bot opens to the server,
+//! so a bot on a laptop gets its events without a public address.
+//!
+//! - **In.** Connect to `/v1/bot/gateway`, send `hello` with the token, wait for `ready`.
+//! - **Events.** Each `event` is dispatched on its own task (the server sends the next
+//!   in the same lane only after the ack, so lanes stay in order while an interaction
+//!   never waits behind a slow message handler), and acked once its handler succeeded.
+//!   A handler that fails isn't acked: the server tries again after its ack timeout.
+//! - **Resume.** The server keeps every event it hasn't had acked and sends it again, the
+//!   same `delivery_id`, on the next connection. The bot remembers the ids it handled
+//!   ([`crate::dedup`], across reconnects), so an event whose ack was lost in a drop is
+//!   acked again without running its handler twice, and the stream carries on from the
+//!   first event the bot hasn't handled.
+//! - **Reconnect.** A dropped connection, a server restart or a missed `ready` reconnects
+//!   after a backoff that doubles from [`Options::min_backoff`] to
+//!   [`Options::max_backoff`], with jitter so many bots don't return at once; it starts
+//!   over after each connection that got `ready`.
+//! - **Out.** A refused or revoked token, or another connection taking over, ends
+//!   [`run`] with an error: reconnecting wouldn't help, and two copies of a bot would
+//!   take turns throwing each other out.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message as Frame;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use yapp_domain::DeliveryId;
+use yapp_protocol::bot_gateway::{BotClientFrame, BotServerFrame, close};
+use yapp_protocol::events::EventEnvelope;
+
+use crate::bot::Bot;
+use crate::error::{Error, Result};
+
+/// How the gateway client waits.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// The first wait before reconnecting.
+    pub min_backoff: Duration,
+    /// The longest wait before reconnecting.
+    pub max_backoff: Duration,
+    /// How long to wait for `ready` after `hello`.
+    pub ready_timeout: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            min_backoff: Duration::from_secs(1),
+            max_backoff: Duration::from_secs(60),
+            ready_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+/// How one connection ended.
+enum End {
+    /// Try again: the connection dropped, or never got going. `ready` says whether it
+    /// got as far as `ready`, which resets the backoff.
+    Retry { ready: bool, why: String },
+    /// Stop: reconnecting can't help.
+    Fatal(Error),
+}
+
+/// Run `bot` on the gateway until its token stops working or another connection takes
+/// over.
+pub async fn run(bot: Arc<Bot>, options: Options) -> Result<()> {
+    let mut backoff = Backoff::new(options.min_backoff, options.max_backoff);
+    loop {
+        match connection(&bot, &options).await {
+            End::Fatal(e) => return Err(e),
+            End::Retry { ready, why } => {
+                if ready {
+                    backoff.reset();
+                }
+                let wait = backoff.next_wait();
+                tracing::info!(
+                    why,
+                    wait_ms = wait.as_millis() as u64,
+                    "gateway: reconnecting"
+                );
+                tokio::time::sleep(wait).await;
+            }
+        }
+    }
+}
+
+/// One connection, from connecting until it ends.
+async fn connection(bot: &Arc<Bot>, options: &Options) -> End {
+    let url = bot.client().gateway_url();
+    let connector = tokio_tungstenite::Connector::Rustls(bot.client().tls());
+    let connected = tokio_tungstenite::connect_async_tls_with_config(
+        url.as_str(),
+        None,
+        false,
+        Some(connector),
+    )
+    .await;
+    let (mut sink, mut stream) = match connected {
+        Ok((ws, _)) => ws.split(),
+        Err(e) => return retry(false, format!("can't connect: {e}")),
+    };
+
+    let hello = BotClientFrame::Hello {
+        token: bot.client().token().expose().to_owned(),
+    };
+    if let Err(e) = sink.send(Frame::text(to_json(&hello))).await {
+        return retry(false, format!("can't say hello: {e}"));
+    }
+    match tokio::time::timeout(options.ready_timeout, ready(&mut stream)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(end)) => return end,
+        Err(_) => return retry(false, "no ready in time".into()),
+    }
+
+    let (acks, mut to_ack) = mpsc::unbounded_channel::<DeliveryId>();
+    loop {
+        tokio::select! {
+            frame = stream.next() => match frame {
+                Some(Ok(Frame::Text(text))) => match serde_json::from_str::<BotServerFrame>(&text) {
+                    Ok(BotServerFrame::Event { event }) => {
+                        // Detached on purpose: a handler may outlive this connection; its
+                        // ack is then dropped, and the event comes again on the next one.
+                        tokio::spawn(handle(Arc::clone(bot), *event, acks.clone()));
+                    }
+                    Ok(BotServerFrame::Ready { .. }) => {}
+                    // A frame a newer server sends: skip it.
+                    Err(_) => tracing::debug!("gateway: skipped a frame it doesn't know"),
+                },
+                Some(Ok(Frame::Close(frame))) => return closed(frame, true),
+                Some(Ok(_)) => {}
+                Some(Err(e)) => return retry(true, format!("connection lost: {e}")),
+                None => return retry(true, "connection closed".into()),
+            },
+            Some(id) = to_ack.recv() => {
+                let ack = BotClientFrame::Ack { delivery_id: id };
+                if let Err(e) = sink.send(Frame::text(to_json(&ack))).await {
+                    return retry(true, format!("can't ack: {e}"));
+                }
+            }
+        }
+    }
+}
+
+/// Read until `ready`.
+async fn ready<S>(stream: &mut S) -> std::result::Result<(), End>
+where
+    S: futures_util::Stream<
+            Item = std::result::Result<Frame, tokio_tungstenite::tungstenite::Error>,
+        > + Unpin,
+{
+    loop {
+        match stream.next().await {
+            Some(Ok(Frame::Text(text))) => {
+                if let Ok(BotServerFrame::Ready {
+                    installation_id, ..
+                }) = serde_json::from_str(&text)
+                {
+                    tracing::info!(installation = %installation_id, "gateway: ready");
+                    return Ok(());
+                }
+            }
+            Some(Ok(Frame::Close(frame))) => return Err(closed(frame, false)),
+            Some(Ok(_)) => {}
+            Some(Err(e)) => return Err(retry(false, format!("connection lost: {e}"))),
+            None => return Err(retry(false, "connection closed".into())),
+        }
+    }
+}
+
+/// Dispatch one event; ack it once its handler succeeded.
+async fn handle(bot: Arc<Bot>, event: EventEnvelope, acks: mpsc::UnboundedSender<DeliveryId>) {
+    let (id, kind) = (event.delivery_id, event.event.type_name());
+    match bot.dispatch(event).await {
+        // The connection may be gone by now; then the event comes again on the next one.
+        Ok(_) => drop(acks.send(id)),
+        Err(e) => tracing::warn!(delivery = %id, kind, error = %e, "a handler failed"),
+    }
+}
+
+/// What the server's close code means for us.
+fn closed(frame: Option<CloseFrame>, ready: bool) -> End {
+    let code = frame.as_ref().map(|f| u16::from(f.code));
+    match code {
+        Some(close::AUTH_FAILED) => End::Fatal(Error::TokenRefused("unknown token")),
+        Some(close::REVOKED) => End::Fatal(Error::TokenRefused(
+            "the installation was disabled or removed, its token rotated, or the app switched off",
+        )),
+        Some(close::REPLACED) => End::Fatal(Error::Replaced),
+        Some(close::BAD_FRAME) => End::Fatal(Error::Decode(
+            "the server refused a frame this SDK sent".into(),
+        )),
+        _ => retry(ready, format!("closed by the server ({code:?})")),
+    }
+}
+
+fn retry(ready: bool, why: String) -> End {
+    End::Retry { ready, why }
+}
+
+fn to_json(frame: &BotClientFrame) -> String {
+    serde_json::to_string(frame).unwrap_or_else(|_| unreachable!("frames always serialize"))
+}
+
+/// Waits that double from `min` to `max`, each somewhere in its upper half.
+#[derive(Debug)]
+struct Backoff {
+    min: Duration,
+    max: Duration,
+    next: Duration,
+}
+
+impl Backoff {
+    fn new(min: Duration, max: Duration) -> Backoff {
+        Backoff {
+            min,
+            max: max.max(min),
+            next: min,
+        }
+    }
+
+    fn next_wait(&mut self) -> Duration {
+        let wait = self.next;
+        self.next = (self.next * 2).min(self.max);
+        wait.mul_f64(0.5 + fastrand::f64() / 2.0)
+    }
+
+    fn reset(&mut self) {
+        self.next = self.min;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_backoff_doubles_up_to_its_cap_and_starts_over() {
+        let mut b = Backoff::new(Duration::from_secs(1), Duration::from_secs(5));
+        let waits: Vec<Duration> = (0..5).map(|_| b.next_wait()).collect();
+        let caps = [1, 2, 4, 5, 5].map(Duration::from_secs);
+        for (wait, cap) in waits.iter().zip(caps) {
+            assert!(*wait <= cap && *wait >= cap / 2, "{wait:?} vs {cap:?}");
+        }
+        b.reset();
+        assert!(b.next_wait() <= Duration::from_secs(1));
+    }
+
+    #[test]
+    fn some_closes_end_the_bot_and_others_reconnect() {
+        let frame = |code: u16| {
+            Some(CloseFrame {
+                code: code.into(),
+                reason: "".into(),
+            })
+        };
+        assert!(matches!(
+            closed(frame(close::REVOKED), true),
+            End::Fatal(Error::TokenRefused(_))
+        ));
+        assert!(matches!(
+            closed(frame(close::REPLACED), true),
+            End::Fatal(Error::Replaced)
+        ));
+        assert!(matches!(
+            closed(frame(close::SERVER_RESTART), true),
+            End::Retry { ready: true, .. }
+        ));
+        assert!(matches!(
+            closed(None, false),
+            End::Retry { ready: false, .. }
+        ));
+    }
+}
