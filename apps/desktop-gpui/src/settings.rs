@@ -19,7 +19,7 @@ use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::icons::{Icon, icon, icon_button};
 use crate::profile_editor::{Dismiss, ProfileEditor};
 use crate::remote::Remote;
-use crate::shell::input_colors;
+use crate::shell::{CloseTopmost, input_colors};
 use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
 
@@ -770,6 +770,7 @@ impl Render for SettingsPanel {
             .key_context(form::KEY_CONTEXT)
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, ev, _, cx| this.capture_talk_key(ev, cx)))
+            .on_action(cx.listener(|this, _: &CloseTopmost, _, cx| this.escape_talk_key(cx)))
             .role(Role::Dialog)
             .aria_label("Settings")
             .on_action(cx.listener(|this, _: &FocusNextField, window, cx| {
