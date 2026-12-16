@@ -217,6 +217,8 @@ async fn events_arrive_signed_and_in_order_per_channel(pool: PgPool) {
 
     let first = c.says(&alice, ch, "first").await;
     let second = c.says(&alice, ch, "second").await;
+    // Delivered before the edit, which would otherwise rewrite the queued text.
+    hook.until("two events", |g| g.len() >= 2).await;
     let path = |m: MessageId| c.url(&format!("/v1/channels/{ch}/messages/{m}"));
     let r = c
         .http
