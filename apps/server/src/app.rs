@@ -94,6 +94,8 @@ pub struct Config {
     /// What each app installation may do through the bot API (ADR-0016 section 6); an
     /// app's manifest may ask for less.
     pub bot_limits: crate::apps::limits::Budget,
+    /// How events reach bots (ADR-0016 section 6).
+    pub delivery: crate::apps::delivery::DeliveryConfig,
     /// Tests only: holds joins of conversations' calls between their checks and the hub.
     pub call_join_pause: Option<Arc<crate::calls::JoinPause>>,
 }
@@ -129,6 +131,7 @@ impl Default for Config {
             trusted_proxies: Default::default(),
             per_address_ipv6: Default::default(),
             bot_limits: Default::default(),
+            delivery: Default::default(),
             call_join_pause: None,
         }
     }
@@ -152,6 +155,8 @@ pub struct AppState {
     pub voice_limiter: Arc<LoginLimiter>,
     /// The bot API's per-installation limits.
     pub bot_limiter: Arc<crate::apps::limits::BotLimiter>,
+    /// Rung after a change queues events for bots, so they go out at once.
+    pub events_waiting: Arc<tokio::sync::Notify>,
     /// Who hit a per-user limit lately, for instance admins.
     pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
@@ -211,6 +216,7 @@ impl AppState {
                 config.voice_changes_per_user.1,
             )),
             bot_limiter: Arc::default(),
+            events_waiting: Arc::default(),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
             media: config.media.clone(),
@@ -406,6 +412,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/apps", get(apps::mine).post(apps::register))
         .route("/v1/apps/{id}", get(apps::get_app).delete(apps::delete_app))
         .route("/v1/apps/{id}/versions", post(apps::upload))
+        .route(
+            "/v1/apps/{id}/webhook",
+            axum::routing::put(apps::set_webhook),
+        )
         .route("/v1/apps/{id}/killed", axum::routing::put(apps::set_killed))
         .route(
             "/v1/workspaces/{id}/apps",
@@ -626,6 +636,7 @@ async fn spawn_inner(
     let token = state.shutdown.clone();
     crate::attachments::spawn_sweeper(state.clone());
     crate::media::spawn_revoker(state.clone());
+    crate::apps::delivery::spawn(state.clone());
     let recorder_stop = CancellationToken::new();
     let recorder = crate::calls::spawn_recorder(state.clone(), recorder_stop.clone());
     let stop = async move { token.cancelled().await };

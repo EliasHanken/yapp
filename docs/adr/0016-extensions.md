@@ -216,6 +216,17 @@ contract, and each has a golden JSON test.
   the old one to installations whose approved `host_api` doesn't include the new one,
   until that version is retired in a later milestone with notice.
 
+- **Who gets an event** (M3 slice 4): every installation in the workspace that is enabled,
+  whose app isn't killed, whose approved version lists the event and has its scope, and,
+  for an event in a channel, whose bot may read that channel. A bot gets no event for its
+  own doing (its own message, edit, delete or reaction). A bot joining by install is a
+  `workspace.member.joined` like anyone else. `app.uninstalled` is sent by webhook only,
+  since the token is gone with the installation.
+- **The webhook address** is set by the developer with `PUT /v1/apps/{id}/webhook`
+  (`{"url": "https://…"}`, or `null` for the gateway), checked as in section 6, and shown
+  only to the developer. Development webhooks (section 6) are the server's
+  `--dev-webhooks` flag.
+
 ### 5. Webhook signing
 
 Every webhook is a `POST` of the envelope as `application/json` with these headers:
@@ -255,12 +266,17 @@ Every webhook is a `POST` of the envelope as `application/json` with these heade
   queue and are never retried: they're useless after 3 seconds.
 - **Re-checked when sent.** Just before each attempt the rule in section 3 is checked
   again (enabled, not killed, scope, the bot may still read the channel); if it fails the
-  event is dropped, not sent. So a bot removed from a channel stops getting it.
+  event is dropped, not sent. So a bot removed from a channel stops getting it. An
+  attempt already under way isn't stopped: a message deleted (or edited) while its
+  `message.created` is in flight may still reach the bot, as with any delivery that has
+  started, and the bot gets `message.deleted` (or `message.updated`) right after. Events
+  still queued are never sent with old text: a delete removes them, an edit rewrites them.
 - **Webhooks**: success is any `2xx` within **10 seconds** (connect included). Anything
   else, a redirect included (never followed), is a failure. Retries back off with
   jitter: about 10 s, 30 s, 2 min, 10 min, 30 min, 1 h, then hourly; an event still
   failing **24 hours** after its first attempt is **dead-lettered** and the lane moves
-  on. Dead letters are kept 7 days, for the admin page, then deleted.
+  on; one never tried (behind a failing one, or for a gateway nobody connects to) is
+  dead-lettered 24 hours after it was queued, so a lane never drains day-old events. Dead letters are kept 7 days, for the admin page, then deleted.
 - **The WebSocket** (`/v1/bot/gateway`, for apps with no webhook address): the bot sends
   its token in the first frame, as a user's gateway does; the server sends
   `{"type":"event","event":<envelope>}` and the bot answers
@@ -272,9 +288,14 @@ Every webhook is a `POST` of the envelope as `application/json` with these heade
   WebSocket.
 - **Limits that keep a bad bot from hurting anyone else**: at most **10,000** queued
   events per installation (beyond that, new events go straight to dead letters with
-  `queue_full`); at most 4 lanes in flight per installation and 64 webhooks in flight on
-  the instance; an envelope is at most 64 KiB; the response body is never read. Delivery
-  runs on its own tasks, after commit, so a slow or dead bot never slows a post.
+  `queue_full`); at most 4 lanes in flight per installation, **16 per app** across all
+  its installations (the smaller of 16 and a quarter of the instance's bound), and 64
+  webhooks in flight on the instance, so one app installed in many workspaces can't hold
+  every slot; an app whose webhook times out or refuses the connection **5 times in a
+  row** is paused for 30 s, doubling each time it happens again, up to 10 min, and any
+  answer from its webhook (even an error) ends the pause (the counts are in memory, so a
+  restart forgets them); an envelope is at most 64 KiB; the response body is never read.
+  Delivery runs on its own tasks, after commit, so a slow or dead bot never slows a post.
 - **The webhook address** is `https://` (plain `http://` only when the instance is started
   with development webhooks allowed). At connect time the address is resolved and
   refused if any answer is loopback, private, link-local (the cloud metadata address

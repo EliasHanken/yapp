@@ -9,7 +9,7 @@ use yapp_protocol::apps::AppDto;
 use yapp_protocol::http::AuditAction;
 
 use crate::apps::limits::Asked;
-use crate::apps::{installs, rules};
+use crate::apps::{guard, installs, rules};
 use crate::auth::random_token;
 use crate::error::AppError;
 use crate::moderation;
@@ -92,6 +92,38 @@ pub async fn register(
     Ok((app, secret))
 }
 
+/// Set or clear where `developer`'s `app` gets its webhooks (none: the bot gateway).
+/// `development` allows plain `http://` and private addresses (ADR-0016 section 6).
+pub async fn set_webhook(
+    pool: &PgPool,
+    developer: UserId,
+    app: AppId,
+    url: Option<&str>,
+    development: bool,
+) -> Result<Option<String>, AppError> {
+    let url = match url {
+        None => None,
+        Some(text) => Some(
+            guard::check_address(text, development)
+                .map_err(|r| AppError::InvalidRequest(r.to_string()))?
+                .to_string(),
+        ),
+    };
+    let changed =
+        sqlx::query("UPDATE apps SET webhook_url = $3 WHERE id = $1 AND developer_id = $2")
+            .bind(app.as_uuid())
+            .bind(developer.as_uuid())
+            .bind(&url)
+            .execute(pool)
+            .await?
+            .rows_affected();
+    if changed == 0 {
+        return Err(AppError::NotFound);
+    }
+    tracing::info!(%app, webhook = url.is_some(), "app webhook set");
+    Ok(url)
+}
+
 /// Store `manifest` as `app`'s version number `ordinal`.
 async fn insert_version(
     db: &mut PgConnection,
@@ -104,8 +136,8 @@ async fn insert_version(
     let column = |n: Option<u32>| n.and_then(|n| i32::try_from(n).ok());
     sqlx::query(
         "INSERT INTO app_versions (id, app_id, ordinal, version, manifest, scopes, \
-         writes_per_minute, reads_per_minute, writes_per_day) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+         writes_per_minute, reads_per_minute, writes_per_day, events) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(id)
     .bind(app.as_uuid())
@@ -116,6 +148,13 @@ async fn insert_version(
     .bind(column(asked.writes_per_minute))
     .bind(column(asked.reads_per_minute))
     .bind(column(asked.writes_per_day))
+    .bind(
+        manifest
+            .events()
+            .iter()
+            .map(|e| e.as_str())
+            .collect::<Vec<_>>(),
+    )
     .execute(db)
     .await?;
     Ok(id)

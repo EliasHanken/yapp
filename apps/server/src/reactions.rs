@@ -8,6 +8,7 @@ use uuid::Uuid;
 use yapp_domain::{ChannelId, MAX_REACTIONS_PER_MESSAGE, MessageId, ReactionEmoji, UserId};
 use yapp_protocol::http::{MessageDto, ReactionDto};
 
+use crate::apps::outbox;
 use crate::error::AppError;
 use crate::messaging;
 use crate::{blocks, custom_emoji};
@@ -84,6 +85,9 @@ pub async fn set(
         .rows_affected()
             > 0
     };
+    if changed && on {
+        outbox::reaction_added(&mut tx, channel, message, actor, emoji).await?;
+    }
     let rev = if changed {
         messaging::take_rev(&mut tx, channel, message, found.rev).await?;
         Some(found.rev.max(0) as u64)

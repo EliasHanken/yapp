@@ -15,8 +15,8 @@ pub use custom_emoji::{
     CustomEmojiName, CustomEmojiNameError, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE,
 };
 pub use ids::{
-    AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, IdParseError, InstallationId,
-    InviteId, MessageId, ProfileImageId, SessionId, StickerId, UserId, WorkspaceId,
+    AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId, IdParseError,
+    InstallationId, InviteId, MessageId, ProfileImageId, SessionId, StickerId, UserId, WorkspaceId,
 };
 pub use mention::{mention_at, mention_being_typed, mentions};
 pub use model::{

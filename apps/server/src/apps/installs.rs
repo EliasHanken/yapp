@@ -12,6 +12,7 @@ use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::{Approval, InstallAppRequest, InstallationDto, PendingUpgradeDto};
 use yapp_protocol::http::AuditAction;
 
+use crate::apps::outbox;
 use crate::apps::registry::{manifest_value, stored};
 use crate::apps::rules::{self, Upgrade};
 use crate::auth::{random_token, token_hash};
@@ -124,6 +125,14 @@ pub async fn install(
         ));
     }
     let token = set_token(&mut tx, id).await?;
+    outbox::member_joined(&mut tx, workspace, bot).await?;
+    outbox::app_installed(
+        &mut tx,
+        id,
+        &latest.version,
+        rules::scope_names(manifest.scopes()),
+    )
+    .await?;
     let detail = rules::version_detail(manifest.name(), &latest.version, manifest.scopes());
     moderation::record(
         &mut tx,
@@ -398,6 +407,7 @@ pub async fn uninstall(
         WorkspaceId::from_uuid(row.workspace_id),
         UserId::from_uuid(row.bot_id),
     );
+    outbox::app_uninstalled(&mut tx, installation).await?;
     sqlx::query("DELETE FROM app_installations WHERE id = $1")
         .bind(installation.as_uuid())
         .execute(&mut *tx)

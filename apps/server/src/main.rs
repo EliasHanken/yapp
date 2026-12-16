@@ -90,6 +90,11 @@ enum Command {
         /// app is connected to, which is `127.0.0.1` behind a proxy on the same machine.
         #[arg(long, env = "YAPP_PUBLIC_ORIGIN")]
         public_origin: Option<String>,
+        /// Development only: let apps' webhooks use plain `http://` and loopback or
+        /// private addresses (a bot on this machine or network). Never on a server
+        /// others use: a webhook could then reach anything this server can.
+        #[arg(long)]
+        dev_webhooks: bool,
     },
     /// Insert development data (applies migrations first).
     Seed {
@@ -183,7 +188,13 @@ async fn main() -> anyhow::Result<()> {
             trusted_proxies,
             per_address_ipv6,
             public_origin,
+            dev_webhooks,
         } => {
+            if dev_webhooks {
+                tracing::warn!(
+                    "development webhooks: apps may send to http:// and private addresses"
+                );
+            }
             let public_origin = config::public_origin(public_origin.as_deref())
                 .context("--public-origin / YAPP_PUBLIC_ORIGIN")?;
             match &public_origin {
@@ -264,6 +275,10 @@ async fn main() -> anyhow::Result<()> {
                 trusted_proxies,
                 per_address_ipv6,
                 public_origin,
+                delivery: yapp_server::apps::delivery::DeliveryConfig {
+                    development: dev_webhooks,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             yapp_server::app::serve(pool, bind, config, tls).await
