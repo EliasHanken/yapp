@@ -98,6 +98,9 @@ pub struct MembersPanel {
     _tasks: Vec<Task<()>>,
 }
 
+/// A person's picture in a row, in points.
+const ROW_AVATAR: f32 = 28.0;
+
 impl MembersPanel {
     /// Start fetching the pictures of everyone listed, so rows can show them.
     fn fetch_pictures(&mut self, cx: &mut Context<Self>) {
@@ -113,7 +116,9 @@ impl MembersPanel {
         }
         for id in ids {
             self.images
-                .get(id, &self.client, &self.rt, cx, |p| &mut p.images);
+                .picture(id, ROW_AVATAR, &self.client, &self.rt, cx, |p| {
+                    &mut p.images
+                });
         }
     }
 
@@ -667,14 +672,23 @@ fn person_row(
     t: &Theme,
 ) -> gpui::Div {
     let c = t.colors;
-    let picture = avatar::avatar(user, user.avatar.and_then(|id| images.ready(id)), 24.0);
+    let picture = user
+        .avatar
+        .and_then(|id| images.ready_picture(id, ROW_AVATAR));
+    let picture = avatar::avatar(user, picture, ROW_AVATAR);
     div().flex().items_center().gap(Theme::space(3)).child(
         div()
             .flex_1()
             .flex()
             .items_center()
             .gap(Theme::space(2))
-            .child(status::with_status(picture, 24.0, shown, c.surface_base, t))
+            .child(status::with_status(
+                picture,
+                ROW_AVATAR,
+                shown,
+                c.surface_base,
+                t,
+            ))
             .child(
                 div()
                     .font_weight(FontWeight::MEDIUM)
@@ -707,7 +721,8 @@ impl Focusable for MembersPanel {
 }
 
 impl Render for MembersPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.images.set_scale(window.scale_factor());
         self.fetch_pictures(cx);
         let t = self.theme;
         let c = t.colors;

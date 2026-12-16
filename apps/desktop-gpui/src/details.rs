@@ -17,6 +17,9 @@ use crate::status;
 use crate::theme::Theme;
 use crate::voice;
 
+/// A member's picture in the Members list, in points.
+const MEMBER_AVATAR: f32 = 28.0;
+
 /// Who can read the open channel: fetched the first time the panel asks, and forgotten
 /// when channels or people change so the next ask fetches again.
 pub struct ChannelMembers {
@@ -246,8 +249,8 @@ impl Shell {
             .map(|u| {
                 let level = my_call_here.then(|| self.speaking_level(u.id)).flatten();
                 let picture = crate::voice::speaking_ring(
-                    self.render_avatar(u, 24.0, cx).into_any_element(),
-                    24.0,
+                    self.render_avatar(u, MEMBER_AVATAR, cx).into_any_element(),
+                    MEMBER_AVATAR,
                     level,
                     &t,
                 );
@@ -259,7 +262,7 @@ impl Shell {
                     .when(shown == Status::Offline, |d| d.opacity(0.6))
                     .child(status::with_status(
                         picture,
-                        24.0,
+                        MEMBER_AVATAR,
                         shown,
                         c.surface_side,
                         &t,
