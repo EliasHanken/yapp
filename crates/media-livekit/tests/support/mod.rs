@@ -313,6 +313,19 @@ impl Stack {
             .await
     }
 
+    /// Signs `name` in on a device of their own that says `say` (with `hz` in it) and
+    /// shares from `screens`.
+    pub async fn sign_in_sharing_saying(
+        &self,
+        name: &'static str,
+        hz: f64,
+        say: Say,
+        screens: Arc<dyn ScreenSource>,
+    ) -> Person {
+        self.sign_in_device(name, hz, say, NoiseSuppression::Off, Some(screens))
+            .await
+    }
+
     async fn sign_in_device(
         &self,
         name: &'static str,

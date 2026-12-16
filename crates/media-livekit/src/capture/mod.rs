@@ -7,6 +7,7 @@
 //!   PipeWire or X11, BGRA frames converted on the CPU. Why the split: the research in
 //!   docs/research/screen-capture.md, sections 4 and 9.
 //! - [`TestPattern`]: generated frames, for bots and tests; nothing on screen is read.
+//!   Each carries the time it was made ([`stamp`]), to measure delay.
 //!
 //! Capturing never asks the OS for permission. A source that would need a permission
 //! not given fails with [`CaptureError::NotPermitted`]; asking is the app's job, with
@@ -17,6 +18,7 @@ pub mod desktop;
 #[cfg(target_os = "macos")]
 pub mod mac;
 mod pattern;
+pub mod stamp;
 
 use std::fmt;
 use std::sync::Arc;

@@ -1,7 +1,8 @@
 //! Screen shares' video, from libwebrtc's stats (M2b):
 //!
-//! - Yours: the `outbound-rtp` video stream (a share is our only video) and the
-//!   `media-source` that feeds it. Frames captured but never encoded are its drops.
+//! - Yours: the `outbound-rtp` video stream (a share is our only video) while it is
+//!   active, and the `media-source` that feeds it. Frames captured but never encoded
+//!   are its drops.
 //! - Others': each `inbound-rtp` video stream, put to its sharer by the track it feeds,
 //!   as audio is. libwebrtc's `framesDropped` are its drops.
 //!
@@ -36,20 +37,26 @@ pub(super) fn measure(
     elapsed: Option<Duration>,
 ) -> (Option<ShareVideo>, Vec<MeasuredShare>, VideoTotals) {
     let mut totals = VideoTotals::default();
-    let captured: u64 = stats
+    // Frames captured, by the id of the video source they came from.
+    let sources: HashMap<&str, u64> = stats
         .iter()
-        .map(|s| match s {
+        .filter_map(|s| match s {
             RtcStats::MediaSource(source) if source.source.kind == "video" => {
-                u64::from(source.video.frames)
+                Some((source.rtc.id.as_str(), u64::from(source.video.frames)))
             }
-            _ => 0,
+            _ => None,
         })
-        .sum();
+        .collect();
     let mut sent = None;
     let mut shares = Vec::new();
     for stat in stats {
         match stat {
-            RtcStats::OutboundRtp(out) if out.stream.kind == "video" => {
+            // A sender stays in the stats once its share stopped: inactive, or without
+            // a source. Only the one with a source is sending.
+            RtcStats::OutboundRtp(out) if out.stream.kind == "video" && out.outbound.active => {
+                let Some(captured) = sources.get(out.outbound.media_source_id.as_str()) else {
+                    continue;
+                };
                 let now = Moved {
                     bytes: out.sent.bytes_sent,
                     frames: u64::from(out.outbound.frames_sent),
@@ -57,7 +64,7 @@ pub(super) fn measure(
                 totals.sent = Some(now);
                 let encoded = u64::from(out.outbound.frames_encoded);
                 sent = Some(ShareVideo {
-                    dropped: (captured > 0).then(|| captured.saturating_sub(encoded)),
+                    dropped: (*captured > 0).then(|| captured.saturating_sub(encoded)),
                     ..video(
                         now,
                         before.sent,
@@ -163,6 +170,8 @@ mod tests {
                     bytes_sent: bytes,
                 },
                 outbound: d::OutboundRtpStreamStats {
+                    media_source_id: "SV2".into(),
+                    active: true,
                     frame_width: 1280,
                     frame_height: 720,
                     frames_encoded: encoded,
@@ -223,6 +232,25 @@ mod tests {
         assert_eq!(sent.bitrate, Some(2_000_000), "500 kB in 2 s");
         assert_eq!(sent.frame_rate, Some(28.5), "57 frames in 2 s");
         assert_eq!((sent.frames, sent.dropped), (Some(87), Some(3)));
+    }
+
+    #[test]
+    fn a_share_stopped_is_no_longer_yours() {
+        let mut stopped = sharing(90, 90, 90, 300_000);
+        if let RtcStats::OutboundRtp(out) = &mut stopped[1] {
+            out.outbound.active = false;
+        }
+        let (sent, _, _) = measure(&refs(&stopped), &owners(), &VideoTotals::default(), None);
+        assert_eq!(sent, None, "inactive");
+
+        let detached = sharing(90, 90, 90, 300_000);
+        let (sent, _, _) = measure(
+            &refs(&detached[1..]),
+            &owners(),
+            &VideoTotals::default(),
+            None,
+        );
+        assert_eq!(sent, None, "its source gone");
     }
 
     #[test]

@@ -171,6 +171,10 @@ async fn a_share_reaches_only_those_who_watch_it_and_ends_when_its_window_closes
     assert!(eventually(decoding).await, "bob's stats show the share");
 
     bob.unwatch_share(a.id);
+    assert!(
+        eventually(|| async { received(bob, a.id).is_none() }).await,
+        "unwatched: bob's stats show no share"
+    );
     // Frames already on their way may still land.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let _ = bob.share_frame(a.id);
@@ -286,6 +290,12 @@ async fn starting_and_stopping_a_share_ten_times_leaves_nothing_behind(pool: PgP
         );
         alice.stop_screen_share().await;
         assert_eq!(alice.screen_share(), ScreenShare::Stopped(ShareStop::You));
+        let not_sending = || async { alice.call_stats().is_some_and(|s| s.share_sent.is_none()) };
+        assert!(
+            eventually(not_sending).await,
+            "round {round}: alice's stats show no share: {:?}",
+            alice.call_stats()
+        );
         assert!(
             eventually(|| async { shown(bob, lounge, a.id).is_none() }).await,
             "round {round}: bob sees it end"
@@ -293,6 +303,11 @@ async fn starting_and_stopping_a_share_ten_times_leaves_nothing_behind(pool: PgP
         assert!(
             eventually(|| async { bob.watched_shares().is_empty() }).await,
             "round {round}: bob's watch ended with the share"
+        );
+        assert!(
+            eventually(|| async { received(bob, a.id).is_none() }).await,
+            "round {round}: bob's stats show no share: {:?}",
+            bob.call_stats()
         );
         // What ends with a share (capture, reader, publication tasks) has ended.
         tokio::time::sleep(Duration::from_secs(1)).await;
