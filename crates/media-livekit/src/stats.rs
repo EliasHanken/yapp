@@ -104,6 +104,8 @@ pub(crate) fn measure(
         sent_bitrate,
         received: everyone.reception(),
         codec: lists.iter().find_map(|list| codec(list)),
+        // Not from libwebrtc: the call adds it (`crate::call`).
+        noise_frames: None,
         people,
         share_sent,
         shares,

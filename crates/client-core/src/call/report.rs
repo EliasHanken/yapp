@@ -14,7 +14,7 @@ use std::time::Duration;
 use yapp_protocol::http::MediaEngine;
 
 use super::devices::{self, AudioDevice, AudioDevices, DeviceChoice};
-use super::{CallState, CallStats, Reception};
+use super::{CallState, CallStats, NoiseFrames, Reception};
 use crate::client::ClientHandle;
 use crate::voice;
 
@@ -80,6 +80,9 @@ fn render(facts: &Facts) -> String {
             line("Receiving", &bitrate(stats.received.bitrate));
             let codec = stats.codec.as_deref().map(codec_name);
             line("Codec", codec.as_deref().unwrap_or(NOT_MEASURED));
+            if let Some(frames) = &stats.noise_frames {
+                line("Noise suppression frames", &noise_frames(frames));
+            }
             line("People heard", &stats.people.len().to_string());
             for (n, person) in stats.people.iter().enumerate() {
                 line(
@@ -125,6 +128,13 @@ fn reception(r: &Reception) -> String {
         duration(r.jitter),
         loss(r.loss),
         bitrate(r.bitrate)
+    )
+}
+
+fn noise_frames(f: &NoiseFrames) -> String {
+    format!(
+        "{} to the model, {} late, {} in bursts, {} filled in",
+        f.frames, f.late, f.bursts, f.stood_in
     )
 }
 
@@ -214,6 +224,28 @@ mod tests {
         });
         assert!(report.contains("Call: Idle"), "{report}");
         assert!(!report.contains("Round trip"), "{report}");
+    }
+
+    #[test]
+    fn strongs_late_frames_are_reported_when_counted() {
+        let report = render(&facts(Some(CallStats::default())));
+        assert!(!report.contains("Noise suppression"), "{report}");
+        let report = render(&facts(Some(CallStats {
+            noise_frames: Some(NoiseFrames {
+                frames: 30_000,
+                late: 12,
+                bursts: 340,
+                stood_in: 15,
+            }),
+            ..CallStats::default()
+        })));
+        assert!(
+            report.contains(
+                "Noise suppression frames: 30000 to the model, 12 late, 340 in bursts, \
+                 15 filled in"
+            ),
+            "{report}"
+        );
     }
 
     #[test]

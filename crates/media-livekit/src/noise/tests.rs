@@ -20,6 +20,7 @@ use livekit::webrtc::native::capture_processing::CaptureProcessor;
 
 use super::clock::{self, SharedClock, TestClock};
 use super::dfn3::Dfn3;
+use super::frames::FrameCounts;
 use super::offload::Offloaded;
 use super::rnnoise::Rnnoise;
 use super::{CaptureNoise, FRAME, NoiseControl, Running, Suppressor};
@@ -325,6 +326,35 @@ fn dfn3_too_slow_for_the_machine_falls_back_to_rnnoise_then_to_standard() {
     clock.advance(Duration::from_millis(10));
     processor.process_frame(&mut out);
     assert_eq!(control.running(), Running::Dfn3);
+    drop(release);
+}
+
+#[test]
+fn late_and_burst_frames_are_counted_for_the_call() {
+    // As above: DFN3 never answers. Frame 0 has nothing due; 1 to 3 are its start (a
+    // burst each, its wait running out); 4 to 7 are late; then RNNoise runs.
+    let clock = TestClock::stepping(Duration::from_micros(50));
+    let (mut processor, control) = CaptureNoise::with_clock(false, clock.clone());
+    let (stuck, release) = stuck();
+    control.offer_dfn3(Offloaded::start(clock.clone(), move || Ok(Box::new(stuck))));
+    control.want(true);
+    for chunk in fixture("keyboard-noisy.wav")[..FRAME * 12]
+        .to_vec()
+        .chunks_mut(FRAME)
+    {
+        clock.advance(Duration::from_millis(10));
+        processor.process_frame(chunk);
+    }
+    assert_eq!(control.running(), Running::Rnnoise);
+    assert_eq!(
+        control.frames(),
+        FrameCounts {
+            frames: 8,
+            late: 4,
+            bursts: 3,
+            stood_in: 7,
+        }
+    );
     drop(release);
 }
 

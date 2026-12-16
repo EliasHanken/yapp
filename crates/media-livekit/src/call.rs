@@ -18,8 +18,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
-    ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass, ShareFrames,
-    ShareTarget,
+    ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass, NoiseFrames,
+    ShareFrames, ShareTarget,
 };
 
 use crate::Audio;
@@ -313,6 +313,16 @@ impl Call for LiveKitCall {
     /// back), so they're read on the runtime like mute is, not on a blocking thread.
     fn stats(&self) -> BoxFuture<'static, Result<MeasuredStats, CallError>> {
         let (room, totals) = (self.room.clone(), self.totals.clone());
+        // Only once the model has run in this call.
+        let noise_frames =
+            Some(self.noise.frames())
+                .filter(|f| f.frames > 0)
+                .map(|f| NoiseFrames {
+                    frames: f.frames,
+                    late: f.late,
+                    bursts: f.bursts,
+                    stood_in: f.stood_in,
+                });
         Box::pin(async move {
             let owners = owners(&room);
             let session = room
@@ -324,8 +334,9 @@ impl Call for LiveKitCall {
                 session.subscriber_stats.as_slice(),
             ];
             let mut totals = totals.lock().unwrap_or_else(|p| p.into_inner());
-            let (measured, now) = stats::measure(&lists, &owners, &totals, Instant::now());
+            let (mut measured, now) = stats::measure(&lists, &owners, &totals, Instant::now());
             *totals = now;
+            measured.noise_frames = noise_frames;
             Ok(measured)
         })
     }

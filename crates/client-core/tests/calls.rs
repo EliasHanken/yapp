@@ -27,7 +27,7 @@ use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallQuality, CallState, CallStats, ChosenDevice,
     Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass,
-    PersonStats, Reception, Speaker,
+    NoiseFrames, PersonStats, Reception, Speaker,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseSuppression,
@@ -1355,6 +1355,12 @@ fn going_well(bob: yapp_domain::UserId) -> MeasuredStats {
             ..reception
         },
         codec: Some("opus".into()),
+        noise_frames: Some(NoiseFrames {
+            frames: 500,
+            late: 1,
+            bursts: 20,
+            stood_in: 2,
+        }),
         people: vec![
             MeasuredPerson {
                 identity: bob.to_string(),
@@ -1426,6 +1432,7 @@ async fn how_a_call_is_doing_is_sampled_and_announced_when_it_changes(pool: PgPo
             sent_bitrate: Some(31_000),
             received: mine.received,
             codec: Some("opus".into()),
+            noise_frames: mine.noise_frames,
             people: vec![PersonStats {
                 user: env.s.bob,
                 reception: mine.people[0].reception,
