@@ -1,0 +1,38 @@
+{
+  "scenario": {
+    "name": "baseline-layers",
+    "fps": 30,
+    "codec": "h264",
+    "capture": "none",
+    "content": "layers",
+    "seconds": 40,
+    "display": "2",
+    "watch_window": false,
+    "watch_display": "3",
+    "draw": "surface",
+    "warmup": 6,
+    "metal_check": false
+  },
+  "steady_seconds": 28.3,
+  "cpu_percent_of_one_core": {
+    "share": 3.1,
+    "WindowServer": 36.3,
+    "replayd": 0.0
+  },
+  "rss_mb_max": {
+    "share": 41.5
+  },
+  "footprint_mb_end": {
+    "share": 15.0
+  },
+  "livekit_container_cpu_percent_samples": [],
+  "load_average_1min": [
+    20.6,
+    19.7
+  ],
+  "gpu_device_utilization_pct_system": {
+    "mean": 11.8,
+    "max": 13
+  },
+  "share": null
+}
