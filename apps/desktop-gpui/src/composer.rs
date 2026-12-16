@@ -54,6 +54,8 @@ pub(crate) struct ComposerState {
     pub(crate) shortcode: Option<ShortcodeMatches>,
     /// Apps' commands matching the `/name` being typed (the channel's composer only).
     pub(crate) command: Option<CommandMatches>,
+    /// The command picked from those suggestions: which app's, since two may share a name.
+    pub(crate) picked_command: Option<yapp_client_core::commands::PickedCommand>,
     /// A draft just put in it, so its change isn't taken for typing.
     pub(crate) restored_draft: Option<String>,
     /// Saves its draft after a pause in typing.
@@ -68,6 +70,7 @@ impl ComposerState {
             mention: None,
             shortcode: None,
             command: None,
+            picked_command: None,
             restored_draft: None,
             draft_save: None,
         }

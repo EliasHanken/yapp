@@ -11,7 +11,9 @@ use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use yapp_client_core::commands::{command_being_typed, matching_commands, parse_command};
+use yapp_client_core::commands::{
+    DraftCommand, PickedCommand, command_being_typed, draft_command, matching_commands,
+};
 use yapp_client_core::interactions::{
     FAILED_SHOWN, InteractionState, InteractionTarget, WAIT_FOR_ANSWER,
 };
@@ -77,9 +79,12 @@ impl Shell {
         }
     }
 
-    fn use_command_match(&mut self, name: &str, cx: &mut Context<Self>) {
+    /// `command` was picked from the suggestions: it's the one the draft uses, even if
+    /// another app has the same name.
+    fn use_command_match(&mut self, command: &CommandDto, cx: &mut Context<Self>) {
         self.composer.command = None;
-        let typed = format!("/{name} ");
+        self.composer.picked_command = Some(PickedCommand::of(command));
+        let typed = format!("/{} ", command.name);
         self.composer
             .input
             .update(cx, |c, cx| c.set_text(typed, cx));
@@ -99,7 +104,7 @@ impl Shell {
             return false;
         };
         if let Some(first) = matches.found.first() {
-            self.use_command_match(&first.name.clone(), cx);
+            self.use_command_match(&first.clone(), cx);
         }
         true
     }
@@ -110,14 +115,16 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let choices = matches.found.iter().enumerate().map(|(i, command)| {
-            let name = command.name.clone();
+            let picked = command.clone();
             let usage = command.usage.as_deref().unwrap_or_default();
+            // The bot's username too: it's unique, its display name may not be.
+            let bot = format!("{} · @{}", command.bot.display_name, command.bot.username);
             div()
                 .id(("command-match", i))
                 .role(Role::ListBoxOption)
                 .aria_label(SharedString::from(format!(
-                    "/{} {usage}, {} — {}",
-                    command.name, command.description, command.bot.display_name
+                    "/{} {usage}, {}, from {bot}",
+                    command.name, command.description
                 )))
                 .tab_stop(true)
                 .flex()
@@ -147,10 +154,10 @@ impl Shell {
                     div()
                         .text_size(px(t.size.caption))
                         .text_color(c.ink_muted)
-                        .child(command.bot.display_name.clone()),
+                        .child(bot),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.use_command_match(&name, cx);
+                    this.use_command_match(&picked, cx);
                     this.focus_composer_of(ComposeTarget::Channel, window, cx);
                 }))
         });
@@ -174,7 +181,9 @@ impl Shell {
     }
 
     /// Enter with `text` in the channel's composer: if it uses one of the channel's
-    /// commands, send it to its bot and say so. Returns whether it did.
+    /// commands, send it to its bot and say so. A name several apps have, none picked,
+    /// isn't sent anywhere: their commands are offered to pick from. Returns whether the
+    /// draft was a command (sent or not).
     pub(crate) fn send_command(
         &mut self,
         channel: ChannelId,
@@ -182,13 +191,22 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some((command, args)) = self
-            .commands_here()
-            .and_then(|commands| parse_command(text, commands))
-            .map(|(command, args)| (command.clone(), args.to_owned()))
-        else {
-            return false;
-        };
+        let commands = self.commands_here().unwrap_or_default();
+        let (command, args) =
+            match draft_command(text, commands, self.composer.picked_command.as_ref()) {
+                DraftCommand::NotOne => return false,
+                DraftCommand::Uses(command, args) => (command.clone(), args.to_owned()),
+                DraftCommand::Ambiguous(found) => {
+                    let name = found.first().map(|c| c.name.clone()).unwrap_or_default();
+                    let found = found.into_iter().cloned().collect();
+                    self.composer.command = Some(CommandMatches { found });
+                    self.show_problem(format!(
+                        "More than one app has /{name}: pick the one you mean."
+                    ));
+                    cx.notify();
+                    return true;
+                }
+            };
         self.drop_problem();
         self.composer.command = None;
         let sent = text.to_owned();
@@ -207,6 +225,7 @@ impl Shell {
                         // Gone once sent, unless you moved on or wrote something else.
                         let same = s.composer.input.read(cx).text() == sent;
                         if s.channel == Some(channel) && same {
+                            s.composer.picked_command = None;
                             s.composer.input.update(cx, |c, cx| c.clear(window, cx));
                         }
                         s.redraw_when_interactions_change(cx);

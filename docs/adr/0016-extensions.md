@@ -326,8 +326,11 @@ and answers it once, within 3 seconds.
 - **Which commands a person sees**: `GET /v1/channels/{id}/commands` lists the commands
   of installations in that channel's workspace that are enabled, not killed, approved
   with the `commands` scope, and whose bot may read the channel, each with its bot. A
-  person must be able to read the channel. When two apps declare the same name, the
-  first listed (by bot) is the one `/name` uses.
+  person must be able to read the channel. Two apps may declare the same name: a use
+  always names its installation, and the server sends it to that one alone. Clients
+  never guess: a name several apps have goes nowhere until the person picks one, and
+  suggestions show each bot's unique username, so an app can't claim a popular name to
+  read what people type for another.
 - **Using one**: `POST /v1/channels/{id}/interactions` with
   `{"type":"command","installation_id","name","text"}`,
   `{"type":"button","message_id","custom_id"}` or

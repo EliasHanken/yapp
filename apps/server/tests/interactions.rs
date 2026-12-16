@@ -497,6 +497,68 @@ async fn only_people_who_may_post_use_commands_of_apps_there(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_command_goes_to_the_installation_named_not_another_with_the_same_name(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let poll = c.command_app(&alice, "com.example.poll", &[], POLL).await;
+    // Another app claims the same name.
+    let other = c.command_app(&alice, "com.example.other", &[], POLL).await;
+    let r = c.commands(&bob, c.s.a_general).await;
+    let list: CommandsResponse = r.json().await.unwrap();
+    let mut offered: Vec<_> = list
+        .commands
+        .iter()
+        .map(|cmd| {
+            (
+                cmd.name.as_str(),
+                cmd.installation_id,
+                cmd.bot.username.as_str(),
+            )
+        })
+        .collect();
+    offered.sort();
+    let mut expected = vec![
+        ("poll", poll.installation.id, "poll-bot"),
+        ("poll", other.installation.id, "other-bot"),
+    ];
+    expected.sort();
+    assert_eq!(offered, expected, "both, each with its own bot");
+
+    for (installed, used) in [(&poll, &other), (&other, &poll)] {
+        sqlx::query("DELETE FROM app_interactions")
+            .execute(&c.pool)
+            .await
+            .unwrap();
+        let r = c
+            .use_command(&bob, c.s.a_general, installed, "poll", "secret plan")
+            .await;
+        assert_eq!(r.status(), StatusCode::ACCEPTED);
+        let went: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT e.installation_id FROM app_events e \
+             JOIN app_interactions x ON x.id = e.id",
+        )
+        .fetch_all(&c.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            went,
+            [installed.installation.id.as_uuid()],
+            "only the one named"
+        );
+        assert_ne!(installed.installation.id, used.installation.id);
+    }
+    // A name an installation doesn't declare isn't sent to it, even if another has it.
+    let roll = c.command_app(&alice, "com.example.roll", &[], ROLL).await;
+    assert_eq!(
+        c.use_command(&bob, c.s.a_general, &roll, "poll", "")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_click_reaches_the_bot_whose_message_it_was_on(pool: PgPool) {
     let c = Ctx::with_config(pool, quick()).await;
     let alice = c.login("alice").await;

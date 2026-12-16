@@ -2,6 +2,7 @@
 //! typed, and whether a draft is a command to send as an interaction rather than a
 //! message. Pure, so the app's views only draw what these say.
 
+use yapp_domain::InstallationId;
 use yapp_protocol::interactions::CommandDto;
 
 /// How many commands are suggested at most.
@@ -26,26 +27,69 @@ pub fn matching_commands<'a>(query: &str, commands: &'a [CommandDto]) -> Vec<&'a
         .collect()
 }
 
-/// The command a draft uses, and what follows its name (trimmed): `/poll Lunch?` is
-/// `poll` with `Lunch?`. When two apps have the same name, the first (the server lists
-/// them by bot) is the one used.
-pub fn parse_command<'a>(
+/// A command picked from the suggestions: which app's, by installation, since two apps
+/// may declare the same name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickedCommand {
+    pub installation_id: InstallationId,
+    pub name: String,
+}
+
+impl PickedCommand {
+    pub fn of(command: &CommandDto) -> Self {
+        PickedCommand {
+            installation_id: command.installation_id,
+            name: command.name.clone(),
+        }
+    }
+}
+
+/// What a draft is, as far as commands go.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DraftCommand<'a> {
+    /// Not a command of any app here: a message.
+    NotOne,
+    /// This command, with what follows its name (trimmed).
+    Uses(&'a CommandDto, &'a str),
+    /// More than one app has this name and none was picked: never guess (one app could
+    /// claim another's name to get what people type), let the person choose.
+    Ambiguous(Vec<&'a CommandDto>),
+}
+
+/// What `text` is, given the channel's `commands` and the one `picked` from the
+/// suggestions, if any: `/poll Lunch?` is `poll` with `Lunch?`. The pick counts while
+/// the draft still names it and its app still offers it; otherwise a name only one app
+/// has is that app's, and a name several have is [`DraftCommand::Ambiguous`].
+pub fn draft_command<'a>(
     text: &'a str,
     commands: &'a [CommandDto],
-) -> Option<(&'a CommandDto, &'a str)> {
-    let rest = text.trim_start().strip_prefix('/')?;
+    picked: Option<&PickedCommand>,
+) -> DraftCommand<'a> {
+    let Some(rest) = text.trim_start().strip_prefix('/') else {
+        return DraftCommand::NotOne;
+    };
     let (name, args) = match rest.find(char::is_whitespace) {
         Some(at) => (&rest[..at], rest[at..].trim()),
         None => (rest, ""),
     };
-    let command = commands.iter().find(|c| c.name == name)?;
-    Some((command, args))
+    let named: Vec<&CommandDto> = commands.iter().filter(|c| c.name == name).collect();
+    let chosen = picked.filter(|p| p.name == name).and_then(|p| {
+        named
+            .iter()
+            .find(|c| c.installation_id == p.installation_id)
+    });
+    match (chosen, named.as_slice()) {
+        (Some(c), _) => DraftCommand::Uses(c, args),
+        (None, []) => DraftCommand::NotOne,
+        (None, [only]) => DraftCommand::Uses(only, args),
+        (None, _) => DraftCommand::Ambiguous(named),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yapp_domain::{InstallationId, UserId};
+    use yapp_domain::UserId;
     use yapp_protocol::http::UserDto;
 
     fn command(name: &str, bot: &str) -> CommandDto {
@@ -93,21 +137,70 @@ mod tests {
         assert_eq!(matching_commands("c", &many).len(), MAX_SUGGESTED);
     }
 
+    fn uses(d: DraftCommand<'_>) -> Option<(String, String)> {
+        match d {
+            DraftCommand::Uses(c, args) => Some((c.bot.display_name.clone(), args.to_owned())),
+            _ => None,
+        }
+    }
+
     #[test]
     fn a_draft_is_a_command_only_when_it_names_one() {
-        let all = [command("poll", "Poll"), command("poll", "Other")];
-        let (c, args) = parse_command("/poll  Lunch? | Pizza ", &all).unwrap();
+        let all = [command("poll", "Poll"), command("roll", "Dice")];
         assert_eq!(
-            (c.bot.display_name.as_str(), args),
-            ("Poll", "Lunch? | Pizza")
+            uses(draft_command("/poll  Lunch? | Pizza ", &all, None)),
+            Some(("Poll".into(), "Lunch? | Pizza".into()))
         );
-        let (c, args) = parse_command("/poll", &all).unwrap();
-        assert_eq!((c.name.as_str(), args), ("poll", ""));
-        assert!(parse_command("/pol", &all).is_none());
-        assert!(parse_command("poll", &all).is_none());
-        assert!(
-            parse_command("/shrug ¯\\_(ツ)_/¯", &all).is_none(),
+        assert_eq!(
+            uses(draft_command("/roll", &all, None)),
+            Some(("Dice".into(), String::new()))
+        );
+        assert_eq!(draft_command("/pol", &all, None), DraftCommand::NotOne);
+        assert_eq!(draft_command("poll", &all, None), DraftCommand::NotOne);
+        assert_eq!(
+            draft_command("/shrug ¯\\_(ツ)_/¯", &all, None),
+            DraftCommand::NotOne,
             "an unknown one is text"
+        );
+    }
+
+    #[test]
+    fn a_name_two_apps_have_goes_only_to_the_one_picked() {
+        let all = [command("poll", "Poll"), command("poll", "Other")];
+        let DraftCommand::Ambiguous(both) = draft_command("/poll secret", &all, None) else {
+            panic!("never guessed");
+        };
+        assert_eq!(both.len(), 2);
+        let other = PickedCommand::of(&all[1]);
+        assert_eq!(
+            uses(draft_command("/poll secret", &all, Some(&other))),
+            Some(("Other".into(), "secret".into()))
+        );
+        let poll = PickedCommand::of(&all[0]);
+        assert_eq!(
+            uses(draft_command("/poll secret", &all, Some(&poll))),
+            Some(("Poll".into(), "secret".into()))
+        );
+        // The pick counts only while the draft names it.
+        let roll = [all[0].clone(), all[1].clone(), command("roll", "Dice")];
+        assert_eq!(
+            uses(draft_command("/roll", &roll, Some(&poll))),
+            Some(("Dice".into(), String::new()))
+        );
+        // A pick whose app is gone is no pick.
+        let gone = PickedCommand {
+            installation_id: InstallationId::new(),
+            name: "poll".into(),
+        };
+        assert!(matches!(
+            draft_command("/poll", &all, Some(&gone)),
+            DraftCommand::Ambiguous(_)
+        ));
+        // A pick doesn't take a name only another app has.
+        let only_poll = [all[0].clone()];
+        assert_eq!(
+            uses(draft_command("/poll", &only_poll, Some(&other))),
+            Some(("Poll".into(), String::new()))
         );
     }
 }
