@@ -504,7 +504,6 @@ impl Render for ProfileEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yapp_domain::UserId;
 
     #[test]
     fn nothing_changed_means_nothing_to_save() {
