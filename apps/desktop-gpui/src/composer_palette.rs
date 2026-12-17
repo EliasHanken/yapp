@@ -52,7 +52,7 @@ pub(crate) struct ActionsPalette {
     model: Palette,
     input: Entity<TextInput>,
     /// The composer it acts on.
-    target: ComposeTarget,
+    pub(crate) target: ComposeTarget,
     /// The app's own actions that work here, decided when it opened.
     offered: Vec<Builtin>,
     /// The list's scroll, so the highlighted action stays in view.
@@ -126,28 +126,34 @@ impl Shell {
     }
 
     /// The app's own actions that work in `target`'s composer now. Sending later and
-    /// silently are the channel composer's, as its Send ▾ menu is.
+    /// silently are the channel composer's, as its Send ▾ menu is; so are stickers.
     fn builtins_here(&mut self, target: ComposeTarget) -> Vec<Builtin> {
-        if target == ComposeTarget::Thread {
-            return vec![CREATE_POLL, INSERT_EMOJI, MENTION];
+        let mut offered = vec![CREATE_POLL, ATTACH, INSERT_EMOJI, GIF];
+        if target == ComposeTarget::Channel {
+            offered.push(STICKER);
         }
-        let mut offered = vec![CREATE_POLL, ATTACH, INSERT_EMOJI, GIF, STICKER, MENTION];
-        offered.extend([SEND_LATER, SEND_SILENTLY]);
+        offered.push(MENTION);
+        if target == ComposeTarget::Channel {
+            offered.extend([SEND_LATER, SEND_SILENTLY]);
+        }
         if self
-            .newest_rows()
+            .newest_rows(target)
             .is_some_and(|rows| last_editable(&rows, self.client.user_id()).is_some())
         {
             offered.push(EDIT_LAST);
         }
-        if self.newest_answerable().is_some() {
+        if self.newest_answerable(target).is_some() {
             offered.push(REPLY_LAST);
         }
         offered
     }
 
-    /// The open channel's newest rows, as far back as "edit your last message" looks.
-    fn newest_rows(&mut self) -> Option<Vec<yapp_client_core::cache::MessageView>> {
-        let list = self.list.as_mut()?;
+    /// `target`'s newest rows, as far back as "edit your last message" looks.
+    fn newest_rows(
+        &mut self,
+        target: ComposeTarget,
+    ) -> Option<Vec<yapp_client_core::cache::MessageView>> {
+        let list = self.list_of(target)?;
         let len = list.len();
         Some(
             (len.saturating_sub(LOOKBACK)..len)
@@ -156,9 +162,12 @@ impl Shell {
         )
     }
 
-    /// The newest message here that a reply can answer (one the server has).
-    fn newest_answerable(&mut self) -> Option<yapp_client_core::cache::MessageView> {
-        self.newest_rows()?
+    /// The newest message in `target` that a reply can answer (one the server has).
+    fn newest_answerable(
+        &mut self,
+        target: ComposeTarget,
+    ) -> Option<yapp_client_core::cache::MessageView> {
+        self.newest_rows(target)?
             .into_iter()
             .rev()
             .find(|r| r.id.is_some())
@@ -276,7 +285,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match builtin {
-            b if b == ATTACH => self.pick_files(cx),
+            b if b == ATTACH => self.pick_files(target, cx),
             b if b == INSERT_EMOJI => {
                 // Into the message being edited while that's where you were typing.
                 let into = match target {
@@ -285,12 +294,12 @@ impl Shell {
                 };
                 self.open_emoji_picker(into, window, cx)
             }
-            b if b == GIF => self.open_gif_picker(window, cx),
+            b if b == GIF => self.open_gif_picker_for(EmojiTarget::Composer(target), window, cx),
             b if b == STICKER => self.open_sticker_picker(window, cx),
             b if b == MENTION => self.start_mention(target, cx),
-            b if b == EDIT_LAST => self.edit_last(window, cx),
+            b if b == EDIT_LAST => self.edit_last(target, window, cx),
             b if b == REPLY_LAST => {
-                if let Some(row) = self.newest_answerable() {
+                if let Some(row) = self.newest_answerable(target) {
                     self.start_reply(target, &row, window, cx);
                 }
             }

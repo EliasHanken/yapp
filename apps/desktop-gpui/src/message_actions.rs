@@ -146,4 +146,20 @@ mod tests {
         assert_eq!(last_editable(&rows, me).unwrap().body, "newest of mine");
         assert!(last_editable(&rows[2..], me).is_none());
     }
+
+    /// In a thread, Up edits your newest reply there: a reply only in the thread has no
+    /// channel seq and is still yours to edit (threads slice 4).
+    #[test]
+    fn up_edits_your_last_reply_in_the_thread() {
+        let (me, other) = (UserId::new(), UserId::new());
+        let root = MessageId::new();
+        let reply = |author, n: i64, body: &str| MessageView {
+            thread_root: Some(root),
+            thread_seq: Some(yapp_domain::Seq::try_from(n).unwrap()),
+            ..row(author, DeliveryState::Sent, body)
+        };
+        let replies = vec![reply(me, 1, "mine"), reply(other, 2, "theirs")];
+        let found = last_editable(&replies, me).unwrap();
+        assert_eq!((found.body.as_str(), found.seq), ("mine", None));
+    }
 }

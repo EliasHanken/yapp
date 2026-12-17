@@ -78,11 +78,13 @@ impl ChannelEntry {
     }
 }
 
-/// Where a message hit is: cached here, or only on the server (loaded on opening).
+/// Where a message hit is: cached here, only on the server (loaded on opening), or a
+/// reply only in a thread (opened in its thread).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Local(i64),
     Remote { message: MessageId, seq: Seq },
+    InThread { root: MessageId, message: MessageId },
 }
 
 #[derive(Clone)]

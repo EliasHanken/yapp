@@ -12,6 +12,7 @@ use gpui::{
 use yapp_client_core::cache::MessageView;
 use yapp_domain::{AttachmentId, ChannelId, MessageBody, MessageId};
 
+use crate::composer::ComposeTarget;
 use crate::confirm::Confirmation;
 use crate::emoji_picker::EmojiTarget;
 use crate::errors;
@@ -25,6 +26,8 @@ use crate::ui::icon_button::icon_button;
 
 /// A message being edited in place.
 pub struct Editing {
+    /// Where the message is shown: the caret goes back to that composer afterwards.
+    pub pane: ComposeTarget,
     pub channel: ChannelId,
     pub message: MessageId,
     pub input: Entity<TextInput>,
@@ -56,6 +59,7 @@ const EDIT_LOOKBACK: usize = 50;
 impl Shell {
     pub(crate) fn start_edit(
         &mut self,
+        pane: ComposeTarget,
         row: &MessageView,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -92,6 +96,7 @@ impl Shell {
         ];
         window.focus(&input.focus_handle(cx), cx);
         self.editing = Some(Editing {
+            pane,
             channel,
             message,
             input,
@@ -106,10 +111,16 @@ impl Shell {
         cx.notify();
     }
 
-    /// Up in an empty composer: edit your newest message here.
-    pub(crate) fn edit_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Up in `pane`'s empty composer: edit your newest message there (in a thread, your
+    /// newest reply).
+    pub(crate) fn edit_last(
+        &mut self,
+        pane: ComposeTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let me = self.client.user_id();
-        let Some(list) = self.list.as_mut() else {
+        let Some(list) = self.list_of(pane) else {
             return;
         };
         let len = list.len();
@@ -117,13 +128,13 @@ impl Shell {
             .filter_map(|i| list.row(i))
             .collect();
         if let Some(row) = last_editable(&rows, me).cloned() {
-            self.start_edit(&row, window, cx);
+            self.start_edit(pane, &row, window, cx);
         }
     }
 
     pub(crate) fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.take().is_some() {
-            self.focus_composer(window, cx);
+        if let Some(editing) = self.editing.take() {
+            self.focus_composer_of(editing.pane, window, cx);
             cx.notify();
         }
     }
@@ -179,8 +190,9 @@ impl Shell {
                 };
                 match (failed, s.editing.as_mut()) {
                     (None, Some(e)) if e.message == message => {
+                        let pane = e.pane;
                         s.editing = None;
-                        s.focus_composer(window, cx);
+                        s.focus_composer_of(pane, window, cx);
                     }
                     (Some(why), Some(e)) if e.message == message => {
                         e.saving = false;

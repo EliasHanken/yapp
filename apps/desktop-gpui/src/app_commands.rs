@@ -207,7 +207,9 @@ impl Shell {
                 composer.drop_command(cx);
                 composer.input.update(cx, |c, cx| c.clear(window, cx));
             }
-            self.open_gif_picker(window, cx);
+            // In the composer it was typed in: a thread's `/gif` goes into the thread.
+            let into = crate::emoji_picker::EmojiTarget::Composer(target);
+            self.open_gif_picker_for(into, window, cx);
         } else {
             self.open_command_form(target, builtin, args, cx);
         }

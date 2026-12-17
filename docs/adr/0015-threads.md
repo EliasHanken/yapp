@@ -95,7 +95,10 @@ feature negotiation.
     `:shortcode` suggestions), named by `ComposeTarget::{Channel, Thread}`; the code that
     drives suggestions, quotes and Escape takes the target. Files, the draft GIF, edits
     and drafts stay the channel composer's until the thread composer gets them (slice 4),
-    so this slice moves only what both composers use.
+    so this slice moves only what both composers use. From slice 4 the thread's composer
+    is the channel's component (`render_composer(target)`, its tool row included), with
+    its own files and GIF (keyed by timeline) and a draft parked when the thread closes;
+    stickers, Send later and silently, and apps' commands stay the channel's.
 16. **Rows render from either list**: `render_row(pane, ix)`. In the thread, rows offer
     quoting only for now; the channel's rows gain "Reply in thread" and the summary line.
 17. **The thread panel takes the details panel's place** while open and closes when you

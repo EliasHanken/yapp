@@ -124,10 +124,7 @@ impl Shell {
                 form.next(local_time::now());
                 self.show_focused_pill(target, cx);
             }
-            ListKey::Enter => match target {
-                ComposeTarget::Channel => self.submit(window, cx),
-                ComposeTarget::Thread => self.submit_in_thread(window, cx),
-            },
+            ListKey::Enter => self.submit_in(target, false, window, cx),
             ListKey::Escape => self.cancel_command(target, window, cx),
             ListKey::Home | ListKey::End => return false,
         }

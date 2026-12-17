@@ -153,12 +153,13 @@ impl Shell {
     fn run_more(
         &mut self,
         action: MoreAction,
+        pane: ComposeTarget,
         row: &MessageView,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match action {
-            MoreAction::Edit => self.start_edit(row, window, cx),
+            MoreAction::Edit => self.start_edit(pane, row, window, cx),
             MoreAction::CopyText => {
                 cx.write_to_clipboard(ClipboardItem::new_string(row.body.clone()))
             }
@@ -285,7 +286,9 @@ impl Shell {
                         move |this, event, window, cx| {
                             this.row_menu = None;
                             match event {
-                                MenuEvent::Chose(action) => this.run_more(action, &row, window, cx),
+                                MenuEvent::Chose(action) => {
+                                    this.run_more(action, pane, &row, window, cx)
+                                }
                                 MenuEvent::Dismissed => window.focus(&this.list_focus, cx),
                             }
                             cx.notify();

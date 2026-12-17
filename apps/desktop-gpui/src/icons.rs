@@ -96,7 +96,6 @@ icons! {
     Thread => "messages-square",
     Retry => "rotate-cw",
     Search => "search",
-    Send => "send-horizontal",
     Settings => "settings",
     SignOut => "log-out",
     Voice => "volume-2",
