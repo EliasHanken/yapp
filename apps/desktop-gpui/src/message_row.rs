@@ -1,0 +1,541 @@
+//! A message row in the channel or the open thread (#166, Workbench): groups of one
+//! author's messages set apart by a hairline, the name and time quiet, a continuation's
+//! time in its gutter under the pointer, a message that mentions you tinted with a mark
+//! at its edge, and the day and "New" lines as labels on a hairline. Pressing the
+//! author's picture or name opens their profile card. The hover bar and More are
+//! `toolbar`; what a row offers is decided in `model`.
+
+mod model;
+mod toolbar;
+
+use gpui::{
+    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px, relative,
+};
+use yapp_client_core::cache::{DeliveryState, MessageView};
+use yapp_client_core::format;
+
+pub(crate) use model::RowActions;
+pub(crate) use toolbar::{RowMenu, bind_keys};
+
+use crate::composer::ComposeTarget;
+use crate::form;
+use crate::icons::{Icon, icon};
+use crate::mention_pills;
+use crate::message_actions::{can_delete, can_edit};
+use crate::message_list::{layout_for, now_ms, row_before, shows_pending, time_label};
+use crate::profile_card::Opener;
+use crate::rich_text::RichColors;
+use crate::selectable_text::SelectableText;
+use crate::shell::{Shell, input_colors};
+use crate::theme::Theme;
+use crate::unread;
+
+/// The hover group a row's gutter time follows.
+const ROW_GROUP: &str = "message-row";
+
+impl Shell {
+    /// Row `ix` of the channel's list or the open thread's (`pane`). Thread rows offer
+    /// quoting only, for now (ADR-0015); the rest comes with a later slice.
+    pub(crate) fn render_row(
+        &mut self,
+        pane: ComposeTarget,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let in_channel = pane == ComposeTarget::Channel;
+        let head = match pane {
+            ComposeTarget::Channel => None,
+            ComposeTarget::Thread => self.thread.as_ref().and_then(|t| t.root_row.clone()),
+        };
+        let list = match pane {
+            ComposeTarget::Channel => self.list.as_mut(),
+            ComposeTarget::Thread => self.thread.as_mut().map(|t| &mut t.list),
+        };
+        let Some(list) = list else {
+            return div().into_any_element();
+        };
+        let Some(row) = list.row(ix) else {
+            return div().h(px(t.size.body * 1.45)).into_any_element();
+        };
+        if let Some(call) = row.call {
+            let time = time_label(row.created_at_ms, &self.tz);
+            return self.render_call_record(&row, &call, time.into());
+        }
+        let prev = row_before(ix, head.as_ref(), |p| list.row(p));
+        let layout = layout_for(prev.as_ref(), &row, &self.tz);
+        let me = self.client.user_id();
+        let new_line = in_channel
+            && self
+                .new_after
+                .is_some_and(|after| unread::starts_new(prev.as_ref(), &row, after, me));
+        let hairline = model::hairline_above(
+            layout.header,
+            prev.is_none(),
+            layout.day_separator.is_some(),
+            new_line,
+        );
+        let highlighted = self.highlighted == Some(row.local_id);
+        let mentions_me =
+            row.author.id != me && yapp_domain::mentions(&row.body, self.client.username());
+        let time = time_label(row.created_at_ms, &self.tz);
+        let name: SharedString = if row.author.display_name.is_empty() {
+            row.author.username.clone().into()
+        } else {
+            row.author.display_name.clone().into()
+        };
+        let collapsed = self.is_collapsed(&row);
+        let label = row_label(&row, &name, &time, collapsed);
+        let being_edited = self.editing.as_ref().is_some_and(|e| e.is(row.id));
+        let attachments = match (row.attachments.is_empty() || collapsed, being_edited) {
+            (true, _) => None,
+            (false, true) => Some(self.render_attachments_editing(&row.attachments, cx)),
+            (false, false) => Some(
+                self.render_attachments(&row.attachments, cx)
+                    .into_any_element(),
+            ),
+        };
+        let edit_box = being_edited.then(|| self.render_edit_box(cx));
+        let gif = match (being_edited, &row.gif, collapsed) {
+            (true, _, _) => Some(self.render_edit_gif(row.local_id, cx)),
+            (false, Some(g), false) => Some(self.render_gif(g, row.local_id, cx)),
+            _ => None,
+        };
+        let reactions = (!collapsed)
+            .then(|| self.render_reactions(&row, cx))
+            .flatten();
+        let quick_reactions = self.render_quick_reactions(&row, cx);
+        let components = (!collapsed && !being_edited)
+            .then(|| self.render_components(&row, cx))
+            .flatten();
+        let answers = (!collapsed && in_channel)
+            .then(|| row.id.and_then(|m| self.render_answers_under(m, cx)))
+            .flatten();
+        let poll = (!collapsed && !being_edited)
+            .then(|| self.render_poll(&row, pane, cx))
+            .flatten();
+        // A poll's question is its card's heading.
+        let has_poll = poll.is_some();
+        let thread_summary = (in_channel && !collapsed)
+            .then(|| self.render_thread_summary(&row, cx))
+            .flatten();
+        let can = self.row_actions_for(pane, &row);
+        // A send still in flight looks sent until it has taken noticeably long.
+        let state = match &row.state {
+            DeliveryState::Pending if !shows_pending(row.created_at_ms, now_ms()) => {
+                DeliveryState::Sent
+            }
+            other => other.clone(),
+        };
+        let body_color = match state {
+            DeliveryState::Sent => c.text,
+            DeliveryState::Pending => c.muted,
+            DeliveryState::Failed { .. } => c.danger,
+        };
+        // With custom emoji in it, the text shows them as images (and isn't selectable).
+        let rich_body = self.render_body_with_emoji(&row.body, body_color);
+        let has_rich = rich_body.is_some();
+        let local_id = row.local_id;
+        // Selecting across rows is the channel's list's.
+        let selection = self.text_selection.as_ref().filter(|_| in_channel);
+        // The text as shown, its formatting markup taken out: what selections are in.
+        let shown = format::rendered(&row.body);
+        let highlight = selection.and_then(|sel| sel.range_in_row(ix, shown.text.len()));
+        let drag_active = selection.is_some_and(|sel| sel.dragging);
+        let gutter = match layout.header {
+            true => self.render_author_picture(&row, cx),
+            false => gutter_time(&time, &t),
+        };
+        let delivery = self.render_delivery(&state, local_id, cx);
+        let text = div()
+            .text_size(px(t.size.body))
+            .line_height(relative(1.45))
+            .when(
+                row.body.is_empty() || being_edited || collapsed || has_poll,
+                |d| d.hidden(),
+            )
+            .children(rich_body)
+            .when(!has_rich, |d| {
+                let pills = mention_pills::pills(&shown.text, self.client.username());
+                d.child(
+                    SelectableText::new(shown.text, body_color, {
+                        let shell = cx.entity().downgrade();
+                        move |event, _, cx| {
+                            if !in_channel {
+                                return;
+                            }
+                            let _ = shell.update(cx, |s, cx| s.on_select(ix, event, cx));
+                        }
+                    })
+                    .highlight(highlight, input_colors(&t).selection)
+                    .formatted(shown.segments, RichColors::of(&t, body_color))
+                    .mentions(pills, &t)
+                    .drag_active(drag_active)
+                    .on_mention(self.mention_opens_card(cx))
+                    .on_link(self.link_opener(cx)),
+                )
+            })
+            .when(row.edited, |d| {
+                d.child(
+                    div()
+                        .text_size(px(t.size.caption))
+                        .text_color(c.muted)
+                        .child("(edited)"),
+                )
+            });
+        let bar_shown = !being_edited
+            && can.any()
+            && (crate::message_actions::toolbar_shown(
+                local_id,
+                self.hovered_row,
+                self.over_toolbar,
+            ) || self.row_menu_open_on(local_id));
+        let lit = highlighted
+            || being_edited
+            || self.over_toolbar == Some(local_id)
+            || self.row_menu_open_on(local_id);
+        div()
+            .id(("msg", local_id as u64 as usize))
+            .w_full()
+            .flex()
+            .flex_col()
+            .when(new_line, |d| d.child(new_divider(&t)))
+            .when_some(layout.day_separator, |d, day| d.child(day_divider(day, &t)))
+            .when(hairline, |d| {
+                d.child(div().mx(Theme::space(4)).mt(px(4.0)).h(px(1.0)).bg(c.line))
+            })
+            .child(
+                div()
+                    .id(("msg-body", local_id as u64 as usize))
+                    .group(ROW_GROUP)
+                    .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                        let now = if *over {
+                            Some(local_id)
+                        } else {
+                            this.hovered_row.filter(|&r| r != local_id)
+                        };
+                        if now != this.hovered_row {
+                            this.hovered_row = now;
+                            cx.notify();
+                        }
+                    }))
+                    .role(Role::ListItem)
+                    .aria_label(SharedString::from(label))
+                    .flex()
+                    .gap(Theme::space(3))
+                    .px(Theme::space(4))
+                    .pt(if layout.header {
+                        px(t.layout.message_group_gap / 2.0)
+                    } else {
+                        px(1.0)
+                    })
+                    .pb(px(1.0))
+                    .relative()
+                    // Lit while the pointer is on it, on its toolbar (which blocks the
+                    // row's own hover beneath it), or while its More menu is open.
+                    .when(lit, |d| d.bg(c.hover))
+                    // A message mentioning you: tinted, with a mark at its edge.
+                    .when(mentions_me && !collapsed, |d| {
+                        d.bg(c.mention_me).child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(px(2.0))
+                                .bg(c.accent),
+                        )
+                    })
+                    .hover(|s| s.bg(c.hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.highlighted = None;
+                        window.focus(&this.list_focus, cx);
+                        cx.notify();
+                    }))
+                    .child(gutter)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .when(layout.header, |d| {
+                                d.child(self.render_row_header(&row, name.clone(), &time, cx))
+                            })
+                            .when(collapsed, |d| d.child(self.render_collapsed(local_id, cx)))
+                            .when_some(row.reply_to.as_ref().filter(|_| !collapsed), |d, quote| {
+                                d.child(self.render_quote(local_id, quote, cx))
+                            })
+                            .child(text)
+                            .children(edit_box)
+                            .children(gif)
+                            .children(attachments)
+                            .children(components)
+                            .children(answers)
+                            .children(poll)
+                            .children(reactions)
+                            .children(quick_reactions)
+                            .children(thread_summary)
+                            .children(delivery),
+                    )
+                    // The row being edited has its own controls; the bar would cover its box.
+                    .when(bar_shown, |d| {
+                        d.child(self.row_actions(pane, &row, can, cx))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// Someone you blocked: their message stays folded until you ask to see it.
+    pub(crate) fn is_collapsed(&self, row: &MessageView) -> bool {
+        self.client.is_blocked(row.author.id) && !self.shown_anyway.contains(&row.local_id)
+    }
+
+    /// What `row` offers in `pane` (the hover bar, More and the keys alike).
+    pub(crate) fn row_actions_for(&self, pane: ComposeTarget, row: &MessageView) -> RowActions {
+        let in_channel = pane == ComposeTarget::Channel;
+        let collapsed = self.is_collapsed(row);
+        let reactable = Self::can_react(row) && !collapsed && !self.fixture;
+        let me = self.client.user_id();
+        RowActions {
+            react: in_channel && reactable,
+            reply: reactable,
+            save: in_channel && reactable,
+            pin: in_channel && reactable && self.may_pin(),
+            thread: in_channel
+                && !collapsed
+                && !self.fixture
+                && crate::thread_summary::can_start_thread(row, self.client.server_has_threads()),
+            edit: in_channel && can_edit(row, me),
+            delete: in_channel && can_delete(row, me, self.moderator_role()),
+            copy: !collapsed && !row.body.trim().is_empty(),
+        }
+    }
+
+    /// The author's picture at the head of a group: it opens their profile card.
+    fn render_author_picture(&mut self, row: &MessageView, cx: &mut Context<Self>) -> AnyElement {
+        let size = self.theme.layout.avatar_size;
+        let picture = self.render_avatar(&row.author, size, cx);
+        let author = row.author.clone();
+        div()
+            .id(("msg-author-picture", row.local_id as u64 as usize))
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!(
+                "{}'s profile",
+                shown_name(&author)
+            )))
+            .flex_none()
+            .h(px(size))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, click, window, cx| {
+                cx.stop_propagation();
+                this.toggle_profile_card(author.clone(), Opener::Author, click, window, cx)
+            }))
+            .child(picture)
+            .into_any_element()
+    }
+
+    /// The group's head: the author's name (it opens their profile card), a Bot badge
+    /// for an app's bot, and the time, quiet.
+    fn render_row_header(
+        &self,
+        row: &MessageView,
+        name: SharedString,
+        time: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let t = self.theme;
+        let c = t.colors;
+        let author = row.author.clone();
+        div()
+            .flex()
+            .items_baseline()
+            .gap(Theme::space(2))
+            .child(
+                div()
+                    .id(("msg-author", row.local_id as u64 as usize))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("{name}'s profile")))
+                    .tab_stop(true)
+                    .focus_visible(|s| s.underline())
+                    .text_size(px(t.size.body))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .on_click(cx.listener(move |this, click, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_profile_card(author.clone(), Opener::Author, click, window, cx)
+                    }))
+                    .child(name),
+            )
+            .when(row.author.bot, |head| {
+                head.child(crate::ui::pill::bot_tag(&t))
+            })
+            .child(
+                div()
+                    .text_size(px(t.size.caption))
+                    .text_color(c.muted)
+                    .child(time.to_owned()),
+            )
+    }
+
+    /// The fold over a blocked person's message, with Show.
+    fn render_collapsed(&self, local_id: i64, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let c = t.colors;
+        div()
+            .flex()
+            .gap(Theme::space(2))
+            .text_size(px(t.size.small))
+            .text_color(c.muted)
+            .child("Message from someone you blocked.")
+            .child(
+                form::link(
+                    ("show-blocked", local_id as u64 as usize),
+                    "Show",
+                    c.accent_text,
+                    &t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.shown_anyway.insert(local_id);
+                    cx.notify();
+                })),
+            )
+    }
+
+    /// "Sending…" once a send has taken long, or why it failed with Retry.
+    fn render_delivery(
+        &self,
+        state: &DeliveryState,
+        local_id: i64,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let t = self.theme;
+        let c = t.colors;
+        let line = |color| {
+            div()
+                .flex()
+                .items_center()
+                .gap(Theme::space(1))
+                .text_size(px(t.size.caption))
+                .text_color(color)
+        };
+        match state {
+            DeliveryState::Sent => None,
+            DeliveryState::Pending => Some(
+                line(c.muted)
+                    .child(icon(Icon::Pending, 12.0, c.muted))
+                    .child("Sending…")
+                    .into_any_element(),
+            ),
+            DeliveryState::Failed { reason } => Some(
+                line(c.danger)
+                    .child(icon(Icon::Failed, 12.0, c.danger))
+                    .child(format!("Not sent: {reason}"))
+                    .child(
+                        div()
+                            .id(("retry", local_id as u64 as usize))
+                            .role(Role::Button)
+                            .aria_label("Retry sending")
+                            .tab_stop(true)
+                            .underline()
+                            .cursor_pointer()
+                            .focus_visible(|s| s.border_1().border_color(c.focus_ring))
+                            .on_click(cx.listener(move |this, _, _, cx| this.retry(local_id, cx)))
+                            .flex()
+                            .items_center()
+                            .gap(Theme::space(1))
+                            .child(icon(Icon::Retry, 12.0, c.danger))
+                            .child("Retry"),
+                    )
+                    .into_any_element(),
+            ),
+        }
+    }
+}
+
+/// The name a person goes by here.
+fn shown_name(user: &yapp_protocol::http::UserDto) -> &str {
+    match user.display_name.is_empty() {
+        true => &user.username,
+        false => &user.display_name,
+    }
+}
+
+/// What a screen reader says for a row: who (and that it's a bot: "Poll (bot), 14:02:
+/// …"), when, what (and its files or GIF).
+fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool) -> String {
+    let bot = if row.author.bot { " (bot)" } else { "" };
+    let name = format!("{name}{bot}");
+    if collapsed {
+        return format!("{name}, {time}: message from someone you blocked");
+    }
+    let files = match row.attachments.len() {
+        0 => String::new(),
+        1 => " (1 file)".to_owned(),
+        n => format!(" ({n} files)"),
+    };
+    let gif = match &row.gif {
+        Some(g) if g.title.trim().is_empty() => " (GIF)".to_owned(),
+        Some(g) => format!(" (GIF: {})", g.title.trim()),
+        None => String::new(),
+    };
+    format!(
+        "{name}, {time}: {}{files}{gif}",
+        row.body.chars().take(280).collect::<String>()
+    )
+}
+
+/// A continuation's gutter: its time, shown only while the pointer is on the row.
+fn gutter_time(time: &str, t: &Theme) -> AnyElement {
+    div()
+        .flex_none()
+        .w(px(t.layout.avatar_size))
+        .pt(px(3.0))
+        .text_size(px(t.size.caption))
+        .text_color(gpui::transparent_black())
+        .group_hover(ROW_GROUP, |s| s.text_color(t.colors.muted))
+        .child(time.to_owned())
+        .into_any_element()
+}
+
+/// A label on a hairline across the list: the day, or "New messages".
+fn divider(label: String, line: gpui::Hsla, words: gpui::Hsla, t: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(Theme::space(2))
+        .px(Theme::space(4))
+        .child(div().flex_1().h(px(1.0)).bg(line))
+        .child(
+            div()
+                .px(Theme::space(2))
+                .py(px(1.0))
+                .rounded_full()
+                .border_1()
+                .border_color(line)
+                .bg(t.colors.bg)
+                .text_size(px(t.size.caption))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(words)
+                .child(label),
+        )
+        .child(div().flex_1().h(px(1.0)).bg(line))
+}
+
+/// The day a group of messages was sent.
+fn day_divider(day: String, t: &Theme) -> Div {
+    let c = t.colors;
+    divider(day, c.line, c.muted, t)
+        .pt(Theme::space(4))
+        .pb(Theme::space(1))
+}
+
+/// Where the messages since you last read begin.
+fn new_divider(t: &Theme) -> Div {
+    let c = t.colors;
+    divider("New messages".to_owned(), c.accent, c.accent_text, t).pt(Theme::space(2))
+}

@@ -70,6 +70,7 @@ impl Row {
                 self.username,
                 self.display_name,
                 self.avatar_id,
+                true,
             ),
             manifest,
         })
