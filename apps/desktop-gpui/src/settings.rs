@@ -16,7 +16,7 @@ use yapp_protocol::http::{InviteDto, RateLimitHitDto, SessionDto, UserDto};
 
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
-use crate::form::{self, FocusNextField, FocusPrevField};
+use crate::form;
 use crate::icons::{Icon, icon};
 use crate::profile_editor::{Dismiss, ProfileEditor};
 use crate::remote::Remote;
@@ -423,17 +423,6 @@ impl SettingsPanel {
         }));
     }
 
-    /// Tab and Shift+Tab: between the password fields on Account, and through all the
-    /// controls on other pages (they have no text fields).
-    fn step_focus(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        match self.tab {
-            SettingsTab::Account => form::step_focus(&self.fields(), by, window, cx),
-            // Round inside the dialog, never to the app behind it.
-            _ => form::step_focus_within(&self.focus, by > 0, window, cx),
-        }
-        cx.notify();
-    }
-
     fn fields(&self) -> [Entity<TextInput>; 3] {
         [self.current.clone(), self.new.clone(), self.confirm.clone()]
     }
@@ -576,10 +565,12 @@ impl SettingsPanel {
                                 div()
                                     .id(("session", i))
                                     .role(Role::Button)
+                                    .focusable()
                                     .tab_stop(true)
                                     .text_size(px(t.size.small))
                                     .text_color(c.danger)
                                     .cursor_pointer()
+                                    .focus_visible(|s| s.underline())
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.ask_to_revoke(&session, cx)
                                     }))
@@ -640,10 +631,12 @@ impl SettingsPanel {
                                 div()
                                     .id(("revoke-invite", i))
                                     .role(Role::Button)
+                                    .focusable()
                                     .tab_stop(true)
                                     .text_size(px(t.size.small))
                                     .text_color(c.danger)
                                     .cursor_pointer()
+                                    .focus_visible(|s| s.underline())
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.ask_to_revoke_invite(&invite, cx)
                                     }))
@@ -673,6 +666,7 @@ impl SettingsPanel {
                 .child(
                     div().flex().child(
                         button::primary_button("create-invite", "Copy a new invite link", true, &t)
+                            .focusable()
                             .on_click(cx.listener(|this, _, _, cx| this.create_invite(cx))),
                     ),
                 )
@@ -696,8 +690,9 @@ fn session_title(s: &SessionDto) -> String {
 }
 
 impl Focusable for SettingsPanel {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.current.focus_handle(cx)
+    /// The dialog itself, on every page: Tab goes on from there (#118).
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
@@ -740,9 +735,11 @@ impl SettingsPanel {
             .children(result)
             .child(
                 div().flex().child(
-                    button::primary_button("change-password", button, !self.changing, &t).on_click(
-                        cx.listener(|this, _, window, cx| this.change_password(window, cx)),
-                    ),
+                    button::primary_button("change-password", button, !self.changing, &t)
+                        .focusable()
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.change_password(window, cx)),
+                        ),
                 ),
             )
     }
@@ -782,6 +779,7 @@ impl SettingsPanel {
         div()
             .id(SharedString::from(format!("settings-tab-{}", tab.label())))
             .role(Role::Tab)
+            .focusable()
             .tab_stop(true)
             .px(Theme::space(2))
             .py(px(5.0))
@@ -861,6 +859,7 @@ impl SettingsPanel {
                 div()
                     .id("settings-sign-out")
                     .role(Role::Button)
+                    .focusable()
                     .tab_stop(true)
                     .px(Theme::space(2))
                     .py(px(5.0))
@@ -903,20 +902,11 @@ impl Render for SettingsPanel {
                 None => div().into_any_element(),
             },
         };
-        div()
-            .id("settings")
-            .key_context(form::KEY_CONTEXT)
-            .track_focus(&self.focus)
+        form::trap_focus(div().id("settings"), &self.focus)
             .capture_key_down(cx.listener(|this, ev, _, cx| this.capture_talk_key(ev, cx)))
             .on_action(cx.listener(|this, _: &CloseTopmost, _, cx| this.escape_talk_key(cx)))
             .role(Role::Dialog)
             .aria_label("Settings")
-            .on_action(cx.listener(|this, _: &FocusNextField, window, cx| {
-                this.step_focus(1, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &FocusPrevField, window, cx| {
-                this.step_focus(-1, window, cx);
-            }))
             .w(px(720.0))
             .h(px(560.0))
             .flex()
@@ -943,6 +933,7 @@ impl Render for SettingsPanel {
                         self.tab.label(),
                         None,
                         icon_button("settings-close", Icon::Close, "Close (Esc)", &t)
+                            .focusable()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Dismiss))),
                         &t,
                     ))

@@ -76,9 +76,11 @@ impl SettingsPanel {
                                     ),
                             )
                             .child(
-                                form::link(("unblock", i), "Unblock", c.accent_text, &t).on_click(
-                                    cx.listener(move |this, _, _, cx| this.unblock(id, cx)),
-                                ),
+                                form::link(("unblock", i), "Unblock", c.accent_text, &t)
+                                    .focusable()
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.unblock(id, cx)),
+                                    ),
                             )
                     }),
                 ),

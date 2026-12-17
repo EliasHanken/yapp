@@ -33,6 +33,7 @@ impl SettingsPanel {
             .role(Role::Button)
             .aria_label("Advanced")
             .aria_expanded(open)
+            .focusable()
             .tab_stop(true)
             .flex()
             .items_center()
