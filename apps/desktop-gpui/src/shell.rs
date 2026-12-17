@@ -17,7 +17,9 @@ use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
 use yapp_client_core::cache::{ChannelSummary, DirectView, Timeline, TimelineView, WorkspaceView};
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed, format};
-use yapp_domain::{AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId};
+use yapp_domain::{
+    AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId, WorkspaceId,
+};
 
 use crate::attachments::LocalFile;
 use crate::avatar::ProfileImages;
@@ -1192,6 +1194,25 @@ impl Shell {
         self.open_modal(ModalKind::ChannelEditor, dialog, sub, window, cx);
     }
 
+    /// Show a workspace just joined, in its landing channel if it names one.
+    pub(crate) fn open_joined(
+        &mut self,
+        workspace: WorkspaceId,
+        landing: Option<ChannelId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reload_workspaces();
+        if let Some(i) = self.workspaces.iter().position(|w| w.id == workspace) {
+            self.switch_workspace(i, cx);
+        }
+        if let Some(channel) = landing
+            && self.known_channels().any(|c| c == channel)
+        {
+            self.select_channel(channel, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn open_new_item(
         &mut self,
         item: NewItem,
@@ -1210,14 +1231,7 @@ impl Shell {
                     NewItemEvent::Dismiss => {}
                     NewItemEvent::CreatedChannel(channel) => this.select_channel(*channel, cx),
                     NewItemEvent::OpenWorkspace { workspace, landing } => {
-                        if let Some(i) = this.workspaces.iter().position(|w| w.id == *workspace) {
-                            this.switch_workspace(i, cx);
-                        }
-                        if let Some(channel) = *landing
-                            && this.known_channels().any(|c| c == channel)
-                        {
-                            this.select_channel(channel, cx);
-                        }
+                        this.open_joined(*workspace, *landing, cx)
                     }
                     NewItemEvent::SwitchTo(item) => this.open_new_item(item.clone(), window, cx),
                 }

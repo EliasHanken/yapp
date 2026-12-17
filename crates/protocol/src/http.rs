@@ -264,6 +264,33 @@ impl std::fmt::Debug for JoinWorkspaceRequest {
     }
 }
 
+/// `POST /v1/invites/preview`, with or without a session: what an invite is for, so the
+/// app can ask "Join <workspace>?" before it does anything (beta slice 4). The same rule
+/// and per-address limit as the invite page; it never uses the invite. Every unusable
+/// code gets the same `InvalidInvite`. The code is in the body so it stays out of logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvitePreviewRequest {
+    pub code: String,
+}
+
+impl std::fmt::Debug for InvitePreviewRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InvitePreviewRequest")
+            .field("code", &Redacted)
+            .finish()
+    }
+}
+
+/// The answer to [`InvitePreviewRequest`]: what the invite page shows, no more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvitePreviewResponse {
+    /// `None` for an invite to the server with no workspace.
+    pub workspace_name: Option<String>,
+    /// It makes accounts (else it's for people who have one here).
+    pub creates_accounts: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinWorkspaceResponse {
     pub workspace_id: WorkspaceId,

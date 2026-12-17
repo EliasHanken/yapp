@@ -74,6 +74,25 @@ assert "uses: ./.github/actions/linux-desktop-deps" in workflow and "uses: ./.gi
 
 # Windows signing stays a marked, switched-off hook until an option is chosen.
 assert "vars.YAPP_WINDOWS_SIGNING == 'on'" in workflow and "HOOK" in workflow
+
+# yapp:// links (beta slice 4): every package registers the scheme, and only the
+# release app does on macOS, so the dev build never takes links meant for it.
+url_types = info.get("CFBundleURLTypes", [])
+assert [t["CFBundleURLSchemes"] for t in url_types] == [["yapp"]], url_types
+assert "CFBundleURLTypes" not in open("scripts/dev-app.sh").read(), "the dev build claims no scheme"
+desktop = open("packaging/linux/yapp.desktop").read()
+assert re.search(r"^Exec=yapp %u$", desktop, re.M), "the link reaches the app as its argument"
+assert re.search(r"^MimeType=x-scheme-handler/yapp;$", desktop, re.M)
+iss = open("packaging/windows/yapp.iss").read()
+for line in ("PrivilegesRequired=lowest", "DefaultDirName={autopf}\\YAPP"):
+    assert re.search(rf"^{re.escape(line)}$", iss, re.M), f"per user, no admin: {line}"
+assert "HKLM" not in iss and "HKCR" not in iss, "only the user's own registry"
+assert 'Subkey: "Software\\Classes\\yapp\\shell\\open\\command"' in iss
+assert 'ValueData: """{app}\\YAPP.exe"" ""%1"""' in iss, "the link as one quoted argument"
+assert 'ValueName: "URL Protocol"; ValueData: ""' in iss
+assert "packaging\\windows\\yapp.iss" in workflow and "ISCC.exe isn't on this runner image" in workflow, \
+    "the release builds the installer, and says so plainly when Inno Setup is missing"
+assert "-setup.exe" in workflow and "gh release upload" in workflow
 PY
 say "packaging files: ok"
 

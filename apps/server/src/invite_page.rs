@@ -4,8 +4,8 @@
 //! referrer, never cached. It names the workspace and nothing more about it (not its
 //! members, channels or counts, nor who made the link: a link travels, and its holder
 //! may not be whom it was made for), offers the downloads with the visitor's system
-//! first and, with `--public-origin`, the link to copy (and, once the app handles
-//! `yapp://`, to open in it).
+//! first and, with `--public-origin`, the link to copy and "Open in YAPP"
+//! (`yapp://invite/<host>/<code>`, which the installers register).
 //!
 //! Every unusable code gets the same page, byte for byte, by the same rule as signing up
 //! and joining ([`invites::preview`]). Showing it never uses the invite. The code is in
@@ -48,11 +48,6 @@ static CSP: LazyLock<HeaderValue> = LazyLock::new(|| {
     .unwrap_or_else(|_| HeaderValue::from_static("default-src 'none'"))
 });
 
-/// Whether the app opens `yapp://` links, so the page may offer "Open in YAPP". Off until
-/// the installers register the scheme (beta slice 4's last PR turns it on): until then
-/// the button would do nothing.
-const APP_OPENS_LINKS: bool = false;
-
 /// The one answer for every code that can't be used now.
 const NOT_FOUND: &str = "<h1>This invite link doesn’t work</h1>\
 <p>It may have expired, been used up or been taken back. Ask whoever sent it for a new one.</p>";
@@ -63,6 +58,12 @@ const LIMITED: &str = "<h1>Too many tries</h1>\
 const BROKEN: &str = "<h1>Something went wrong</h1>\
 <p>The server couldn’t look at this invite just now. Try again in a moment.</p>";
 
+/// The per-address limit on looking at invites, which the app's preview shares
+/// (`POST /v1/invites/preview`).
+pub(crate) fn limit_key(client: &Client) -> String {
+    format!("invite_page:{}", client.limit_key())
+}
+
 /// `GET /i/{code}`.
 pub async fn show(
     State(state): State<AppState>,
@@ -70,8 +71,7 @@ pub async fn show(
     headers: HeaderMap,
     Path(code): Path<String>,
 ) -> Response {
-    let key = format!("invite_page:{}", client.limit_key());
-    if let Err(wait) = state.login_ip_limiter.check(&key) {
+    if let Err(wait) = state.login_ip_limiter.check(&limit_key(&client)) {
         let mut r = page(StatusCode::TOO_MANY_REQUESTS, LIMITED);
         if let Ok(v) = HeaderValue::from_str(&wait.0.to_string()) {
             r.headers_mut().insert(header::RETRY_AFTER, v);
@@ -202,7 +202,7 @@ fn invite_body(
         out.push_str("</ul>");
     }
     if let Some(origin) = origin {
-        if APP_OPENS_LINKS && let Some(app) = yapp_protocol::invite::app_link(origin, code) {
+        if let Some(app) = yapp_protocol::invite::app_link(origin, code) {
             out.push_str(&format!(
                 "<p><a class=\"open\" href=\"{}\">Open in YAPP</a></p>",
                 escape(&app)

@@ -138,3 +138,46 @@ async fn joining_with_a_link_says_where_to_land(pool: PgPool) {
     let bob = env.client("bob").await;
     assert_eq!(bob.join_workspace(&plain.link).await.unwrap().landing, None);
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_invite_is_previewed_without_using_it(pool: PgPool) {
+    let env = env(pool).await;
+    let alice = env.client("alice").await;
+    let made = alice
+        .create_workspace_invite(env.s.ws_a, &WorkspaceInvite::sign_up_link(1, 24))
+        .await
+        .unwrap();
+    let code = yapp_protocol::invite::parse(&made.link).unwrap().code;
+    // Before anyone is signed in on that server.
+    let preview = ClientHandle::preview_invite(env.config(env.origin(), "visitor"), &code)
+        .await
+        .unwrap()
+        .expect("this server says");
+    assert_eq!(preview.workspace_name.as_deref(), Some("Workspace A"));
+    // Which server a link is for, as the app checks before offering to join.
+    let origin = env.origin().as_str().trim_end_matches('/').to_owned();
+    assert!(alice.serves(&origin));
+    assert!(!alice.serves("https://chat.example.org"));
+    assert_eq!(
+        alice.server_host(),
+        origin.trim_start_matches("http://"),
+        "host and port"
+    );
+    assert!(preview.creates_accounts);
+    // Its one use is still there.
+    ClientHandle::register(
+        env.config(env.origin(), "dana"),
+        NewAccount {
+            invite: &made.link,
+            username: "dana",
+            display_name: "Dana Doe",
+            password: NEW_PW,
+        },
+    )
+    .await
+    .unwrap();
+    let e = ClientHandle::preview_invite(env.config(env.origin(), "visitor"), &code)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, ClientError::InvalidInvite), "used up: {e:?}");
+}

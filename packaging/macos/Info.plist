@@ -20,6 +20,17 @@
   <key>NSHighResolutionCapable</key><true/>
   <!-- Voice channels and the microphone test. Screen sharing uses ScreenCaptureKit's
        system picker, which needs no usage string; the camera isn't used. -->
+  <!-- yapp://invite/<host>/<code> links open the app, which asks before anything
+       happens (apps/desktop-gpui/src/app_links.rs). The dev build doesn't claim the
+       scheme, so it never takes links meant for the installed app. -->
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>dev.yapp.desktop.invite</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>CFBundleURLSchemes</key><array><string>yapp</string></array>
+    </dict>
+  </array>
   <key>NSMicrophoneUsageDescription</key><string>YAPP sends your voice to the people in your voice channel.</string>
 </dict>
 </plist>

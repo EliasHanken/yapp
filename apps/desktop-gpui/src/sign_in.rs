@@ -12,6 +12,7 @@ use gpui::{
 };
 use url::Url;
 use yapp_client_core::{ClientConfig, ClientHandle, NewAccount, SignedUp};
+use yapp_protocol::invite::AppInvite;
 
 use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
@@ -72,6 +73,8 @@ pub struct SignIn {
     codes: Option<(Entity<RecoverySheet>, ClientHandle, Subscription)>,
     /// Why the user is here, e.g. their session was signed out elsewhere.
     notice: Option<String>,
+    /// A join-only invite link that asked to sign in first: asked about again after.
+    follow_up: Option<AppInvite>,
     error: Option<String>,
     busy: bool,
     focus: FocusHandle,
@@ -159,6 +162,7 @@ impl SignIn {
             recovery_code,
             codes: None,
             notice,
+            follow_up: None,
             error: None,
             busy: false,
             focus: cx.focus_handle(),
@@ -216,6 +220,45 @@ impl SignIn {
             Mode::Register | Mode::Recover => Mode::SignIn,
         };
         self.set_mode(to, window, cx);
+    }
+
+    /// An invite link the person chose to use (`invite_offer`): its server goes in, and
+    /// then either the sign-up form with the invite, or, for a link that makes no
+    /// accounts, signing in, after which it's asked about again ([`Self::take_follow_up`]).
+    pub fn use_invite(
+        &mut self,
+        invite: &AppInvite,
+        creates_accounts: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.server
+            .update(cx, |i, cx| i.set_text(invite.origin.clone(), cx));
+        let mode = match creates_accounts {
+            true => {
+                let link = yapp_protocol::invite::link(&invite.origin, &invite.code);
+                self.invite.update(cx, |i, cx| i.set_text(link, cx));
+                self.follow_up = None;
+                Mode::Register
+            }
+            false => {
+                self.follow_up = Some(invite.clone());
+                Mode::SignIn
+            }
+        };
+        self.set_mode(mode, window, cx);
+        self.notice = Some(format!("This invite is for {}.", invite.host));
+        // The server and invite are in; what's left is the person's own.
+        let first = match mode {
+            Mode::Register => self.display_name.clone(),
+            _ => self.username.clone(),
+        };
+        window.focus(&first.focus_handle(cx), cx);
+    }
+
+    /// The invite to ask about again once signed in.
+    pub fn take_follow_up(&mut self) -> Option<AppInvite> {
+        self.follow_up.take()
     }
 
     fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
