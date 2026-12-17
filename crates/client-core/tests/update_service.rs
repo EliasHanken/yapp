@@ -287,3 +287,80 @@ fn a_pre_release_starts_on_the_beta_channel() {
     assert_eq!(default_channel(&version("0.4.0-beta.2")), Channel::Beta);
     assert_eq!(default_channel(&version("1.0.0")), Channel::Stable);
 }
+
+/// `start`, but with `extra_root_certs` that can't be read: the check can't be made.
+fn start_broken(dir: &Path) -> Updater {
+    Updater::start(
+        &tokio::runtime::Handle::current(),
+        UpdaterConfig {
+            check: UpdateCheckConfig {
+                source: UpdateSource::new("https://localhost:1/desktop/").unwrap(),
+                keys: trusted(),
+                app_version: RUNNING.parse().unwrap(),
+                timeout: Duration::from_secs(5),
+                extra_root_certs: vec![Vec::new()],
+            },
+            platform: Platform::LinuxX86_64,
+            install: None,
+            system: Arc::new(RealSystem::default()),
+            state_dir: dir.join("state"),
+            first_check: None,
+        },
+    )
+}
+
+#[tokio::test]
+async fn an_updater_that_cant_run_says_why_and_takes_no_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let u = start_broken(dir.path());
+    let mut changes = u.subscribe();
+    let status = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let s = changes.borrow_and_update().clone();
+            if s != UpdateStatus::NotChecked {
+                return s;
+            }
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(status, UpdateStatus::CantRun(_)), "{status:?}");
+
+    u.set_channel(Channel::Beta);
+    u.check_now();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        u.channel(),
+        Channel::Stable,
+        "the channel shown doesn't change"
+    );
+    assert!(
+        !dir.path().join("state/channel").exists(),
+        "nor is it saved"
+    );
+    assert!(matches!(u.status(), UpdateStatus::CantRun(_)));
+}
+
+#[tokio::test]
+async fn what_the_last_swap_set_aside_is_removed_at_start() {
+    let h = host(Routes::new(), false);
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("YAPP.exe");
+    let aside = dir.path().join(".YAPP.exe.old");
+    std::fs::write(&app, "new").unwrap();
+    std::fs::write(&aside, "old").unwrap();
+    let _u = start(
+        &h,
+        dir.path(),
+        Some(Install::new(InstallKind::WindowsExe, app.clone())),
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while aside.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the old copy goes");
+    assert_eq!(std::fs::read(&app).unwrap(), b"new");
+}

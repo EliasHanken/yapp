@@ -552,6 +552,16 @@ impl Shell {
         shell
     }
 
+    /// Redraw the open dialog, which reads the client while rendering (Settings' Voice
+    /// page, About's restart button).
+    fn redraw_modal(&self, cx: &mut Context<Self>) {
+        if let Some(modal) = &self.modal {
+            let page = modal.view.entity_id();
+            let app: &mut gpui::App = cx;
+            app.notify(page);
+        }
+    }
+
     /// "Restart to update": never during a call or a share; the drafts are saved first,
     /// then the new app starts as this one quits.
     fn restart_to_update(&mut self, cx: &mut Context<Self>) {
@@ -562,6 +572,10 @@ impl Shell {
         let Some(updates) = crate::updates::updates(cx) else {
             return;
         };
+        // One restart, however often it's clicked.
+        if !updates.update(cx, |u, _| u.begin_restart()) {
+            return;
+        }
         self.keep_drafts_now(cx);
         let saved = self.drafts.flush();
         cx.spawn(async move |_, cx| {
@@ -680,6 +694,8 @@ impl Shell {
                 if self.connection_quality().is_none() {
                     self.call_details.close();
                 }
+                // About's "Restart to update" waits for the call to end.
+                self.redraw_modal(cx);
             }
             // The call details go with the connection bars: a call that ends or loses its
             // numbers closes them, so they don't come back by themselves next call.
@@ -697,11 +713,7 @@ impl Shell {
             // Settings' Voice page reads the devices and noise suppression while
             // rendering: redraw it if open.
             Some(ClientEvent::AudioDevicesChanged | ClientEvent::NoiseSuppressionChanged) => {
-                if let Some(modal) = &self.modal {
-                    let page = modal.view.entity_id();
-                    let app: &mut gpui::App = cx;
-                    app.notify(page);
-                }
+                self.redraw_modal(cx)
             }
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
             // How apps are answering, and their answers only you see, are read while
@@ -713,6 +725,8 @@ impl Shell {
             }
             Some(ClientEvent::ShareChanged) => {
                 self.your_share.changed(self.client.screen_share());
+                // About's "Restart to update" waits for the share to end.
+                self.redraw_modal(cx);
             }
             // Many a second: redraws only for a share on screen (it notifies itself).
             Some(ClientEvent::ShareFrame { user_id }) => {

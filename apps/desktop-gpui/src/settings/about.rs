@@ -100,7 +100,7 @@ impl SettingsPanel {
         let (line, channel, restart_failed) = match &self.updates {
             Some(u) => {
                 let u = u.read(cx);
-                (u.line(), u.channel(), u.restart_failed.clone())
+                (u.line(), u.channel(), u.restart_error().map(str::to_owned))
             }
             None => (updates::no_updates_line(), None, None),
         };
@@ -198,7 +198,7 @@ impl SettingsPanel {
 
     fn choose_channel(&mut self, channel: Channel, cx: &mut Context<Self>) {
         if let Some(u) = &self.updates {
-            u.update(cx, |u, cx| u.set_channel(channel, cx));
+            u.update(cx, |u, _| u.set_channel(channel));
         }
     }
 }

@@ -13,7 +13,7 @@ use yapp_updater::{
     TrustedKeys, Update, UpdateSource, Version, decide,
 };
 
-use super::swap::{Install, Installer, ManualReason, SwapError, System, can_swap};
+use super::swap::{Install, Installer, ManualReason, SwapError, System, can_swap, finish_previous};
 use super::{CheckError, DownloadFailure, SerialStore, StoreError, UpdateCheck, UpdateCheckConfig};
 
 /// What the updater last did, as Settings › About says it.
@@ -35,6 +35,9 @@ pub enum UpdateStatus {
     Paused(Pause),
     /// This check failed; another follows on the schedule.
     Failed(Failure),
+    /// The updater couldn't start (its HTTPS client couldn't be made): nothing is
+    /// checked, and nothing asked of it is done.
+    CantRun(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,11 +169,20 @@ impl Updater {
         let (channel_tx, channel_rx) = watch::channel(channel);
         let check = UpdateCheck::new(config.check.clone());
         rt.spawn(async move {
+            // What the last swap set aside (the old app, ~40 MB) goes now that it isn't
+            // running; never the running app.
+            if let Some(install) = config.install.clone() {
+                let sys = Arc::clone(&config.system);
+                let _ =
+                    tokio::task::spawn_blocking(move || finish_previous(sys.as_ref(), &install))
+                        .await;
+            }
             match check {
                 Ok(check) => run(config, check, inbox, status_tx, channel_tx).await,
                 Err(e) => {
                     tracing::warn!("the update check can't start: {e}");
-                    status_tx.send_replace(UpdateStatus::Failed(Failure::Unreachable));
+                    // `inbox` goes with this task: commands are dropped, the channel kept.
+                    status_tx.send_replace(UpdateStatus::CantRun(e.to_string()));
                 }
             }
         });

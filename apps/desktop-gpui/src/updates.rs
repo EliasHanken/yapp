@@ -73,6 +73,9 @@ pub(crate) fn update_line(status: &UpdateStatus) -> UpdateLine {
              YAPP again to fix it.",
             Some(Download),
         ),
+        UpdateStatus::CantRun(why) => {
+            line(format!("Updates can't run in this build: {why}."), None)
+        }
         UpdateStatus::Failed(failure) => match failure {
             Failure::Unreachable => line(
                 format!("Couldn't reach the update server. {later}"),
@@ -174,9 +177,8 @@ pub(crate) fn shows_dot(status: &UpdateStatus) -> bool {
     )
 }
 
-/// How to start the new app once this one (process `pid`) has quit. On macOS and Linux a
-/// shell waits for the old process to end, then opens the new app; on Windows the new
-/// exe starts at once (the old one is quitting).
+/// How to start the new app once this one (process `pid`) has quit: a shell (PowerShell
+/// on Windows) waits for the old process to end, then opens the new app.
 pub(crate) fn relaunch(install: &Install, pid: u32) -> Command {
     let wait_then = |open: &str| {
         let mut cmd = Command::new("/bin/sh");
@@ -191,7 +193,18 @@ pub(crate) fn relaunch(install: &Install, pid: u32) -> Command {
     match install.kind() {
         InstallKind::MacBundle => wait_then("/usr/bin/open"),
         InstallKind::LinuxAppImage => wait_then(""),
-        InstallKind::WindowsExe => Command::new(install.app()),
+        InstallKind::WindowsExe => {
+            // Windows' own PowerShell waits for this process, so two never share the
+            // cache and session (*to verify on the beta's Windows versions*).
+            let app = install.app().to_string_lossy().replace('\'', "''");
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command"])
+                .arg(format!(
+                    "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
+                 Start-Process -FilePath '{app}'"
+                ));
+            cmd
+        }
     }
 }
 
@@ -200,9 +213,10 @@ pub(crate) struct Updates {
     updater: Option<Updater>,
     install: Option<Install>,
     status: UpdateStatus,
-    channel: Channel,
+    /// A restart is under way: further clicks do nothing.
+    restarting: bool,
     /// Why the last "Restart to update" didn't restart.
-    pub restart_failed: Option<String>,
+    restart_error: Option<String>,
     _watch: Option<Task<()>>,
 }
 
@@ -211,6 +225,18 @@ struct AppUpdates(Entity<Updates>);
 impl Global for AppUpdates {}
 
 impl Updates {
+    #[cfg(test)]
+    pub fn without_updater() -> Updates {
+        Updates {
+            updater: None,
+            install: None,
+            status: UpdateStatus::NotChecked,
+            restarting: false,
+            restart_error: None,
+            _watch: None,
+        }
+    }
+
     pub fn line(&self) -> UpdateLine {
         match self.updater {
             Some(_) => update_line(&self.status),
@@ -222,9 +248,13 @@ impl Updates {
         &self.status
     }
 
-    /// The channel followed, if this build checks for updates at all.
+    /// The channel followed, as the updater keeps it; none when there's no updater
+    /// running (a build without updates, or one that can't run).
     pub fn channel(&self) -> Option<Channel> {
-        self.updater.as_ref().map(|_| self.channel)
+        match (&self.updater, &self.status) {
+            (_, UpdateStatus::CantRun(_)) | (None, _) => None,
+            (Some(u), _) => Some(u.channel()),
+        }
     }
 
     pub fn check_now(&mut self) {
@@ -233,24 +263,42 @@ impl Updates {
         }
     }
 
-    pub fn set_channel(&mut self, channel: Channel, cx: &mut Context<Self>) {
+    /// Ask the updater to follow `channel`; About shows it once the updater has it.
+    pub fn set_channel(&mut self, channel: Channel) {
         if let Some(u) = &self.updater {
             u.set_channel(channel);
-            self.channel = channel;
-            cx.notify();
         }
+    }
+
+    pub fn restart_error(&self) -> Option<&str> {
+        self.restart_error.as_deref()
+    }
+
+    /// Claim the restart: false if one is already under way.
+    pub fn begin_restart(&mut self) -> bool {
+        !std::mem::replace(&mut self.restarting, true)
+    }
+
+    /// The restart didn't happen, for `why`: say so, and let it be tried again.
+    pub fn restart_failed(&mut self, why: String) {
+        self.restarting = false;
+        self.restart_error = Some(why);
     }
 
     /// Start the new app after this one quits, then quit. A failure is kept for About.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         let Some(install) = &self.install else {
+            self.restart_failed(
+                "YAPP doesn't know where it's installed. Quit and open it again.".into(),
+            );
+            cx.notify();
             return;
         };
         match relaunch(install, std::process::id()).spawn() {
             Ok(_) => cx.quit(),
             Err(e) => {
                 log::warn!("restarting for the update: {e}");
-                self.restart_failed = Some(format!(
+                self.restart_failed(format!(
                     "YAPP couldn't restart itself: {e}. Quit and open it again."
                 ));
                 cx.notify();
@@ -307,13 +355,13 @@ pub(crate) fn start(rt: &tokio::runtime::Handle, data_dir: &Path, cx: &mut App) 
             })
         });
         Updates {
-            channel: updater.as_ref().map_or(Channel::Stable, Updater::channel),
             status: updater
                 .as_ref()
                 .map_or(UpdateStatus::NotChecked, Updater::status),
             updater,
             install,
-            restart_failed: None,
+            restarting: false,
+            restart_error: None,
             _watch: watch,
         }
     });
@@ -391,6 +439,7 @@ mod tests {
         ] {
             all.push(UpdateStatus::Failed(failure));
         }
+        all.push(UpdateStatus::CantRun("no TLS roots".into()));
         all
     }
 
@@ -420,7 +469,9 @@ mod tests {
         for status in every_status() {
             let action = update_line(&status).action;
             let expected = match &status {
-                UpdateStatus::Checking | UpdateStatus::Downloading(_) => None,
+                UpdateStatus::Checking
+                | UpdateStatus::Downloading(_)
+                | UpdateStatus::CantRun(_) => None,
                 UpdateStatus::ReadyToRestart(_) => Some(UpdateAction::Restart),
                 UpdateStatus::Manual { .. }
                 | UpdateStatus::Paused(Pause::DamagedSerials)
@@ -531,7 +582,48 @@ mod tests {
                 "/Applications/YAPP.app",
             ]
         );
-        let windows = Install::new(InstallKind::WindowsExe, PathBuf::from("C:/YAPP/YAPP.exe"));
-        assert_eq!(relaunch(&windows, 1).get_program(), "C:/YAPP/YAPP.exe");
+    }
+
+    #[test]
+    fn on_windows_the_new_exe_starts_only_after_this_one_has_quit() {
+        let windows = Install::new(
+            InstallKind::WindowsExe,
+            PathBuf::from("C:/Users/O'Neil/YAPP/YAPP.exe"),
+        );
+        let cmd = relaunch(&windows, 4242);
+        assert_eq!(cmd.get_program(), "powershell.exe");
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Wait-Process -Id 4242 -ErrorAction SilentlyContinue; \
+                 Start-Process -FilePath 'C:/Users/O''Neil/YAPP/YAPP.exe'",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_second_click_on_restart_does_nothing() {
+        let mut updates = Updates::without_updater();
+        assert!(updates.begin_restart());
+        assert!(!updates.begin_restart(), "already restarting");
+        updates.restart_failed("no shell".into());
+        assert!(
+            updates.begin_restart(),
+            "a failed restart can be tried again"
+        );
+    }
+
+    #[test]
+    fn an_updater_that_cant_run_says_why_and_offers_nothing() {
+        let line = update_line(&UpdateStatus::CantRun("no TLS roots".into()));
+        assert_eq!(line.text, "Updates can't run in this build: no TLS roots.");
+        assert_eq!(line.action, None);
     }
 }
