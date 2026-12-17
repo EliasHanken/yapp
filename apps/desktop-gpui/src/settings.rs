@@ -11,18 +11,24 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
-use yapp_domain::{InviteId, SessionId, WorkspaceId};
+use yapp_domain::{InviteId, Role as WorkspaceRole, SessionId, WorkspaceId};
 use yapp_protocol::http::{InviteDto, RateLimitHitDto, SessionDto, UserDto};
 
+use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::profile_editor::{Dismiss, ProfileEditor};
 use crate::remote::Remote;
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
+use crate::ui::button;
+use crate::ui::icon_button::icon_button;
+use crate::ui::section_label::section_label;
 
+mod appearance;
+mod apps;
 mod check;
 mod notifications;
 mod safety;
@@ -37,10 +43,12 @@ pub enum SettingsTab {
     Account,
     Devices,
     Blocked,
+    Appearance,
     Voice,
     Sharing,
     Sounds,
     Notifications,
+    Apps,
     Invites,
     RateLimits,
 }
@@ -53,8 +61,9 @@ pub struct TabGroup {
 }
 
 impl SettingsTab {
-    /// The menu's sections for this person, without empty ones.
-    pub fn groups(instance_admin: bool) -> Vec<TabGroup> {
+    /// The menu's sections for this person, without empty ones: `manages_workspace`
+    /// when they own or administer the open workspace.
+    pub fn groups(instance_admin: bool, manages_workspace: bool) -> Vec<TabGroup> {
         let groups = [
             TabGroup {
                 title: "You",
@@ -68,11 +77,20 @@ impl SettingsTab {
             TabGroup {
                 title: "This device",
                 tabs: vec![
+                    SettingsTab::Appearance,
                     SettingsTab::Voice,
                     SettingsTab::Sharing,
                     SettingsTab::Sounds,
                     SettingsTab::Notifications,
                 ],
+            },
+            TabGroup {
+                title: "This workspace",
+                tabs: if manages_workspace {
+                    vec![SettingsTab::Apps]
+                } else {
+                    Vec::new()
+                },
             },
             TabGroup {
                 title: "This server",
@@ -91,11 +109,13 @@ impl SettingsTab {
             SettingsTab::Profile => Icon::Profile,
             SettingsTab::Account => Icon::Account,
             SettingsTab::Devices => Icon::Devices,
-            SettingsTab::Blocked => Icon::Blocked,
+            SettingsTab::Blocked => Icon::Block,
+            SettingsTab::Appearance => Icon::Appearance,
             SettingsTab::Voice => Icon::Mic,
             SettingsTab::Sharing => Icon::Share,
             SettingsTab::Sounds => Icon::Voice,
             SettingsTab::Notifications => Icon::ChannelUnmuted,
+            SettingsTab::Apps => Icon::Apps,
             SettingsTab::Invites => Icon::Invites,
             SettingsTab::RateLimits => Icon::RateLimits,
         }
@@ -107,10 +127,12 @@ impl SettingsTab {
             SettingsTab::Account => "Account",
             SettingsTab::Devices => "Devices",
             SettingsTab::Blocked => "Blocked",
+            SettingsTab::Appearance => "Appearance",
             SettingsTab::Voice => "Voice",
             SettingsTab::Sharing => "Sharing",
             SettingsTab::Sounds => "Sounds",
             SettingsTab::Notifications => "Notifications",
+            SettingsTab::Apps => "Apps",
             SettingsTab::Invites => "Invites",
             SettingsTab::RateLimits => "Rate limits",
         }
@@ -119,8 +141,10 @@ impl SettingsTab {
 
 pub enum SettingsEvent {
     Dismiss,
-    /// Sign this device out (the shell owns the session).
+    /// Sign this device out (the shell owns the session, and asks first).
     SignOut,
+    /// Ask this before doing it (the shell shows the question).
+    Confirm(Confirmation),
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
@@ -156,8 +180,12 @@ pub struct SettingsPanel {
     sounds_result: Option<String>,
     /// Why the last notification setting didn't save.
     notifications_result: Option<String>,
+    /// Why the last appearance choice didn't save.
+    appearance_result: Option<String>,
     tab: SettingsTab,
     profile: Entity<ProfileEditor>,
+    /// The open workspace's apps; `None` unless you own or administer it.
+    apps: Option<Entity<apps::AppsPage>>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
@@ -206,6 +234,7 @@ impl SettingsPanel {
         client: ClientHandle,
         theme: Theme,
         workspace: Option<(WorkspaceId, String)>,
+        role: Option<WorkspaceRole>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -228,6 +257,18 @@ impl SettingsPanel {
                 cx.emit(SettingsEvent::Dismiss)
             }));
         }
+        // Owners and admins manage apps, as they do channels (the server checks again).
+        let apps = workspace
+            .clone()
+            .filter(|_| role.is_some_and(WorkspaceRole::manages_channels))
+            .map(|ws| cx.new(|_| apps::AppsPage::new(rt.clone(), client.clone(), theme, ws)));
+        if let Some(apps) = &apps {
+            subs.push(
+                cx.subscribe(apps, |_, _, event: &apps::AppsEvent, cx| match event {
+                    apps::AppsEvent::Confirm(c) => cx.emit(SettingsEvent::Confirm(c.clone())),
+                }),
+            );
+        }
         let voice = voice::VoicePage::new(theme, cx);
         let mut panel = SettingsPanel {
             theme,
@@ -248,8 +289,10 @@ impl SettingsPanel {
             voice,
             sounds_result: None,
             notifications_result: None,
+            appearance_result: None,
             tab: SettingsTab::Profile,
             profile,
+            apps,
             focus: cx.focus_handle(),
             _subs: subs,
             _tasks: Vec::new(),
@@ -258,6 +301,22 @@ impl SettingsPanel {
         panel.load_invites_if_admin(cx);
         panel.load_blocked(cx);
         panel
+    }
+
+    /// Draw in `theme` from now on, with everything this panel holds: the appearance
+    /// changed while it's open.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        let colors = input_colors(&theme);
+        for input in self.fields() {
+            input.update(cx, |i, cx| i.set_colors(colors, cx));
+        }
+        self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
+        self.voice.set_theme(theme, cx);
+        if let Some(apps) = &self.apps {
+            apps.update(cx, |a, cx| a.set_theme(theme, cx));
+        }
+        cx.notify();
     }
 
     /// `unix_seconds` as a date and time in the system time zone.
@@ -317,12 +376,12 @@ impl SettingsPanel {
             let _ = this.update(cx, |this, cx| {
                 this.invite_result = Some(match created {
                     Ok(Ok(created)) => {
+                        let local = local_link_note(&created.link);
                         cx.write_to_clipboard(ClipboardItem::new_string(created.link));
-                        Ok(
+                        Ok(format!(
                             "Invite link copied. Send it to the person you're inviting: it \
-                            works once, for 7 days, and isn't shown again."
-                                .into(),
-                        )
+                            works once, for 7 days, and isn't shown again.{local}"
+                        ))
                     }
                     Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
                     Err(e) => Err(e.to_string()),
@@ -331,6 +390,20 @@ impl SettingsPanel {
                 cx.notify();
             });
         }));
+    }
+
+    /// Revoke `invite`, once you've said yes.
+    fn ask_to_revoke_invite(&mut self, invite: &InviteDto, cx: &mut Context<Self>) {
+        let ask = asks::revoke_invite(
+            invite.workspace_name.as_deref(),
+            invite.uses,
+            invite.max_uses,
+        );
+        let id = invite.id;
+        let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
+            this.revoke_invite(id, cx)
+        });
+        cx.emit(SettingsEvent::Confirm(confirmation));
     }
 
     fn revoke_invite(&mut self, id: InviteId, cx: &mut Context<Self>) {
@@ -375,6 +448,15 @@ impl SettingsPanel {
                 cx.notify();
             });
         }));
+    }
+
+    /// Sign out the device `session`, once you've said yes.
+    fn ask_to_revoke(&mut self, session: &SessionDto, cx: &mut Context<Self>) {
+        let ask = asks::sign_out_device(&session_title(session));
+        let id = session.id;
+        let confirmation =
+            Confirmation::new(ask, cx, move |this: &mut Self, _, cx| this.revoke(id, cx));
+        cx.emit(SettingsEvent::Confirm(confirmation));
     }
 
     fn revoke(&mut self, id: SessionId, cx: &mut Context<Self>) {
@@ -451,11 +533,11 @@ impl SettingsPanel {
         let c = t.colors;
         let body =
             match &self.sessions {
-                Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+                Remote::Loading => div().text_color(c.muted).child("Loading…"),
                 Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
                 Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
                     list.iter().enumerate().map(|(i, s)| {
-                        let id = s.id;
+                        let session = s.clone();
                         let signed_in = jiff::Timestamp::from_second(s.created_at.unix_timestamp())
                             .map(|ts| {
                                 ts.to_zoned(self.tz.clone())
@@ -480,7 +562,7 @@ impl SettingsPanel {
                                     .child(
                                         div()
                                             .text_size(px(t.size.caption))
-                                            .text_color(c.ink_muted)
+                                            .text_color(c.muted)
                                             .child(format!("Signed in {signed_in}")),
                                     ),
                             )
@@ -488,7 +570,7 @@ impl SettingsPanel {
                                 div()
                                     .id(("session", i))
                                     .text_size(px(t.size.caption))
-                                    .text_color(c.ink_muted)
+                                    .text_color(c.muted)
                                     .child("This device")
                             } else {
                                 div()
@@ -498,9 +580,9 @@ impl SettingsPanel {
                                     .text_size(px(t.size.small))
                                     .text_color(c.danger)
                                     .cursor_pointer()
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| this.revoke(id, cx)),
-                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.ask_to_revoke(&session, cx)
+                                    }))
                                     .child("Sign out")
                             })
                     }),
@@ -522,58 +604,56 @@ impl SettingsPanel {
         };
         let list =
             match invites {
-                Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+                Remote::Loading => div().text_color(c.muted).child("Loading…"),
                 Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
                 Remote::Loaded(list) if list.is_empty() => {
-                    div().text_color(c.ink_muted).child("No open invites.")
+                    div().text_color(c.muted).child("No open invites.")
                 }
-                Remote::Loaded(list) => {
-                    div().flex().flex_col().gap(Theme::space(2)).children(
-                        list.iter().enumerate().map(|(i, inv)| {
-                            let id = inv.id;
-                            let place = inv.workspace_name.clone().unwrap_or("No workspace".into());
-                            let detail = format!(
-                                "{}/{} used · expires {}",
-                                inv.uses,
-                                inv.max_uses,
-                                self.local_time(inv.expires_at.unix_timestamp())
-                            );
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(Theme::space(3))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .child(div().font_weight(FontWeight::MEDIUM).child(place))
-                                        .child(
-                                            div()
-                                                .text_size(px(t.size.caption))
-                                                .text_color(c.ink_muted)
-                                                .child(detail),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id(("revoke-invite", i))
-                                        .role(Role::Button)
-                                        .tab_stop(true)
-                                        .text_size(px(t.size.small))
-                                        .text_color(c.danger)
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.revoke_invite(id, cx)
-                                        }))
-                                        .child("Revoke"),
-                                )
-                        }),
-                    )
-                }
+                Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
+                    list.iter().enumerate().map(|(i, inv)| {
+                        let invite = inv.clone();
+                        let place = inv.workspace_name.clone().unwrap_or("No workspace".into());
+                        let detail = format!(
+                            "{}/{} used · expires {}",
+                            inv.uses,
+                            inv.max_uses,
+                            self.local_time(inv.expires_at.unix_timestamp())
+                        );
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(Theme::space(3))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().font_weight(FontWeight::MEDIUM).child(place))
+                                    .child(
+                                        div()
+                                            .text_size(px(t.size.caption))
+                                            .text_color(c.muted)
+                                            .child(detail),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(("revoke-invite", i))
+                                    .role(Role::Button)
+                                    .tab_stop(true)
+                                    .text_size(px(t.size.small))
+                                    .text_color(c.danger)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.ask_to_revoke_invite(&invite, cx)
+                                    }))
+                                    .child("Revoke"),
+                            )
+                    }),
+                ),
             };
         let result = self.invite_result.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.ink_muted).child(msg),
+            Ok(msg) => div().text_color(c.muted).child(msg),
             Err(e) => div()
                 .text_color(c.danger)
                 .font_weight(FontWeight::MEDIUM)
@@ -587,12 +667,12 @@ impl SettingsPanel {
                 .gap(Theme::space(3))
                 .child(
                     div()
-                        .text_color(c.ink_muted)
+                        .text_color(c.muted)
                         .child(format!("People can only join with an invite link.{joins}")),
                 )
                 .child(
                     div().flex().child(
-                        form::primary_button("create-invite", "Copy a new invite link", true, &t)
+                        button::primary_button("create-invite", "Copy a new invite link", true, &t)
                             .on_click(cx.listener(|this, _, _, cx| this.create_invite(cx))),
                     ),
                 )
@@ -635,7 +715,7 @@ impl SettingsPanel {
             "Change password".into()
         };
         let result = self.password_result.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.ink_muted).child(msg),
+            Ok(msg) => div().text_color(c.muted).child(msg),
             Err(e) => div()
                 .text_color(c.danger)
                 .font_weight(FontWeight::MEDIUM)
@@ -660,7 +740,7 @@ impl SettingsPanel {
             .children(result)
             .child(
                 div().flex().child(
-                    form::primary_button("change-password", button, !self.changing, &t).on_click(
+                    button::primary_button("change-password", button, !self.changing, &t).on_click(
                         cx.listener(|this, _, window, cx| this.change_password(window, cx)),
                     ),
                 ),
@@ -677,6 +757,9 @@ impl SettingsPanel {
         self.tab = tab;
         if tab == SettingsTab::Voice {
             self.voice_page_opened(cx);
+        }
+        if let (SettingsTab::Apps, Some(apps)) = (tab, &self.apps) {
+            apps.update(cx, |a, cx| a.reload(cx));
         }
         cx.notify();
     }
@@ -701,10 +784,10 @@ impl SettingsPanel {
                 gpui::transparent_black()
             })
             .when(selected, |d| {
-                d.bg(c.surface_hover).font_weight(FontWeight::SEMIBOLD)
+                d.bg(c.selected).font_weight(FontWeight::SEMIBOLD)
             })
-            .hover(|s| s.bg(c.surface_hover))
-            .focus_visible(|s| s.bg(c.surface_hover))
+            .hover(|s| s.bg(c.hover))
+            .focus_visible(|s| s.bg(c.hover))
             .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
             .flex()
             .items_center()
@@ -712,7 +795,7 @@ impl SettingsPanel {
             .child(icon(
                 tab.icon(),
                 15.0,
-                if selected { c.ink } else { c.ink_muted },
+                if selected { c.text } else { c.muted },
             ))
             .child(tab.label())
     }
@@ -721,7 +804,7 @@ impl SettingsPanel {
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let groups = SettingsTab::groups(self.invites.is_some());
+        let groups = SettingsTab::groups(self.invites.is_some(), self.apps.is_some());
         div()
             .flex_none()
             .w(px(168.0))
@@ -729,7 +812,7 @@ impl SettingsPanel {
             // GPUI clips children to a rectangle, not to the panel's rounded corners:
             // follow them (concentric, inside the 1 px border).
             .rounded_l(px(t.radius.md - 1.0))
-            .bg(c.surface_side)
+            .bg(c.sidebar)
             .border_r_1()
             .border_color(c.line)
             .p(Theme::space(3))
@@ -748,7 +831,7 @@ impl SettingsPanel {
                             .border_color(c.line)
                     })
                     .child(
-                        form::section_heading(group.title, &t)
+                        section_label(group.title, &t)
                             .px(Theme::space(2))
                             .pb(px(4.0)),
                     )
@@ -760,7 +843,7 @@ impl SettingsPanel {
                     .px(Theme::space(2))
                     .pb(Theme::space(2))
                     .text_size(px(t.size.caption))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .truncate()
                     .child(format!("@{}", self.client.user().username)),
             )
@@ -777,8 +860,8 @@ impl SettingsPanel {
                     .gap(Theme::space(2))
                     .text_color(c.danger)
                     .cursor_pointer()
-                    .hover(|s| s.bg(c.surface_hover))
-                    .focus_visible(|s| s.bg(c.surface_hover))
+                    .hover(|s| s.bg(c.hover))
+                    .focus_visible(|s| s.bg(c.hover))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::SignOut)))
                     .child(icon(Icon::SignOut, 15.0, c.danger))
                     .child("Sign out"),
@@ -795,11 +878,16 @@ impl Render for SettingsPanel {
             SettingsTab::Account => self.render_password(window, cx).into_any_element(),
             SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
             SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),
+            SettingsTab::Appearance => self.render_appearance(cx).into_any_element(),
             SettingsTab::Voice => self.render_voice(cx).into_any_element(),
             SettingsTab::Sharing => self.render_sharing().into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
             SettingsTab::Notifications => self.render_notifications(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits().into_any_element(),
+            SettingsTab::Apps => match &self.apps {
+                Some(apps) => apps.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             SettingsTab::Invites => match self.render_invites(cx) {
                 Some(invites) => invites.into_any_element(),
                 None => div().into_any_element(),
@@ -825,8 +913,8 @@ impl Render for SettingsPanel {
             .border_1()
             .border_color(c.line)
             .overflow_hidden()
-            .bg(c.surface_base)
-            .text_color(c.ink)
+            .bg(c.bg)
+            .text_color(c.text)
             .text_size(px(t.size.small))
             .child(self.render_tabs(cx))
             .child(
@@ -852,12 +940,27 @@ impl Render for SettingsPanel {
     }
 }
 
+/// What to add to "link copied" when `link` names this computer (`127.0.0.1`), which
+/// happens when the app runs on the server's machine and the server wasn't told its
+/// public address (#91); empty otherwise.
+pub(crate) fn local_link_note(link: &str) -> &'static str {
+    let local = yapp_protocol::invite::parse(link)
+        .and_then(|l| l.server)
+        .is_some_and(|s| yapp_protocol::invite::is_loopback(&s));
+    if local {
+        " It names this computer, so others can only use the code at the end. To fix the \
+         link, start the server with --public-origin set to the address others use."
+    } else {
+        ""
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn tabs_come_in_sections_and_server_tabs_only_for_instance_admins() {
+    fn tabs_come_in_sections_and_admin_tabs_only_for_admins() {
         use SettingsTab::*;
         let you = TabGroup {
             title: "You",
@@ -865,22 +968,31 @@ mod tests {
         };
         let device = TabGroup {
             title: "This device",
-            tabs: vec![Voice, Sharing, Sounds, Notifications],
+            tabs: vec![Appearance, Voice, Sharing, Sounds, Notifications],
+        };
+        let workspace = TabGroup {
+            title: "This workspace",
+            tabs: vec![Apps],
+        };
+        let server = TabGroup {
+            title: "This server",
+            tabs: vec![Invites, RateLimits],
         };
         assert_eq!(
-            SettingsTab::groups(false),
+            SettingsTab::groups(false, false),
             vec![you.clone(), device.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(true),
-            vec![
-                you,
-                device,
-                TabGroup {
-                    title: "This server",
-                    tabs: vec![Invites, RateLimits],
-                },
-            ]
+            SettingsTab::groups(false, true),
+            vec![you.clone(), device.clone(), workspace.clone()]
+        );
+        assert_eq!(
+            SettingsTab::groups(true, false),
+            vec![you.clone(), device.clone(), server.clone()]
+        );
+        assert_eq!(
+            SettingsTab::groups(true, true),
+            vec![you, device, workspace, server]
         );
     }
 

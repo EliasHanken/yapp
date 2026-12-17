@@ -33,6 +33,16 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::EmojiRemoved => "emoji_removed",
         AuditAction::StickerAdded => "sticker_added",
         AuditAction::StickerRemoved => "sticker_removed",
+        AuditAction::AppInstalled => "app_installed",
+        AuditAction::AppUpgraded => "app_upgraded",
+        AuditAction::AppUpgradeRequested => "app_upgrade_requested",
+        AuditAction::AppUpgradeApproved => "app_upgrade_approved",
+        AuditAction::AppDisabled => "app_disabled",
+        AuditAction::AppEnabled => "app_enabled",
+        AuditAction::AppTokenRotated => "app_token_rotated",
+        AuditAction::AppUninstalled => "app_uninstalled",
+        AuditAction::AppKilled => "app_killed",
+        AuditAction::AppUnkilled => "app_unkilled",
         AuditAction::Unknown => "unknown",
     }
 }
@@ -51,12 +61,35 @@ pub(crate) async fn record(
     target: Option<UserId>,
     detail: &str,
 ) -> Result<(), AppError> {
+    insert(db, workspace, Some(actor), action, target, detail).await
+}
+
+/// Record something no one in the workspace did, such as an app's developer uploading a
+/// version (they may not be a member): the entry has no actor.
+pub(crate) async fn record_without_actor(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    action: AuditAction,
+    target: Option<UserId>,
+    detail: &str,
+) -> Result<(), AppError> {
+    insert(db, workspace, None, action, target, detail).await
+}
+
+async fn insert(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    actor: Option<UserId>,
+    action: AuditAction,
+    target: Option<UserId>,
+    detail: &str,
+) -> Result<(), AppError> {
     sqlx::query(
         "INSERT INTO audit_log (workspace_id, actor_id, action, target_user_id, detail) \
          VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(workspace.as_uuid())
-    .bind(actor.as_uuid())
+    .bind(actor.map(|a| a.as_uuid()))
     .bind(action_name(action))
     .bind(target.map(|t| t.as_uuid()))
     .bind(detail)
@@ -161,6 +194,9 @@ pub async fn ban(
     {
         return Err(AppError::NotFound);
     }
+    if crate::apps::is_bot(&mut tx, target).await? {
+        return Err(AppError::UninstallApp);
+    }
     workspaces::remove_in(&mut tx, actor, workspace, target).await?;
     sqlx::query(
         "INSERT INTO workspace_bans (workspace_id, user_id, banned_by, reason) \
@@ -230,16 +266,18 @@ pub async fn bans(
         String,
         String,
         Option<Uuid>,
+        bool,
         Option<Uuid>,
         Option<String>,
         Option<String>,
         Option<Uuid>,
+        Option<bool>,
         String,
         OffsetDateTime,
     );
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT u.id, u.username, u.display_name, u.avatar_id, \
-         m.id, m.username, m.display_name, m.avatar_id, b.reason, b.created_at \
+        "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot', \
+         m.id, m.username, m.display_name, m.avatar_id, m.kind = 'bot', b.reason, b.created_at \
          FROM workspace_bans b JOIN users u ON u.id = b.user_id \
          LEFT JOIN users m ON m.id = b.banned_by \
          WHERE b.workspace_id = $1 ORDER BY b.created_at DESC",
@@ -249,12 +287,14 @@ pub async fn bans(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, un, dn, av, mid, mun, mdn, mav, reason, at)| BanDto {
-            user: user_dto(id, un, dn, av),
-            banned_by: maybe_user(mid, mun, mdn, mav),
-            reason,
-            at,
-        })
+        .map(
+            |(id, un, dn, av, bot, mid, mun, mdn, mav, mbot, reason, at)| BanDto {
+                user: user_dto(id, un, dn, av, bot),
+                banned_by: maybe_user(mid, mun, mdn, mav, mbot),
+                reason,
+                at,
+            },
+        )
         .collect())
 }
 
@@ -277,16 +317,19 @@ pub async fn audit_log(
         Option<String>,
         Option<String>,
         Option<Uuid>,
+        Option<bool>,
         Option<Uuid>,
         Option<String>,
         Option<String>,
         Option<Uuid>,
+        Option<bool>,
         String,
         OffsetDateTime,
     );
     let mut rows: Vec<Row> = sqlx::query_as(
         "SELECT l.id, l.action, a.id, a.username, a.display_name, a.avatar_id, \
-         t.id, t.username, t.display_name, t.avatar_id, l.detail, l.created_at \
+         a.kind = 'bot', t.id, t.username, t.display_name, t.avatar_id, t.kind = 'bot', \
+         l.detail, l.created_at \
          FROM audit_log l LEFT JOIN users a ON a.id = l.actor_id \
          LEFT JOIN users t ON t.id = l.target_user_id \
          WHERE l.workspace_id = $1 AND ($2::bigint IS NULL OR l.id < $2) \
@@ -302,26 +345,30 @@ pub async fn audit_log(
     let entries = rows
         .into_iter()
         .map(
-            |(id, action, aid, aun, adn, aav, tid, tun, tdn, tav, detail, at)| AuditEntryDto {
-                id,
-                action: parse_action(&action),
-                actor: maybe_user(aid, aun, adn, aav),
-                target: maybe_user(tid, tun, tdn, tav),
-                detail,
-                at,
+            |(id, action, aid, aun, adn, aav, abot, tid, tun, tdn, tav, tbot, detail, at)| {
+                AuditEntryDto {
+                    id,
+                    action: parse_action(&action),
+                    actor: maybe_user(aid, aun, adn, aav, abot),
+                    target: maybe_user(tid, tun, tdn, tav, tbot),
+                    detail,
+                    at,
+                }
             },
         )
         .collect();
     Ok((entries, has_more))
 }
 
+/// A user from a `LEFT JOIN`: none when there was no one to join.
 fn maybe_user(
     id: Option<Uuid>,
     username: Option<String>,
     display_name: Option<String>,
     avatar: Option<Uuid>,
+    bot: Option<bool>,
 ) -> Option<UserDto> {
-    Some(user_dto(id?, username?, display_name?, avatar))
+    Some(user_dto(id?, username?, display_name?, avatar, bot?))
 }
 
 /// `NotFound` to outsiders, `Forbidden` to members.

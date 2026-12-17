@@ -1,0 +1,59 @@
+# Screen sharing spike (M2b slice 0). Findings: docs/research/screen-capture.md.
+#
+# Its own workspace on purpose, like spikes/livekit: the main workspace, check.sh and CI
+# never build it. Build it from this directory; it links LiveKit's prebuilt libwebrtc, so
+# point LK_CUSTOM_WEBRTC at the copy scripts/libwebrtc.sh unpacked (see the research doc).
+# macOS only: it tries ScreenCaptureKit and GPUI's CVPixelBuffer surface.
+[workspace]
+resolver = "3"
+
+[package]
+name = "screen-capture-spike"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[features]
+default = ["sdk-capturer", "sck-capturer"]
+# The two capture paths, so a build without each shows what linking it costs.
+# The SDK's (libwebrtc's) desktop capturer.
+sdk-capturer = []
+# Our own ScreenCaptureKit code (src/sck.rs).
+sck-capturer = []
+
+[dependencies]
+# The exact SDK the app pins (crates/media-livekit).
+livekit = { version = "=0.13.0", default-features = false, features = ["native", "rustls-tls-native-roots"] }
+gpui = "0.3"
+# Shaders compiled at start-up, as in apps/desktop-gpui (no Metal toolchain needed).
+gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
+anyhow = "1"
+base64 = "0.22"
+hmac = "0.12"
+sha2 = "0.10"
+serde_json = "1"
+# The image crate GPUI uses, for images and for saving a few frames of the test window.
+image = { version = "0.25", default-features = false, features = ["png"] }
+futures-util = "0.3"
+tokio = { version = "1", features = ["full"] }
+raw-window-handle = "0.6"
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSError", "NSString", "NSProcessInfo"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSView", "NSWindow", "NSResponder", "NSScreen", "NSGraphics", "objc2-quartz-core"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CATextLayer", "CATransaction", "objc2-core-graphics"] }
+objc2-core-foundation = "0.3"
+objc2-core-video = { version = "0.3", features = ["CVPixelBuffer", "CVImageBuffer", "CVBuffer", "CVReturn", "CVMetalTextureCache", "CVMetalTexture", "objc2-metal"] }
+objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLDevice", "MTLPixelFormat", "MTLTexture", "MTLResource", "MTLAllocation"] }
+objc2-core-media = { version = "0.3", features = ["CMSampleBuffer", "CMTime", "CMFormatDescription", "objc2-core-video"] }
+objc2-screen-capture-kit = "0.3"
+objc2-core-graphics = { version = "0.3", features = ["CGWindow", "CGDirectDisplay", "CGColor"] }
+
+# The same release profile as the main workspace, so binary sizes compare.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+strip = "debuginfo"

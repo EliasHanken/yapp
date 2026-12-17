@@ -1,24 +1,32 @@
-//! Watching others' shares in your call (M2b slice 3), as plain decisions the stage
-//! draws: which shares get a tile, which one fills the main area, and how a share is
-//! named. Watching is on demand (M2b decision 1): a share's tile shows who shares, and
-//! its video starts only once you open it. Then the views: the tiles, and an opened
-//! share enlarged to fill the main area. The frames themselves are `share_video.rs`'s.
+//! Watching shares in your call (M2b slice 3), as plain decisions the stage draws:
+//! which shares get a tile, which one fills the main area, and how a share is named.
+//! Watching is on demand (M2b decision 1): a share's tile shows who shares, and its
+//! video starts only once you open it. Then the views: the tiles, and an opened share
+//! enlarged to fill the main area. The frames themselves are `share_video.rs`'s.
+//!
+//! Your own share has a tile too (issue #113), first, drawn from what you capture
+//! (never received back), at the size and rate it is shown and only while it is on
+//! screen ([`your_preview`]). You can hide it; that's kept on this device, and the
+//! "You're sharing" bar brings it back. A share that captures this app itself isn't
+//! drawn: it would show itself, smaller and smaller, without end.
 
 use std::collections::HashSet;
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ObjectFit,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, div, img, px,
+    StyledImage as _, Window, div, img, px,
 };
+use yapp_client_core::call::{PreviewSize, ScreenShare};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
 
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::share_video::{Drawable, Shown};
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
 
 /// A share tile's width on the stage; it keeps a 16:9 shape.
 pub(crate) const SHARE_TILE_WIDTH: f32 = 256.0;
@@ -28,12 +36,14 @@ pub(crate) const SHARE_TILE_WIDTH: f32 = 256.0;
 pub(crate) struct ShareTile {
     pub user: UserId,
     pub kind: Option<ShareKind>,
-    /// You opened it: its video is received and shown.
+    /// You opened it: its video is received and shown. Your own is always open.
     pub watching: bool,
+    /// Your own share, drawn from what you capture.
+    pub yours: bool,
 }
 
-/// The shares on your call's stage: everyone in it who shares but you (your own share
-/// has the "You're sharing" bar), in the call's order.
+/// Others' shares on your call's stage: everyone in it who shares but you (yours is
+/// [`your_tile`]), in the call's order.
 pub(crate) fn share_tiles(
     people: &[VoiceStateDto],
     me: UserId,
@@ -48,9 +58,89 @@ pub(crate) fn share_tiles(
                 user: seat.user_id,
                 kind: share.kind,
                 watching: watched.contains(&seat.user_id),
+                yours: false,
             })
         })
         .collect()
+}
+
+/// Your own share's tile on your call's stage: while it is on and you haven't hidden it.
+pub(crate) fn your_tile(share: &ScreenShare, me: UserId, hidden: bool) -> Option<ShareTile> {
+    let ScreenShare::On(target) = share else {
+        return None;
+    };
+    (!hidden).then_some(ShareTile {
+        user: me,
+        kind: target.kind(),
+        watching: true,
+        yours: true,
+    })
+}
+
+/// Whether the "You're sharing" bar offers to show your share again: it is on, and
+/// you hid it.
+pub(crate) fn can_show_yours(share: &ScreenShare, hidden: bool) -> bool {
+    matches!(share, ScreenShare::On(_)) && hidden
+}
+
+/// Your own share, as its tile is named.
+pub(crate) fn your_share_name(kind: Option<ShareKind>) -> &'static str {
+    match kind {
+        Some(ShareKind::Screen) => "Your screen",
+        Some(ShareKind::Window) => "Your window",
+        Some(ShareKind::Other) | None => "Your share",
+    }
+}
+
+/// Where your own share is on screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Drawn {
+    /// Its tile on the stage.
+    Tile,
+    /// Filling the main area, this big (in the window's points).
+    Enlarged(f32, f32),
+}
+
+/// Frames a second of your own share on its tile: enough to see it move, at little
+/// cost. Enlarged, it is drawn at [`ENLARGED_FPS`], to look closely at what goes out.
+const TILE_FPS: u32 = 15;
+const ENLARGED_FPS: u32 = 30;
+
+/// How big, and how often, to draw your own share where it is `drawn` on a screen of
+/// `scale` pixels a point. None while it isn't on screen, or if it would show itself.
+pub(crate) fn your_preview(
+    drawn: Option<Drawn>,
+    shows_this_app: bool,
+    scale: f32,
+) -> Option<PreviewSize> {
+    if shows_this_app {
+        return None;
+    }
+    let (width, height, fps) = match drawn? {
+        Drawn::Tile => (SHARE_TILE_WIDTH, SHARE_TILE_WIDTH * 9.0 / 16.0, TILE_FPS),
+        Drawn::Enlarged(width, height) => (width, height, ENLARGED_FPS),
+    };
+    let pixels = |points: f32| (points * scale).round().max(2.0) as u32;
+    Some(PreviewSize {
+        width: pixels(width),
+        height: pixels(height),
+        fps,
+    })
+}
+
+/// What your tile says in place of the picture: why it shows none, if it doesn't draw
+/// your share.
+pub(crate) fn your_tile_note(shows_this_app: bool) -> Option<&'static str> {
+    shows_this_app
+        .then_some("Others see it. Not shown here, where it would show itself over and over.")
+}
+
+/// The button that puts a share's picture away: Stop watching, or for your own, Hide.
+pub(crate) fn put_away_label(tile: ShareTile) -> &'static str {
+    match tile.yours {
+        true => "Hide your share (the bar shows it again)",
+        false => "Stop watching",
+    }
 }
 
 /// The share filling the main area: the one you enlarged (`wanted`), while it is still
@@ -105,9 +195,69 @@ fn picture(shown: &Shown) -> AnyElement {
 }
 
 impl Shell {
-    /// The shares on the stage of `people`'s call, which is yours.
+    /// The shares on the stage of `people`'s call, which is yours: your own first.
     pub(crate) fn share_tiles_in(&self, people: &[VoiceStateDto]) -> Vec<ShareTile> {
-        share_tiles(people, self.client.user_id(), &self.client.watched_shares())
+        let me = self.client.user_id();
+        let others = share_tiles(people, me, &self.client.watched_shares());
+        self.your_tile().into_iter().chain(others).collect()
+    }
+
+    /// Your own share's tile, while it is on and not hidden.
+    fn your_tile(&self) -> Option<ShareTile> {
+        your_tile(
+            &self.client.screen_share(),
+            self.client.user_id(),
+            self.your_share_hidden,
+        )
+    }
+
+    /// The shares whose pictures are kept: those you watch, and your own while its
+    /// tile is there.
+    fn drawn_shares(&self) -> HashSet<UserId> {
+        let mut drawn = self.client.watched_shares();
+        drawn.extend(self.your_tile().map(|tile| tile.user));
+        drawn
+    }
+
+    /// Have your own share drawn at the size and rate it is shown now, or not at all
+    /// while it is off screen.
+    pub(crate) fn follow_your_preview(&self, window: &Window) {
+        let me = self.client.user_id();
+        let drawn = match self.enlarged_share_here() {
+            Some(tile) if tile.yours => {
+                let size = window.viewport_size();
+                Some(Drawn::Enlarged(
+                    f32::from(size.width),
+                    f32::from(size.height),
+                ))
+            }
+            Some(_) => None,
+            None => {
+                let in_view = in_view(
+                    me,
+                    self.channel,
+                    self.client.voice_here(),
+                    self.stage_folded,
+                    None,
+                );
+                (in_view && self.your_tile().is_some()).then_some(Drawn::Tile)
+            }
+        };
+        let preview = your_preview(
+            drawn,
+            self.client.your_share_shows_this_app(),
+            window.scale_factor(),
+        );
+        self.client.show_your_share(preview);
+    }
+
+    /// Hide your own share's tile, or show it again (from the "You're sharing" bar);
+    /// kept on this device.
+    pub(crate) fn hide_your_share(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.your_share_hidden = hidden;
+        self.client.hide_your_share(hidden);
+        self.forget_unwatched_videos(cx);
+        cx.notify();
     }
 
     /// The share filling the main area now: one you enlarged in the open conversation's
@@ -122,8 +272,11 @@ impl Shell {
         tiles.into_iter().find(|tile| tile.user == user)
     }
 
-    /// A share by whose it is ("Ada's screen").
+    /// A share by whose it is ("Ada's screen", "Your screen").
     fn share_title(&self, tile: ShareTile) -> String {
+        if tile.yours {
+            return your_share_name(tile.kind).to_owned();
+        }
         let name = crate::calls::person_name(self.client.known_user(tile.user).as_ref());
         share_name(&name, tile.kind)
     }
@@ -157,7 +310,7 @@ impl Shell {
     /// One no longer watched isn't enlarged either, so it doesn't fill the main area by
     /// itself if it's opened again later.
     pub(crate) fn forget_unwatched_videos(&mut self, cx: &mut Context<Self>) {
-        let watched = self.client.watched_shares();
+        let watched = self.drawn_shares();
         if self
             .enlarged_share
             .is_some_and(|user| !watched.contains(&user))
@@ -185,7 +338,7 @@ impl Shell {
     /// share on its own, without an event of its own.
     pub(crate) fn catch_up_share_videos(&mut self, cx: &mut Context<Self>) {
         self.forget_unwatched_videos(cx);
-        for user in self.client.watched_shares() {
+        for user in self.drawn_shares() {
             self.take_share_frame(user, cx);
         }
     }
@@ -220,22 +373,37 @@ impl Shell {
     fn render_share_video(&self, tile: ShareTile, title: &str) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        match self.share_videos.get(tile.user) {
-            Some(shown) => picture(shown),
-            None => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(t.size.small))
-                .text_color(c.ink_muted)
-                .child(format!("Connecting to {title}…"))
-                .into_any_element(),
+        let shows_this_app = tile.yours && self.client.your_share_shows_this_app();
+        let waiting = match (self.share_videos.get(tile.user), tile.yours) {
+            (Some(shown), _) if !shows_this_app => return picture(shown),
+            (_, true) => your_tile_note(shows_this_app)
+                .unwrap_or_default()
+                .to_owned(),
+            (_, false) => format!("Connecting to {title}…"),
+        };
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(Theme::space(3))
+            .text_center()
+            .text_size(px(t.size.small))
+            .text_color(c.muted)
+            .child(waiting)
+            .into_any_element()
+    }
+
+    /// Put a share's picture away: stop watching someone's, or hide your own.
+    fn put_away(&mut self, tile: ShareTile, cx: &mut Context<Self>) {
+        match tile.yours {
+            true => self.hide_your_share(true, cx),
+            false => self.close_share(tile.user, cx),
         }
     }
 
     /// A share on the stage: who shares, and Watch; once opened, its video, with
-    /// Enlarge and Stop watching.
+    /// Enlarge and Stop watching (Hide, for your own).
     pub(crate) fn render_share_tile(&self, tile: ShareTile, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
@@ -251,7 +419,7 @@ impl Shell {
             .flex_none()
             .overflow_hidden()
             .rounded(px(t.radius.md))
-            .bg(c.surface_rail)
+            .bg(c.rail)
             .border_1()
             .border_color(c.line)
             .hover(|s| s.border_color(c.accent))
@@ -269,12 +437,12 @@ impl Shell {
                         .items_center()
                         .justify_center()
                         .gap(Theme::space(2))
-                        .child(icon(Icon::Share, 28.0, c.ink_muted))
+                        .child(icon(Icon::Share, 28.0, c.muted))
                         .child(
                             div()
                                 .text_size(px(t.size.small))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c.ink)
+                                .text_color(c.text)
                                 .child("Watch"),
                         ),
                 ),
@@ -290,7 +458,7 @@ impl Shell {
                         .flex()
                         .gap(px(2.0))
                         .rounded(px(t.radius.sm))
-                        .bg(c.surface_base.opacity(0.85))
+                        .bg(c.bg.opacity(0.85))
                         .child(
                             icon_button(
                                 SharedString::from(format!("share-enlarge-{user}")),
@@ -309,13 +477,13 @@ impl Shell {
                             icon_button(
                                 SharedString::from(format!("share-stop-watching-{user}")),
                                 Icon::StopWatching,
-                                "Stop watching",
+                                put_away_label(tile),
                                 &t,
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.close_share(user, cx)
+                                    this.put_away(tile, cx)
                                 },
                             )),
                         ),
@@ -331,10 +499,10 @@ impl Shell {
                     .px(Theme::space(2))
                     .py(px(2.0))
                     .rounded(px(t.radius.sm))
-                    .bg(c.surface_base.opacity(0.85))
+                    .bg(c.bg.opacity(0.85))
                     .text_size(px(t.size.caption))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.ink)
+                    .text_color(c.text)
                     .truncate()
                     .child(title),
             )
@@ -360,7 +528,7 @@ impl Shell {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(c.surface_side)
+            .bg(c.sidebar)
             .child(
                 div()
                     .flex_none()
@@ -371,7 +539,7 @@ impl Shell {
                     .py(Theme::space(2))
                     .border_b_1()
                     .border_color(c.line)
-                    .child(icon(Icon::Share, 16.0, c.ink_muted))
+                    .child(icon(Icon::Share, 16.0, c.muted))
                     .child(
                         div()
                             .flex_1()
@@ -382,23 +550,26 @@ impl Shell {
                             .child(title.clone()),
                     )
                     // The size it arrives at, so a blurry picture can be told from a
-                    // small one.
-                    .children(self.share_videos.get(user).map(|shown| {
-                        div()
-                            .flex_none()
-                            .text_size(px(t.size.caption))
-                            .text_color(c.ink_muted)
-                            .child(format!("{} × {}", shown.width, shown.height))
-                    }))
+                    // small one. Not for your own: it is drawn at the size shown here.
+                    .children(
+                        self.share_videos
+                            .get(user)
+                            .filter(|_| !tile.yours)
+                            .map(|shown| {
+                                div()
+                                    .flex_none()
+                                    .text_size(px(t.size.caption))
+                                    .text_color(c.muted)
+                                    .child(format!("{} × {}", shown.width, shown.height))
+                            }),
+                    )
                     .child(
                         icon_button("share-shrink", Icon::Shrink, "Back to the call (Esc)", &t)
                             .on_click(cx.listener(|this, _, _, cx| this.enlarge_share(None, cx))),
                     )
                     .child(
-                        icon_button("share-close", Icon::StopWatching, "Stop watching", &t)
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.close_share(user, cx)),
-                            ),
+                        icon_button("share-close", Icon::StopWatching, put_away_label(tile), &t)
+                            .on_click(cx.listener(move |this, _, _, cx| this.put_away(tile, cx))),
                     ),
             )
             .child(
@@ -407,7 +578,7 @@ impl Shell {
                         .size_full()
                         .rounded(px(t.radius.md))
                         .overflow_hidden()
-                        .bg(c.surface_rail)
+                        .bg(c.rail)
                         .child(self.render_share_video(tile, &title)),
                 ),
             )
@@ -417,6 +588,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use yapp_client_core::call::ShareTarget;
     use yapp_protocol::share::ShareDto;
 
     use super::*;
@@ -432,6 +604,91 @@ mod tests {
                 since: time::OffsetDateTime::UNIX_EPOCH,
             }),
         }
+    }
+
+    const ON: ScreenShare = ScreenShare::On(ShareTarget::Screen(1));
+
+    #[test]
+    fn your_own_share_gets_a_tile_while_it_is_on_unless_you_hid_it() {
+        let me = UserId::new();
+        assert_eq!(
+            your_tile(&ON, me, false),
+            Some(ShareTile {
+                user: me,
+                kind: Some(ShareKind::Screen),
+                watching: true,
+                yours: true,
+            })
+        );
+        assert_eq!(your_tile(&ON, me, true), None, "hidden");
+        let starting = ScreenShare::Starting(ShareTarget::Window(3));
+        assert_eq!(
+            your_tile(&starting, me, false),
+            None,
+            "nothing captured yet"
+        );
+        assert_eq!(your_tile(&ScreenShare::Off, me, false), None);
+        assert!(can_show_yours(&ON, true), "hidden: the bar brings it back");
+        assert!(!can_show_yours(&ON, false));
+        assert!(!can_show_yours(&ScreenShare::Off, true), "nothing to show");
+    }
+
+    #[test]
+    fn your_own_share_is_hidden_where_others_are_stopped_watching() {
+        let tile = |yours| ShareTile {
+            user: UserId::new(),
+            kind: None,
+            watching: true,
+            yours,
+        };
+        assert_eq!(put_away_label(tile(false)), "Stop watching");
+        assert_eq!(
+            put_away_label(tile(true)),
+            "Hide your share (the bar shows it again)"
+        );
+    }
+
+    #[test]
+    fn your_own_share_is_named_as_yours() {
+        assert_eq!(your_share_name(Some(ShareKind::Screen)), "Your screen");
+        assert_eq!(your_share_name(Some(ShareKind::Window)), "Your window");
+        assert_eq!(your_share_name(None), "Your share");
+    }
+
+    #[test]
+    fn your_share_is_drawn_at_the_size_and_rate_it_shows_and_not_off_screen() {
+        assert_eq!(
+            your_preview(Some(Drawn::Tile), false, 2.0),
+            Some(PreviewSize {
+                width: 512,
+                height: 288,
+                fps: 15,
+            }),
+            "a tile on a Retina screen"
+        );
+        assert_eq!(
+            your_preview(Some(Drawn::Enlarged(1200.0, 700.0)), false, 1.5),
+            Some(PreviewSize {
+                width: 1800,
+                height: 1050,
+                fps: 30,
+            })
+        );
+        assert_eq!(your_preview(None, false, 2.0), None, "off screen");
+        assert_eq!(
+            your_preview(Some(Drawn::Tile), true, 2.0),
+            None,
+            "it would show itself"
+        );
+    }
+
+    #[test]
+    fn your_tile_says_why_it_shows_nothing() {
+        assert_eq!(
+            your_tile_note(true),
+            Some("Others see it. Not shown here, where it would show itself over and over.")
+        );
+        assert_eq!(your_tile_note(false), None);
     }
 
     #[test]
@@ -451,14 +708,16 @@ mod tests {
                     user: ada,
                     kind: Some(ShareKind::Window),
                     watching: false,
+                    yours: false,
                 },
                 ShareTile {
                     user: cy,
                     kind: None,
                     watching: true,
+                    yours: false,
                 },
             ],
-            "your own share has the bar; bob shares nothing"
+            "your own share's tile is drawn from what you capture; bob shares nothing"
         );
     }
 
@@ -469,6 +728,7 @@ mod tests {
             user,
             kind: Some(ShareKind::Screen),
             watching,
+            yours: false,
         };
         let tiles = [tile(ada, true), tile(bob, false)];
         assert_eq!(enlarged(Some(ada), &tiles), Some(ada));

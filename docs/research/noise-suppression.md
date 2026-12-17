@@ -11,8 +11,8 @@
 - Nothing here opened a microphone or played a sound. Everything ran on WAV files.
 - Shipped as M2a slice 10: see [Shipped](#shipped) for what was built, where it
   departs from the recommendation below, and its measurements.
-- Followed up after the first real call: Opus's bitrate and key clicks, see
-  [After the first real call](#after-the-first-real-call).
+- Followed up after the first real call: Opus's bitrate, key clicks and late frames
+  (#114), see [After the first real call](#after-the-first-real-call).
 
 ## Verdict
 
@@ -469,7 +469,9 @@ first-use are not built.
   only for a swap), wake DFN3's thread (a syscall), spin for at most 2 ms when capture
   hands over several frames at once, and allocate when the capture format changes
   (`src/noise/mod.rs` lists these). A frame whose result isn't back goes out
-  unprocessed, delayed as much, so the audio stays continuous.
+  unprocessed, delayed as much, so the audio stays continuous. (Since #114 it goes out
+  as a stand-in at the suppressor's level, and the wait is 4 ms: see
+  [Late frames](#late-frames-114).)
 - DFN3's thread runs at the highest priority a program gets without privileges:
   time-critical on Windows (as libwebrtc's audio threads), the top of the normal range
   on macOS. At normal priority, with every core busy (a game, a build) it waited its
@@ -704,6 +706,128 @@ her voice at -18.3 dBFS (-17.8 with Off).
 - PESQ or another perceptual score.
 - Real keyboards through a real microphone and the device path.
 - Windows and Linux. CI will run the tests there; the numbers are from the Mac.
+
+### Late frames (#114)
+
+2026-12-16, a loopback call on the founder's Mac, Strong, release build of main at #99:
+glitchy, clipping-like artefacts in silence, not only while typing. They went away
+after switching Strong to Standard and back, and came back about 20 s later. Muting
+stopped them.
+
+**The cause of the sound.** When DFN3's result for a 10 ms frame wasn't back in time,
+the audio thread sent that frame unprocessed (`offload/handover.rs`). In a pause Strong
+sends about -90 dBFS and a quiet room's microphone picks up about -55 dBFS, so each such
+frame was a tick, louder still after the gain control that follows. Two paths led there:
+- **Late**: the model had a frame's time (7.5 ms) and wasn't done. Counted against the
+  fallback budget: more than 3 in a second switch to RNNoise.
+- **A burst whose wait ran out**: a frame came right behind the one before, the audio
+  thread waited up to 2 ms for the result, and it didn't come. *Not* counted against
+  the budget, so these could go on all call without any fallback.
+
+**Built:**
+- **A stand-in, never the raw microphone** (`offload/stand_in.rs`). A missed frame goes
+  out as its input, as far behind as the results, turned down to no louder than the
+  last result. In a pause that is the pause's level, a key click in the missed frame
+  too; in speech the voice goes on at about its level. Where what goes out switches
+  between a result and a stand-in, the difference fades out over 2 ms, so there is no
+  step. After a (re)start the stand-in is silence until a result is back. Weighed and
+  not chosen:
+  - the input scaled by how much the suppressor took out of the last frame: a click
+    in the missed frame comes through at its own level less that (-6 dBFS less 35 dB
+    is -41 dBFS, where Strong leaves about -54);
+  - the last result again, faded out: never louder, but a 10 ms hole in speech, and a
+    repeated frame buzzes.
+- **Counted and shown** (`src/noise/frames.rs`): frames handed to DFN3, late, in a
+  burst, and stood in for, in lock-free counters on the audio thread. The log sums them
+  up at the first stand-in and then at most every 10 s while more go out. The call
+  report (Call details) has a line for them: `Noise suppression frames: N to the
+  model, L late, B in bursts, S filled in`.
+- **A 4 ms wait in a burst**, up from 2 ms (below).
+
+Tests (`offload/handover.rs`, on the test clock and the step-by-step worker, so not
+timing-dependent): in a pause with a worker late on chosen frames (including a burst
+whose wait runs out, and a -6 dBFS key click in each late frame), every frame out stays
+within 3 dB of the suppressor's hiss (before: 69 dB over it); at the joins of a late
+frame, the largest sample-to-sample step stays within 4 times a loud 75 Hz voice's own
+(before: 204 times, a step of the whole range); speech on time passes untouched, and a
+late frame in it keeps its level within 3 dB.
+
+**Why frames were late.** Measured with
+`cargo test --release -p yapp-media-livekit --lib hand_over_timing -- --ignored
+--nocapture` (new: 3,000 fixture frames through the real DFN3 on its thread, at the audio
+thread's priority), on the reference Mac. It was shared with other builds while
+measuring (load average 9 to 50), as a real desktop is, so runs vary. No microphone was
+opened and no call made.
+
+- **How the audio thread is paced.** libwebrtc's capture on macOS asks the device for
+  20 ms at a time (`audio_device_mac.h`: `N_BLOCKS_IO = 2` blocks of `kBufferSizeMs =
+  10`), and its capture thread hands those over as two 10 ms frames back to back. So
+  every second frame reaches us as a burst, and its deadline is the burst's wait from
+  the moment it's handed over, not `LATE_AFTER`. `LATE_AFTER` (7.5 ms) only tells a
+  burst from a frame that had its time: with frames 10 or 20 ms apart, it isn't too
+  tight. No run had a result later than 7.5 ms.
+- **DFN3 is slower paced than back to back.** Back to back (`cost_per_frame`) it now
+  takes a median 0.65 ms a frame, p99 0.81 (the Shipped table's 0.28 ms was measured on
+  a quieter machine; turning #99's post-filter off measured 0.67 ms, so it isn't that).
+  Handed a frame each 10 ms or in pairs each 20 ms, as in a call:
+
+  | runs | DFN3's frame: median, p99, max |
+  |---|---|
+  | 5 idle, a frame each 10 ms | 0.77 to 1.28, 0.89 to 2.68, 1.06 to 3.05 ms |
+  | 5 idle, pairs each 20 ms | 0.78 to 1.41, 0.95 to 2.77, 1.53 to 4.04 ms |
+  | 2 with every core busy, each 10 ms | 0.72 to 0.81, 0.93, 1.18 to 1.70 ms |
+  | 2 with every core busy, pairs | 0.71 to 0.73, 0.88 to 0.96, 1.28 to 1.50 ms |
+
+  How long the second of a pair had to wait for the first's result, in the last two
+  idle runs (1,500 pairs each): median 0.84 and 1.56 ms, max 2.77 and 4.04 ms. The
+  old 2 ms wait would have missed **42 and 486** of them (2.8 % and 32 %), each a raw
+  frame out; the 4 ms wait missed 0 and 1.
+
+  With every core busy DFN3 is *faster*: the cores run at full clock. A thread that
+  works about 1 ms in each 10, on an otherwise light machine, gets a slow core or a low
+  clock from Apple's performance controller. So the 2 ms wait, sized for "about half a
+  millisecond a frame", covered a median DFN3 frame about twice, and the slowest not at
+  all. Raised to 4 ms: room for nearly all of them (one in 3,000 bursts went past), and
+  the capture thread still has 20 ms for the pair. It spins that long only in the
+  tail; the median wait stays about a millisecond.
+- **The thread's priority is granted, and the thread wakes at once.** On macOS
+  `raise_priority` sets the top of the normal policy (priority 47); that succeeds (so the
+  "runs at normal priority" log line at `offload/mod.rs` doesn't appear). From handing a
+  frame over to DFN3's thread starting on it: median 0.01 ms, max 0.08 ms with nothing
+  ahead of it in its queue, busy cores or not. A side effect, checked with a small C
+  probe: setting the priority that way takes the thread out of macOS's quality-of-
+  service classes for good (`pthread_get_qos_class_np` reads unspecified, and asking
+  for one afterwards fails with EPERM). In that probe, a thread at default QoS woke
+  with p99 5 ms, one at user-interactive QoS p99 8 ms, one at priority 47 p99 0.02 ms;
+  so the priority stays.
+- **A real-time thread is worse, not better.** As an experiment DFN3's thread used
+  Mach's time-constraint policy (period 10 ms, computation 3 ms, constraint 7.5 ms), as
+  CoreAudio's own threads do. DFN3 then took a median 1.48 ms a frame paced (p99 2.37,
+  max 3.34), and 94 of 1,500 bursts missed the 2 ms wait. Not kept.
+- **The process held to the efficiency cores** (`taskpolicy -c background`, the whole
+  process throttled as macOS can throttle a background app): 1,958 of 3,000 results
+  later than 7.5 ms and 1,720 frames stood in, at a frame each 10 ms. With the
+  stand-in that is quiet; the budget then falls back to RNNoise.
+- **Not the model's state.** Over 60 s of room noise at -55 dBFS, of -90 dBFS, and of
+  digital silence, back to back, DFN3's cost per 5 s stayed between 0.66 and 0.71 ms:
+  no slowdown in long pauses (as subnormal numbers could cause).
+
+So the likely story of the founder's call: every second frame waited for DFN3, which on
+a lightly loaded Mac sometimes took longer than the 2 ms wait; each miss sent a raw
+frame, never counted against the budget. That comes and goes with how the system
+schedules and clocks the thread. Switching presets restarts the hand-over, which fits
+"gone at once", but the 20 s return isn't explained beyond scheduling. Not proven: no
+real call was measured.
+
+**Next:**
+- After the next real call on Strong, read the call report's line and the log's
+  summaries: they say how many frames were stood in for, and whether late or in bursts.
+- **Join the audio device's workgroup** (macOS 11 and later: the device's
+  `kAudioDevicePropertyIOThreadOSWorkgroup`, or an `AudioWorkIntervalCreate` interval,
+  with `os_workgroup_join`), so Apple's performance controller knows DFN3's thread has
+  an audio deadline and clocks it to meet it. This is what Apple recommends for
+  auxiliary real-time audio threads; it needs CoreAudio calls and the device libwebrtc
+  opened, so it is its own change.
 
 ## Sources
 

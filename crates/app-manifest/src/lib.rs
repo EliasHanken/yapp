@@ -1,0 +1,252 @@
+//! The YAPP app manifest, `yapp-app.toml` (ADR-0016 section 2).
+//!
+//! [`Manifest::from_toml`] reads what a developer wrote, checks every field and reports
+//! every problem at once, each with its field. A [`Manifest`] is always valid: its
+//! fields are private and only the parsers make one. [`Manifest::to_canonical_json`] is
+//! what the server stores and serves; [`Manifest::from_json`] reads it back through the
+//! same checks.
+
+use std::collections::BTreeSet;
+
+pub use semver::{Version, VersionReq};
+use serde::Serialize;
+
+mod canonical;
+mod error;
+mod names;
+mod read;
+mod scope;
+
+pub use error::{FieldError, ManifestErrors, Problem};
+pub use names::ManifestId;
+pub use scope::{EventType, Scope};
+
+/// The manifest format this crate reads (the `manifest` field).
+pub const FORMAT: i64 = 1;
+/// The host API this server offers; a manifest's `host_api` range must include it.
+pub const HOST_API: Version = Version::new(1, 0, 0);
+/// Largest manifest file, in bytes.
+pub const MAX_FILE_BYTES: usize = 64 * 1024;
+
+/// Bounds on text (in characters), lists (in entries) and limits (ADR-0016 section 2).
+pub mod bounds {
+    /// An app's id.
+    pub const ID_CHARS: usize = 64;
+    /// A command name, widget id or config key.
+    pub const KEY_CHARS: usize = 32;
+    /// The app's name.
+    pub const NAME_CHARS: usize = 32;
+    /// The app's description.
+    pub const DESCRIPTION_CHARS: usize = 200;
+    /// A command's description.
+    pub const COMMAND_DESCRIPTION_CHARS: usize = 100;
+    /// A command's usage hint.
+    pub const USAGE_CHARS: usize = 100;
+    /// A widget's title.
+    pub const TITLE_CHARS: usize = 32;
+    /// A config field's label.
+    pub const LABEL_CHARS: usize = 32;
+    /// A version or a host API range, as written.
+    pub const VERSION_CHARS: usize = 64;
+    /// Slash commands.
+    pub const COMMANDS: usize = 25;
+    /// Widgets.
+    pub const WIDGETS: usize = 5;
+    /// Config fields.
+    pub const CONFIG_FIELDS: usize = 20;
+    /// The instance's own bot API limits (ADR-0016 section 6): a manifest may ask for
+    /// less, never more. Writes a minute.
+    pub const WRITES_PER_MINUTE: i64 = 30;
+    /// Reads a minute.
+    pub const READS_PER_MINUTE: i64 = 120;
+    /// Writes a day.
+    pub const WRITES_PER_DAY: i64 = 5_000;
+}
+
+/// A validated app manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manifest {
+    id: ManifestId,
+    name: String,
+    version: Version,
+    description: Option<String>,
+    host_api: VersionReq,
+    scopes: BTreeSet<Scope>,
+    events: BTreeSet<EventType>,
+    commands: Vec<Command>,
+    widgets: Vec<Widget>,
+    config: Vec<ConfigField>,
+    limits: Limits,
+}
+
+/// A slash command the app adds to the composer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Command {
+    /// What follows the `/`: 1 to 32 lowercase letters, digits, `-` and `_`.
+    pub name: String,
+    pub description: String,
+    /// What to type after the name, such as `<question>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<String>,
+}
+
+/// A widget the app can fill in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Widget {
+    /// The app's own name for it, unique in the manifest.
+    pub id: String,
+    pub slot: WidgetSlot,
+    pub title: String,
+}
+
+/// Where a widget is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum WidgetSlot {
+    /// A section in a channel's Details panel.
+    #[serde(rename = "channel.details")]
+    ChannelDetails,
+}
+
+impl WidgetSlot {
+    fn parse(name: &str) -> Option<Self> {
+        (name == "channel.details").then_some(Self::ChannelDetails)
+    }
+}
+
+/// A setting an admin fills in for an installation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct ConfigField {
+    /// 1 to 32 lowercase letters, digits and `_`, unique in the manifest.
+    pub key: String,
+    pub label: String,
+    #[serde(rename = "type")]
+    pub kind: ConfigType,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+}
+
+/// What kind of value a setting holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConfigType {
+    String,
+    Integer,
+    Boolean,
+}
+
+impl ConfigType {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "string" => Some(Self::String),
+            "integer" => Some(Self::Integer),
+            "boolean" => Some(Self::Boolean),
+            _ => None,
+        }
+    }
+}
+
+/// Lower bot API limits the app asks for; `None` means the instance's own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Limits {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub writes_per_minute: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reads_per_minute: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub writes_per_day: Option<u32>,
+}
+
+impl Limits {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Manifest {
+    /// Read and check a `yapp-app.toml`.
+    pub fn from_toml(text: &str) -> Result<Self, ManifestErrors> {
+        let table = parse_text(text, |t| {
+            toml::from_str::<toml::Table>(t).map_err(|e| e.message().to_owned())
+        })?;
+        read::manifest(&table)
+    }
+
+    /// Read and check a manifest stored as JSON (as [`Self::to_canonical_json`] writes it).
+    pub fn from_json(text: &str) -> Result<Self, ManifestErrors> {
+        let table = parse_text(text, |t| {
+            serde_json::from_str::<toml::Table>(t).map_err(|e| e.to_string())
+        })?;
+        read::manifest(&table)
+    }
+
+    /// The manifest as canonical JSON: fields in a fixed order, scopes and events sorted,
+    /// defaults and empty lists left out, no whitespace. Equal manifests give equal text.
+    pub fn to_canonical_json(&self) -> String {
+        canonical::to_json(self)
+    }
+
+    /// Its stable id.
+    pub fn id(&self) -> &ManifestId {
+        &self.id
+    }
+    /// What people see it called; its bots take this display name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// This version.
+    pub fn version(&self) -> &Version {
+        &self.version
+    }
+    /// One line about what it does.
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+    /// The host API versions it works with; always includes [`HOST_API`].
+    pub fn host_api(&self) -> &VersionReq {
+        &self.host_api
+    }
+    /// What it asks to be allowed to do.
+    pub fn scopes(&self) -> &BTreeSet<Scope> {
+        &self.scopes
+    }
+    /// What it wants to hear about; each needs its scope.
+    pub fn events(&self) -> &BTreeSet<EventType> {
+        &self.events
+    }
+    /// Its slash commands.
+    pub fn commands(&self) -> &[Command] {
+        &self.commands
+    }
+    /// Its widgets.
+    pub fn widgets(&self) -> &[Widget] {
+        &self.widgets
+    }
+    /// The settings an admin fills in.
+    pub fn config(&self) -> &[ConfigField] {
+        &self.config
+    }
+    /// Lower limits it asks for.
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+}
+
+/// The file as a table, refusing oversized files before parsing them.
+fn parse_text(
+    text: &str,
+    parse: impl FnOnce(&str) -> Result<toml::Table, String>,
+) -> Result<toml::Table, ManifestErrors> {
+    if text.len() > MAX_FILE_BYTES {
+        return Err(ManifestErrors::one(
+            "",
+            Problem::FileTooLarge {
+                max: MAX_FILE_BYTES,
+            },
+        ));
+    }
+    parse(text).map_err(|e| ManifestErrors::one("", Problem::Syntax(e)))
+}

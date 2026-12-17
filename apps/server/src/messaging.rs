@@ -6,18 +6,23 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
+    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, Role, Seq, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::http::{
     AttachmentDto, AuditAction, CallRecordDto, ChannelDto, GifDto, MessageDto, ReplyRef, ThreadDto,
     WorkspaceDto,
 };
+use yapp_protocol::interactions::ComponentDto;
 
+use crate::apps::components::Components;
+use crate::apps::outbox;
 use crate::authz;
 use crate::blocks;
 use crate::db::is_unique_violation;
 use crate::error::AppError;
 use crate::moderation;
+use crate::polls::{self, CheckedPoll};
 use crate::profiles::user_dto;
 use crate::reactions;
 use crate::threads;
@@ -70,6 +75,7 @@ pub(crate) struct MessageRow {
     username: String,
     display_name: String,
     avatar_id: Option<Uuid>,
+    author_bot: bool,
     attachments: sqlx::types::Json<Vec<AttachmentDto>>,
     reply_to: Option<Uuid>,
     reply_to_seq: Option<i64>,
@@ -78,6 +84,9 @@ pub(crate) struct MessageRow {
     reply_to_thread_seq: Option<i64>,
     thread_root: Option<Uuid>,
     thread_seq: Option<i64>,
+    components: Option<sqlx::types::Json<Vec<ComponentDto>>>,
+    poll: Option<sqlx::types::Json<crate::polls::StoredPoll>>,
+    silent: bool,
 }
 
 impl MessageRow {
@@ -91,6 +100,7 @@ impl MessageRow {
                 self.username,
                 self.display_name,
                 self.avatar_id,
+                self.author_bot,
             ),
             client_message_id: ClientMessageId::from_uuid(self.client_message_id),
             body: self.body,
@@ -116,6 +126,10 @@ impl MessageRow {
             thread_seq: self.thread_seq.map(seq_of).transpose()?,
             // Put on by `threads::attach` where it's wanted (history, a thread's root).
             thread: None,
+            components: self.components.map(|c| c.0).unwrap_or_default(),
+            // Without `mine`: `polls::attach_mine` puts that on for answers to one person.
+            poll: self.poll.map(|p| p.0.into_dto()).transpose()?,
+            silent: self.silent,
         })
     }
 }
@@ -128,17 +142,18 @@ fn seq_of(stored: i64) -> Result<Seq, AppError> {
 /// `SELECT ... FROM messages m JOIN users u` prefix shared by message queries.
 macro_rules! select_messages {
     () => {
-        "SELECT m.id, m.channel_id, m.seq, m.client_message_id, m.body, m.created_at, \
+        concat!("SELECT m.id, m.channel_id, m.seq, m.client_message_id, m.body, m.created_at, \
          m.edited_at, m.deleted_at, m.rev, m.author_id, u.username, u.display_name, u.avatar_id, \
+         u.kind = 'bot' AS author_bot, \
          coalesce((SELECT json_agg(json_build_object('id', a.id, 'name', a.name, \
              'size', a.size, 'content_type', a.content_type, 'image', CASE WHEN a.width IS NULL \
              THEN NULL ELSE json_build_object('width', a.width, 'height', a.height) END, \
              'sticker', a.sticker) \
              ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments, \
          m.reply_to, r.seq AS reply_to_seq, m.gif, m.call, r.thread_seq AS reply_to_thread_seq, \
-         m.thread_root, m.thread_seq \
+         m.thread_root, m.thread_seq, m.components, m.silent, ", $crate::polls::poll_column!(), " \
          FROM messages m JOIN users u ON u.id = m.author_id \
-         LEFT JOIN messages r ON r.id = m.reply_to "
+         LEFT JOIN messages r ON r.id = m.reply_to ")
     };
 }
 pub(crate) use select_messages;
@@ -151,6 +166,9 @@ pub struct Content {
     reply_to: Option<MessageId>,
     gif: Option<GifDto>,
     thread_root: Option<MessageId>,
+    components: Components,
+    poll: Option<CheckedPoll>,
+    silent: bool,
 }
 
 impl Content {
@@ -171,6 +189,9 @@ impl Content {
             reply_to: None,
             gif: None,
             thread_root: None,
+            components: Components::default(),
+            poll: None,
+            silent: false,
         })
     }
 
@@ -199,6 +220,31 @@ impl Content {
         }
     }
 
+    /// A poll (#161): its question as the text, and no files or GIF.
+    pub fn poll(poll: CheckedPoll) -> Self {
+        Content {
+            body: poll.question.as_str().to_owned(),
+            attachments: Vec::new(),
+            reply_to: None,
+            gif: None,
+            thread_root: None,
+            components: Components::default(),
+            poll: Some(poll),
+            silent: false,
+        }
+    }
+
+    /// With a bot's buttons and select (M3 slice 5), checked by the caller's rules.
+    pub fn with_components(self, components: Components) -> Self {
+        Content { components, ..self }
+    }
+
+    /// Sent without notifying (#165) when `silent`: no ping or mention badge, still
+    /// unread.
+    pub fn silently(self, silent: bool) -> Self {
+        Content { silent, ..self }
+    }
+
     fn is_empty(&self) -> bool {
         self.body.is_empty() && self.attachments.is_empty() && self.gif.is_none()
     }
@@ -212,6 +258,9 @@ impl From<MessageBody> for Content {
             reply_to: None,
             gif: None,
             thread_root: None,
+            components: Components::default(),
+            poll: None,
+            silent: false,
         }
     }
 }
@@ -269,7 +318,37 @@ async fn try_post(
     content: &Content,
 ) -> Result<PostOutcome, PostError> {
     let mut tx = pool.begin().await?;
-    if !authz::can_post(&mut tx, author, channel).await? {
+    let outcome = post_within(&mut tx, author, channel, client_message_id, content).await?;
+    tx.commit().await?;
+    Ok(outcome)
+}
+
+/// [`post_message`]'s work inside the caller's transaction, which commits it: for a post
+/// that must land together with another change (a scheduled message leaving its queue).
+/// The caller publishes the result after committing, as [`crate::chat`] does.
+pub(crate) async fn post_in(
+    tx: &mut PgConnection,
+    author: UserId,
+    channel: ChannelId,
+    client_message_id: ClientMessageId,
+    content: &Content,
+) -> Result<PostOutcome, AppError> {
+    if content.is_empty() {
+        return Err(AppError::InvalidRequest(BodyError::Empty.to_string()));
+    }
+    post_within(tx, author, channel, client_message_id, content)
+        .await
+        .map_err(Into::into)
+}
+
+async fn post_within(
+    tx: &mut PgConnection,
+    author: UserId,
+    channel: ChannelId,
+    client_message_id: ClientMessageId,
+    content: &Content,
+) -> Result<PostOutcome, PostError> {
+    if !authz::can_post(&mut *tx, author, channel).await? {
         return Err(PostError::App(AppError::NotFound));
     }
     // Serializes writers per channel (thread replies included); seq order == commit
@@ -297,11 +376,12 @@ async fn try_post(
             )));
         }
         let message = row.into_dto().map_err(PostError::App)?;
-        let thread = thread_of(&mut tx, &message).await.map_err(PostError::App)?;
-        tx.rollback().await?;
+        let thread = thread_of(&mut *tx, &message)
+            .await
+            .map_err(PostError::App)?;
         return Ok(PostOutcome::Replayed(Posted { message, thread }));
     }
-    if blocks::blocks_direct(&mut tx, author, channel)
+    if blocks::blocks_direct(&mut *tx, author, channel)
         .await
         .map_err(PostError::App)?
     {
@@ -332,16 +412,16 @@ async fn try_post(
             (Some(last_seq + 1), None)
         }
         Some(root) => {
-            threads::check_root(&mut tx, channel, root)
+            threads::check_root(&mut *tx, channel, root)
                 .await
                 .map_err(PostError::App)?;
             if let Some(quoted) = content.reply_to {
-                threads::check_quote(&mut tx, root, quoted)
+                threads::check_quote(&mut *tx, root, quoted)
                     .await
                     .map_err(PostError::App)?;
             }
             let rev = last_rev + 1;
-            let thread_seq = threads::take_reply_seq(&mut tx, channel, root, author, rev)
+            let thread_seq = threads::take_reply_seq(&mut *tx, channel, root, author, rev)
                 .await
                 .map_err(PostError::App)?;
             sqlx::query("UPDATE channels SET last_rev = $2 WHERE id = $1")
@@ -356,7 +436,8 @@ async fn try_post(
     let id = MessageId::new();
     sqlx::query(
         "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body, reply_to, gif, \
-         thread_root, thread_seq) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+         thread_root, thread_seq, components, silent) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
     .bind(id.as_uuid())
     .bind(channel.as_uuid())
@@ -368,9 +449,16 @@ async fn try_post(
     .bind(content.gif.clone().map(sqlx::types::Json))
     .bind(content.thread_root.map(|m| m.as_uuid()))
     .bind(thread_seq)
+    .bind(components_json(&content.components))
+    .bind(content.silent)
     .execute(&mut *tx)
     .await?;
-    attach(&mut tx, id, author, channel, &content.attachments).await?;
+    attach(&mut *tx, id, author, channel, &content.attachments).await?;
+    if let Some(poll) = &content.poll {
+        polls::create(&mut *tx, id, poll)
+            .await
+            .map_err(PostError::App)?;
+    }
     if let Some(seq) = seq {
         sqlx::query("UPDATE channels SET last_seq = $1 WHERE id = $2")
             .bind(seq)
@@ -383,8 +471,12 @@ async fn try_post(
         .fetch_one(&mut *tx)
         .await?;
     let message = row.into_dto().map_err(PostError::App)?;
-    let thread = thread_of(&mut tx, &message).await.map_err(PostError::App)?;
-    tx.commit().await?;
+    let thread = thread_of(&mut *tx, &message)
+        .await
+        .map_err(PostError::App)?;
+    outbox::message_created(&mut *tx, &message)
+        .await
+        .map_err(PostError::App)?;
     Ok(PostOutcome::Created(Posted { message, thread }))
 }
 
@@ -490,6 +582,7 @@ pub async fn history(
         .map(MessageRow::into_dto)
         .collect::<Result<Vec<_>, _>>()?;
     reactions::attach(&mut conn, viewer, &mut messages).await?;
+    polls::attach_mine(&mut conn, viewer, &mut messages).await?;
     threads::attach(&mut conn, &mut messages).await?;
     Ok((messages, has_more))
 }
@@ -569,11 +662,18 @@ pub(crate) async fn take_rev(
 
 /// Apply a change under the lock: set `rev` on the message and the channel, then read
 /// the message back.
+/// What a change to a message tells bots ([`outbox`]).
+enum Change {
+    Edited,
+    DeletedBy(UserId),
+}
+
 async fn finish_change(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     channel: ChannelId,
     message: MessageId,
     rev: i64,
+    change: Change,
 ) -> Result<MessageDto, AppError> {
     sqlx::query("UPDATE channels SET last_rev = $2 WHERE id = $1")
         .bind(channel.as_uuid())
@@ -584,8 +684,41 @@ async fn finish_change(
         .bind(message.as_uuid())
         .fetch_one(&mut *tx)
         .await?;
+    let changed = row.into_dto()?;
+    match change {
+        Change::Edited => outbox::message_updated(&mut tx, &changed).await?,
+        Change::DeletedBy(actor) => {
+            outbox::message_deleted(&mut tx, channel, message, actor).await?;
+        }
+    }
     tx.commit().await?;
-    row.into_dto()
+    Ok(changed)
+}
+
+/// What an edit changes: the text always; files, the GIF and components as asked.
+pub struct Revision {
+    pub body: Option<MessageBody>,
+    /// Files to take off it.
+    pub remove: Vec<AttachmentId>,
+    pub gif: GifEdit,
+    /// A bot's new components; `None` keeps them.
+    pub components: Option<Components>,
+    /// New options for the message's poll (allowed until the first vote); `None` keeps
+    /// them.
+    pub poll: Option<PollOptions>,
+}
+
+impl Revision {
+    /// New text, everything else kept.
+    pub fn text(body: Option<MessageBody>) -> Self {
+        Revision {
+            body,
+            remove: Vec::new(),
+            gif: GifEdit::Keep,
+            components: None,
+            poll: None,
+        }
+    }
 }
 
 /// Replace the text of your own message. Deleted messages can't be edited.
@@ -594,10 +727,15 @@ pub async fn edit_message(
     actor: UserId,
     channel: ChannelId,
     message: MessageId,
-    body: Option<MessageBody>,
-    remove: &[AttachmentId],
-    gif: GifEdit,
+    revision: Revision,
 ) -> Result<Edited, AppError> {
+    let Revision {
+        body,
+        remove,
+        gif,
+        components,
+        poll,
+    } = revision;
     let mut tx = pool.begin().await?;
     let found = lock_for_change(&mut tx, actor, channel, message).await?;
     if found.author != actor {
@@ -615,6 +753,14 @@ pub async fn edit_message(
     if blocks::blocks_direct(&mut tx, actor, channel).await? {
         return Err(AppError::Forbidden);
     }
+    polls::revise(
+        &mut tx,
+        message,
+        body.as_ref(),
+        matches!(gif, GifEdit::Keep),
+        poll,
+    )
+    .await?;
     let ids: Vec<Uuid> = remove.iter().map(|f| f.as_uuid()).collect();
     let removed: Vec<Uuid> = sqlx::query_scalar(
         "DELETE FROM attachments WHERE message_id = $1 AND id = ANY($2) RETURNING id",
@@ -655,17 +801,20 @@ pub async fn edit_message(
     };
     sqlx::query(
         "UPDATE messages SET body = $2, edited_at = now(), rev = $3,
-         gif = CASE WHEN $4 THEN $5 ELSE gif END WHERE id = $1",
+         gif = CASE WHEN $4 THEN $5 ELSE gif END,
+         components = CASE WHEN $6 THEN $7 ELSE components END WHERE id = $1",
     )
     .bind(message.as_uuid())
     .bind(body.as_ref().map_or("", MessageBody::as_str))
     .bind(found.rev)
     .bind(change_gif)
     .bind(new_gif)
+    .bind(components.is_some())
+    .bind(components.as_ref().and_then(components_json))
     .execute(&mut *tx)
     .await?;
     Ok(Edited {
-        message: finish_change(tx, channel, message, found.rev).await?,
+        message: finish_change(tx, channel, message, found.rev, Change::Edited).await?,
         files: removed.into_iter().map(AttachmentId::from_uuid).collect(),
     })
 }
@@ -740,12 +889,18 @@ pub async fn delete_message(
         });
     }
     sqlx::query(
-        "UPDATE messages SET body = '', gif = NULL, deleted_at = now(), rev = $2 WHERE id = $1",
+        "UPDATE messages SET body = '', gif = NULL, components = NULL, deleted_at = now(), \
+         rev = $2 WHERE id = $1",
     )
     .bind(message.as_uuid())
     .bind(found.rev)
     .execute(&mut *tx)
     .await?;
+    // The poll goes with its message: options and votes too (#161).
+    sqlx::query("DELETE FROM polls WHERE message_id = $1")
+        .bind(message.as_uuid())
+        .execute(&mut *tx)
+        .await?;
     let files: Vec<Uuid> =
         sqlx::query_scalar("DELETE FROM attachments WHERE message_id = $1 RETURNING id")
             .bind(message.as_uuid())
@@ -759,7 +914,8 @@ pub async fn delete_message(
         }
         None => None,
     };
-    let tombstone = finish_change(tx, channel, message, found.rev).await?;
+    let tombstone =
+        finish_change(tx, channel, message, found.rev, Change::DeletedBy(actor)).await?;
     Ok(Deleted {
         tombstone,
         changed: true,
@@ -818,6 +974,7 @@ pub async fn changes(
         .collect::<Result<Vec<_>, _>>()?;
     let mut conn = pool.acquire().await?;
     reactions::attach(&mut conn, viewer, &mut messages).await?;
+    polls::attach_mine(&mut conn, viewer, &mut messages).await?;
     Ok((messages, more))
 }
 
@@ -895,4 +1052,9 @@ pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<Worksp
             })
         })
         .collect()
+}
+
+/// A message's components as stored: none when there are none.
+fn components_json(c: &Components) -> Option<sqlx::types::Json<&[ComponentDto]>> {
+    (!c.is_empty()).then(|| sqlx::types::Json(c.as_slice()))
 }

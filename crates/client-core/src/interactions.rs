@@ -1,0 +1,606 @@
+//! Using apps (M3 slice 5): slash commands, and the buttons and selects on bots'
+//! messages. Each use is an interaction the bot answers within seconds; until it does,
+//! the place it started shows it's waiting, and if no answer comes in time, that it
+//! failed. A bot's answer only for you (ephemeral) is kept here, in memory, per channel:
+//! never stored, gone when the app quits.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use yapp_domain::{ChannelId, InstallationId, InteractionId, MessageId};
+use yapp_protocol::http::MessageDto;
+use yapp_protocol::interactions::{CommandDto, EphemeralMessage, InteractRequest};
+use yapp_protocol::widgets::WidgetDto;
+
+use crate::client::{ClientEvent, ClientHandle};
+use crate::error::Result;
+
+/// How long to wait for a bot's answer: the server gives it 3 s, and the answer a moment
+/// to travel.
+pub const WAIT_FOR_ANSWER: Duration = Duration::from_secs(4);
+/// How long a failed interaction shows as failed.
+pub const FAILED_SHOWN: Duration = Duration::from_secs(5);
+/// Answers only for you kept per channel; the oldest go first.
+pub const EPHEMERAL_KEPT: usize = 20;
+/// Answers only for you shown at once: the newest.
+pub const CARDS_SHOWN: usize = 3;
+/// How long an answer only for you stays shown, while not held (the pointer on it).
+pub const CARD_LIFETIME: Duration = Duration::from_secs(60);
+
+/// Where an interaction started, so the app shows its state there.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum InteractionTarget {
+    /// A command used in a channel.
+    Command { channel: ChannelId },
+    /// A button, or a select, on a bot's message.
+    Component {
+        message: MessageId,
+        custom_id: String,
+    },
+    /// A button in an app's widget in a channel (M3 slice 6).
+    WidgetButton {
+        channel: ChannelId,
+        installation: InstallationId,
+        widget: String,
+        custom_id: String,
+    },
+}
+
+/// How an interaction is going.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InteractionState {
+    /// Sent; the bot hasn't answered yet.
+    Waiting,
+    /// The bot didn't answer in time (or couldn't be reached).
+    Failed,
+}
+
+/// An interaction still shown: what it is for, by whom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingView {
+    /// The bot's name, for "Waiting for Poll…".
+    pub bot: String,
+    pub state: InteractionState,
+}
+
+/// A bot's answer only you see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EphemeralView {
+    pub interaction_id: InteractionId,
+    pub message: MessageDto,
+    /// What you did that it answers ("You used /poll Dinner?"), if this app still knew.
+    pub cause: Option<String>,
+    /// The message whose button or select it answers: it shows under that message.
+    /// `None` for a command's answer, or if this app no longer knew.
+    pub under: Option<MessageId>,
+    /// Since when it's been shown unheld: it goes [`CARD_LIFETIME`] after.
+    since: Instant,
+}
+
+/// What an interaction is, for showing it: where it started, which bot it went to, and
+/// what you did ("You used /poll Dinner?", "You pressed Pizza").
+struct Use {
+    target: InteractionTarget,
+    bot: String,
+    cause: String,
+}
+
+struct Pending {
+    target: InteractionTarget,
+    channel: ChannelId,
+    bot: String,
+    cause: String,
+    /// When it counts as failed.
+    deadline: Instant,
+}
+
+#[derive(Default)]
+struct Inner {
+    pending: HashMap<InteractionId, Pending>,
+    /// Failed before an id came back (the request itself failed): by target, since.
+    refused: HashMap<InteractionTarget, (ChannelId, String, Instant)>,
+    ephemeral: HashMap<ChannelId, VecDeque<EphemeralView>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Interactions(Mutex<Inner>);
+
+impl Interactions {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Interaction `id`, `what` in `channel`, was accepted at `now`.
+    fn started(&self, id: InteractionId, what: Use, channel: ChannelId, now: Instant) {
+        let Use { target, bot, cause } = what;
+        let mut inner = self.lock();
+        inner.refused.remove(&target);
+        // A new use replaces an older one still shown for the same thing.
+        inner.pending.retain(|_, p| p.target != target);
+        inner.pending.insert(
+            id,
+            Pending {
+                target,
+                channel,
+                bot,
+                cause,
+                deadline: now + WAIT_FOR_ANSWER,
+            },
+        );
+    }
+
+    /// The request for `target` failed outright: show it failed from `now`.
+    fn refused(&self, target: InteractionTarget, channel: ChannelId, bot: String, now: Instant) {
+        let mut inner = self.lock();
+        inner.pending.retain(|_, p| p.target != target);
+        inner.refused.insert(target, (channel, bot, now));
+    }
+
+    /// The bot answered `id`: the channel it was in, if it was still shown.
+    pub(crate) fn answered(&self, id: InteractionId) -> Option<ChannelId> {
+        self.lock().pending.remove(&id).map(|p| p.channel)
+    }
+
+    /// How the latest interaction for `target` is going at `now`, if it's still shown.
+    fn state_of(&self, target: &InteractionTarget, now: Instant) -> Option<PendingView> {
+        let mut inner = self.lock();
+        prune(&mut inner, now);
+        if let Some((_, bot, _)) = inner.refused.get(target) {
+            return Some(PendingView {
+                bot: bot.clone(),
+                state: InteractionState::Failed,
+            });
+        }
+        inner
+            .pending
+            .values()
+            .find(|p| p.target == *target)
+            .map(|p| PendingView {
+                bot: p.bot.clone(),
+                state: if now < p.deadline {
+                    InteractionState::Waiting
+                } else {
+                    InteractionState::Failed
+                },
+            })
+    }
+
+    /// An answer only for you came at `now`: the channel it's in.
+    pub(crate) fn ephemeral(&self, e: EphemeralMessage, now: Instant) -> ChannelId {
+        let channel = e.message.channel_id;
+        let mut inner = self.lock();
+        // It comes before `interaction.answered`, so what it answers is still known.
+        let pending = inner.pending.get(&e.interaction_id);
+        let cause = pending.map(|p| p.cause.clone());
+        let under = pending.and_then(|p| match p.target {
+            InteractionTarget::Component { message, .. } => Some(message),
+            _ => None,
+        });
+        let kept = inner.ephemeral.entry(channel).or_default();
+        if kept.len() == EPHEMERAL_KEPT {
+            kept.pop_front();
+        }
+        kept.push_back(EphemeralView {
+            interaction_id: e.interaction_id,
+            message: e.message,
+            cause,
+            under,
+            since: now,
+        });
+        channel
+    }
+
+    /// The answers only for you to show in `channel` at `now`: the newest
+    /// [`CARDS_SHOWN`], oldest first. Those shown [`CARD_LIFETIME`] go; while `held`
+    /// (the pointer is on them), the time of the rest starts again.
+    fn cards(&self, channel: ChannelId, now: Instant, held: bool) -> Vec<EphemeralView> {
+        let mut inner = self.lock();
+        let Some(kept) = inner.ephemeral.get_mut(&channel) else {
+            return Vec::new();
+        };
+        kept.retain(|card| now < card.since + CARD_LIFETIME);
+        if held {
+            for card in kept.iter_mut() {
+                card.since = now;
+            }
+        }
+        let skip = kept.len().saturating_sub(CARDS_SHOWN);
+        kept.iter().skip(skip).cloned().collect()
+    }
+
+    /// How long after `now` the next answer in `channel` goes by itself, if any.
+    fn next_card_change(&self, channel: ChannelId, now: Instant) -> Option<Duration> {
+        let inner = self.lock();
+        let kept = inner.ephemeral.get(&channel)?;
+        kept.iter()
+            .map(|card| (card.since + CARD_LIFETIME).saturating_duration_since(now))
+            .min()
+    }
+
+    /// Stop showing the answer to `id`: the channel it was in.
+    fn dismiss(&self, id: InteractionId) -> Option<ChannelId> {
+        let mut inner = self.lock();
+        let channel = inner
+            .ephemeral
+            .iter()
+            .find(|(_, k)| k.iter().any(|e| e.interaction_id == id))
+            .map(|(c, _)| *c)?;
+        if let Some(kept) = inner.ephemeral.get_mut(&channel) {
+            kept.retain(|e| e.interaction_id != id);
+        }
+        Some(channel)
+    }
+}
+
+/// Forget failures shown long enough.
+fn prune(inner: &mut Inner, now: Instant) {
+    inner.pending.retain(|_, p| now < p.deadline + FAILED_SHOWN);
+    inner
+        .refused
+        .retain(|_, (_, _, since)| now < *since + FAILED_SHOWN);
+}
+
+impl ClientHandle {
+    /// The slash commands you may use in `channel`, by bot.
+    pub async fn commands(&self, channel: ChannelId) -> Result<Vec<CommandDto>> {
+        Ok(self.shared.api.commands(channel).await?)
+    }
+
+    /// Use `command` in `channel` with `text` after its name. Its state shows under
+    /// [`InteractionTarget::Command`]; the bot's answer comes as a message (or only to
+    /// you, see [`Self::answer_cards`]).
+    pub async fn use_command(
+        &self,
+        channel: ChannelId,
+        command: &CommandDto,
+        text: &str,
+    ) -> Result<()> {
+        let req = InteractRequest::Command {
+            installation_id: command.installation_id,
+            name: command.name.clone(),
+            text: text.to_owned(),
+        };
+        let shown = format!("/{} {text}", command.name);
+        let what = Use {
+            target: InteractionTarget::Command { channel },
+            bot: command.bot.display_name.clone(),
+            cause: format!("You used {}", shown.trim_end()),
+        };
+        self.interact(channel, what, req).await
+    }
+
+    /// Click button `custom_id` (it says `label`) on `message`, a bot's (`bot` names it)
+    /// in `channel`.
+    pub async fn click(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        bot: &str,
+        custom_id: &str,
+        label: &str,
+    ) -> Result<()> {
+        let req = InteractRequest::Button {
+            message_id: message,
+            custom_id: custom_id.to_owned(),
+        };
+        let what = Use {
+            target: InteractionTarget::Component {
+                message,
+                custom_id: custom_id.to_owned(),
+            },
+            bot: bot.to_owned(),
+            cause: format!("You pressed {label}"),
+        };
+        self.interact(channel, what, req).await
+    }
+
+    /// Choose `value` (it says `label`) in select `custom_id` on `message`, as
+    /// [`Self::click`].
+    pub async fn select_option(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        bot: &str,
+        custom_id: &str,
+        value: &str,
+        label: &str,
+    ) -> Result<()> {
+        let req = InteractRequest::Select {
+            message_id: message,
+            custom_id: custom_id.to_owned(),
+            value: value.to_owned(),
+        };
+        let what = Use {
+            target: InteractionTarget::Component {
+                message,
+                custom_id: custom_id.to_owned(),
+            },
+            bot: bot.to_owned(),
+            cause: format!("You chose {label}"),
+        };
+        self.interact(channel, what, req).await
+    }
+
+    /// What apps' widgets show in `channel`, by bot.
+    pub async fn widgets(&self, channel: ChannelId) -> Result<Vec<WidgetDto>> {
+        Ok(self.shared.api.widgets(channel).await?)
+    }
+
+    /// Press button `custom_id` (shown as `label`) in `widget`, shown in `channel`. Its
+    /// state shows under [`InteractionTarget::WidgetButton`].
+    pub async fn press_widget(
+        &self,
+        channel: ChannelId,
+        widget: &WidgetDto,
+        custom_id: &str,
+        label: &str,
+    ) -> Result<()> {
+        let req = InteractRequest::WidgetButton {
+            installation_id: widget.installation_id,
+            widget_id: widget.widget_id.clone(),
+            custom_id: custom_id.to_owned(),
+        };
+        let what = Use {
+            target: InteractionTarget::WidgetButton {
+                channel,
+                installation: widget.installation_id,
+                widget: widget.widget_id.clone(),
+                custom_id: custom_id.to_owned(),
+            },
+            bot: widget.bot.display_name.clone(),
+            cause: format!("You pressed {label}"),
+        };
+        self.interact(channel, what, req).await
+    }
+
+    async fn interact(&self, channel: ChannelId, what: Use, req: InteractRequest) -> Result<()> {
+        let sh = &self.shared;
+        let result = sh.api.interact(channel, &req).await;
+        match result {
+            Ok(started) => {
+                sh.interactions
+                    .started(started.interaction_id, what, channel, Instant::now())
+            }
+            Err(e) => {
+                sh.interactions
+                    .refused(what.target, channel, what.bot, Instant::now());
+                changed(&sh.events, channel);
+                return Err(e.into());
+            }
+        }
+        changed(&sh.events, channel);
+        Ok(())
+    }
+
+    /// How the latest interaction started at `target` is going, while it's shown: ask
+    /// again after [`ClientEvent::InteractionsChanged`], after [`WAIT_FOR_ANSWER`] (it
+    /// may have failed) and after [`FAILED_SHOWN`] more (it's gone).
+    pub fn interaction(&self, target: &InteractionTarget) -> Option<PendingView> {
+        self.shared.interactions.state_of(target, Instant::now())
+    }
+
+    /// Bots' answers only you see in `channel`, to show now: the newest
+    /// [`CARDS_SHOWN`], oldest first. Each goes [`CARD_LIFETIME`] after it came, unless
+    /// `held` (the pointer is on them), which starts their time again. Ask again after
+    /// [`Self::next_card_change`].
+    pub fn answer_cards(&self, channel: ChannelId, held: bool) -> Vec<EphemeralView> {
+        self.shared
+            .interactions
+            .cards(channel, Instant::now(), held)
+    }
+
+    /// How long until an answer only you see in `channel` goes by itself, if any.
+    pub fn next_card_change(&self, channel: ChannelId) -> Option<Duration> {
+        self.shared
+            .interactions
+            .next_card_change(channel, Instant::now())
+    }
+
+    /// Stop showing the answer only you saw for interaction `id`.
+    pub fn dismiss_ephemeral(&self, id: InteractionId) {
+        if let Some(channel) = self.shared.interactions.dismiss(id) {
+            changed(&self.shared.events, channel);
+        }
+    }
+}
+
+/// Tell the app an interaction in `channel` changed.
+pub(crate) fn changed(events: &tokio::sync::broadcast::Sender<ClientEvent>, channel: ChannelId) {
+    let _ = events.send(ClientEvent::InteractionsChanged {
+        channel_id: channel,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::OffsetDateTime;
+    use yapp_domain::{ClientMessageId, UserId};
+    use yapp_protocol::http::UserDto;
+
+    fn button(message: MessageId) -> InteractionTarget {
+        InteractionTarget::Component {
+            message,
+            custom_id: "vote".into(),
+        }
+    }
+
+    fn used(target: InteractionTarget) -> Use {
+        Use {
+            target,
+            bot: "Poll".into(),
+            cause: "You pressed Vote".into(),
+        }
+    }
+
+    fn state(i: &Interactions, t: &InteractionTarget, at: Instant) -> Option<InteractionState> {
+        i.state_of(t, at).map(|p| p.state)
+    }
+
+    #[test]
+    fn waiting_until_answered_or_failed_after_the_wait() {
+        let i = Interactions::default();
+        let (ch, m) = (ChannelId::new(), MessageId::new());
+        let t0 = Instant::now();
+        let id = InteractionId::new();
+        i.started(id, used(button(m)), ch, t0);
+        assert_eq!(state(&i, &button(m), t0), Some(InteractionState::Waiting));
+        assert_eq!(i.state_of(&button(m), t0).unwrap().bot, "Poll");
+        let late = t0 + WAIT_FOR_ANSWER;
+        assert_eq!(state(&i, &button(m), late), Some(InteractionState::Failed));
+        assert_eq!(
+            state(&i, &button(m), late + FAILED_SHOWN),
+            None,
+            "then gone"
+        );
+
+        let answered = InteractionId::new();
+        i.started(answered, used(button(m)), ch, t0);
+        assert_eq!(i.answered(answered), Some(ch));
+        assert_eq!(state(&i, &button(m), t0), None);
+        assert_eq!(i.answered(answered), None, "once");
+    }
+
+    #[test]
+    fn a_new_use_replaces_the_one_shown_and_a_refusal_shows_failed() {
+        let i = Interactions::default();
+        let (ch, m) = (ChannelId::new(), MessageId::new());
+        let t0 = Instant::now();
+        let first = InteractionId::new();
+        i.started(first, used(button(m)), ch, t0);
+        let late = t0 + WAIT_FOR_ANSWER;
+        i.started(InteractionId::new(), used(button(m)), ch, late);
+        assert_eq!(state(&i, &button(m), late), Some(InteractionState::Waiting));
+        assert_eq!(i.answered(first), None, "the first is forgotten");
+
+        let other = InteractionTarget::Command { channel: ch };
+        i.refused(other.clone(), ch, "Poll".into(), t0);
+        assert_eq!(state(&i, &other, t0), Some(InteractionState::Failed));
+        assert_eq!(state(&i, &other, t0 + FAILED_SHOWN), None);
+    }
+
+    fn ephemeral(ch: ChannelId, body: &str) -> EphemeralMessage {
+        EphemeralMessage {
+            interaction_id: InteractionId::new(),
+            message: MessageDto {
+                id: MessageId::new(),
+                channel_id: ch,
+                seq: None,
+                author: UserDto {
+                    id: UserId::new(),
+                    username: "poll-bot".into(),
+                    display_name: "Poll".into(),
+                    avatar: None,
+                    bot: true,
+                },
+                client_message_id: ClientMessageId::new(),
+                body: body.into(),
+                created_at: OffsetDateTime::UNIX_EPOCH,
+                edited_at: None,
+                deleted: false,
+                rev: 0,
+                attachments: Vec::new(),
+                reply_to: None,
+                reactions: None,
+                gif: None,
+                call: None,
+                thread_root: None,
+                thread_seq: None,
+                thread: None,
+                components: Vec::new(),
+                poll: None,
+                silent: false,
+            },
+        }
+    }
+
+    fn bodies(cards: Vec<EphemeralView>) -> Vec<String> {
+        cards.into_iter().map(|e| e.message.body).collect()
+    }
+
+    #[test]
+    fn answers_only_for_you_are_kept_per_channel_bounded_and_dismissable() {
+        let i = Interactions::default();
+        let t0 = Instant::now();
+        let (ch, other) = (ChannelId::new(), ChannelId::new());
+        let first = ephemeral(ch, "first");
+        let id = first.interaction_id;
+        assert_eq!(i.ephemeral(first, t0), ch);
+        i.ephemeral(ephemeral(other, "elsewhere"), t0);
+        assert_eq!(bodies(i.cards(ch, t0, false)), ["first"]);
+        assert_eq!(i.dismiss(id), Some(ch));
+        assert!(i.cards(ch, t0, false).is_empty());
+        assert_eq!(i.dismiss(id), None);
+        for n in 0..(EPHEMERAL_KEPT + 3) {
+            i.ephemeral(ephemeral(ch, &n.to_string()), t0);
+        }
+        assert_eq!(i.lock().ephemeral[&ch].len(), EPHEMERAL_KEPT, "bounded");
+        assert_eq!(bodies(i.cards(other, t0, false)), ["elsewhere"]);
+    }
+
+    #[test]
+    fn an_answer_to_a_button_knows_the_message_it_sits_under() {
+        let i = Interactions::default();
+        let t0 = Instant::now();
+        let (ch, m) = (ChannelId::new(), MessageId::new());
+        let pressed = ephemeral(ch, "pressed");
+        i.started(pressed.interaction_id, used(button(m)), ch, t0);
+        i.ephemeral(pressed, t0);
+        let typed = ephemeral(ch, "typed");
+        let command = InteractionTarget::Command { channel: ch };
+        i.started(typed.interaction_id, used(command), ch, t0);
+        i.ephemeral(typed, t0);
+        i.ephemeral(ephemeral(ch, "unknown"), t0);
+        let under: Vec<_> = i.cards(ch, t0, false).iter().map(|c| c.under).collect();
+        assert_eq!(under, [Some(m), None, None], "a command's has no message");
+    }
+
+    #[test]
+    fn the_newest_three_show_and_each_goes_after_a_minute_unless_held() {
+        let i = Interactions::default();
+        let t0 = Instant::now();
+        let ch = ChannelId::new();
+        for n in 0..5 {
+            let at = t0 + Duration::from_secs(n * 10);
+            i.ephemeral(ephemeral(ch, &n.to_string()), at);
+        }
+        let now = t0 + Duration::from_secs(40);
+        assert_eq!(
+            bodies(i.cards(ch, now, false)),
+            ["2", "3", "4"],
+            "the newest, oldest first"
+        );
+        assert_eq!(i.next_card_change(ch, now), Some(Duration::from_secs(20)));
+        // A minute after each came, it goes: "0" and "1" first.
+        let later = t0 + CARD_LIFETIME + Duration::from_secs(15);
+        assert_eq!(bodies(i.cards(ch, later, false)), ["2", "3", "4"]);
+        let later = t0 + CARD_LIFETIME + Duration::from_secs(25);
+        assert_eq!(bodies(i.cards(ch, later, false)), ["3", "4"]);
+        // Held (the pointer on them): none goes, and their minute starts again.
+        let held = t0 + CARD_LIFETIME + Duration::from_secs(29);
+        assert_eq!(bodies(i.cards(ch, held, true)), ["3", "4"]);
+        let after = held + CARD_LIFETIME - Duration::from_secs(1);
+        assert_eq!(bodies(i.cards(ch, after, false)), ["3", "4"]);
+        assert!(i.cards(ch, held + CARD_LIFETIME, false).is_empty());
+        assert_eq!(i.next_card_change(ch, held + CARD_LIFETIME), None);
+    }
+
+    #[test]
+    fn an_answer_says_what_you_did() {
+        let i = Interactions::default();
+        let t0 = Instant::now();
+        let (ch, m) = (ChannelId::new(), MessageId::new());
+        let answer = ephemeral(ch, "Counted");
+        i.started(answer.interaction_id, used(button(m)), ch, t0);
+        i.ephemeral(answer, t0);
+        let unknown = ephemeral(ch, "From before");
+        i.ephemeral(unknown, t0);
+        let causes: Vec<Option<String>> = i
+            .cards(ch, t0, false)
+            .into_iter()
+            .map(|c| c.cause)
+            .collect();
+        assert_eq!(causes, [Some("You pressed Vote".into()), None]);
+    }
+}

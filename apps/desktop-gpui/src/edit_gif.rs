@@ -92,7 +92,7 @@ impl Shell {
                 .id(id)
                 .role(Role::Button)
                 .tab_stop(true)
-                .text_color(c.accent)
+                .text_color(c.accent_text)
                 .cursor_pointer()
                 .hover(|s| s.underline())
                 .focus_visible(|s| s.underline())
@@ -106,7 +106,7 @@ impl Shell {
             .flex()
             .gap(Theme::space(3))
             .text_size(px(t.size.caption))
-            .text_color(c.ink_muted);
+            .text_color(c.muted);
         let actions = match (edit.shown(), edit.removed()) {
             (Some(_), _) => actions.child(swap("Swap GIF")).child(
                 action("edit-gif-remove", "Remove GIF").on_click(

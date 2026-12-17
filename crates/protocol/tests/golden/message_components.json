@@ -1,0 +1,28 @@
+[
+  {
+    "custom_id": "vote:pizza",
+    "label": "Pizza",
+    "style": "primary",
+    "type": "button"
+  },
+  {
+    "custom_id": "vote:sushi",
+    "label": "Sushi",
+    "type": "button"
+  },
+  {
+    "custom_id": "size",
+    "options": [
+      {
+        "label": "A bit",
+        "value": "small"
+      },
+      {
+        "label": "Very",
+        "value": "large"
+      }
+    ],
+    "placeholder": "How hungry?",
+    "type": "select"
+  }
+]

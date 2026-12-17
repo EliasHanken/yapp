@@ -1,0 +1,175 @@
+machine: Apple M5 Pro, 24 GB, macOS 27.0.1 (26A434)
+commit: f74b554b33627ec8b677a2a8ee4a648163fd650c (plus the working tree: the slice 5 branch before its commit)
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+build: cargo test --release (profile release, debuginfo on)
+docker: 29.9.3 (Docker Desktop, 15 CPUs, 14685601792 bytes)
+livekit: livekit/livekit-server:v1.14.0, --dev, loopback, no netem
+### round 1, share_1080p60, 2026-12-16T00:24:49Z, load averages: { 35.90 30.26 30.44 }
+running 1 test
+test share_1080p60 ... === 1920x1080 at 60 fps, generated frames, phases of 40s
+--- call (40 s)
+  process CPU 5.7% of a core, footprint 40 MiB
+  voice: loss 0.00% (mean), jitter 1.6 ms (mean), burst heard after p50 64.8 ms, p95 66.5 ms, p99 66.9 ms, max 66.9 ms
+--- painting (40 s)
+  process CPU 4.2% of a core, footprint 44 MiB
+  voice: loss 0.00% (mean), jitter 0.0 ms (mean), burst heard after p50 64.3 ms, p95 65.3 ms, p99 65.3 ms, max 65.3 ms
+--- sharing (40 s)
+  process CPU 9.3% of a core, footprint 38 MiB
+  voice: loss 0.00% (mean), jitter 0.4 ms (mean), burst heard after p50 45.4 ms, p95 45.6 ms, p99 45.8 ms, max 45.8 ms
+  share sent: 1676 kbit/s (mean; max 1795), 60.0 fps (mean), 2343 frames, 1 dropped, at Some((1920, 1080))
+--- watching (40 s)
+  process CPU 8.9% of a core, footprint 51 MiB
+  voice: loss 0.00% (mean), jitter 1.0 ms (mean), burst heard after p50 45.4 ms, p95 45.5 ms, p99 45.5 ms, max 45.5 ms
+  share sent: 1676 kbit/s (mean; max 1723), 60.0 fps (mean), 2342 frames, 0 dropped, at Some((1920, 1080))
+  share received: 1669 kbit/s (mean; max 1744), 60.0 fps (mean), 2343 frames, 0 dropped, at Some((1920, 1080))
+  frames taken by bob's app: 2403 (60.0 a second, 0 unreadable); capture-to-display p50 22.2 ms, p95 29.9 ms, p99 32.0 ms, max 62.5 ms
+--- call again (40 s)
+  process CPU 5.3% of a core, footprint 51 MiB
+  voice: loss 0.00% (mean), jitter 1.4 ms (mean), burst heard after p50 45.3 ms, p95 52.9 ms, p99 55.1 ms, max 55.1 ms
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 211.29s
+
+livekit container after: CPU 0.20% mem 54.82MiB / 13.68GiB
+### round 1, share_1080p30, 2026-12-16T00:28:23Z, load averages: { 22.55 22.90 27.05 }
+running 1 test
+test share_1080p30 ... === 1920x1080 at 30 fps, generated frames, phases of 40s
+--- call (40 s)
+  process CPU 5.4% of a core, footprint 43 MiB
+  voice: loss 0.00% (mean), jitter 1.0 ms (mean), burst heard after p50 44.4 ms, p95 44.5 ms, p99 64.5 ms, max 64.5 ms
+--- painting (40 s)
+  process CPU 6.1% of a core, footprint 46 MiB
+  voice: loss 0.00% (mean), jitter 1.0 ms (mean), burst heard after p50 43.9 ms, p95 44.2 ms, p99 44.2 ms, max 44.2 ms
+--- sharing (40 s)
+  process CPU 4.9% of a core, footprint 32 MiB
+  voice: loss 0.00% (mean), jitter 1.1 ms (mean), burst heard after p50 43.6 ms, p95 43.8 ms, p99 43.9 ms, max 43.9 ms
+  share sent: 844 kbit/s (mean; max 939), 30.0 fps (mean), 1172 frames, 0 dropped, at Some((1920, 1080))
+--- watching (40 s)
+  process CPU 8.2% of a core, footprint 38 MiB
+  voice: loss 0.00% (mean), jitter 1.0 ms (mean), burst heard after p50 43.3 ms, p95 43.4 ms, p99 43.7 ms, max 43.7 ms
+  share sent: 844 kbit/s (mean; max 948), 30.0 fps (mean), 1172 frames, 0 dropped, at Some((1920, 1080))
+  share received: 833 kbit/s (mean; max 858), 30.0 fps (mean), 1172 frames, 0 dropped, at Some((1920, 1080))
+  frames taken by bob's app: 1202 (30.0 a second, 0 unreadable); capture-to-display p50 23.5 ms, p95 26.1 ms, p99 27.1 ms, max 62.5 ms
+--- call again (40 s)
+  process CPU 5.8% of a core, footprint 35 MiB
+  voice: loss 0.00% (mean), jitter 1.0 ms (mean), burst heard after p50 42.9 ms, p95 43.1 ms, p99 43.3 ms, max 43.3 ms
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 210.59s
+
+livekit container after: CPU 0.28% mem 54.46MiB / 13.68GiB
+### round 1, share_720p30, 2026-12-16T00:31:55Z, load averages: { 4.99 13.73 22.17 }
+running 1 test
+test share_720p30 ... === 1280x720 at 30 fps, generated frames, phases of 40s
+--- call (40 s)
+  process CPU 8.4% of a core, footprint 23 MiB
+  voice: loss 0.00% (mean), jitter 0.8 ms (mean), burst heard after p50 58.5 ms, p95 59.0 ms, p99 68.3 ms, max 68.3 ms
+--- painting (40 s)
+  process CPU 9.0% of a core, footprint 27 MiB
+  voice: loss 0.00% (mean), jitter 0.5 ms (mean), burst heard after p50 58.9 ms, p95 59.0 ms, p99 61.1 ms, max 61.1 ms
+--- sharing (40 s)
+  process CPU 12.2% of a core, footprint 31 MiB
+  voice: loss 0.00% (mean), jitter 0.6 ms (mean), burst heard after p50 59.0 ms, p95 59.1 ms, p99 59.3 ms, max 59.3 ms
+  share sent: 391 kbit/s (mean; max 519), 30.0 fps (mean), 1173 frames, 0 dropped, at Some((1280, 720))
+--- watching (40 s)
+  process CPU 11.6% of a core, footprint 31 MiB
+  voice: loss 0.00% (mean), jitter 0.7 ms (mean), burst heard after p50 58.6 ms, p95 59.1 ms, p99 59.1 ms, max 59.1 ms
+  share sent: 389 kbit/s (mean; max 451), 30.0 fps (mean), 1171 frames, 0 dropped, at Some((1280, 720))
+  share received: 376 kbit/s (mean; max 391), 30.0 fps (mean), 1171 frames, 0 dropped, at Some((1280, 720))
+  frames taken by bob's app: 1202 (30.0 a second, 0 unreadable); capture-to-display p50 20.6 ms, p95 22.7 ms, p99 24.0 ms, max 53.4 ms
+--- call again (40 s)
+  process CPU 5.6% of a core, footprint 30 MiB
+  voice: loss 0.00% (mean), jitter 0.8 ms (mean), burst heard after p50 58.9 ms, p95 61.1 ms, p99 66.6 ms, max 66.6 ms
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 210.55s
+
+livekit container after: CPU 0.39% mem 54.75MiB / 13.68GiB
+### round 2, share_1080p60, 2026-12-16T00:35:27Z, load averages: { 6.12 9.36 18.34 }
+running 1 test
+test share_1080p60 ... === 1920x1080 at 60 fps, generated frames, phases of 40s
+--- call (40 s)
+  process CPU 5.8% of a core, footprint 44 MiB
+  voice: loss 0.00% (mean), jitter 2.5 ms (mean), burst heard after p50 56.6 ms, p95 77.5 ms, p99 78.7 ms, max 78.7 ms
+--- painting (40 s)
+  process CPU 5.7% of a core, footprint 46 MiB
+  voice: loss 0.00% (mean), jitter 1.6 ms (mean), burst heard after p50 76.0 ms, p95 76.2 ms, p99 77.2 ms, max 77.2 ms
+--- sharing (40 s)
+  process CPU 9.0% of a core, footprint 59 MiB
+  voice: loss 0.00% (mean), jitter 1.8 ms (mean), burst heard after p50 55.7 ms, p95 75.9 ms, p99 76.0 ms, max 76.0 ms
+  share sent: 1674 kbit/s (mean; max 1799), 59.9 fps (mean), 2340 frames, 1 dropped, at Some((1920, 1080))
+--- watching (40 s)
+  process CPU 11.0% of a core, footprint 69 MiB
+  voice: loss 0.00% (mean), jitter 1.7 ms (mean), burst heard after p50 56.7 ms, p95 57.0 ms, p99 72.9 ms, max 72.9 ms
+  share sent: 1677 kbit/s (mean; max 1780), 60.0 fps (mean), 2345 frames, 0 dropped, at Some((1920, 1080))
+  share received: 1666 kbit/s (mean; max 1696), 60.0 fps (mean), 2343 frames, 0 dropped, at Some((1920, 1080))
+  frames taken by bob's app: 2404 (60.0 a second, 0 unreadable); capture-to-display p50 22.4 ms, p95 34.4 ms, p99 39.8 ms, max 79.4 ms
+--- call again (40 s)
+  process CPU 5.0% of a core, footprint 70 MiB
+  voice: loss 0.00% (mean), jitter 1.0 ms (mean), burst heard after p50 56.4 ms, p95 56.6 ms, p99 56.6 ms, max 56.6 ms
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 211.27s
+
+livekit container after: CPU 0.15% mem 54.77MiB / 13.68GiB
+### round 2, share_1080p30, 2026-12-16T00:39:01Z, load averages: { 13.41 15.21 19.22 }
+running 1 test
+test share_1080p30 ... === 1920x1080 at 30 fps, generated frames, phases of 40s
+--- call (40 s)
+  process CPU 4.8% of a core, footprint 23 MiB
+  voice: loss 0.00% (mean), jitter 0.5 ms (mean), burst heard after p50 51.0 ms, p95 51.2 ms, p99 51.2 ms, max 51.2 ms
+--- painting (40 s)
+  process CPU 5.8% of a core, footprint 27 MiB
+  voice: loss 0.00% (mean), jitter 0.3 ms (mean), burst heard after p50 51.0 ms, p95 51.2 ms, p99 51.2 ms, max 51.2 ms
+--- sharing (40 s)
+  process CPU 7.6% of a core, footprint 37 MiB
+  voice: loss 0.00% (mean), jitter 0.5 ms (mean), burst heard after p50 50.6 ms, p95 51.1 ms, p99 51.2 ms, max 51.2 ms
+  share sent: 845 kbit/s (mean; max 911), 30.0 fps (mean), 1173 frames, 0 dropped, at Some((1920, 1080))
+--- watching (40 s)
+  process CPU 12.9% of a core, footprint 42 MiB
+  voice: loss 0.00% (mean), jitter 0.2 ms (mean), burst heard after p50 51.0 ms, p95 51.2 ms, p99 51.3 ms, max 51.3 ms
+  share sent: 844 kbit/s (mean; max 918), 30.0 fps (mean), 1173 frames, 0 dropped, at Some((1920, 1080))
+  share received: 833 kbit/s (mean; max 863), 30.0 fps (mean), 1171 frames, 0 dropped, at Some((1920, 1080))
+  frames taken by bob's app: 1201 (30.0 a second, 0 unreadable); capture-to-display p50 38.3 ms, p95 43.9 ms, p99 45.1 ms, max 78.3 ms
+--- call again (40 s)
+  process CPU 9.5% of a core, footprint 39 MiB
+  voice: loss 0.00% (mean), jitter 1.0 ms (mean), burst heard after p50 51.1 ms, p95 61.1 ms, p99 61.1 ms, max 61.1 ms
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 210.73s
+
+livekit container after: CPU 0.60% mem 55.02MiB / 13.68GiB
+### round 2, share_720p30, 2026-12-16T00:42:33Z, load averages: { 3.14 9.26 15.77 }
+running 1 test
+test share_720p30 ... === 1280x720 at 30 fps, generated frames, phases of 40s
+--- call (40 s)
+  process CPU 9.7% of a core, footprint 23 MiB
+  voice: loss 0.00% (mean), jitter 1.1 ms (mean), burst heard after p50 57.8 ms, p95 58.1 ms, p99 58.4 ms, max 58.4 ms
+--- painting (40 s)
+  process CPU 9.7% of a core, footprint 25 MiB
+  voice: loss 0.00% (mean), jitter 1.1 ms (mean), burst heard after p50 57.4 ms, p95 58.1 ms, p99 59.5 ms, max 59.5 ms
+--- sharing (40 s)
+  process CPU 12.1% of a core, footprint 26 MiB
+  voice: loss 0.00% (mean), jitter 1.0 ms (mean), burst heard after p50 57.1 ms, p95 59.0 ms, p99 59.1 ms, max 59.1 ms
+  share sent: 392 kbit/s (mean; max 524), 30.0 fps (mean), 1172 frames, 1 dropped, at Some((1280, 720))
+--- watching (40 s)
+  process CPU 14.3% of a core, footprint 33 MiB
+  voice: loss 0.00% (mean), jitter 1.1 ms (mean), burst heard after p50 56.7 ms, p95 57.9 ms, p99 58.6 ms, max 58.6 ms
+  share sent: 390 kbit/s (mean; max 451), 30.0 fps (mean), 1173 frames, 0 dropped, at Some((1280, 720))
+  share received: 376 kbit/s (mean; max 389), 30.0 fps (mean), 1172 frames, 0 dropped, at Some((1280, 720))
+  frames taken by bob's app: 1202 (30.0 a second, 0 unreadable); capture-to-display p50 25.2 ms, p95 27.6 ms, p99 28.7 ms, max 75.7 ms
+--- call again (40 s)
+  process CPU 9.6% of a core, footprint 32 MiB
+  voice: loss 0.00% (mean), jitter 1.0 ms (mean), burst heard after p50 56.4 ms, p95 58.2 ms, p99 58.4 ms, max 58.4 ms
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 210.63s
+
+livekit container after: CPU 0.42% mem 55.98MiB / 13.68GiB
+DONE

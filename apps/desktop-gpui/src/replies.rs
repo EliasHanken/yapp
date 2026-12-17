@@ -4,15 +4,17 @@
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder, px,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder, px,
 };
 use yapp_client_core::cache::{MessageView, Quote};
-use yapp_domain::MessageId;
+use yapp_client_core::composer::ChipMessage;
 
 use crate::composer::ComposeTarget;
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::keycap::keycap;
 
 /// How much of the original a quote shows.
 const EXCERPT_CHARS: usize = 90;
@@ -39,13 +41,6 @@ pub(crate) fn preview(body: &str, files: usize, gif: bool) -> String {
     }
 }
 
-/// The message being answered from the composer.
-pub(crate) struct ReplyTarget {
-    pub id: MessageId,
-    author: String,
-    text: String,
-}
-
 impl Shell {
     /// Answer `row` with the next message sent from `target`'s composer.
     pub(crate) fn start_reply(
@@ -59,10 +54,10 @@ impl Shell {
         let Some(composer) = self.composer_mut(target) else {
             return;
         };
-        composer.replying_to = Some(ReplyTarget {
+        composer.reply_to(ChipMessage {
             id,
             author: row.author.display_name.clone(),
-            text: preview(&row.body, row.attachments.len(), row.gif.is_some()),
+            snippet: preview(&row.body, row.attachments.len(), row.gif.is_some()),
         });
         self.focus_composer_of(target, window, cx);
         cx.notify();
@@ -72,7 +67,7 @@ impl Shell {
     pub(crate) fn cancel_reply(&mut self, target: ComposeTarget, cx: &mut Context<Self>) -> bool {
         let was = self
             .composer_mut(target)
-            .and_then(|c| c.replying_to.take())
+            .and_then(|c| c.take_reply())
             .is_some();
         if was {
             cx.notify();
@@ -80,50 +75,64 @@ impl Shell {
         was
     }
 
-    /// "Replying to …" above the composer, with a way out.
+    /// The reply line at the top of the composer: an accent bar, who and what it
+    /// answers, and Esc (or a click on it) to stop.
     pub(crate) fn render_reply_bar(
         &self,
         composer: ComposeTarget,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let target = self.composer(composer)?.replying_to.as_ref()?;
+        let target = self.composer(composer)?.replying_to()?;
         let t = self.theme;
         let c = t.colors;
         Some(
             div()
                 .id("reply-bar")
                 .role(Role::Status)
+                .aria_label(SharedString::from(format!(
+                    "Replying to {}: {}",
+                    target.author, target.snippet
+                )))
                 .flex()
                 .items_center()
                 .gap(Theme::space(2))
                 .px(Theme::space(3))
-                .py(Theme::space(1))
-                .mb(Theme::space(1))
-                .rounded(px(t.radius.sm))
-                .bg(c.surface_hover)
+                .pt(px(10.0))
                 .text_size(px(t.size.small))
-                .child(icon(Icon::Reply, 14.0, c.ink_muted))
-                .child(div().text_color(c.ink_muted).child("Replying to"))
+                .text_color(c.muted)
                 .child(
                     div()
+                        .flex_none()
+                        .w(px(2.0))
+                        .h(px(16.0))
+                        .rounded(px(1.0))
+                        .bg(c.accent),
+                )
+                .child(
+                    div()
+                        .flex_none()
                         .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c.soft)
                         .child(target.author.clone()),
                 )
+                .child("·")
                 .child(
                     div()
                         .flex_1()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_color(c.ink_muted)
-                        .child(target.text.clone()),
+                        .min_w_0()
+                        .truncate()
+                        .child(target.snippet.clone()),
                 )
                 .child(
-                    icon_button("reply-cancel", Icon::Close, "Don't reply (Esc)", &t).on_click(
-                        cx.listener(move |this, _, _, cx| {
+                    div()
+                        .id("reply-cancel")
+                        .role(Role::Button)
+                        .aria_label("Don't reply (Esc)")
+                        .cursor_pointer()
+                        .child(keycap("escape", &t))
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.cancel_reply(composer, cx);
-                        }),
-                    ),
+                        })),
                 )
                 .into_any_element(),
         )
@@ -144,16 +153,28 @@ impl Shell {
             .id(("quote", local_id as u64 as usize))
             .role(Role::Link)
             .aria_label(format!("Go to the message this answers: {text}"))
+            .tab_stop(true)
+            // A chip above the answer: a hairline frame with the reply mark, the author
+            // and the first words; it lights under the pointer (#166).
             .flex()
+            .flex_none()
+            .self_start()
             .items_center()
             .gap(Theme::space(1))
             .max_w_full()
             .overflow_hidden()
+            .mb(px(2.0))
+            .px(Theme::space(2))
+            .py(px(1.0))
+            .rounded(px(t.radius.sm))
+            .border_1()
+            .border_color(c.line)
             .text_size(px(t.size.small))
-            .text_color(c.ink_muted)
+            .text_color(c.muted)
             .cursor_pointer()
-            .hover(|s| s.text_color(c.ink))
-            .child(icon(Icon::Reply, 12.0, c.ink_muted))
+            .hover(|s| s.text_color(c.text).bg(c.hover))
+            .focus_visible(|s| s.border_color(c.focus_ring))
+            .child(icon(Icon::Reply, 12.0, c.accent))
             .when_some(author, |d, name| {
                 d.child(div().font_weight(FontWeight::SEMIBOLD).child(name))
             })
@@ -178,9 +199,11 @@ impl Shell {
     }
 }
 
-/// The first line of `body`, cut to [`EXCERPT_CHARS`] characters.
+/// The first line of `body` as it shows (formatting markup taken out), cut to
+/// [`EXCERPT_CHARS`] characters.
 pub fn excerpt(body: &str) -> String {
-    let line = body.trim().lines().next().unwrap_or_default();
+    let shown = yapp_client_core::format::rendered(body).text;
+    let line = shown.trim().lines().next().unwrap_or_default();
     match line.char_indices().nth(EXCERPT_CHARS) {
         Some((cut, _)) => format!("{}…", &line[..cut]),
         None => line.to_owned(),
@@ -209,6 +232,7 @@ mod tests {
                     username: "alice".into(),
                     display_name: "Alice".into(),
                     avatar: None,
+                    bot: false,
                 },
                 body: body.into(),
                 deleted,
@@ -249,6 +273,11 @@ mod tests {
     #[test]
     fn an_excerpt_is_the_first_line_cut_short() {
         assert_eq!(excerpt("  hi\nthere"), "hi");
+        assert_eq!(
+            excerpt("**so** [this](https://a.example)"),
+            "so this",
+            "as it shows"
+        );
         assert_eq!(excerpt(&"é".repeat(100)), format!("{}…", "é".repeat(90)));
         assert_eq!(excerpt(&"a".repeat(90)), "a".repeat(90), "exactly fits");
     }

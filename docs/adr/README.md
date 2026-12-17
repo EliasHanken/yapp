@@ -16,11 +16,12 @@ evidence), **deferred** (direction recorded, decided at a later milestone),
 | [0007](0007-wire-protocol.md) | Wire protocol and versioning | proposed |
 | [0008](0008-desktop-ui-framework.md) | Desktop UI framework | accepted: GPUI (founder, 2026-12-13) |
 | [0009](0009-media-sfu.md) | Voice and media stack | accepted |
-| [0010](0010-extension-model.md) | Extension model | deferred |
+| [0010](0010-extension-model.md) | Extension model | superseded by ADR-0016 |
 | [0011](0011-object-storage.md) | Object storage | deferred |
 | [0012](0012-repository-workflow.md) | Repository workflow, protection and conventions | accepted (founder, 2026-12-14) |
 | [0013](0013-calls-in-conversations.md) | Calls in direct messages and groups | proposed |
 | [0014](0014-gifs-in-composed-messages.md) | GIFs in composed messages | proposed |
 | [0015](0015-threads.md) | Threads | accepted (founder, 2026-12-15) |
+| [0016](0016-extensions.md) | The extension model | accepted (founder, 2026-12-16) |
 
 Template: [0000-template.md](0000-template.md).

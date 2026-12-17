@@ -16,9 +16,11 @@ use livekit::webrtc::rtp_parameters::DegradationPreference;
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use tokio::sync::Mutex;
-use yapp_client_core::call::{CallError, CallEvent, CallEvents, ShareTarget};
+use yapp_client_core::call::{CallError, CallEvent, CallEvents, ShareStarted, ShareTarget};
 
-use crate::capture::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource};
+use crate::capture::{
+    Capture, CaptureError, FrameOut, FrameSize, OpenSource, Preview, ScreenSource,
+};
 use encoding::{CODEC, ScreenEncoding, screen_encoding};
 #[cfg(target_os = "macos")]
 pub use watch::{PixelBuffer, pixel_buffer};
@@ -31,6 +33,8 @@ pub(crate) struct Sharer {
     now: Arc<Mutex<Option<Published>>>,
     /// Counts shares, so a late word from an old capture doesn't end the next one.
     shares: Arc<AtomicU64>,
+    /// Where your share is drawn for you, for each capture in this call.
+    pub(crate) preview: Preview,
 }
 
 /// A share that is up.
@@ -50,6 +54,7 @@ impl Sharer {
             events,
             now: Arc::default(),
             shares: Arc::default(),
+            preview: Preview::default(),
         }
     }
 
@@ -59,12 +64,13 @@ impl Sharer {
         &self,
         room: Arc<Room>,
         target: ShareTarget,
-    ) -> impl Future<Output = Result<(), CallError>> + Send + 'static {
-        let (now, screens, events, shares) = (
+    ) -> impl Future<Output = Result<ShareStarted, CallError>> + Send + 'static {
+        let (now, screens, events, shares, preview) = (
             self.now.clone(),
             self.screens.clone(),
             self.events.clone(),
             self.shares.clone(),
+            self.preview.clone(),
         );
         // Numbered now, not once the lock is had: a stop (or another share) asked for
         // after this one, while it still waits behind an earlier one, calls it off.
@@ -88,14 +94,15 @@ impl Sharer {
                 let shares = shares.clone();
                 move || shares.load(Ordering::SeqCst) == share
             };
-            let published = publish(&room, screens, target, ended, wanted).await?;
+            let (published, started) =
+                publish(&room, screens, target, preview, ended, wanted).await?;
             // The call closed while this started (`drop_share` couldn't reach it).
             if shares.load(Ordering::SeqCst) != share {
                 unpublish(&room, published).await;
                 return Err(CallError::ShareCancelled);
             }
             *now = Some(published);
-            Ok(())
+            Ok(started)
         });
         async move {
             starting
@@ -130,14 +137,16 @@ impl Sharer {
     }
 }
 
-/// Find `target`, publish its track, then start capturing into it.
+/// Find `target`, publish its track, then start capturing into it, each frame offered
+/// to `preview` too.
 async fn publish(
     room: &Room,
     screens: Arc<dyn ScreenSource>,
     target: ShareTarget,
+    preview: Preview,
     ended: impl Fn(yapp_client_core::call::ShareEnd) + Send + Sync + 'static,
     wanted: impl Fn() -> bool + Send + Sync + 'static,
-) -> Result<Published, CallError> {
+) -> Result<(Published, ShareStarted), CallError> {
     // Finding a window asks the window server: not on an async worker.
     let wanted = Arc::new(wanted);
     let still_wanted = wanted.clone();
@@ -150,6 +159,9 @@ async fn publish(
         return Err(capture_error(CaptureError::Cancelled));
     }
     let size = opened.size();
+    let started = ShareStarted {
+        shows_this_app: opened.shows_this_app(),
+    };
     let encoding = screen_encoding(size.width, size.height);
     let resolution = VideoResolution {
         width: encoding.width,
@@ -171,7 +183,8 @@ async fn publish(
             height: encoding.height,
         },
         ended,
-    );
+    )
+    .with_preview(preview);
     // Starting capture waits for ScreenCaptureKit's answer: not on an async worker.
     let capture = tokio::task::spawn_blocking(move || start_if_wanted(opened, out, &*wanted))
         .await
@@ -192,12 +205,13 @@ async fn publish(
         max_bitrate = encoding.max_bitrate,
         "sharing"
     );
-    Ok(Published {
+    let published = Published {
         publication,
         _capture: capture,
         #[cfg(target_os = "macos")]
         _awake: crate::capture::mac::KeepAwake::new("sharing your screen in a call"),
-    })
+    };
+    Ok((published, started))
 }
 
 /// Start capturing `opened` into `out`, unless the share was called off meanwhile (the
@@ -270,6 +284,10 @@ mod tests {
                 width: 640,
                 height: 360,
             }
+        }
+
+        fn shows_this_app(&self) -> bool {
+            false
         }
 
         fn start(self: Box<Self>, _: FrameOut) -> Result<Capture, CaptureError> {

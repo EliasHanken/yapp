@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 9495521034d3345309db4b3809e1ed1f8353691b508df817eda55244a527d23c # shrinks to id = ""
+cc 29fd4d73fff092f7710c99b9efb02026e781d10a3f394ee14dd67b1ab676bcea # shrinks to name = "éaaéaéaaaéaaaaaaaéaaaééaaéaaaaaaa"
+cc 260c156e3a12b3bf198fd7e51a174e67973e463817ac2e5270de18d6d0eca09c # shrinks to table = {"commands": Array([Table({"description": String("0"), "name": String("--h9_28-0723-9-47-3--_c-q"), "usage": String("?é<?é1ß|a>|s")}), Table({"description": String("0"), "name": String("j_xw4_ds6_f_8-")})]), "events": Array([String("app.installed"), String("app.uninstalled")]), "host_api": String("^1"), "id": String("aa.a0"), "limits": Table({"writes_per_minute": Integer(8)}), "manifest": Integer(1), "name": String("a"), "scopes": Array([String("commands")]), "version": String("0.0.0")}, key = "_odp_", in_limits = true
+cc 862dd709ae97031974992b0c29e56d3d37fca6345bd5a11b9c5bc1110bfb9022 # shrinks to id = "a.a-"

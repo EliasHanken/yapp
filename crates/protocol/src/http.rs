@@ -9,7 +9,7 @@ use yapp_domain::{
 };
 
 /// Writes `<redacted>` in place of a secret field in `Debug` output.
-struct Redacted;
+pub(crate) struct Redacted;
 
 impl std::fmt::Debug for Redacted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -217,6 +217,10 @@ pub struct UserDto {
     /// Their profile picture (`GET /v1/profile-images/{id}`); none shows initials.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<ProfileImageId>,
+    /// An app's bot, not a person (M3, ADR-0016): shown with a Bot badge wherever it
+    /// appears. Left out for people.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bot: bool,
 }
 
 /// A person's profile: `GET /v1/users/{id}/profile` (people who share a workspace or
@@ -403,6 +407,15 @@ pub struct PostMessageRequest {
     /// that thread. A server from before threads refuses the field (`invalid_request`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_root: Option<MessageId>,
+    /// Post it as a poll (#161): then `body` must be blank (the question becomes the
+    /// text), and it carries no files or GIF. A server from before polls refuses the
+    /// field (`invalid_request`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<crate::polls::NewPoll>,
+    /// Send it without notifying anyone (#165): apps don't ping or count it as a
+    /// mention, but it's still unread. A server from before this refuses the field.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub silent: bool,
 }
 
 /// A GIF picked from the server's GIF provider, to send: its id, and the search that
@@ -515,6 +528,18 @@ pub struct MessageDto {
     /// On a message with a thread under it: the thread's summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<ThreadDto>,
+    /// Buttons and a select, on a bot's message only (M3 slice 5): clicking one sends
+    /// an interaction (`POST /v1/channels/{id}/interactions`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<crate::interactions::ComponentDto>,
+    /// A poll (#161): its question is `body`. On every copy of the message, shared
+    /// frames included (there without `mine`); gone once deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<crate::polls::PollDto>,
+    /// Sent without notifying (#165): don't ping or count it as a mention. It's still
+    /// unread.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub silent: bool,
 }
 
 /// A thread's summary (ADR-0015): what the line under its root shows.
@@ -742,6 +767,10 @@ pub struct ErrorBody {
 pub struct ErrorDetail {
     pub code: ErrorCode,
     pub message: String,
+    /// With `rate_limited`: which limit was reached, so the client can say what to wait
+    /// for. Absent for limits that aren't per person (signing in) and from older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<RateLimitKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -766,6 +795,29 @@ pub enum ErrorCode {
     UnknownEndpoint,
     /// A service the server relies on (such as GIF search) isn't answering; try later.
     Unavailable,
+    /// An app's manifest has problems; the message names each field, one per line.
+    InvalidManifest,
+    /// Another app already registered that manifest id.
+    AppIdTaken,
+    /// The approval doesn't name the app's current version and scopes: look again.
+    ManifestChanged,
+    /// An instance admin switched this app off everywhere.
+    AppKilled,
+    /// The bot's installation is disabled, or its app switched off (a bot token).
+    AppDisabled,
+    /// That's a bot: uninstall its app instead.
+    UninstallApp,
+    /// The app is already installed there, or still installed somewhere (to delete it).
+    AppInstalled,
+    /// A bot asked for something its approved scopes don't allow; the message names the
+    /// scope.
+    MissingScope,
+    /// The interaction was answered already, or its time to answer ran out (M3).
+    InteractionExpired,
+    /// The poll has ended: it takes no more votes (#161).
+    PollClosed,
+    /// Someone has voted, so the poll's options can't change any more; its question can.
+    PollLocked,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -797,6 +849,21 @@ pub enum AuditAction {
     StickerAdded,
     /// `detail` is the sticker's name.
     StickerRemoved,
+    /// An app was installed; `target` is its bot, `detail` the app, version and scopes.
+    AppInstalled,
+    /// An app moved to a new version that asks for nothing new (no actor).
+    AppUpgraded,
+    /// A new version asks for more scopes and waits for approval (no actor).
+    AppUpgradeRequested,
+    AppUpgradeApproved,
+    AppDisabled,
+    AppEnabled,
+    /// The bot's token was replaced. The token itself is never recorded.
+    AppTokenRotated,
+    AppUninstalled,
+    /// An instance admin switched the app off everywhere.
+    AppKilled,
+    AppUnkilled,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -875,6 +942,10 @@ pub enum RateLimitKind {
     /// Showing yourself louder in voice (M2b): unmuting, undeafening, starting or
     /// switching a share.
     Voice,
+    /// Using apps' commands and buttons (M3).
+    Interactions,
+    /// Voting in polls, and taking votes back (#161).
+    Votes,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

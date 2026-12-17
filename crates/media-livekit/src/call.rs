@@ -18,8 +18,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
-    ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass, ShareFrames,
-    ShareTarget,
+    ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass, NoiseFrames,
+    PreviewSize, ShareFrames, ShareStarted, ShareTarget,
 };
 
 use crate::Audio;
@@ -313,6 +313,16 @@ impl Call for LiveKitCall {
     /// back), so they're read on the runtime like mute is, not on a blocking thread.
     fn stats(&self) -> BoxFuture<'static, Result<MeasuredStats, CallError>> {
         let (room, totals) = (self.room.clone(), self.totals.clone());
+        // Only once the model has run in this call.
+        let noise_frames =
+            Some(self.noise.frames())
+                .filter(|f| f.frames > 0)
+                .map(|f| NoiseFrames {
+                    frames: f.frames,
+                    late: f.late,
+                    bursts: f.bursts,
+                    stood_in: f.stood_in,
+                });
         Box::pin(async move {
             let owners = owners(&room);
             let session = room
@@ -324,13 +334,14 @@ impl Call for LiveKitCall {
                 session.subscriber_stats.as_slice(),
             ];
             let mut totals = totals.lock().unwrap_or_else(|p| p.into_inner());
-            let (measured, now) = stats::measure(&lists, &owners, &totals, Instant::now());
+            let (mut measured, now) = stats::measure(&lists, &owners, &totals, Instant::now());
             *totals = now;
+            measured.noise_frames = noise_frames;
             Ok(measured)
         })
     }
 
-    fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<(), CallError>> {
+    fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
         let room = self.room.clone();
         let sharing = self.sharer.share(room, target);
         Box::pin(sharing)
@@ -347,6 +358,10 @@ impl Call for LiveKitCall {
 
     fn unwatch(&self, identity: &str) {
         self.watchers.unwatch(&self.room, identity);
+    }
+
+    fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
+        self.sharer.preview.set(preview);
     }
 
     fn hang_up(mut self: Box<Self>) -> BoxFuture<'static, ()> {
@@ -372,15 +387,18 @@ impl Drop for LiveKitCall {
     }
 }
 
-/// Who sends each remote audio track, by the track's id (what libwebrtc's stats call
-/// its `trackIdentifier`).
+/// Who sends each remote track, audio or video, by the track's id (what libwebrtc's
+/// stats call its `trackIdentifier`).
 fn owners(room: &Room) -> HashMap<String, String> {
     let mut owners = HashMap::new();
     for person in room.remote_participants().values() {
         for publication in person.track_publications().values() {
-            if let Some(RemoteTrack::Audio(track)) = publication.track() {
-                owners.insert(track.rtc_track().id(), person.identity().to_string());
-            }
+            let id = match publication.track() {
+                Some(RemoteTrack::Audio(track)) => track.rtc_track().id(),
+                Some(RemoteTrack::Video(track)) => track.rtc_track().id(),
+                None => continue,
+            };
+            owners.insert(id, person.identity().to_string());
         }
     }
     owners

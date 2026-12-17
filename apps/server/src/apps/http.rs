@@ -1,0 +1,401 @@
+//! HTTP handlers for apps, installations and the bot API. Authorization is in
+//! [`super::registry`], [`super::installs`] and [`super::api`]; handlers authenticate and
+//! translate.
+
+use axum::Json;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::http::StatusCode;
+use axum::http::request::Parts;
+use yapp_domain::{AppId, ChannelId, InstallationId, InteractionId, MessageId, WorkspaceId};
+use yapp_protocol::apps::{
+    AppDto, Approval, BotSelfDto, BotTokenResponse, InstallAppRequest, InstallAppResponse,
+    InstallationDto, ListAppsResponse, ListInstallationsResponse, ManifestUpload,
+    RegisterAppResponse, SetKilledRequest, WebhookDto,
+};
+use yapp_protocol::bot::{
+    BotEditRequest, BotHistoryResponse, BotMembersResponse, BotMessageDto, BotPostRequest,
+};
+use yapp_protocol::interactions::{
+    BotAnswerRequest, BotAnswerResponse, CommandsResponse, InteractRequest, InteractResponse,
+};
+
+use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetsResponse};
+
+use crate::app::AppState;
+use crate::apps::bot::{self, BotPrincipal};
+use crate::apps::{api, installs, interactions, registry, widgets};
+use crate::auth::AuthedSession;
+use crate::error::AppError;
+use crate::http::{HistoryQuery, json_error, parse_id, require_instance_admin};
+
+impl FromRequestParts<AppState> for BotPrincipal {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
+        let token = bot::bearer(&parts.headers).ok_or(AppError::Unauthorized)?;
+        bot::authenticate(&state.pool, token).await
+    }
+}
+
+pub async fn register(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<ManifestUpload>, JsonRejection>,
+) -> Result<Json<RegisterAppResponse>, AppError> {
+    // Only instance admins register apps for now (ADR-0016 §1, the founder's call of
+    // 2026-12-16); installing stays with workspace owners and admins.
+    require_instance_admin(&state, &session).await?;
+    let Json(req) = body.map_err(json_error)?;
+    let (app, webhook_secret) =
+        registry::register(&state.pool, session.user.id, &req.manifest).await?;
+    Ok(Json(RegisterAppResponse {
+        app,
+        webhook_secret,
+    }))
+}
+
+pub async fn mine(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<ListAppsResponse>, AppError> {
+    let apps = registry::mine(&state.pool, session.user.id).await?;
+    Ok(Json(ListAppsResponse { apps }))
+}
+
+/// `GET /v1/apps/{app}`: for its developer and those who may install it; `404` to
+/// anyone else.
+pub async fn get_app(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(app): Path<String>,
+) -> Result<Json<AppDto>, AppError> {
+    let app = parse_id::<AppId>(&app)?;
+    Ok(Json(
+        registry::get(&state.pool, app, session.user.id).await?,
+    ))
+}
+
+/// `GET /v1/apps/lookup/{manifest_id}`: an app by its manifest's id, for the same people
+/// as [`get_app`].
+pub async fn lookup_app(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(manifest_id): Path<String>,
+) -> Result<Json<AppDto>, AppError> {
+    let app = registry::by_manifest_id(&state.pool, &manifest_id, session.user.id).await?;
+    Ok(Json(app))
+}
+
+pub async fn upload(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(app): Path<String>,
+    body: Result<Json<ManifestUpload>, JsonRejection>,
+) -> Result<Json<AppDto>, AppError> {
+    let app = parse_id::<AppId>(&app)?;
+    let Json(req) = body.map_err(json_error)?;
+    Ok(Json(
+        registry::upload(&state.pool, session.user.id, app, &req.manifest).await?,
+    ))
+}
+
+pub async fn delete_app(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(app): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let app = parse_id::<AppId>(&app)?;
+    registry::delete(&state.pool, session.user.id, app).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn set_killed(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(app): Path<String>,
+    body: Result<Json<SetKilledRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let app = parse_id::<AppId>(&app)?;
+    let Json(req) = body.map_err(json_error)?;
+    require_instance_admin(&state, &session).await?;
+    registry::set_killed(&state.pool, session.user.id, app, req.killed).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn install(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(workspace): Path<String>,
+    body: Result<Json<InstallAppRequest>, JsonRejection>,
+) -> Result<Json<InstallAppResponse>, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let Json(req) = body.map_err(json_error)?;
+    let (installation, token) =
+        installs::install(&state.pool, session.user.id, workspace, &req).await?;
+    Ok(Json(InstallAppResponse {
+        installation,
+        token,
+    }))
+}
+
+pub async fn list_installations(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(workspace): Path<String>,
+) -> Result<Json<ListInstallationsResponse>, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let installations = installs::list(&state.pool, session.user.id, workspace).await?;
+    Ok(Json(ListInstallationsResponse { installations }))
+}
+
+pub async fn approve(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(installation): Path<String>,
+    body: Result<Json<Approval>, JsonRejection>,
+) -> Result<Json<InstallationDto>, AppError> {
+    let installation = parse_id::<InstallationId>(&installation)?;
+    let Json(approval) = body.map_err(json_error)?;
+    Ok(Json(
+        installs::approve_upgrade(&state.pool, session.user.id, installation, &approval).await?,
+    ))
+}
+
+pub async fn disable(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(installation): Path<String>,
+) -> Result<Json<InstallationDto>, AppError> {
+    let installation = parse_id::<InstallationId>(&installation)?;
+    Ok(Json(
+        installs::set_enabled(&state.pool, session.user.id, installation, false).await?,
+    ))
+}
+
+pub async fn enable(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(installation): Path<String>,
+) -> Result<Json<InstallationDto>, AppError> {
+    let installation = parse_id::<InstallationId>(&installation)?;
+    Ok(Json(
+        installs::set_enabled(&state.pool, session.user.id, installation, true).await?,
+    ))
+}
+
+pub async fn rotate_token(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(installation): Path<String>,
+) -> Result<Json<BotTokenResponse>, AppError> {
+    let installation = parse_id::<InstallationId>(&installation)?;
+    let token = installs::rotate_token(&state.pool, session.user.id, installation).await?;
+    Ok(Json(BotTokenResponse { token }))
+}
+
+pub async fn uninstall(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(installation): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let installation = parse_id::<InstallationId>(&installation)?;
+    let bot = installs::uninstall(&state.pool, session.user.id, installation).await?;
+    // Like removing a member: anything the bot had open loses what it could read.
+    state.access_changed(&[bot]).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /v1/apps/{id}/webhook`: the developer sets or clears where events go.
+pub async fn set_webhook(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(app): Path<String>,
+    body: Result<Json<WebhookDto>, JsonRejection>,
+) -> Result<Json<WebhookDto>, AppError> {
+    let app = parse_id::<AppId>(&app)?;
+    let Json(req) = body.map_err(json_error)?;
+    let url = registry::set_webhook(
+        &state.pool,
+        session.user.id,
+        app,
+        req.url.as_deref(),
+        state.config.delivery.development,
+    )
+    .await?;
+    Ok(Json(WebhookDto { url }))
+}
+
+/// `GET /v1/bot/me`: the bot, by its token.
+pub async fn bot_me(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+) -> Result<Json<BotSelfDto>, AppError> {
+    api::me(&state, &bot).map(Json)
+}
+
+/// `GET /v1/bot/members`.
+pub async fn bot_members(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+) -> Result<Json<BotMembersResponse>, AppError> {
+    api::members(&state, &bot).await.map(Json)
+}
+
+/// `GET /v1/bot/channels/{id}/messages`.
+pub async fn bot_history(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path(channel): Path<String>,
+    query: Result<Query<HistoryQuery>, QueryRejection>,
+) -> Result<Json<BotHistoryResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
+    api::history(&state, &bot, channel, q.page()?, q.limit())
+        .await
+        .map(Json)
+}
+
+/// `POST /v1/bot/channels/{id}/messages`.
+pub async fn bot_post(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path(channel): Path<String>,
+    body: Result<Json<BotPostRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<BotMessageDto>), AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    let (status, message) = api::post(&state, &bot, channel, req).await?;
+    Ok((status, Json(message)))
+}
+
+/// `PATCH /v1/bot/channels/{id}/messages/{message}`.
+pub async fn bot_edit(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path((channel, message)): Path<(String, String)>,
+    body: Result<Json<BotEditRequest>, JsonRejection>,
+) -> Result<Json<BotMessageDto>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let message = parse_id::<MessageId>(&message)?;
+    let Json(req) = body.map_err(json_error)?;
+    api::edit(&state, &bot, channel, message, req)
+        .await
+        .map(Json)
+}
+
+/// `DELETE /v1/bot/channels/{id}/messages/{message}`.
+pub async fn bot_delete(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path((channel, message)): Path<(String, String)>,
+) -> Result<Json<BotMessageDto>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let message = parse_id::<MessageId>(&message)?;
+    api::delete(&state, &bot, channel, message).await.map(Json)
+}
+
+/// `PUT /v1/bot/channels/{id}/messages/{message}/reactions/{emoji}`.
+pub async fn bot_react(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path(path): Path<(String, String, String)>,
+) -> Result<StatusCode, AppError> {
+    bot_reaction(state, bot, path, true).await
+}
+
+/// `DELETE /v1/bot/channels/{id}/messages/{message}/reactions/{emoji}`.
+pub async fn bot_unreact(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path(path): Path<(String, String, String)>,
+) -> Result<StatusCode, AppError> {
+    bot_reaction(state, bot, path, false).await
+}
+
+async fn bot_reaction(
+    state: AppState,
+    bot: BotPrincipal,
+    (channel, message, emoji): (String, String, String),
+    on: bool,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let message = parse_id::<MessageId>(&message)?;
+    api::react(&state, &bot, channel, message, &emoji, on).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /v1/channels/{id}/commands`: the slash commands you may use there.
+pub async fn channel_commands(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+) -> Result<Json<CommandsResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    interactions::commands(&state, session.user.id, channel)
+        .await
+        .map(Json)
+}
+
+/// `POST /v1/channels/{id}/interactions`: use a command, or a bot message's button or
+/// select.
+pub async fn interact(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+    body: Result<Json<InteractRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<InteractResponse>), AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    let started = interactions::interact(&state, &session.user, channel, req).await?;
+    Ok((StatusCode::ACCEPTED, Json(started)))
+}
+
+/// `POST /v1/bot/interactions/{id}/answer`.
+pub async fn bot_answer(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path(id): Path<String>,
+    body: Result<Json<BotAnswerRequest>, JsonRejection>,
+) -> Result<Json<BotAnswerResponse>, AppError> {
+    let id = parse_id::<InteractionId>(&id)?;
+    let Json(req) = body.map_err(json_error)?;
+    interactions::answer(&state, &bot, id, req).await.map(Json)
+}
+
+/// `PUT /v1/bot/channels/{id}/widgets/{widget_id}`: what the bot's widget shows there.
+pub async fn bot_set_widget(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path((channel, widget)): Path<(String, String)>,
+    body: Result<Json<SetWidgetRequest>, JsonRejection>,
+) -> Result<Json<WidgetDto>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    widgets::set(&state, &bot, channel, &widget, req)
+        .await
+        .map(Json)
+}
+
+/// `DELETE /v1/bot/channels/{id}/widgets/{widget_id}`.
+pub async fn bot_clear_widget(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path((channel, widget)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    widgets::clear(&state, &bot, channel, &widget).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /v1/channels/{id}/widgets`: the apps' widgets you see there.
+pub async fn channel_widgets(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+) -> Result<Json<WidgetsResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    widgets::list(&state, session.user.id, channel)
+        .await
+        .map(Json)
+}

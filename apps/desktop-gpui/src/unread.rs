@@ -111,13 +111,14 @@ impl Shell {
             Ok::<_, yapp_client_core::ClientError>(())
         });
         cx.spawn(async move |this, cx| {
-            let error = match job.await {
-                Ok(Ok(())) => return,
-                Ok(Err(e)) => crate::errors::user_message(&e, "the server"),
-                Err(e) => e.to_string(),
-            };
+            let result = job.await;
             let _ = this.update(cx, |this, cx| {
-                this.composer_error = Some(format!("Not marked read: {error}"));
+                const WHAT: &str = "Not marked read";
+                match result {
+                    Ok(Ok(())) => return,
+                    Ok(Err(e)) => this.show_failure(Some(WHAT), &e, cx),
+                    Err(e) => this.show_problem(format!("{WHAT}: {e}")),
+                }
                 cx.notify();
             });
         })
@@ -205,6 +206,7 @@ mod tests {
 
     fn row(author: UserId, seq: Option<i64>) -> MessageView {
         MessageView {
+            components: Vec::new(),
             local_id: seq.unwrap_or(-1),
             id: None,
             seq: seq.map(|s| Seq::try_from(s).unwrap()),
@@ -213,6 +215,7 @@ mod tests {
                 username: "u".into(),
                 display_name: "U".into(),
                 avatar: None,
+                bot: false,
             },
             body: "b".into(),
             created_at_ms: 0,
@@ -226,6 +229,8 @@ mod tests {
             thread_root: None,
             thread_seq: None,
             thread: None,
+            poll: None,
+            silent: false,
         }
     }
 

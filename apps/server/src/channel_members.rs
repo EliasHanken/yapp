@@ -23,8 +23,9 @@ pub async fn list(
     if !authz::can_read(&mut conn, viewer, channel).await? {
         return Err(AppError::NotFound);
     }
-    let rows: Vec<(Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
-        "SELECT u.id, u.username, u.display_name, u.avatar_id FROM channels c JOIN users u ON \
+    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
+        "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' \
+         FROM channels c JOIN users u ON \
          (c.kind = 'public' AND u.id IN (SELECT user_id FROM memberships WHERE workspace_id = c.workspace_id)) \
          OR (c.kind <> 'public' AND u.id IN (SELECT user_id FROM channel_members WHERE channel_id = c.id)) \
          WHERE c.id = $1 ORDER BY lower(u.username)",
@@ -34,7 +35,9 @@ pub async fn list(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, username, display_name, avatar)| user_dto(id, username, display_name, avatar))
+        .map(|(id, username, display_name, avatar, bot)| {
+            user_dto(id, username, display_name, avatar, bot)
+        })
         .collect())
 }
 

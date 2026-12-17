@@ -6,8 +6,10 @@ mod custom_emoji;
 mod ids;
 mod mention;
 mod model;
+mod poll;
 mod presence;
 mod reaction;
+mod scheduling;
 mod sticker;
 mod text;
 
@@ -15,16 +17,23 @@ pub use custom_emoji::{
     CustomEmojiName, CustomEmojiNameError, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE,
 };
 pub use ids::{
-    AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, IdParseError, InviteId, MessageId,
-    ProfileImageId, SessionId, StickerId, UserId, WorkspaceId,
+    AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId, IdParseError,
+    InstallationId, InteractionId, InviteId, MessageId, PollOptionId, ProfileImageId,
+    ScheduledMessageId, SessionId, StickerId, UserId, WorkspaceId,
 };
-pub use mention::{mention_at, mention_being_typed, mentions};
+pub use mention::{mention_at, mention_being_typed, mention_spans, mentions};
 pub use model::{
     ChannelKind, ChannelMedium, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DIRECT_MEMBERS,
     MAX_VOICE_PARTICIPANTS, Message, Role, Seq, SeqError,
 };
+pub use poll::{
+    MAX_POLL_DURATION, MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS,
+    MIN_POLL_DURATION, MIN_POLL_OPTIONS, PollChoice, PollDuration, PollError, PollOptions,
+    PollQuestion,
+};
 pub use presence::{Presence, Status};
 pub use reaction::{MAX_REACTIONS_PER_MESSAGE, ReactionEmoji, ReactionError};
+pub use scheduling::{MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PER_AUTHOR, SendAtError, check_send_at};
 pub use sticker::{
     MAX_PERSONAL_STICKERS, MAX_STICKER_BYTES, MAX_STICKERS_PER_WORKSPACE, StickerName,
     StickerNameError,
@@ -34,5 +43,5 @@ pub use text::{
     MAX_BIO_CHARS, MAX_BIO_LINES, MAX_BODY_BYTES, MAX_BODY_CHARS, MAX_CHANNEL_NAME_CHARS,
     MAX_DISPLAY_NAME_CHARS, MAX_FILE_NAME_BYTES, MAX_PASSWORD_CHARS, MAX_WORKSPACE_NAME_CHARS,
     MIN_PASSWORD_CHARS, MessageBody, NewPassword, PasswordError, Username, UsernameError,
-    WorkspaceName, WorkspaceNameError, clean_file_name,
+    WorkspaceName, WorkspaceNameError, clean_file_name, has_hidden_characters,
 };

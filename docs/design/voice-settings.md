@@ -4,7 +4,7 @@ Settings → This device → Voice, in five sections, top to bottom:
 
 | Section | What's there |
 |---|---|
-| Input | Microphone dropdown; the live input meter; "Check my mic" |
+| Input | Microphone dropdown; the live input meter; "Test my mic" |
 | Output | Speakers dropdown |
 | Noise suppression | Off / Standard / Strong, one line on the chosen level, and in a call whether it runs ("Strong: on in this call") or what runs instead ("Strong: unavailable, using Standard", and why) |
 | Mode | Open mic / Push to talk, a line on each, and the key |
@@ -28,22 +28,41 @@ Settings → This device → Voice, in five sections, top to bottom:
   closes the microphone at once. Opening the page the first time is what makes the system
   ask for microphone permission.
 - It uses cpal on the device you picked (matched by name; otherwise the system default,
-  and the page says "Testing your system default microphone"). A call's audio goes through LiveKit's device module instead, which can't
-  be listened to outside a room, so **the test hears the raw microphone**, before echo
-  cancellation, noise suppression and gain. The page says so: "You'll hear your raw
-  microphone; calls add noise suppression."
-- It doesn't preview noise suppression yet. The check records, then plays, so the clip
-  could be run through the chosen level offline in between, with no real-time limits.
-  That needs `yapp-media-livekit` to offer it (its suppressors, resampler and gain are
-  crate-private today), about a second of DeepFilterNet3 work for 5 s before playback,
-  and Standard there would be libwebrtc's suppressor alone, not the call's whole chain.
-  Worth doing as its own change.
-- "Check my mic" records 5 s and plays it back on your speakers. It's off during a call,
-  where the playback would go into the call; a check running when a call starts stops,
-  and its recording is thrown away.
-- The audio callbacks never lock or allocate: the level goes out through atomics, the
-  recording through a bounded channel of fixed blocks, and playback is owned by the
-  speakers' callback. Any sample format cpal offers is converted to `f32`.
+  and the page says "Testing your system default microphone"). Both the microphone and
+  the speakers are opened at 48 kHz when they offer it.
+- **"Test my mic"** plays you yourself, live, as others will hear you (issue #110). The
+  button becomes **Stop**, and stops at once. Leaving the page, changing the microphone or
+  speakers, closing settings or a call starting stops it too.
+- What you hear goes through **the call's own chain** (`yapp_media_livekit::monitor`). A
+  call's device module can't be listened to outside a room, so the microphone runs through
+  libwebrtc's audio processing, switched by the same `Chain` a call sets on its track,
+  then the call's own `CaptureNoise`, steered by the call's own `CallNoise`. Picking
+  another preset while it runs changes what you hear at once. The hint says what you're
+  hearing ("You're hearing yourself as others will, with Strong noise suppression"), and
+  Standard while Strong falls back. Echo cancellation is left out: there's no far end to
+  cancel, and with headphones no echo.
+- **Delay added**, measured by `the_added_delay_stays_low` with 480- and 512-frame
+  callbacks: Off 1–10 ms, Standard 7–16 ms, Strong 41–50 ms. Strong's own 40 ms is
+  DFN3's 30 ms and a frame on its thread, which a call adds too. On top of that come the
+  devices' own buffers, which the tests can't measure (no devices there): that's for a
+  check by ear. Playback never lets itself fall more than 20 ms behind; older audio is
+  skipped.
+- **Speakers would howl**: the microphone hears them, and the gain control lifts it
+  again. The speakers' name decides. Headphones play at full volume. Speakers (built in,
+  HDMI, DisplayPort) play nothing, with the note "Use headphones to hear yourself". A name
+  that says neither (a USB headset, an interface) plays at a fifth of the volume, with the
+  note.
+- **The meter shows what others would hear** (issue #150), test or not: the level after
+  the same chain, through the preset you picked (`yapp_media_livekit::meter`, the
+  monitor's chain without speakers), switched as you pick another. What the microphone
+  itself hears is drawn faintly behind it, so you see how much the suppression takes
+  out. The input sensitivity line is read against what others would hear. The chain
+  costs as much as in a call, and runs only while the page is open. If it can't be made
+  (a microphone at a rate that isn't whole 10 ms frames), the meter shows the microphone
+  as it is.
+- The audio callbacks never lock or allocate (a test counts the microphone's side): the
+  level goes out through atomics, and the monitor's two sides meet in a lock-free queue.
+  Any sample format cpal offers is converted to `f32`.
 - The meter is its own cached view, redrawn only when the level moves by half a decibel
   (so not at all in silence). The input sensitivity is read once as the page opens.
 - A microphone the system won't give us returns silence rather than an error; after 3 s of

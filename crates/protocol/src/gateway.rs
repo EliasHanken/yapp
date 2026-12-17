@@ -5,10 +5,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{
-    ChannelId, MessageId, Presence, ReactionEmoji, Seq, Status, UserId, WorkspaceId,
+    ChannelId, InteractionId, MessageId, Presence, ReactionEmoji, Seq, Status, UserId, WorkspaceId,
 };
 
 use crate::http::{MessageDto, ReactionDto, ThreadDto, UserDto, VoiceStateDto};
+use crate::interactions::EphemeralMessage;
+use crate::polls::PollChange;
 
 /// Maximum size of one gateway frame in bytes.
 pub const MAX_FRAME_BYTES: usize = 65536;
@@ -133,6 +135,14 @@ pub enum ServerFrame {
     /// message's: the newest revision wins.
     #[serde(rename = "reaction.changed")]
     ReactionChanged(ReactionChange),
+    /// Someone voted in a poll, took a vote back, or its author closed it (#161). Apply
+    /// it only if `rev` is newer than the poll you hold; see [`PollChange`].
+    #[serde(rename = "poll.changed")]
+    PollChanged(PollChange),
+    /// Your scheduled messages changed (#165): one was added, changed, removed, sent or
+    /// couldn't be sent. The whole list, soonest first. Sent only to your own devices.
+    #[serde(rename = "scheduled.changed")]
+    ScheduledChanged(crate::scheduled::ScheduledListResponse),
     /// A workspace you're in gained or lost a custom emoji (M1.5): fetch its list again.
     #[serde(rename = "emoji.changed")]
     EmojiChanged { workspace_id: WorkspaceId },
@@ -176,6 +186,18 @@ pub enum ServerFrame {
     /// A thread's summary changed (`threads.v1`): keep it if its `rev` is newer.
     #[serde(rename = "thread.updated")]
     ThreadUpdated { thread: ThreadDto },
+    /// A bot answered your interaction (M3 slice 5): stop waiting for it. Sent only to
+    /// your own connections.
+    #[serde(rename = "interaction.answered")]
+    InteractionAnswered { interaction_id: InteractionId },
+    /// A bot's answer to your interaction that only you see (M3 slice 5). Sent only to
+    /// your own connections, never stored: keep it in memory for as long as you show it.
+    #[serde(rename = "message.ephemeral")]
+    EphemeralMessage(EphemeralMessage),
+    /// What an app's widgets show in a channel changed (M3 slice 6): fetch
+    /// `GET /v1/channels/{id}/widgets` again if you show them.
+    #[serde(rename = "widgets.changed")]
+    WidgetsChanged { channel_id: ChannelId },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -201,6 +223,12 @@ pub struct Ready {
     /// sending it. Missing from older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_attachment_bytes: Option<u64>,
+    /// The address people outside reach this server at, such as
+    /// `https://chat.example.org`, for invite links: a client connected another way (on
+    /// `127.0.0.1` behind a proxy) would otherwise give out its own address. Missing
+    /// when the server wasn't told, and from older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_origin: Option<String>,
 }
 
 fn is_online(p: &Presence) -> bool {
@@ -273,6 +301,8 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "typing.started",
     "directory.changed",
     "reaction.changed",
+    "poll.changed",
+    "scheduled.changed",
     "emoji.changed",
     "stickers.changed",
     "call.rings",
@@ -282,6 +312,9 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "thread.reply",
     "thread.reply_updated",
     "thread.updated",
+    "interaction.answered",
+    "message.ephemeral",
+    "widgets.changed",
     "channel.reset",
     "channel.unavailable",
     "resync_required",

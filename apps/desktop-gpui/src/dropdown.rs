@@ -102,6 +102,12 @@ impl Dropdown {
         }
     }
 
+    /// Draw in `theme` from now on.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
     /// The options and which is picked now; a change only redraws.
     pub fn set_options(
         &mut self,
@@ -158,14 +164,14 @@ impl Dropdown {
                 .role(Role::ListBoxOption)
                 .aria_label(option.label.clone())
                 .aria_selected(picked)
-                .when(lit, |d| d.aria_active_descendant().bg(c.surface_hover))
+                .when(lit, |d| d.aria_active_descendant().bg(c.hover))
                 .flex()
                 .items_center()
                 .gap(Theme::space(2))
                 .px(Theme::space(2))
                 .py(px(6.0))
                 .rounded(px(t.radius.sm))
-                .when(!option.enabled, |d| d.text_color(c.ink_muted))
+                .when(!option.enabled, |d| d.text_color(c.muted))
                 .when(option.enabled, |d| {
                     d.cursor_pointer()
                         .on_hover(cx.listener(move |this, over: &bool, _, cx| {
@@ -221,7 +227,7 @@ impl Dropdown {
                         .flex()
                         .flex_col()
                         .gap(px(1.0))
-                        .bg(c.surface_base)
+                        .bg(c.panel)
                         .border_1()
                         .border_color(c.line)
                         .rounded(px(t.radius.md))
@@ -306,13 +312,9 @@ impl Render for Dropdown {
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(if open { c.focus_ring } else { c.line })
-            .bg(if open {
-                c.surface_hover
-            } else {
-                c.surface_side
-            })
+            .bg(if open { c.hover } else { c.sidebar })
             .cursor_pointer()
-            .hover(|s| s.bg(c.surface_hover))
+            .hover(|s| s.bg(c.hover))
             .focus_visible(|s| s.border_color(c.focus_ring))
             .on_click(cx.listener(|this, click: &ClickEvent, window, cx| {
                 // Keys are handled by the actions above.
@@ -325,7 +327,7 @@ impl Render for Dropdown {
             .child(icon(
                 if open { Icon::Fold } else { Icon::Unfold },
                 14.0,
-                c.ink_muted,
+                c.muted,
             ))
             .when(open, |d| d.child(self.render_list(cx)))
     }

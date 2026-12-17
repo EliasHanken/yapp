@@ -2,7 +2,8 @@
 //! holds, the server shows others that you share for as long as the call carries it, and
 //! the share stops when you stop it, leave, move, lose the call or close the window.
 //! Others' shares are received only once watched, and their frames reach the UI one
-//! waiting frame at a time.
+//! waiting frame at a time. Your own share is drawn for you from what is captured, only
+//! while the app shows it.
 //!
 //! Both ends of the media server are fakes, as in tests/calls.rs: [`FakeMediaServer`]
 //! mints passes, and [`FakeEngine`] records what client-core asks of each call.
@@ -23,8 +24,8 @@ use url::Url;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallEngine, CallError, CallEvent,
     CallEvents, CallState, Connected, DeviceKind, DeviceSelection, MeasuredStats, MediaPass,
-    Picture, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames, SharePicking, ShareSource,
-    ShareStop, ShareSupport, ShareTarget,
+    Picture, PreviewSize, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames, SharePicking,
+    ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
 };
 use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
@@ -71,6 +72,8 @@ struct Placed {
     stops: u32,
     /// The shares it receives now, by identity.
     watching: HashMap<String, ShareFrames>,
+    /// Where your own share is drawn, and how big, while the app shows it.
+    preview: Option<(PreviewSize, ShareFrames)>,
     hung_up: bool,
     events: Option<CallEvents>,
 }
@@ -78,12 +81,14 @@ struct Placed {
 /// Connects every call at once and records what each is asked; while `refuse_shares` is
 /// set, a share fails to start as when the window is already gone, and while
 /// `cancel_shares` is, as when the person closes the system's picker without a choice.
-/// It lists one window and one screen to share.
+/// While `shares_show_us` is set, what it captures includes the app's own windows. It
+/// lists one window and one screen to share.
 #[derive(Debug, Default)]
 struct FakeEngine {
     calls: Arc<Mutex<Vec<Placed>>>,
     refuse_shares: Arc<AtomicBool>,
     cancel_shares: Arc<AtomicBool>,
+    shares_show_us: Arc<AtomicBool>,
 }
 
 fn fake_sources() -> Vec<ShareSource> {
@@ -139,6 +144,7 @@ impl CallEngine for FakeEngine {
                     index: calls.len() - 1,
                     refuse_shares: self.refuse_shares.clone(),
                     cancel_shares: self.cancel_shares.clone(),
+                    shares_show_us: self.shares_show_us.clone(),
                 }),
                 input: Ok(()),
                 output: Ok(()),
@@ -152,6 +158,7 @@ struct FakeCall {
     index: usize,
     refuse_shares: Arc<AtomicBool>,
     cancel_shares: Arc<AtomicBool>,
+    shares_show_us: Arc<AtomicBool>,
 }
 
 impl FakeCall {
@@ -180,9 +187,10 @@ impl Call for FakeCall {
         Box::pin(async {})
     }
 
-    fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<(), CallError>> {
+    fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
         let refused = self.refuse_shares.load(Ordering::SeqCst);
         let cancelled = self.cancel_shares.load(Ordering::SeqCst);
+        let shows_this_app = self.shares_show_us.load(Ordering::SeqCst);
         if !refused && !cancelled {
             self.with(|c| c.shared.push(target));
         }
@@ -193,7 +201,7 @@ impl Call for FakeCall {
             if cancelled {
                 return Err(CallError::ShareCancelled);
             }
-            Ok(())
+            Ok(ShareStarted { shows_this_app })
         })
     }
 
@@ -208,6 +216,10 @@ impl Call for FakeCall {
 
     fn unwatch(&self, identity: &str) {
         self.with(|c| c.watching.remove(identity));
+    }
+
+    fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
+        self.with(|c| c.preview = preview);
     }
 }
 
@@ -227,6 +239,24 @@ impl FakeEngine {
     /// Call `i` receives `user`'s share now.
     fn watches(&self, i: usize, user: UserId) -> bool {
         self.with(i, |c| c.watching.contains_key(&user.to_string()))
+    }
+
+    /// How big call `i` draws your own share for you now, if at all.
+    fn previews(&self, i: usize) -> Option<PreviewSize> {
+        self.with(i, |c| c.preview.as_ref().map(|(size, _)| *size))
+    }
+
+    /// Hand the app a captured frame `width` wide of your own share, as the engine would
+    /// while it is drawn; nowhere if it isn't.
+    fn send_own_frame(&self, i: usize, width: u32) {
+        let frames = self.with(i, |c| c.preview.as_ref().map(|(_, f)| f.clone()));
+        if let Some(frames) = frames {
+            frames.send(ShareFrame {
+                width,
+                height: 2,
+                picture: Picture::Bgra(Arc::from(vec![0u8; width as usize * 8])),
+            });
+        }
     }
 
     /// Send a frame `width` wide of `user`'s share, as the engine would on receiving it.
@@ -622,4 +652,125 @@ async fn a_share_is_received_only_once_watched_and_frames_wait_to_be_taken(pool:
     assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!on_bob.watches(0, a), "a new share waits to be opened");
+}
+
+const TILE: PreviewSize = PreviewSize {
+    width: 512,
+    height: 288,
+    fps: 15,
+};
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn your_own_share_is_drawn_from_what_is_captured_only_while_the_app_shows_it(pool: PgPool) {
+    let env = env(pool).await;
+    let on_alice = Arc::new(FakeEngine::default());
+    let alice = device(&env, env.origin(), "alice", "alice", &on_alice).await;
+    let me = env.s.alice;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(
+        !alice.your_share_shows_this_app(),
+        "a window of another app"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        on_alice.previews(0),
+        None,
+        "not drawn until the app shows it"
+    );
+
+    let mut events = alice.events();
+    alice.show_your_share(Some(TILE));
+    assert!(eventually(T, || async { on_alice.previews(0) == Some(TILE) }).await);
+    on_alice.send_own_frame(0, 4);
+    on_alice.send_own_frame(0, 6);
+    let waiting = async {
+        loop {
+            if let ClientEvent::ShareFrame { user_id } = events.recv().await.unwrap() {
+                return user_id;
+            }
+        }
+    };
+    assert_eq!(tokio::time::timeout(T, waiting).await.unwrap(), me);
+    assert_eq!(
+        alice.share_frame(me).expect("waiting").width,
+        6,
+        "the newest"
+    );
+
+    let enlarged = PreviewSize {
+        width: 1600,
+        height: 900,
+        fps: 30,
+    };
+    alice.show_your_share(Some(enlarged));
+    assert!(eventually(T, || async { on_alice.previews(0) == Some(enlarged) }).await);
+
+    alice.show_your_share(None);
+    assert!(
+        eventually(T, || async { on_alice.previews(0).is_none() }).await,
+        "out of view: nothing is drawn"
+    );
+    assert!(alice.share_frame(me).is_none());
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_call_that_comes_back_draws_your_share_again_as_the_app_still_shows_it(pool: PgPool) {
+    let env = env(pool).await;
+    let on_alice = Arc::new(FakeEngine::default());
+    let alice = device(&env, env.origin(), "alice", "alice", &on_alice).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    alice.show_your_share(Some(TILE));
+    assert!(eventually(T, || async { on_alice.previews(0) == Some(TILE) }).await);
+
+    on_alice.report(0, CallEvent::Ended(CallEnd::Lost));
+    assert!(eventually(T, || async { on_alice.placed() == 2 }).await);
+    assert!(
+        eventually(T, || async { on_alice.previews(1) == Some(TILE) }).await,
+        "the new call is told too"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_that_captures_this_app_says_so(pool: PgPool) {
+    let env = env(pool).await;
+    let on_alice = Arc::new(FakeEngine::default());
+    on_alice.shares_show_us.store(true, Ordering::SeqCst);
+    let alice = device(&env, env.origin(), "alice", "alice", &on_alice).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    alice.share_screen(ShareTarget::Screen(1)).await.unwrap();
+    assert!(
+        alice.your_share_shows_this_app(),
+        "drawn here it would show itself"
+    );
+
+    alice.stop_screen_share().await;
+    assert!(
+        !alice.your_share_shows_this_app(),
+        "no share, nothing to show"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn hiding_your_own_share_is_remembered_on_this_device(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    assert!(!alice.your_share_hidden(), "shown until you hide it");
+    alice.hide_your_share(true);
+    assert!(alice.your_share_hidden(), "at once");
+    alice.shutdown().await;
+
+    // Another run of the app on this device.
+    let alice = ClientHandle::restore(config).await.unwrap().unwrap();
+    assert!(alice.your_share_hidden(), "remembered");
+    alice.hide_your_share(false);
+    assert!(!alice.your_share_hidden());
 }

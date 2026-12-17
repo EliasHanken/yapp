@@ -25,8 +25,8 @@ use yapp_protocol::http::{
     ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
     ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MemberDto,
     MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto,
-    RateLimitHitDto, RateLimitHitsResponse, ReactionsResponse, RegisterRequest, SearchResponse,
-    SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
+    RateLimitHitDto, RateLimitHitsResponse, RateLimitKind, ReactionsResponse, RegisterRequest,
+    SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
     StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto,
     WorkspaceDto,
 };
@@ -62,6 +62,8 @@ pub(crate) enum ApiError {
         code: ErrorCode,
         message: String,
         retry_after_s: Option<u64>,
+        /// With `RateLimited`: which limit, when the server says.
+        limit: Option<RateLimitKind>,
     },
 }
 
@@ -89,7 +91,7 @@ pub(crate) fn code_name(code: ErrorCode) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-fn transport(e: reqwest::Error) -> ApiError {
+pub(crate) fn transport(e: reqwest::Error) -> ApiError {
     // reqwest errors carry the URL but never headers, so the token cannot appear here;
     // the causes below are connection and protocol errors, which carry neither.
     let e = e.without_url();
@@ -185,11 +187,12 @@ async fn check(resp: Response) -> Result<Response, ApiError> {
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse().ok());
-    let (code, message) = match resp.json::<ErrorBody>().await {
-        Ok(b) => (b.error.code, b.error.message),
+    let (code, message, limit) = match resp.json::<ErrorBody>().await {
+        Ok(b) => (b.error.code, b.error.message, b.error.limit),
         Err(_) => (
             ErrorCode::Unknown,
             status.canonical_reason().unwrap_or("error").to_owned(),
+            None,
         ),
     };
     Err(ApiError::Status {
@@ -197,6 +200,7 @@ async fn check(resp: Response) -> Result<Response, ApiError> {
         code,
         message,
         retry_after_s,
+        limit,
     })
 }
 
@@ -425,7 +429,7 @@ impl Api {
     }
 
     /// A request with no body whose answer has none either.
-    async fn send(&self, method: reqwest::Method, path: &str) -> Result<(), ApiError> {
+    pub(crate) async fn send(&self, method: reqwest::Method, path: &str) -> Result<(), ApiError> {
         let resp = self
             .http
             .request(method, join(&self.base, path))
@@ -437,7 +441,7 @@ impl Api {
     }
 
     /// Authenticated GET of `path`, decoding the JSON reply.
-    async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
+    pub(crate) async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
         let resp = self
             .http
             .get(join(&self.base, path))
@@ -449,7 +453,7 @@ impl Api {
     }
 
     /// Authenticated request with a JSON body.
-    async fn send_json(
+    pub(crate) async fn send_json(
         &self,
         method: reqwest::Method,
         path: &str,
@@ -683,6 +687,39 @@ impl Api {
     ) -> Result<(), ApiError> {
         let path = format!("/v1/workspaces/{workspace}/members/{user}");
         self.send(reqwest::Method::DELETE, &path).await
+    }
+
+    pub(crate) async fn commands(
+        &self,
+        channel: ChannelId,
+    ) -> Result<Vec<yapp_protocol::interactions::CommandDto>, ApiError> {
+        let body: yapp_protocol::interactions::CommandsResponse = self
+            .get_json(&format!("/v1/channels/{channel}/commands"))
+            .await?;
+        Ok(body.commands)
+    }
+
+    pub(crate) async fn widgets(
+        &self,
+        channel: ChannelId,
+    ) -> Result<Vec<yapp_protocol::widgets::WidgetDto>, ApiError> {
+        let body: yapp_protocol::widgets::WidgetsResponse = self
+            .get_json(&format!("/v1/channels/{channel}/widgets"))
+            .await?;
+        Ok(body.widgets)
+    }
+
+    pub(crate) async fn interact(
+        &self,
+        channel: ChannelId,
+        req: &yapp_protocol::interactions::InteractRequest,
+    ) -> Result<yapp_protocol::interactions::InteractResponse, ApiError> {
+        let path = format!("/v1/channels/{channel}/interactions");
+        self.send_json(reqwest::Method::POST, &path, req)
+            .await?
+            .json()
+            .await
+            .map_err(transport)
     }
 
     pub(crate) async fn channel_members(

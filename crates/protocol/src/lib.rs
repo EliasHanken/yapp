@@ -4,8 +4,16 @@
 //! unknown server frame types and unknown fields; the golden tests in `tests/golden`
 //! freeze the serialized form.
 
+pub mod apps;
+pub mod bot;
+pub mod bot_gateway;
+pub mod events;
 pub mod gateway;
 pub mod http;
+pub mod interactions;
 pub mod invite;
+pub mod polls;
+pub mod scheduled;
 pub mod share;
 pub mod version;
+pub mod widgets;

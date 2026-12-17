@@ -1,29 +1,33 @@
-//! The call stage (M2a slice 8): an open conversation's call, at the top of the main
-//! area above its messages. A tile per person (their face with the speaking ring, their
-//! name, muted or deafened), and the call's controls under them; before you join, who's
-//! in it and Join. It folds down to a strip of faces. In your call, others' screen
-//! shares come first as tiles of their own (`watching.rs`), and the controls have Share
-//! (`share.rs`). The voice bar by your card stays as the small marker for when you're
-//! looking elsewhere.
+//! The call stage (M2a slice 8, Workbench look #169): an open conversation's call, at
+//! the top of the main area above its messages. A quiet tile per person (their face with
+//! the speaking ring, their name, a line of status), then a faded tile for each person
+//! in the conversation who isn't in the call yet (`ringing`), and the call's controls
+//! under them (`call_controls.rs`); before you join, who's in it and Join. It folds down
+//! to a strip of faces. In your call, others' screen shares come first as tiles of their
+//! own (`watching.rs`). The voice bar by your card stays as the small marker for when
+//! you're looking elsewhere.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
+    AnyElement, AppContext as _, Context, CursorStyle, DragMoveEvent, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
     relative,
 };
-use yapp_client_core::call::CallState;
-use yapp_domain::{ChannelId, ChannelMedium};
+use std::time::Instant;
+
+use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::calls::declined_line;
-use crate::form;
-use crate::icons::{Icon, Tooltip, icon};
-use crate::share::share_button;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::voice::{describe, speaking_ring};
 use crate::watching::ShareTile;
+
+mod ringing;
+
+use ringing::Ghost;
+pub(crate) use ringing::{RING_FOR, RingClock};
 
 /// What the stage shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +85,35 @@ impl Render for NoPreview {
     }
 }
 
+/// One tile's content.
+struct Tile {
+    person: UserDto,
+    /// How loud they are while speaking.
+    level: Option<f32>,
+    caption: Option<&'static str>,
+    /// What a screen reader says for it.
+    label: String,
+    /// Not in the call: faded.
+    ghost: bool,
+}
+
+/// The status line under a name in the call: deafened, else muted, else sharing,
+/// else speaking; nothing when they're simply there.
+pub(crate) fn tile_caption(state: &VoiceStateDto, speaking: bool) -> Option<&'static str> {
+    match (
+        state.self_deaf,
+        state.self_mute,
+        state.sharing.is_some(),
+        speaking,
+    ) {
+        (true, ..) => Some("Deafened"),
+        (_, true, ..) => Some("Muted"),
+        (_, _, true, _) => Some("Sharing"),
+        (_, _, _, true) => Some("Speaking"),
+        _ => None,
+    }
+}
+
 /// How big a face is on a stage of `count` people: large for a call between two, smaller
 /// as more join, so a busy room still fits.
 pub(crate) fn tile_face(count: usize) -> f32 {
@@ -90,51 +123,6 @@ pub(crate) fn tile_face(count: usize) -> f32 {
         5..=9 => 56.0,
         _ => 44.0,
     }
-}
-
-/// How a stage control looks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Look {
-    Plain,
-    /// Something of yours is on (your share).
-    On,
-    /// It ends something (leave).
-    Danger,
-}
-
-/// A round control under the stage: mute, deafen, share, leave, fold.
-fn stage_button(
-    id: &'static str,
-    glyph: Icon,
-    label: &'static str,
-    look: Look,
-    t: &Theme,
-) -> Stateful<Div> {
-    let c = t.colors;
-    let (fill, ink) = match look {
-        Look::Danger => (c.danger, gpui::white()),
-        Look::On => (c.accent, c.surface_base),
-        Look::Plain => (c.surface_hover, c.ink),
-    };
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .tab_stop(true)
-        .size(px(40.0))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(fill)
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .hover(|s| s.border_color(c.line))
-        .focus_visible(|s| s.border_color(c.focus_ring))
-        .cursor_pointer()
-        .tooltip(Tooltip::builder(label, *t))
-        .child(icon(glyph, 18.0, ink))
 }
 
 impl Shell {
@@ -178,16 +166,34 @@ impl Shell {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(c.surface_side)
+            .bg(c.sidebar)
             .border_b_1()
             .border_color(c.line);
-        // Only those in a call hear who declined it, and a voice room rings nobody.
-        let declined = match mode {
-            StageMode::Live if !voice_room => self.render_declined(channel),
-            _ => None,
+        // A conversation's call shows who isn't in it yet, to those in it; a voice room
+        // rings nobody.
+        let ghosts = match (mode, self.current_direct()) {
+            (StageMode::Live, Some(direct)) if !voice_room => {
+                let others: Vec<UserId> = direct.others.iter().map(|u| u.id).collect();
+                let in_call: Vec<UserId> = people.iter().map(|p| p.user_id).collect();
+                let rung_for = self.ring_clock.rung_for(channel, Instant::now());
+                ringing::ghosts(
+                    &others,
+                    &in_call,
+                    &self.client.declined_in(channel),
+                    rung_for,
+                )
+            }
+            _ => Vec::new(),
         };
         // An empty room has nothing to show large: it's a strip with Join.
         let folded = self.stage_folded == Some(channel) || people.is_empty();
+        // Who declined, in words, where their tiles don't say it.
+        let declined = match mode {
+            StageMode::Live if !voice_room && (folded || ghosts.is_empty()) => {
+                self.render_declined(channel)
+            }
+            _ => None,
+        };
         let element = match folded {
             true => stage
                 .px(Theme::space(4))
@@ -198,7 +204,7 @@ impl Shell {
                 .child(self.render_stage_strip(&people, cx))
                 .children(declined)
                 .child(div().flex_1())
-                .child(self.render_stage_actions(mode, channel, voice_room, people.is_empty(), cx)),
+                .child(self.render_call_controls(mode, channel, voice_room, people.is_empty(), cx)),
             false => {
                 match self.stage_height {
                     // Kept within bounds as the window changes size, not only while
@@ -248,10 +254,10 @@ impl Shell {
                 )
                 .p(Theme::space(4))
                 .gap(Theme::space(3))
-                .child(self.render_stage_tiles(&people, shares, cx))
+                .child(self.render_stage_tiles(&people, shares, &ghosts, cx))
                 .children(declined.map(|line| div().flex().justify_center().child(line)))
                 .child(div().flex().justify_center().child(
-                    self.render_stage_actions(mode, channel, voice_room, people.is_empty(), cx),
+                    self.render_call_controls(mode, channel, voice_room, people.is_empty(), cx),
                 ))
             }
         };
@@ -265,6 +271,7 @@ impl Shell {
             username: String::new(),
             display_name: crate::calls::person_name(None),
             avatar: None,
+            bot: false,
         })
     }
 
@@ -280,16 +287,18 @@ impl Shell {
         let t = self.theme;
         let element = div()
             .text_size(px(t.size.small))
-            .text_color(t.colors.ink_muted)
+            .text_color(t.colors.muted)
             .child(line);
         Some(element.into_any_element())
     }
 
-    /// The tiles, centred and wrapping, shares first; an empty room says so.
+    /// The tiles, centred and wrapping: shares first, then who's in the call, then who
+    /// isn't yet (`ghosts`). An empty room says so.
     fn render_stage_tiles(
         &mut self,
         people: &[VoiceStateDto],
         shares: Vec<ShareTile>,
+        ghosts: &[(UserId, Ghost)],
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
@@ -300,17 +309,43 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(c.ink_muted)
+                .text_color(c.muted)
                 .child("Nobody's here yet")
                 .into_any_element();
         }
-        let face = tile_face(people.len());
+        let face = tile_face(people.len() + ghosts.len());
         let mut tiles: Vec<AnyElement> = shares
             .into_iter()
             .map(|tile| self.render_share_tile(tile, cx))
             .collect();
         for state in people {
-            tiles.push(self.render_stage_tile(state, face, cx));
+            let person = self.stage_person(state);
+            let level = self.speaking_level(state.user_id);
+            let caption = tile_caption(state, level.is_some());
+            let label = match level.is_some() {
+                true => format!("{}, speaking", describe(&person.display_name, state)),
+                false => describe(&person.display_name, state),
+            };
+            let tile = Tile {
+                person,
+                level,
+                caption,
+                label,
+                ghost: false,
+            };
+            tiles.push(self.render_stage_tile(tile, face, cx));
+        }
+        for (user, ghost) in ghosts {
+            let person = self.ghost_person(*user);
+            let label = format!("{}, {}", person.display_name, ghost.line());
+            let tile = Tile {
+                person,
+                level: None,
+                caption: Some(ghost.line()),
+                label,
+                ghost: true,
+            };
+            tiles.push(self.render_stage_tile(tile, face, cx));
         }
         div()
             .id("stage-tiles")
@@ -328,55 +363,62 @@ impl Shell {
             .into_any_element()
     }
 
-    fn render_stage_tile(
-        &mut self,
-        state: &VoiceStateDto,
-        face: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// Someone in the open conversation who isn't in its call.
+    fn ghost_person(&self, user: UserId) -> UserDto {
+        let known = self
+            .current_direct()
+            .and_then(|d| d.others.iter().find(|u| u.id == user).cloned());
+        known.unwrap_or(UserDto {
+            id: user,
+            username: String::new(),
+            display_name: crate::calls::person_name(None),
+            avatar: None,
+            bot: false,
+        })
+    }
+
+    /// A quiet tile: their face (ringed while they speak), their name, and a line of
+    /// status; faded for someone who isn't in the call.
+    fn render_stage_tile(&mut self, tile: Tile, face: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let person = self.stage_person(state);
-        let level = self.speaking_level(state.user_id);
-        let picture = self.render_avatar(&person, face, cx);
-        let label = match level.is_some() {
-            true => format!("{}, speaking", describe(&person.display_name, state)),
-            false => describe(&person.display_name, state),
-        };
-        let marker = match (state.self_deaf, state.self_mute) {
-            (true, _) => Some(Icon::Deafen),
-            (false, true) => Some(Icon::Muted),
-            (false, false) => None,
+        let picture = self.render_avatar(&tile.person, face, cx);
+        let frame = match tile.level.is_some() {
+            true => c.accent,
+            false => c.line,
         };
         div()
-            .id(SharedString::from(format!("stage-{}", state.user_id)))
+            .id(SharedString::from(format!("stage-{}", tile.person.id)))
             .role(Role::ListItem)
-            .aria_label(SharedString::from(label))
+            .aria_label(SharedString::from(tile.label))
             .w(px(face + 96.0))
             .px(Theme::space(2))
             .py(Theme::space(4))
             .flex()
             .flex_col()
             .items_center()
-            .gap(Theme::space(3))
+            .gap(Theme::space(2))
             .rounded(px(t.radius.md))
-            .bg(c.surface_base)
-            .child(speaking_ring(picture, face, level, &t))
+            .bg(c.panel)
+            .border_1()
+            .border_color(frame)
+            .when(tile.ghost, |d| d.opacity(0.55))
+            .child(speaking_ring(picture, face, tile.level, &t))
             .child(
                 div()
                     .max_w_full()
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(1))
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(t.size.small))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(person.display_name),
-                    )
-                    .children(marker.map(|m| icon(m, 13.0, c.ink_muted))),
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tile.person.display_name),
+            )
+            .child(
+                div()
+                    .h(px(t.size.caption * 1.4))
+                    .text_size(px(t.size.caption))
+                    .text_color(c.muted)
+                    .children(tile.caption),
             )
             .into_any_element()
     }
@@ -414,112 +456,55 @@ impl Shell {
             .child(
                 div()
                     .text_size(px(t.size.small))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child(count),
             )
             .into_any_element()
-    }
-
-    /// In the call: mute, deafen, leave. Not in it: Join (or Join here, when you're in it
-    /// on another device). Either way, fold or unfold, unless nobody's there.
-    fn render_stage_actions(
-        &self,
-        mode: StageMode,
-        channel: ChannelId,
-        voice_room: bool,
-        empty: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = self.theme;
-        let folded = self.stage_folded == Some(channel);
-        let (fold, fold_label) = match folded {
-            true => (Icon::Unfold, "Show the call"),
-            false => (Icon::Fold, "Fold the call away"),
-        };
-        let fold = stage_button("stage-fold", fold, fold_label, Look::Plain, &t).on_click(
-            cx.listener(move |this, _, _, cx| {
-                this.stage_folded = (!folded).then_some(channel);
-                cx.notify();
-            }),
-        );
-        let row = div().flex().items_center().gap(Theme::space(2));
-        let row = match mode {
-            StageMode::Live => {
-                let choice = self.client.voice_choice();
-                let (mic, mic_label) = match choice.self_mute {
-                    true => (Icon::Muted, "Unmute"),
-                    false => (Icon::Mic, "Mute"),
-                };
-                let (ears, ears_label) = match choice.self_deaf {
-                    true => (Icon::Deafen, "Undeafen"),
-                    false => (Icon::Listening, "Deafen"),
-                };
-                let share =
-                    share_button(
-                        self.client.call_state() == CallState::Connected,
-                        &self.client.screen_share(),
-                        &self.client.share_support().picking,
-                    )
-                    .map(|(action, label)| {
-                        let (glyph, look) = match action {
-                            crate::share::ShareAction::Stop => (Icon::StopSharing, Look::On),
-                            _ => (Icon::Share, Look::Plain),
-                        };
-                        stage_button("stage-share", glyph, label, look, &t).on_click(cx.listener(
-                            move |this, _, window, cx| this.press_share(action, window, cx),
-                        ))
-                    });
-                row.child(
-                    stage_button("stage-mute", mic, mic_label, Look::Plain, &t).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            let client = this.client.clone();
-                            let mute = !choice.self_mute;
-                            this.voice_job(async move { client.set_self_mute(mute).await }, cx)
-                        }),
-                    ),
-                )
-                .child(
-                    stage_button("stage-deafen", ears, ears_label, Look::Plain, &t).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            let client = this.client.clone();
-                            let deaf = !choice.self_deaf;
-                            this.voice_job(async move { client.set_self_deaf(deaf).await }, cx)
-                        }),
-                    ),
-                )
-                .children(share)
-                .child(
-                    stage_button("stage-leave", Icon::LeaveVoice, "Leave", Look::Danger, &t)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let client = this.client.clone();
-                            this.voice_job(async move { client.leave_voice().await }, cx)
-                        })),
-                )
-            }
-            StageMode::Preview => {
-                let mine = self.client.my_voice_channel();
-                let label = join_label(channel, mine, voice_room);
-                // In it on another device: say so, so "Join here" makes sense.
-                let elsewhere = (mine == Some(channel)).then(|| {
-                    div()
-                        .text_size(px(t.size.small))
-                        .text_color(t.colors.ink_muted)
-                        .child("You're in this call on another device")
-                });
-                row.children(elsewhere).child(
-                    form::primary_button("stage-join", label, true, &t)
-                        .on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx))),
-                )
-            }
-        };
-        // An empty room is always a strip: nothing to unfold.
-        row.when(!empty, |row| row.child(fold)).into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn in_voice(mute: bool, deaf: bool, sharing: bool) -> VoiceStateDto {
+        VoiceStateDto {
+            user_id: UserId::new(),
+            channel_id: ChannelId::new(),
+            self_mute: mute,
+            self_deaf: deaf,
+            sharing: sharing.then_some(yapp_protocol::share::ShareDto {
+                kind: None,
+                since: time::OffsetDateTime::UNIX_EPOCH,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_tile_says_the_one_thing_that_matters_most() {
+        assert_eq!(tile_caption(&in_voice(false, false, false), false), None);
+        assert_eq!(
+            tile_caption(&in_voice(false, false, false), true),
+            Some("Speaking")
+        );
+        assert_eq!(
+            tile_caption(&in_voice(false, false, true), true),
+            Some("Sharing")
+        );
+        assert_eq!(
+            tile_caption(&in_voice(true, false, true), false),
+            Some("Muted")
+        );
+        assert_eq!(
+            tile_caption(&in_voice(true, true, true), false),
+            Some("Deafened"),
+            "deafened says the most: they hear nothing either"
+        );
+        assert_eq!(
+            tile_caption(&in_voice(false, true, false), false),
+            Some("Deafened")
+        );
+    }
 
     #[test]
     fn the_stage_shows_your_call_or_one_you_could_join() {

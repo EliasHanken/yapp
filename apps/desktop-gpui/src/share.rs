@@ -6,14 +6,16 @@
 
 use gpui::{
     AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{ScreenShare, ShareError, SharePicking, ShareStop, ShareTarget};
 
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::share_picker::{SharePickerDialog, SharePickerEvent};
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
 
 /// What pressing the stage's share button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,7 +262,7 @@ impl Shell {
             let element = row
                 .role(Role::Region)
                 .aria_label(line.clone())
-                .bg(c.accent.opacity(0.12))
+                .bg(c.accent_pill)
                 .child(icon(Icon::Share, 16.0, c.accent))
                 .child(
                     div()
@@ -269,6 +271,26 @@ impl Shell {
                         .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(line),
+                )
+                // Your own share's tile, hidden, comes back from here.
+                .when(
+                    crate::watching::can_show_yours(
+                        &self.client.screen_share(),
+                        self.your_share_hidden,
+                    ),
+                    |row| {
+                        row.child(
+                            icon_button(
+                                "sharing-show-yours",
+                                Icon::ShowYourShare,
+                                "Show your share on the stage",
+                                &t,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.hide_your_share(false, cx)),
+                            ),
+                        )
+                    },
                 )
                 .children(stop.map(|stop| {
                     div()
@@ -280,8 +302,8 @@ impl Shell {
                         .px(Theme::space(3))
                         .py(px(3.0))
                         .rounded(px(t.radius.sm))
-                        .bg(c.danger)
-                        .text_color(gpui::white())
+                        .bg(c.danger_strong)
+                        .text_color(c.on_strong)
                         .font_weight(FontWeight::SEMIBOLD)
                         .border_1()
                         .border_color(gpui::transparent_black())
@@ -297,7 +319,7 @@ impl Shell {
             .role(Role::Status)
             .aria_label(note.clone())
             .child(icon(Icon::Failed, 16.0, c.warning))
-            .child(div().flex_1().min_w_0().text_color(c.ink).child(note))
+            .child(div().flex_1().min_w_0().text_color(c.text).child(note))
             .child(
                 icon_button("sharing-note-close", Icon::Close, "Close", &t).on_click(cx.listener(
                     |this, _, _, cx| {

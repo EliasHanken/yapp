@@ -35,6 +35,11 @@ product with permissive SDKs as the candidate.
    **development-only** JavaScript tooling (today ESLint's `minimatch`,
    `@isaacs/nonrecursive-glob-match` and `argparse`). Both are OSI-approved permissive
    licences. They stay disallowed in anything that ships in a bundle or binary.
+   *Amendment (2026-12-15, accepted with the pull request that adds it):* CC-BY-4.0 is
+   allowed for bundled **artwork and fonts**, never code: today the Twemoji flags font
+   (`apps/desktop-gpui/assets/fonts/`). It asks only for credit, a link to the licence and
+   a note of changes, which the asset's README and the third-party notices give; the FSF
+   lists it as compatible with GPLv3.
 6. **Contributions use the Developer Certificate of Origin** (`Signed-off-by`). No CLA.
    We accept that relicensing would then require contributor consent.
 7. Codec, media and font licensing (H.264, AV1, bundled fonts) is audited per milestone

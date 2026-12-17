@@ -179,6 +179,34 @@ pub enum ClientEvent {
     DeclinesChanged {
         channel_id: ChannelId,
     },
+    /// An interaction in a channel was answered or failed, or an answer only you see
+    /// came or went (see [`ClientHandle::interaction`] and
+    /// [`ClientHandle::answer_cards`]).
+    InteractionsChanged {
+        channel_id: ChannelId,
+    },
+    /// What apps' widgets show in a channel changed: fetch them again if shown (see
+    /// [`ClientHandle::widgets`]).
+    WidgetsChanged {
+        channel_id: ChannelId,
+    },
+    /// Your scheduled messages changed (#165): read them with
+    /// [`ClientHandle::scheduled`]. `newly_failed` are those the server has just found it
+    /// can't send: say so once.
+    ScheduledChanged {
+        newly_failed: Vec<yapp_protocol::scheduled::ScheduledMessageDto>,
+    },
+}
+
+/// How a message goes, beyond its channel and contents.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SendOptions {
+    /// Answering this message, in the same channel (or thread).
+    pub reply_to: Option<MessageId>,
+    /// In the thread under this message.
+    pub thread_root: Option<MessageId>,
+    /// Without notifying anyone (#165): no ping or mention badge; still unread.
+    pub silent: bool,
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
@@ -429,6 +457,7 @@ impl ClientHandle {
             offline,
             presence: Default::default(),
             blocks: Default::default(),
+            scheduled: Default::default(),
             voice: Default::default(),
             rings: Default::default(),
             declines: Default::default(),
@@ -436,8 +465,11 @@ impl ClientHandle {
             custom_emoji: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),
+            public_origin: Default::default(),
             thread_catch_up: Default::default(),
             typists: Default::default(),
+            interactions: Default::default(),
+            polls: Default::default(),
             directory_order: Default::default(),
             backlog: Default::default(),
         })
@@ -452,6 +484,7 @@ impl ClientHandle {
             username: "offline".into(),
             display_name: "Offline".into(),
             avatar: None,
+            bot: false,
         });
         let nowhere = Url::parse("http://offline.invalid")
             .map_err(|e| ClientError::Corrupt(e.to_string()))?;
@@ -571,7 +604,7 @@ impl ClientHandle {
         text: &str,
         attachments: Vec<AttachmentDto>,
     ) -> Result<ClientMessageId> {
-        self.send_draft(channel, text, attachments, None, None)
+        self.send_with(channel, text, attachments, SendOptions::default())
             .await
     }
 
@@ -584,8 +617,11 @@ impl ClientHandle {
         text: &str,
         attachments: Vec<AttachmentDto>,
     ) -> Result<ClientMessageId> {
-        self.send_draft(channel, text, attachments, Some(to), None)
-            .await
+        let options = SendOptions {
+            reply_to: Some(to),
+            ..SendOptions::default()
+        };
+        self.send_with(channel, text, attachments, options).await
     }
 
     /// Queue a reply in the thread under `root` (a message in `channel`), quoting
@@ -598,17 +634,22 @@ impl ClientHandle {
         text: &str,
         quote: Option<MessageId>,
     ) -> Result<ClientMessageId> {
-        self.send_draft(channel, text, Vec::new(), quote, Some(root))
-            .await
+        let options = SendOptions {
+            reply_to: quote,
+            thread_root: Some(root),
+            silent: false,
+        };
+        self.send_with(channel, text, Vec::new(), options).await
     }
 
-    async fn send_draft(
+    /// Queue text, files or both in `channel`, as `options` say: the one way every send
+    /// above goes.
+    pub async fn send_with(
         &self,
         channel: ChannelId,
         text: &str,
         attachments: Vec<AttachmentDto>,
-        reply_to: Option<MessageId>,
-        thread_root: Option<MessageId>,
+        options: SendOptions,
     ) -> Result<ClientMessageId> {
         let invalid = |why: String| ClientError::InvalidMessage(why);
         let body = MessageBody::parse_optional(text).map_err(|e| invalid(e.to_string()))?;
@@ -623,8 +664,9 @@ impl ClientHandle {
         let draft = crate::cache::Draft {
             body: body.map(MessageBody::into_string).unwrap_or_default(),
             attachments,
-            reply_to,
-            thread_root,
+            reply_to: options.reply_to,
+            thread_root: options.thread_root,
+            silent: options.silent,
         };
         self.enqueue(channel, draft).await
     }
@@ -831,6 +873,7 @@ impl ClientHandle {
             attachments: Vec::new(),
             reply_to: None,
             thread_root: None,
+            silent: false,
         };
         self.enqueue(channel, draft).await
     }
@@ -999,7 +1042,7 @@ impl ClientHandle {
         };
         let created = self.shared.api.create_invite(&req).await?;
         Ok(CreatedInvite {
-            link: yapp_protocol::invite::link(&self.origin(), &created.code),
+            link: yapp_protocol::invite::link(&self.link_origin(), &created.code),
             invite: created.invite,
         })
     }
@@ -1120,7 +1163,7 @@ impl ClientHandle {
             .create_workspace_invite(workspace, &req)
             .await?;
         Ok(CreatedInvite {
-            link: yapp_protocol::invite::link(&self.origin(), &created.code),
+            link: yapp_protocol::invite::link(&self.link_origin(), &created.code),
             invite: created.invite,
         })
     }
@@ -1147,7 +1190,7 @@ impl ClientHandle {
     pub async fn join_workspace(&self, invite: &str) -> Result<WorkspaceId> {
         let parsed = yapp_protocol::invite::parse(invite).ok_or(ClientError::NotAnInvite)?;
         if let Some(server) = parsed.server
-            && server.trim_end_matches('/') != self.origin()
+            && !self.is_this_server(&server)
         {
             return Err(ClientError::Refused(format!(
                 "this invite is for another server ({server})"
@@ -1158,9 +1201,33 @@ impl ClientHandle {
         Ok(workspace)
     }
 
-    /// This server's origin, as invite links name it.
+    /// This server's origin, as this client reaches it.
     fn origin(&self) -> String {
         self.shared.api.base().origin().ascii_serialization()
+    }
+
+    /// Where people outside reach this server, as the server said in `ready`.
+    fn public_origin(&self) -> Option<String> {
+        self.shared
+            .public_origin
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The origin invite links name: the server's public one when it gave one, so a
+    /// link made on `127.0.0.1` behind a proxy works for others; otherwise this client's.
+    fn link_origin(&self) -> String {
+        self.public_origin().unwrap_or_else(|| self.origin())
+    }
+
+    /// Whether an invite link naming `server` is for this server: the address this
+    /// client uses, or the public one.
+    fn is_this_server(&self, server: &str) -> bool {
+        let Some(server) = crate::engine::web_origin(server) else {
+            return false;
+        };
+        server == self.origin() || self.public_origin().is_some_and(|p| p == server)
     }
 
     pub async fn invites(&self) -> Result<Vec<InviteDto>> {

@@ -1,0 +1,115 @@
+//! A bot's own credentials: its token, checked against the token table, never the
+//! session table, so neither kind of token can stand in for the other (ADR-0016).
+
+use std::collections::BTreeSet;
+
+use sqlx::{FromRow, PgPool};
+use uuid::Uuid;
+use yapp_app_manifest::Scope;
+use yapp_domain::{AppId, InstallationId, WorkspaceId};
+use yapp_protocol::apps::BotSelfDto;
+use yapp_protocol::http::UserDto;
+
+use crate::apps::limits::Asked;
+use crate::apps::rules;
+use crate::auth::token_hash;
+use crate::error::AppError;
+use crate::profiles::user_dto;
+
+/// A bot whose token checked out, and whose installation may act: enabled, and its app
+/// not switched off. What it may do is still each request's own check, by scope **and**
+/// by the read rule in [`crate::authz`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotPrincipal {
+    pub user: UserDto,
+    pub installation: InstallationId,
+    pub app: AppId,
+    pub workspace: WorkspaceId,
+    /// The approved version it runs on.
+    pub version: String,
+    /// The scopes approved for that version.
+    pub scopes: BTreeSet<Scope>,
+    /// The lower limits that version asks for.
+    pub asked: Asked,
+}
+
+impl BotPrincipal {
+    /// What `GET /v1/bot/me` says.
+    pub fn to_dto(&self) -> BotSelfDto {
+        BotSelfDto {
+            user: self.user.clone(),
+            installation_id: self.installation,
+            app_id: self.app,
+            workspace_id: self.workspace,
+            version: self.version.clone(),
+            scopes: rules::scope_names(&self.scopes),
+        }
+    }
+}
+
+#[derive(FromRow)]
+struct TokenRow {
+    installation_id: Uuid,
+    app_id: Uuid,
+    workspace_id: Uuid,
+    enabled: bool,
+    killed: bool,
+    version: String,
+    scopes: Vec<String>,
+    writes_per_minute: Option<i32>,
+    reads_per_minute: Option<i32>,
+    writes_per_day: Option<i32>,
+    bot_id: Uuid,
+    username: String,
+    display_name: String,
+    avatar_id: Option<Uuid>,
+}
+
+/// The token in `headers`' `Authorization: Bearer …`, if there is one.
+pub fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+}
+
+/// The bot `token` belongs to. `Unauthorized` for an unknown token (a rotated one, an
+/// uninstalled app's, a session's); `AppDisabled` while its installation is disabled or
+/// its app switched off.
+pub async fn authenticate(pool: &PgPool, token: &str) -> Result<BotPrincipal, AppError> {
+    let row: Option<TokenRow> = sqlx::query_as(
+        "SELECT i.id AS installation_id, i.app_id, i.workspace_id, i.enabled, \
+         a.killed_at IS NOT NULL AS killed, v.version, v.scopes, \
+         v.writes_per_minute, v.reads_per_minute, v.writes_per_day, \
+         u.id AS bot_id, u.username, u.display_name, u.avatar_id \
+         FROM bot_tokens t JOIN app_installations i ON i.id = t.installation_id \
+         JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
+         JOIN users u ON u.id = i.bot_id WHERE t.token_hash = $1",
+    )
+    .bind(token_hash(token))
+    .fetch_optional(pool)
+    .await?;
+    let row = row.ok_or(AppError::Unauthorized)?;
+    if !row.enabled || row.killed {
+        return Err(AppError::AppDisabled);
+    }
+    Ok(BotPrincipal {
+        user: user_dto(
+            row.bot_id,
+            row.username,
+            row.display_name,
+            row.avatar_id,
+            true,
+        ),
+        installation: InstallationId::from_uuid(row.installation_id),
+        app: AppId::from_uuid(row.app_id),
+        workspace: WorkspaceId::from_uuid(row.workspace_id),
+        version: row.version,
+        scopes: rules::scopes_from(&row.scopes),
+        asked: Asked {
+            writes_per_minute: row.writes_per_minute.and_then(|n| u32::try_from(n).ok()),
+            reads_per_minute: row.reads_per_minute.and_then(|n| u32::try_from(n).ok()),
+            writes_per_day: row.writes_per_day.and_then(|n| u32::try_from(n).ok()),
+        },
+    })
+}

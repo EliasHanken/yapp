@@ -18,7 +18,9 @@
 //! way the call reports Standard as what runs.
 //!
 //! Real time: DFN3 (tract allocates as it infers) runs on a thread of its own
-//! ([`offload`]), one frame behind: that adds 10 ms to its 30 ms. That thread runs at
+//! ([`offload`]), one frame behind: that adds 10 ms to its 30 ms. A frame whose result
+//! isn't back in time goes out as a stand-in at the suppressor's level, never as the
+//! raw microphone; the call counts those ([`frames`]) for its report. That thread runs at
 //! the highest priority a program gets without privileges (time-critical on Windows, as
 //! libwebrtc's audio threads; the top of the normal range on macOS; on Linux, normal):
 //! at normal priority, every core busy (a game) kept it from its frame. RNNoise, the
@@ -28,8 +30,8 @@
 //!   elsewhere is only held to swap a processor in or out;
 //! - wakes DFN3's thread (`unpark`: a non-blocking syscall when that thread sleeps,
 //!   as it does between frames);
-//! - spins for at most 2 ms when capture hands over several frames at once, so a
-//!   burst isn't sent unprocessed;
+//! - spins for at most 4 ms when capture hands over several frames at once (on macOS,
+//!   two each 20 ms), so a burst doesn't need a stand-in;
 //! - allocates when the capture format changes (the resamplers, buffers, and in C++ the
 //!   gain's audio processing module, on its first frame and at a new rate).
 //!
@@ -54,7 +56,9 @@ mod call;
 mod click_tests;
 mod clock;
 pub(crate) mod dfn3;
+mod frames;
 mod gain;
+pub(crate) mod monitor;
 mod offload;
 mod processor;
 mod resample;

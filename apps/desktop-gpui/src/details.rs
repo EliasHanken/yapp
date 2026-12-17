@@ -1,9 +1,11 @@
-//! The details panel beside a channel: what the channel is, its topic, and who can
-//! read it, with their status.
+//! The details panel beside a channel: its facts as key and value (type, topic,
+//! members, notifications), then who can read it, with their status; pressing a person
+//! opens their profile card.
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Status};
@@ -11,10 +13,14 @@ use yapp_protocol::http::UserDto;
 
 use crate::icons::icon;
 use crate::people::conversation_name;
+use crate::profile_card::Opener;
 use crate::remote::Remote;
 use crate::shell::Shell;
 use crate::status;
 use crate::theme::Theme;
+use crate::ui::avatar::{self, AvatarSize};
+use crate::ui::property_row::{property_list, property_row};
+use crate::ui::section_label::section_label;
 use crate::voice;
 
 /// Who can read the open channel: fetched the first time the panel asks, and forgotten
@@ -105,17 +111,22 @@ fn present_first(members: &mut [UserDto], status: impl Fn(&UserDto) -> Status) {
     members.sort_by_cached_key(|u| (rank(status(u)), u.display_name.to_lowercase()));
 }
 
+/// What notifications you get from a channel, in words.
+fn notify_label(muted: bool) -> &'static str {
+    if muted {
+        "Mentions only"
+    } else {
+        "All messages"
+    }
+}
+
+/// How many pictures the Members line shows before the count.
+const STACKED: usize = 3;
+
 impl Shell {
     pub(crate) fn render_details(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let heading = |text: String| {
-            div()
-                .text_size(px(t.size.caption))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c.ink_muted)
-                .child(text)
-        };
         let channel = self.current_channel().cloned();
         let mut body = div()
             .id("details-body")
@@ -126,31 +137,9 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(Theme::space(4))
-            .text_size(px(t.size.small));
+            .text_size(px(t.size.body));
+        let divider = || div().h(px(1.0)).bg(c.line);
         if let Some(ch) = channel {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(Theme::space(1))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(icon(voice::channel_icon(&ch), 14.0, c.ink_muted))
-                            .child(ch.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_color(c.ink_muted)
-                            .child(describe(ch.kind, ch.medium)),
-                    )
-                    .when(!ch.topic.is_empty(), |d| {
-                        d.child(div().pt(Theme::space(2)).child(ch.topic.clone()))
-                    }),
-            );
             let (client, rt) = (self.client.clone(), self.rt.clone());
             let members = match self
                 .channel_members
@@ -160,23 +149,51 @@ impl Shell {
                 Remote::Failed(why) => Remote::Failed(why.clone()),
                 Remote::Loaded(list) => Remote::Loaded(list.clone()),
             };
-            body = body.child(match members {
+            let count = match &members {
+                Remote::Loaded(list) => self.member_stack(list, cx),
                 Remote::Loading => div()
-                    .flex()
-                    .flex_col()
-                    .gap(Theme::space(2))
-                    .child(heading("Members".into()))
-                    .child(div().text_color(c.ink_muted).child("Loading…"))
+                    .text_color(c.muted)
+                    .child("Loading…")
                     .into_any_element(),
-                Remote::Failed(why) => div()
-                    .flex()
-                    .flex_col()
-                    .gap(Theme::space(2))
-                    .child(heading("Members".into()))
-                    .child(div().text_color(c.danger).child(why))
+                Remote::Failed(_) => div()
+                    .text_color(c.muted)
+                    .child("Unknown")
                     .into_any_element(),
-                Remote::Loaded(list) => self.render_people(list, cx),
-            });
+            };
+            let topic = match ch.topic.is_empty() {
+                true => div().text_color(c.muted).child("None"),
+                false => div().child(ch.topic.clone()),
+            };
+            body = body
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Theme::space(1))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(icon(voice::channel_icon(&ch), 14.0, c.muted))
+                        .child(div().min_w_0().truncate().child(ch.name.clone())),
+                )
+                .child(
+                    property_list(&t)
+                        .child(property_row("Type", describe(ch.kind, ch.medium), &t))
+                        .child(property_row("Topic", topic, &t))
+                        .child(property_row("Members", count, &t))
+                        .child(property_row("Notify", notify_label(ch.muted), &t)),
+                )
+                .children(self.render_widgets(cx))
+                .child(divider())
+                .child(match members {
+                    Remote::Loading => section_label("Members", &t).into_any_element(),
+                    Remote::Failed(why) => div()
+                        .flex()
+                        .flex_col()
+                        .gap(Theme::space(2))
+                        .child(section_label("Members", &t))
+                        .child(div().text_color(c.danger).child(why))
+                        .into_any_element(),
+                    Remote::Loaded(list) => self.render_people(list, cx),
+                });
         } else if let Some(direct) = self
             .channel
             .and_then(|id| self.directs.iter().find(|d| d.id == id))
@@ -193,8 +210,14 @@ impl Shell {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(conversation_name(&direct.others)),
                         )
-                        .child(div().text_color(c.ink_muted).child(readers(&direct.others))),
+                        .child(div().text_color(c.muted).child(readers(&direct.others))),
                 )
+                .child(property_list(&t).child(property_row(
+                    "Notify",
+                    notify_label(direct.muted),
+                    &t,
+                )))
+                .child(divider())
                 .child({
                     let mut people = direct.others.clone();
                     people.push(self.client.user());
@@ -208,7 +231,7 @@ impl Shell {
             .flex_none()
             .w(px(t.layout.inspector_width))
             .h_full()
-            .bg(c.surface_side)
+            .bg(c.bg)
             .border_l_1()
             .border_color(c.line)
             .flex()
@@ -222,49 +245,94 @@ impl Shell {
                     .px(Theme::space(4))
                     .border_b_1()
                     .border_color(c.line)
-                    .text_size(px(t.size.title))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Details"),
             )
             .child(body)
             .into_any_element()
     }
-}
 
-impl Shell {
+    /// The first few members' pictures, overlapping, then how many there are.
+    fn member_stack(&mut self, list: &[UserDto], cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let size = AvatarSize::Row.px();
+        let ring = t.colors.bg;
+        let faces: Vec<AnyElement> = list
+            .iter()
+            .take(STACKED)
+            .enumerate()
+            .map(|(i, u)| {
+                div()
+                    .rounded_full()
+                    .border_2()
+                    .border_color(ring)
+                    .when(i > 0, |d| d.ml(px(-6.0)))
+                    .child(self.render_avatar(u, size, cx))
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .child(div().flex().children(faces))
+            .child(list.len().to_string())
+            .into_any_element()
+    }
+
     /// "Members · N": everyone who can read the open channel or conversation, people
     /// who are here first, with their status on their picture.
     fn render_people(&mut self, mut list: Vec<UserDto>, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
+        let size = AvatarSize::List;
         present_first(&mut list, |u| self.client.status_of(u.id));
         // Who is speaking shows here while this is the voice channel your call is in.
         let my_call_here = self.client.my_voice_channel().is_some()
             && self.current_channel().map(|ch| ch.id) == self.client.my_voice_channel();
         let rows: Vec<AnyElement> = list
             .iter()
-            .map(|u| {
+            .enumerate()
+            .map(|(ix, u)| {
                 let level = my_call_here.then(|| self.speaking_level(u.id)).flatten();
                 let picture = crate::voice::speaking_ring(
-                    self.render_avatar(u, 24.0, cx).into_any_element(),
-                    24.0,
+                    self.render_avatar(u, size.px(), cx).into_any_element(),
+                    size.px(),
                     level,
                     &t,
                 );
                 let shown = self.client.status_of(u.id);
+                let person = u.clone();
                 div()
+                    .id(("details-person", ix))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!(
+                        "{}, {}. View profile",
+                        u.display_name,
+                        status::label(shown)
+                    )))
+                    .tab_stop(true)
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))
+                    .py(px(2.0))
+                    .px(Theme::space(1))
+                    .mx(-Theme::space(1))
+                    .rounded(px(t.radius.sm))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .text_color(c.soft)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c.hover).text_color(c.text))
+                    .focus_visible(|s| s.border_color(c.focus_ring))
+                    .on_click(cx.listener(move |this, click, window, cx| {
+                        let opener = Opener::DetailsPanel;
+                        this.toggle_profile_card(person.clone(), opener, click, window, cx)
+                    }))
                     .when(shown == Status::Offline, |d| d.opacity(0.6))
-                    .child(status::with_status(
-                        picture,
-                        24.0,
-                        shown,
-                        c.surface_side,
-                        &t,
-                    ))
+                    .child(avatar::with_status(picture, size, shown, c.bg, &t))
                     .child(div().min_w_0().truncate().child(u.display_name.clone()))
+                    .when(u.bot, |d| d.child(crate::ui::pill::bot_tag(&t)))
                     .into_any_element()
             })
             .collect();
@@ -274,14 +342,8 @@ impl Shell {
             .aria_label("Members")
             .flex()
             .flex_col()
-            .gap(Theme::space(2))
-            .child(
-                div()
-                    .text_size(px(t.size.caption))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.ink_muted)
-                    .child(format!("Members · {}", list.len())),
-            )
+            .gap(px(6.0))
+            .child(section_label(format!("Members · {}", list.len()), &t))
             .children(rows)
             .into_any_element()
     }
@@ -298,6 +360,7 @@ mod tests {
             username: name.to_lowercase(),
             display_name: name.to_owned(),
             avatar: None,
+            bot: false,
         }
     }
 
@@ -309,6 +372,12 @@ mod tests {
             "Only you, Bob and Carol can read it"
         );
         assert_eq!(readers(&[]), "Only you can read it");
+    }
+
+    #[test]
+    fn notifications_are_described_in_words() {
+        assert_eq!(notify_label(false), "All messages");
+        assert_eq!(notify_label(true), "Mentions only");
     }
 
     #[test]

@@ -12,6 +12,7 @@ use gpui::{
 use yapp_domain::{ChannelId, WorkspaceId};
 use yapp_protocol::http::CustomEmojiDto;
 
+use crate::mention_pills;
 use crate::shell::Shell;
 
 /// A workspace's custom emoji, by name, with the local copy of each image (once fetched).
@@ -91,18 +92,6 @@ pub(crate) fn pieces<'a>(line: &'a str, known: impl Fn(&str) -> bool) -> Vec<Pie
         out.push(Piece::Text(&line[text_from..]));
     }
     out
-}
-
-/// The names in `names` matching the `code` being typed: those starting with it first,
-/// then those containing it, each in order; at most `limit`.
-pub(crate) fn matching<'a>(
-    code: &str,
-    names: impl Iterator<Item = &'a String> + Clone,
-    limit: usize,
-) -> Vec<&'a String> {
-    let starts = names.clone().filter(|n| n.starts_with(code));
-    let contains = names.filter(|n| !n.starts_with(code) && n.contains(code));
-    starts.chain(contains).take(limit).collect()
 }
 
 impl Shell {
@@ -185,6 +174,7 @@ impl Shell {
             return None;
         }
         let t = self.theme;
+        let me = self.client.username();
         // Only emoji: show them large.
         let only_emoji = lines.iter().flatten().all(|p| {
             matches!(p, Piece::Emoji(_)) || matches!(p, Piece::Text(s) if s.trim().is_empty())
@@ -207,7 +197,7 @@ impl Shell {
                     }
                     Piece::Text(text) => text
                         .split_whitespace()
-                        .map(|word| div().child(word.to_owned()).into_any_element())
+                        .map(|word| mention_pills::word(word, me, &t))
                         .collect(),
                 });
             div()
@@ -248,17 +238,6 @@ mod tests {
         assert!(store.finished(ws, Some(EmojiSet::default())));
         assert!(store.sets.contains_key(&ws));
         assert!(store.changed(ws), "in use: reload");
-    }
-
-    #[test]
-    fn names_starting_with_the_code_come_first() {
-        let names: Vec<String> = ["cat_jam", "jam", "jammy", "party"]
-            .map(String::from)
-            .to_vec();
-        let found = matching("jam", names.iter(), 8);
-        assert_eq!(found, vec!["jam", "jammy", "cat_jam"]);
-        assert_eq!(matching("jam", names.iter(), 1), vec!["jam"]);
-        assert!(matching("zzz", names.iter(), 8).is_empty());
     }
 
     #[test]

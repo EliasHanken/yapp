@@ -13,10 +13,10 @@ use gpui::{
     Styled as _, div, px,
 };
 
-use crate::form::{primary_button, secondary_button};
 use crate::new_item::NewItem;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::button::{primary_button, secondary_button};
 
 impl Shell {
     pub(crate) fn render_welcome(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -39,7 +39,7 @@ impl Shell {
             .child(
                 div()
                     .max_w(px(420.0))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .text_center()
                     .child(
                         "Start one for your team or friends, or join one with an invite link \

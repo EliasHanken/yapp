@@ -1,0 +1,503 @@
+//! What apps add to the channel (M3 slice 5): the buttons and the select on a bot's
+//! message, which send what you pick to its bot and show while it answers or that it
+//! didn't; and the bot's answers only you see, above the composer until dismissed or a minute
+//! has passed. All
+//! drawn by us from plain values the server checked: labels are text, nothing more.
+
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
+};
+use yapp_client_core::cache::MessageView;
+use yapp_client_core::interactions::{InteractionState, InteractionTarget};
+use yapp_domain::{ChannelId, MessageId};
+use yapp_protocol::interactions::{ButtonDto, ButtonStyle, ComponentDto, SelectDto};
+
+use crate::icons::{Icon, icon};
+use crate::shell::Shell;
+use crate::theme::{Theme, ThemeColors};
+use crate::ui::icon_button::icon_button;
+
+/// What you did with a component, and what it said (for the answer's card).
+enum Pick {
+    Click { label: String },
+    Choose { value: String, label: String },
+}
+
+/// A message's components, with what they're on.
+struct On {
+    channel: ChannelId,
+    message: MessageId,
+    local_id: i64,
+    bot: String,
+}
+
+impl Shell {
+    /// The buttons and select on `row`, a bot's message, under its text.
+    pub(crate) fn render_components(
+        &self,
+        row: &MessageView,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if row.components.is_empty() {
+            return None;
+        }
+        let on = On {
+            channel: self.channel?,
+            message: row.id?,
+            local_id: row.local_id,
+            bot: if row.author.display_name.is_empty() {
+                row.author.username.clone()
+            } else {
+                row.author.display_name.clone()
+            },
+        };
+        let mut buttons = Vec::new();
+        let mut selects = Vec::new();
+        for (i, component) in row.components.iter().enumerate() {
+            match component {
+                ComponentDto::Button(b) => buttons.push(self.render_button(&on, i, b, cx)),
+                ComponentDto::Select(s) => selects.push(self.render_select(&on, i, s, cx)),
+                // Kinds this build doesn't know: left out.
+                ComponentDto::Unknown => {}
+            }
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(1))
+                .pt(Theme::space(1))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(Theme::space(1))
+                        .children(buttons),
+                )
+                .children(selects)
+                .into_any_element(),
+        )
+    }
+
+    fn state_of(&self, on: &On, custom_id: &str) -> Option<InteractionState> {
+        let target = InteractionTarget::Component {
+            message: on.message,
+            custom_id: custom_id.to_owned(),
+        };
+        self.client.interaction(&target).map(|p| p.state)
+    }
+
+    fn render_button(
+        &self,
+        on: &On,
+        i: usize,
+        button: &ButtonDto,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let state = self.state_of(on, &button.custom_id);
+        let (channel, message, bot) = (on.channel, on.message, on.bot.clone());
+        let (custom_id, label) = (button.custom_id.clone(), button.label.clone());
+        chip(
+            SharedString::from(format!("component-{}-{i}", on.local_id)),
+            &button.label,
+            button.style,
+            state,
+            &on.bot,
+            &t,
+        )
+        .when(state != Some(InteractionState::Waiting), |d| {
+            d.on_click(cx.listener(move |this, _, _, cx| {
+                this.pick(
+                    channel,
+                    message,
+                    bot.clone(),
+                    custom_id.clone(),
+                    Pick::Click {
+                        label: label.clone(),
+                    },
+                    cx,
+                )
+            }))
+        })
+        .into_any_element()
+    }
+
+    /// A select: its placeholder, which opens its options as chips below it.
+    fn render_select(
+        &self,
+        on: &On,
+        i: usize,
+        select: &SelectDto,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let state = self.state_of(on, &select.custom_id);
+        let open = self
+            .open_select
+            .as_ref()
+            .is_some_and(|(m, id)| *m == on.message && *id == select.custom_id);
+        let placeholder = select.placeholder.as_deref().unwrap_or("Choose…");
+        let key = (on.message, select.custom_id.clone());
+        let toggle = chip(
+            SharedString::from(format!("component-{}-{i}", on.local_id)),
+            placeholder,
+            ButtonStyle::Secondary,
+            state,
+            &on.bot,
+            &t,
+        )
+        .aria_expanded(open)
+        .child(icon(Icon::Disclose, 12.0, c.muted))
+        .when(state != Some(InteractionState::Waiting), |d| {
+            d.on_click(cx.listener(move |this, _, _, cx| {
+                this.open_select = match this.open_select.take() {
+                    Some(was) if was == key => None,
+                    _ => Some(key.clone()),
+                };
+                cx.notify();
+            }))
+        });
+        let options = open.then(|| {
+            let chips = select.options.iter().enumerate().map(|(n, option)| {
+                let (channel, message, bot) = (on.channel, on.message, on.bot.clone());
+                let (custom_id, value) = (select.custom_id.clone(), option.value.clone());
+                let label = option.label.clone();
+                chip(
+                    SharedString::from(format!("component-{}-{i}-{n}", on.local_id)),
+                    &option.label,
+                    ButtonStyle::Secondary,
+                    None,
+                    &on.bot,
+                    &t,
+                )
+                .role(Role::MenuItem)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_select = None;
+                    let pick = Pick::Choose {
+                        value: value.clone(),
+                        label: label.clone(),
+                    };
+                    this.pick(channel, message, bot.clone(), custom_id.clone(), pick, cx)
+                }))
+            });
+            div()
+                .id(SharedString::from(format!(
+                    "component-{}-{i}-options",
+                    on.local_id
+                )))
+                .role(Role::Menu)
+                .aria_label(SharedString::from(placeholder.to_owned()))
+                .flex()
+                .flex_wrap()
+                .gap(Theme::space(1))
+                .children(chips)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(1))
+            .child(div().flex().child(toggle))
+            .children(options)
+            .into_any_element()
+    }
+
+    fn pick(
+        &mut self,
+        channel: ChannelId,
+        message: MessageId,
+        bot: String,
+        custom_id: String,
+        pick: Pick,
+        cx: &mut Context<Self>,
+    ) {
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move {
+            match pick {
+                Pick::Click { label } => {
+                    client
+                        .click(channel, message, &bot, &custom_id, &label)
+                        .await
+                }
+                Pick::Choose { value, label } => {
+                    client
+                        .select_option(channel, message, &bot, &custom_id, &value, &label)
+                        .await
+                }
+            }
+        });
+        self.sent_to_app(job, cx);
+    }
+
+    /// An app was used (`job` sends it): redraw while it answers, and say if it failed.
+    pub(crate) fn sent_to_app(
+        &mut self,
+        job: tokio::task::JoinHandle<Result<(), yapp_client_core::ClientError>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.redraw_when_interactions_change(cx);
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |s, cx| {
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => s.show_failure(Some("Not sent to the app"), &e, cx),
+                    Err(e) => s.show_problem(format!("Not sent to the app: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Bots' answers only you see in the open channel to what wasn't a message's button
+    /// (a command), above the composer: the newest few, each saying what you did that it
+    /// answers. They go by themselves after a while, not while the pointer is on them.
+    pub(crate) fn render_answer_cards(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.render_answers(None, cx)
+    }
+
+    /// The answers only you see to `message`'s buttons and select, in the timeline under
+    /// it (#166).
+    pub(crate) fn render_answers_under(
+        &self,
+        message: MessageId,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.render_answers(Some(message), cx)
+    }
+
+    /// The answer cards that sit `under` a message (or, `None`, above the composer).
+    fn render_answers(
+        &self,
+        under: Option<MessageId>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let cards: Vec<_> = self
+            .client
+            .answer_cards(self.channel?, self.answer_cards_held)
+            .into_iter()
+            .filter(|card| card.under == under)
+            .collect();
+        if cards.is_empty() {
+            return None;
+        }
+        let id = match under {
+            Some(message) => SharedString::from(format!("answer-cards-{message}")),
+            None => SharedString::from("answer-cards"),
+        };
+        Some(
+            div()
+                .id(id)
+                .flex()
+                .flex_col()
+                .gap(Theme::space(1))
+                .mt(px(if under.is_some() { 4.0 } else { 0.0 }))
+                .mb(Theme::space(1))
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.answer_cards_held = *hovered;
+                    if !*hovered {
+                        this.fade_answer_cards(cx);
+                    }
+                    cx.notify();
+                }))
+                .children(
+                    cards
+                        .into_iter()
+                        .map(|card| self.render_answer_card(card, cx)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// One answer only you see: what it answers, from which bot, its words, Dismiss.
+    fn render_answer_card(
+        &self,
+        card: yapp_client_core::interactions::EphemeralView,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let id = card.interaction_id;
+        let m = card.message;
+        let bot = if m.author.display_name.is_empty() {
+            m.author.username
+        } else {
+            m.author.display_name
+        };
+        let line = card_line(card.cause.as_deref(), &bot);
+        div()
+            .id(SharedString::from(format!("ephemeral-{id}")))
+            .role(Role::Note)
+            .aria_label(SharedString::from(format!("{line}: {}", m.body)))
+            .relative()
+            .flex()
+            .items_start()
+            .gap(Theme::space(2))
+            .pl(Theme::space(3))
+            .pr(Theme::space(2))
+            .py(Theme::space(2))
+            .rounded(px(t.radius.md))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.panel)
+            .overflow_hidden()
+            // A mark at its edge: this is for you alone.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(2.0))
+                    .bg(c.accent),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(Theme::space(1))
+                            .text_size(px(t.size.caption))
+                            .text_color(c.muted)
+                            .child(icon(Icon::ShowYourShare, 12.0, c.muted))
+                            .child(div().truncate().child(line)),
+                    )
+                    .child(div().text_size(px(t.size.body)).line_clamp(6).child(m.body)),
+            )
+            .child(
+                icon_button(
+                    SharedString::from(format!("ephemeral-dismiss-{id}")),
+                    Icon::Close,
+                    "Dismiss",
+                    &t,
+                )
+                .size(px(20.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.client.dismiss_ephemeral(id);
+                    cx.notify();
+                })),
+            )
+    }
+
+    /// Redraw when the open channel's next answer card goes by itself, until none is left.
+    pub(crate) fn fade_answer_cards(&mut self, cx: &mut Context<Self>) {
+        self.answer_card_fade = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let next = this.update(cx, |s, _| {
+                    s.channel.and_then(|ch| s.client.next_card_change(ch))
+                });
+                let Ok(Some(wait)) = next else { return };
+                // At least a moment: a card past its time goes when next drawn.
+                let wait = wait.max(Duration::from_millis(500));
+                cx.background_executor().timer(wait).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Escape in an empty composer: the newest answer card goes. Whether there was one.
+    pub(crate) fn dismiss_newest_card(&mut self) -> bool {
+        let Some(channel) = self.channel else {
+            return false;
+        };
+        let newest = self.client.answer_cards(channel, false).pop();
+        newest.is_some_and(|card| {
+            self.client.dismiss_ephemeral(card.interaction_id);
+            true
+        })
+    }
+
+    /// Whether an answer card shows in the open channel (Escape may dismiss it).
+    pub(crate) fn has_answer_cards(&self) -> bool {
+        self.channel.is_some_and(|ch| {
+            !self
+                .client
+                .answer_cards(ch, self.answer_cards_held)
+                .is_empty()
+        })
+    }
+}
+
+/// A card's first line: what it answers, from which bot, for whom.
+fn card_line(cause: Option<&str>, bot: &str) -> String {
+    match cause {
+        Some(cause) => format!("{cause} · {bot} · only you can see this"),
+        None => format!("{bot} · only you can see this"),
+    }
+}
+
+/// A bot's button, in our style: `style` sets its colours (primary in the accent);
+/// waiting, it says so and takes no clicks; failed, it says `bot` didn't answer.
+pub(crate) fn chip(
+    id: SharedString,
+    label: &str,
+    style: ButtonStyle,
+    state: Option<InteractionState>,
+    bot: &str,
+    t: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let c: ThemeColors = t.colors;
+    let (fill, ink, edge) = match style {
+        ButtonStyle::Primary => (c.accent_strong, c.on_strong, c.accent_strong),
+        ButtonStyle::Danger => (c.bg, c.danger, c.danger),
+        ButtonStyle::Secondary | ButtonStyle::Unknown => (c.bg, c.text, c.line),
+    };
+    let (edge, glyph, said) = match state {
+        None => (edge, None, label.to_owned()),
+        Some(InteractionState::Waiting) => (
+            c.muted,
+            Some((Icon::Pending, c.muted)),
+            format!("{label}, waiting for {bot}"),
+        ),
+        Some(InteractionState::Failed) => (
+            c.danger,
+            Some((Icon::Failed, c.danger)),
+            format!("{label}, {bot} didn't answer"),
+        ),
+    };
+    let primary = style == ButtonStyle::Primary;
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(SharedString::from(said))
+        .tab_stop(true)
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .px(Theme::space(3))
+        .py(px(4.0))
+        .rounded(px(t.radius.md))
+        .border_1()
+        .border_color(edge)
+        .bg(fill)
+        .shadow_sm()
+        .text_size(px(t.size.small))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ink)
+        .cursor_pointer()
+        .when(primary, |d| {
+            d.hover(|s| s.opacity(0.9)).active(|s| s.opacity(0.75))
+        })
+        .when(!primary, |d| {
+            d.hover(|s| s.bg(c.hover))
+                .active(|s| s.bg(c.hover).border_color(c.muted))
+        })
+        .focus_visible(|s| s.border_color(c.focus_ring))
+        .children(glyph.map(|(g, color)| icon(g, 12.0, color)))
+        .child(label.to_owned())
+}

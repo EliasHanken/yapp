@@ -14,7 +14,8 @@
 //!
 //! A whole screen includes this app's own windows here: libwebrtc can leave out one
 //! window (`SetExcludedWindow`), but the SDK doesn't expose it, and the portal decides
-//! for itself.
+//! for itself. So the app doesn't draw a screen shared here, nor what the portal picked
+//! (it may be one), for you ([`shows_this_app`]).
 //!
 //! Not yet run on Windows or Linux: the first measurements belong to #25 and #26
 //! (frame rate and CPU at 1080p60, and the watcher's H.264 decoder).
@@ -183,7 +184,21 @@ impl ScreenSource for DesktopCapture {
                 return Err(CaptureError::Failed("the capturer didn't start".into()));
             }
         };
-        Ok(Box::new(Opened { size, start }))
+        Ok(Box::new(Opened {
+            size,
+            start,
+            shows_this_app: shows_this_app(target),
+        }))
+    }
+}
+
+/// Whether sharing `target` here captures this app's own windows too. A window of this
+/// app shared on its own isn't told apart from others' (its id is the system's), so it
+/// counts as not.
+fn shows_this_app(target: ShareTarget) -> bool {
+    match target {
+        ShareTarget::Screen(_) | ShareTarget::SystemPicker => true,
+        ShareTarget::Window(_) => false,
     }
 }
 
@@ -191,11 +206,16 @@ impl ScreenSource for DesktopCapture {
 struct Opened {
     size: FrameSize,
     start: mpsc::Sender<(FrameOut, Arc<AtomicBool>)>,
+    shows_this_app: bool,
 }
 
 impl OpenSource for Opened {
     fn size(&self) -> FrameSize {
         self.size
+    }
+
+    fn shows_this_app(&self) -> bool {
+        self.shows_this_app
     }
 
     fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
@@ -398,6 +418,19 @@ fn captured(shared: &mut Shared, result: Result<DesktopFrame, SdkError>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screen_and_what_the_portal_picks_show_this_app_and_a_window_doesnt() {
+        assert!(
+            shows_this_app(ShareTarget::Screen(0)),
+            "its windows can't be left out"
+        );
+        assert!(
+            shows_this_app(ShareTarget::SystemPicker),
+            "the portal may pick a screen"
+        );
+        assert!(!shows_this_app(ShareTarget::Window(11)));
+    }
 
     #[test]
     fn under_wayland_the_system_picks_and_elsewhere_the_app_lists() {

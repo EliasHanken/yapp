@@ -1,8 +1,8 @@
 //! Editing and deleting messages from the chat. Edit opens the message's text in place,
 //! in a box of its own (Enter saves, Escape cancels; Up in an empty composer edits your
 //! newest message), so a draft in the composer is left alone. While editing, files can
-//! be removed and the GIF swapped, removed or added (`edit_gif.rs`). Delete asks for a
-//! second click.
+//! be removed and the GIF swapped, removed or added (`edit_gif.rs`). Delete asks first,
+//! in the confirm dialog.
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
@@ -12,13 +12,15 @@ use gpui::{
 use yapp_client_core::cache::MessageView;
 use yapp_domain::{AttachmentId, ChannelId, MessageBody, MessageId};
 
+use crate::confirm::Confirmation;
 use crate::emoji_picker::EmojiTarget;
 use crate::errors;
-use crate::icons::{Icon, icon_button};
+use crate::icons::Icon;
 use crate::message_actions::last_editable;
 use crate::shell::{Shell, input_colors};
-use crate::text_input::{Cancel, MESSAGE_ROW, Submit, TextInput};
+use crate::text_input::{Cancel, CaretMoved, MESSAGE_ROW, Submit, TextInput};
 use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
 
 /// A message being edited in place.
 pub struct Editing {
@@ -37,7 +39,7 @@ pub struct Editing {
     /// Whether the edit box, not the composer, is where you were last typing: the
     /// composer's emoji button then writes here.
     pub typing_here: bool,
-    _subs: [Subscription; 3],
+    _subs: [Subscription; 4],
 }
 
 impl Editing {
@@ -62,10 +64,12 @@ impl Shell {
         };
         // The toolbar that started this goes away with no "pointer left" to clear it.
         self.over_toolbar = None;
-        let colors = input_colors(&self.theme);
+        let (theme, colors) = (self.theme, input_colors(&self.theme));
         let body = row.body.clone();
         let input = cx.new(|cx| {
-            let mut input = TextInput::new("Edit message", colors, cx).multiline(10);
+            let mut input = TextInput::new("Edit message", colors, cx)
+                .multiline(10)
+                .formatted(crate::shell::rich_colors(&theme));
             input.set_text(body, cx);
             input
         });
@@ -75,6 +79,9 @@ impl Shell {
             }),
             cx.subscribe_in(&input, window, |this, _, _: &Cancel, window, cx| {
                 this.cancel_edit(window, cx)
+            }),
+            cx.subscribe(&input, |this, input, _: &CaretMoved, cx| {
+                this.selection_moved(&input, cx)
             }),
             cx.on_focus(&input.focus_handle(cx), window, |this, _, _| {
                 if let Some(e) = this.editing.as_mut() {
@@ -95,7 +102,6 @@ impl Shell {
             typing_here: true,
             _subs: subs,
         });
-        self.confirm_delete = None;
         cx.notify();
     }
 
@@ -199,7 +205,7 @@ impl Shell {
                 .id(id)
                 .role(Role::Button)
                 .tab_stop(true)
-                .text_color(c.accent)
+                .text_color(c.accent_text)
                 .cursor_pointer()
                 .hover(|s| s.underline())
                 .focus_visible(|s| s.underline())
@@ -237,7 +243,7 @@ impl Shell {
                     .rounded(px(t.radius.md))
                     .border_1()
                     .border_color(c.accent)
-                    .bg(c.surface_base)
+                    .bg(c.bg)
                     .text_size(px(t.size.body))
                     .line_height(px(MESSAGE_ROW))
                     .flex()
@@ -262,7 +268,7 @@ impl Shell {
             .child(
                 div()
                     .text_size(px(t.size.caption))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child(help),
             )
             .when_some(editing.error.clone(), |d, e| {
@@ -278,17 +284,24 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Delete on a message: the first click asks, the second deletes.
-    pub(crate) fn delete_row(&mut self, row: &MessageView, cx: &mut Context<Self>) {
+    /// Delete on a message: ask first, quoting it.
+    pub(crate) fn delete_row(
+        &mut self,
+        row: &MessageView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(channel), Some(message)) = (self.channel, row.id) else {
             return;
         };
-        if self.confirm_delete != Some(row.local_id) {
-            self.confirm_delete = Some(row.local_id);
-            cx.notify();
-            return;
-        }
-        self.confirm_delete = None;
+        let ask = crate::confirm::asks::delete_message(&row.body);
+        let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
+            this.delete_message(channel, message, cx)
+        });
+        self.ask(confirmation, window, cx);
+    }
+
+    fn delete_message(&mut self, channel: ChannelId, message: MessageId, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = self
             .rt
@@ -296,13 +309,10 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
-                let err = match result {
-                    Ok(Ok(())) => None,
-                    Ok(Err(e)) => Some(errors::user_message(&e, "the server")),
-                    Err(e) => Some(e.to_string()),
-                };
-                if let Some(e) = err {
-                    s.composer_error = Some(format!("Not deleted: {e}"));
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => s.show_failure(Some("Not deleted"), &e, cx),
+                    Err(e) => s.show_problem(format!("Not deleted: {e}")),
                 }
                 cx.notify();
             });

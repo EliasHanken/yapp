@@ -1,5 +1,6 @@
-//! The input meter: how loud the microphone is now, and with a manual input
-//! sensitivity, its slider too: the line on it is the threshold, dragged with the
+//! The input meter: how loud others would hear you now (after the call's noise
+//! suppression), with what the microphone itself hears faintly behind it; and with a
+//! manual input sensitivity, its slider too: the line on it is the threshold, dragged with the
 //! pointer or moved with the arrow keys.
 //!
 //! Its own view, drawn cached ([`METER_HEIGHT`] is its fixed height), and redrawn only
@@ -14,11 +15,15 @@ use gpui::{
 use yapp_client_core::{THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};
 
 use super::sensitivity::Sensitivity;
+use crate::mic_test::Levels;
 use crate::mic_test::level::{self, FLOOR_DB};
 use crate::theme::Theme;
 
 /// The meter's height: a band taller than its bar, so the line is easy to catch.
 pub(super) const METER_HEIGHT: Pixels = px(20.0);
+
+/// How faint the microphone's own level is, behind what others would hear.
+const RAW_OPACITY: f32 = 0.3;
 
 /// What's being dragged: the threshold line.
 struct ThresholdDrag;
@@ -34,8 +39,8 @@ impl Render for NoPreview {
 
 pub(super) struct MicMeter {
     theme: Theme,
-    /// The level drawn, in dBFS.
-    shown_db: f32,
+    /// The levels drawn.
+    shown: Levels,
     sensitivity: Entity<Sensitivity>,
     focus: FocusHandle,
     _observe: Subscription,
@@ -50,17 +55,23 @@ impl MicMeter {
         let observe = cx.observe(&sensitivity, |_, _, cx| cx.notify());
         MicMeter {
             theme,
-            shown_db: FLOOR_DB,
+            shown: Levels {
+                heard: FLOOR_DB,
+                raw: FLOOR_DB,
+            },
             sensitivity,
             focus: cx.focus_handle().tab_stop(true),
             _observe: observe,
         }
     }
 
-    /// Show the level `db`; redrawn only if that looks different.
-    pub(super) fn show(&mut self, db: f32, cx: &mut Context<Self>) {
-        if level::visibly_changed(self.shown_db, db) {
-            self.shown_db = db;
+    /// Show `levels`; redrawn only if that looks different.
+    pub(super) fn show(&mut self, levels: Levels, cx: &mut Context<Self>) {
+        let shown = self.shown;
+        if level::visibly_changed(shown.heard, levels.heard)
+            || level::visibly_changed(shown.raw, levels.raw)
+        {
+            self.shown = levels;
             cx.notify();
         }
     }
@@ -77,23 +88,26 @@ impl Render for MicMeter {
         let sensitivity = self.sensitivity.read(cx).value();
         let manual = !sensitivity.automatic;
         let threshold = sensitivity.threshold_db;
-        let loud_enough = !manual || self.shown_db >= f32::from(threshold);
+        let loud_enough = !manual || self.shown.heard >= f32::from(threshold);
+        let color = if loud_enough { c.accent } else { c.muted };
+        let fill = |db: f32, color| {
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .h_full()
+                .w(relative(level::fraction(db)))
+                .rounded_full()
+                .bg(color)
+        };
         let bar = div()
             .relative()
             .w_full()
             .h(px(8.0))
             .rounded_full()
             .bg(c.line)
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .h_full()
-                    .w(relative(level::fraction(self.shown_db)))
-                    .rounded_full()
-                    .bg(if loud_enough { c.accent } else { c.ink_muted }),
-            );
+            .child(fill(self.shown.raw, color.opacity(RAW_OPACITY)))
+            .child(fill(self.shown.heard, color));
         let meter = div()
             .id("mic-meter")
             .relative()
@@ -111,7 +125,7 @@ impl Render for MicMeter {
         let line = if self.focus.is_focused(window) {
             c.focus_ring
         } else {
-            c.ink
+            c.text
         };
         meter
             .role(Role::Slider)

@@ -16,6 +16,10 @@
 //! gets one event per frame it draws and never a backlog. If that event is lost (a
 //! lagging receiver drops the oldest), it is said again after [`RETELL_AFTER`] frames,
 //! so a watch never freezes.
+//!
+//! Your own share is shown to you from what is captured, never received back: the
+//! engine hands its frames the same way, under your own id, at the size and rate the
+//! app draws it ([`PreviewSize`]), and only while the app shows it.
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -186,6 +190,24 @@ impl From<ShareEnd> for ShareStop {
             ShareEnd::Failed(why) => ShareStop::Failed(why),
         }
     }
+}
+
+/// How big, and how often, the app draws your own share: the engine scales its frames
+/// down to fit and sends no more than `fps` a second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PreviewSize {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+/// A share that started.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShareStarted {
+    /// What it captures includes this app's own windows: a whole screen where they
+    /// can't be left out, or a window of this app. Drawn in the app, it would show
+    /// itself, smaller and smaller.
+    pub shows_this_app: bool,
 }
 
 /// One picture of a share.

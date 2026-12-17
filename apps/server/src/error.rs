@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail};
+use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail, RateLimitKind};
 
 /// Errors surfaced to API callers (ADR-0007). `Internal` details are logged, never sent.
 #[derive(Debug, thiserror::Error)]
@@ -14,8 +14,12 @@ pub enum AppError {
     InvalidRequest(String),
     #[error("payload too large")]
     PayloadTooLarge,
+    /// `limit` says which per-person limit it was; none for signing in.
     #[error("rate limited")]
-    RateLimited { retry_after_s: u64 },
+    RateLimited {
+        retry_after_s: u64,
+        limit: Option<RateLimitKind>,
+    },
     #[error("current password is wrong")]
     WrongPassword,
     #[error("forbidden")]
@@ -28,9 +32,40 @@ pub enum AppError {
     NameTaken,
     #[error("this server has no such endpoint")]
     UnknownEndpoint,
+    /// An app's manifest has problems, one line per field.
+    #[error("{0}")]
+    InvalidManifest(String),
+    #[error("another app already uses that manifest id")]
+    AppIdTaken,
+    #[error("the app has changed since you looked: review its version and scopes again")]
+    ManifestChanged,
+    #[error("this app is switched off on this server")]
+    AppKilled,
+    #[error("this app is disabled")]
+    AppDisabled,
+    #[error("that's an app's bot: uninstall the app instead")]
+    UninstallApp,
+    /// The app is installed where that conflicts; the message says where.
+    #[error("{0}")]
+    AppInstalled(&'static str),
+    /// A bot asked for something its approved scopes don't allow.
+    #[error("this needs the {0} scope")]
+    MissingScope(yapp_app_manifest::Scope),
+    /// An interaction was answered already, or its time ran out.
+    #[error("this interaction was answered already, or its time to answer ran out")]
+    InteractionExpired,
+    /// A bot went over one of its installation's limits.
+    #[error("over this app's limit of {}", .0.limit)]
+    BotLimited(crate::apps::limits::Refused),
     /// A service we rely on failed; the message says which, in plain words.
     #[error("{0}")]
     Unavailable(&'static str),
+    /// The poll has ended (#161).
+    #[error("this poll has ended")]
+    PollClosed,
+    /// Someone voted, so the poll's options are fixed (#161).
+    #[error("someone has voted, so the options can't change; the question can")]
+    PollLocked,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -56,6 +91,18 @@ impl AppError {
             AppError::NameTaken => ErrorCode::NameTaken,
             AppError::UnknownEndpoint => ErrorCode::UnknownEndpoint,
             AppError::Unavailable(_) => ErrorCode::Unavailable,
+            AppError::InvalidManifest(_) => ErrorCode::InvalidManifest,
+            AppError::AppIdTaken => ErrorCode::AppIdTaken,
+            AppError::ManifestChanged => ErrorCode::ManifestChanged,
+            AppError::AppKilled => ErrorCode::AppKilled,
+            AppError::AppDisabled => ErrorCode::AppDisabled,
+            AppError::UninstallApp => ErrorCode::UninstallApp,
+            AppError::AppInstalled(_) => ErrorCode::AppInstalled,
+            AppError::MissingScope(_) => ErrorCode::MissingScope,
+            AppError::BotLimited(_) => ErrorCode::RateLimited,
+            AppError::InteractionExpired => ErrorCode::InteractionExpired,
+            AppError::PollClosed => ErrorCode::PollClosed,
+            AppError::PollLocked => ErrorCode::PollLocked,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -72,6 +119,17 @@ impl AppError {
             AppError::UsernameTaken | AppError::NameTaken => StatusCode::CONFLICT,
             AppError::UnknownEndpoint => StatusCode::NOT_FOUND,
             AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            AppError::InvalidManifest(_) => StatusCode::BAD_REQUEST,
+            AppError::AppIdTaken
+            | AppError::ManifestChanged
+            | AppError::UninstallApp
+            | AppError::AppInstalled(_) => StatusCode::CONFLICT,
+            AppError::AppKilled | AppError::AppDisabled | AppError::MissingScope(_) => {
+                StatusCode::FORBIDDEN
+            }
+            AppError::BotLimited(_) => StatusCode::TOO_MANY_REQUESTS,
+            AppError::InteractionExpired => StatusCode::GONE,
+            AppError::PollClosed | AppError::PollLocked => StatusCode::CONFLICT,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -85,17 +143,27 @@ impl IntoResponse for AppError {
                 "internal error".to_owned()
             }
             // The code already says what kind of error it is: the message is the reason.
-            AppError::InvalidRequest(why) => why.clone(),
+            AppError::InvalidRequest(why) | AppError::InvalidManifest(why) => why.clone(),
             other => other.to_string(),
+        };
+        let limit = match &self {
+            AppError::RateLimited { limit, .. } => *limit,
+            _ => None,
         };
         let body = ErrorBody {
             error: ErrorDetail {
                 code: self.code(),
                 message,
+                limit,
             },
         };
         let mut resp = (self.status(), Json(body)).into_response();
-        if let AppError::RateLimited { retry_after_s } = self
+        let retry_after_s = match self {
+            AppError::RateLimited { retry_after_s, .. } => Some(retry_after_s),
+            AppError::BotLimited(r) => Some(r.retry_after_s),
+            _ => None,
+        };
+        if let Some(retry_after_s) = retry_after_s
             && let Ok(v) = HeaderValue::from_str(&retry_after_s.to_string())
         {
             resp.headers_mut().insert(header::RETRY_AFTER, v);

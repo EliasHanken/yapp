@@ -1,0 +1,196 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! Golden fixtures for the apps API (M3 slice 2, ADR-0016). Regenerate with
+//! `UPDATE_GOLDEN=1 cargo test -p yapp-protocol`, then review the diff.
+
+use std::path::PathBuf;
+
+use serde::Serialize;
+use serde_json::json;
+use time::macros::datetime;
+use uuid::Uuid;
+use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
+use yapp_protocol::apps::*;
+use yapp_protocol::http::{ErrorCode, UserDto};
+
+fn uid(n: u128) -> Uuid {
+    Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000 | n)
+}
+
+fn check<T: Serialize>(name: &str, value: &T) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/{name}.json"));
+    let actual = serde_json::to_value(value).unwrap();
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        let mut text = serde_json::to_string_pretty(&actual).unwrap();
+        text.push('\n');
+        std::fs::write(&path, text).unwrap();
+        return;
+    }
+    let expected: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing golden {name}")),
+    )
+    .unwrap();
+    assert_eq!(actual, expected, "golden mismatch for {name}");
+}
+
+fn bot() -> UserDto {
+    UserDto {
+        id: UserId::from_uuid(uid(20)),
+        username: "poll-bot".into(),
+        display_name: "Poll".into(),
+        avatar: None,
+        bot: true,
+    }
+}
+
+fn manifest() -> serde_json::Value {
+    json!({"manifest": 1, "id": "com.example.poll", "name": "Poll", "version": "1.0.0",
+           "host_api": "^1", "scopes": ["messages:read"]})
+}
+
+fn installation() -> InstallationDto {
+    InstallationDto {
+        id: InstallationId::from_uuid(uid(21)),
+        app_id: AppId::from_uuid(uid(22)),
+        workspace_id: WorkspaceId::from_uuid(uid(2)),
+        bot: bot(),
+        manifest: manifest(),
+        version: "1.0.0".into(),
+        scopes: vec!["messages:read".into()],
+        enabled: true,
+        killed: false,
+        pending_upgrade: Some(PendingUpgradeDto {
+            version: "2.0.0".into(),
+            scopes: vec!["members:read".into(), "messages:read".into()],
+        }),
+        installed_at: datetime!(2026-12-16 10:00:00 UTC),
+        last_delivery: Some(DeliveryDto {
+            at: datetime!(2026-12-16 11:00:00 UTC),
+            error: Some("HTTP 500".into()),
+        }),
+    }
+}
+
+#[test]
+fn golden_apps() {
+    check(
+        "app_manifest_upload",
+        &ManifestUpload {
+            manifest: "manifest = 1\nid = \"com.example.poll\"\n".into(),
+        },
+    );
+    let app = AppDto {
+        id: AppId::from_uuid(uid(22)),
+        manifest: manifest(),
+        killed: false,
+    };
+    check(
+        "app_register_response",
+        &RegisterAppResponse {
+            app: app.clone(),
+            webhook_secret: "yapp_whsec_example".into(),
+        },
+    );
+    check("app_list_response", &ListAppsResponse { apps: vec![app] });
+    check("app_set_killed_request", &SetKilledRequest { killed: true });
+    check(
+        "app_install_request",
+        &InstallAppRequest {
+            app_id: AppId::from_uuid(uid(22)),
+            approval: Approval {
+                version: "1.0.0".into(),
+                scopes: vec!["messages:read".into()],
+            },
+        },
+    );
+    check(
+        "app_install_response",
+        &InstallAppResponse {
+            installation: installation(),
+            token: "yapp_b_example".into(),
+        },
+    );
+    check(
+        "app_installations_response",
+        &ListInstallationsResponse {
+            installations: vec![installation()],
+        },
+    );
+    check(
+        "app_bot_token_response",
+        &BotTokenResponse {
+            token: "yapp_b_example".into(),
+        },
+    );
+    check(
+        "app_bot_self",
+        &BotSelfDto {
+            user: bot(),
+            installation_id: InstallationId::from_uuid(uid(21)),
+            app_id: AppId::from_uuid(uid(22)),
+            workspace_id: WorkspaceId::from_uuid(uid(2)),
+            version: "1.0.0".into(),
+            scopes: vec!["messages:read".into()],
+        },
+    );
+}
+
+#[test]
+fn a_webhook_address_is_a_string_or_null() {
+    check(
+        "app_webhook",
+        &WebhookDto {
+            url: Some("https://bot.example.com/yapp".into()),
+        },
+    );
+    let cleared: WebhookDto = serde_json::from_value(json!({ "url": null })).unwrap();
+    assert_eq!(cleared.url, None);
+}
+
+#[test]
+fn the_new_error_codes_have_their_names() {
+    for (code, name) in [
+        (ErrorCode::InvalidManifest, "invalid_manifest"),
+        (ErrorCode::AppIdTaken, "app_id_taken"),
+        (ErrorCode::ManifestChanged, "manifest_changed"),
+        (ErrorCode::AppKilled, "app_killed"),
+        (ErrorCode::AppDisabled, "app_disabled"),
+        (ErrorCode::UninstallApp, "uninstall_app"),
+        (ErrorCode::AppInstalled, "app_installed"),
+    ] {
+        assert_eq!(serde_json::to_value(code).unwrap(), json!(name));
+    }
+}
+
+#[test]
+fn an_install_request_refuses_unknown_fields() {
+    let id = AppId::from_uuid(uid(22));
+    let ok = json!({"app_id": id, "version": "1.0.0", "scopes": []});
+    assert!(serde_json::from_value::<InstallAppRequest>(ok).is_ok());
+    let extra = json!({"app_id": id, "version": "1.0.0", "scopes": [], "admin": true});
+    assert!(serde_json::from_value::<InstallAppRequest>(extra).is_err());
+}
+
+#[test]
+fn tokens_and_secrets_never_appear_in_debug_output() {
+    let registered = RegisterAppResponse {
+        app: AppDto {
+            id: AppId::from_uuid(uid(22)),
+            manifest: manifest(),
+            killed: false,
+        },
+        webhook_secret: "yapp_whsec_hidden".into(),
+    };
+    let installed = InstallAppResponse {
+        installation: installation(),
+        token: "yapp_b_hidden1".into(),
+    };
+    let rotated = BotTokenResponse {
+        token: "yapp_b_hidden2".into(),
+    };
+    let all = format!("{registered:?} {installed:?} {rotated:?}");
+    for secret in ["yapp_whsec_hidden", "yapp_b_hidden1", "yapp_b_hidden2"] {
+        assert!(!all.contains(secret), "{secret} leaked: {all}");
+    }
+    assert!(all.contains("poll-bot"));
+}

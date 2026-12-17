@@ -94,6 +94,34 @@ id_type!(
     StickerId
 );
 id_type!(
+    /// An app registered on an instance (ADR-0016). Not its manifest's id.
+    AppId
+);
+id_type!(
+    /// One app installed in one workspace.
+    InstallationId
+);
+id_type!(
+    /// One event for one installation (ADR-0016 section 4): the same on every retry, so a
+    /// bot deduplicates by it.
+    DeliveryId
+);
+id_type!(
+    /// One person's use of an app's command or button (ADR-0016, M3 slice 5): answered
+    /// once, only by that installation's bot, within seconds.
+    InteractionId
+);
+id_type!(
+    /// One option of a poll (#161). Options get new ids whenever the author edits them,
+    /// which is only allowed before anyone votes, so a vote never lands on an option
+    /// whose text changed under it.
+    PollOptionId
+);
+id_type!(
+    /// A message of yours waiting to be sent at a time you picked (#165).
+    ScheduledMessageId
+);
+id_type!(
     /// Client-generated idempotency key for a message send (ADR-0004).
     ClientMessageId
 );

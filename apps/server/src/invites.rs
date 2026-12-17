@@ -4,6 +4,7 @@
 //! join their workspace (`creates_accounts` false). Codes are random 256-bit tokens
 //! stored only as SHA-256 hashes, like session tokens (ADR-0006).
 
+use crate::apps::outbox;
 use anyhow::Context as _;
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -66,7 +67,10 @@ fn dto(r: InviteRow) -> InviteDto {
         created_at: r.6,
         expires_at: r.7,
         created_by: match (r.8, r.9, r.10) {
-            (Some(id), Some(username), Some(name)) => Some(user_dto(id, username, name, r.11)),
+            // Instance admins make invites: always a person.
+            (Some(id), Some(username), Some(name)) => {
+                Some(user_dto(id, username, name, r.11, false))
+            }
             _ => None,
         },
     }
@@ -275,6 +279,7 @@ pub async fn register(
         .bind(id.as_uuid())
         .execute(&mut *tx)
         .await?;
+        outbox::member_joined(&mut tx, WorkspaceId::from_uuid(ws), id).await?;
     }
     let (token, session) = auth::insert_session(&mut *tx, id, meta).await?;
     tx.commit().await?;
@@ -283,6 +288,7 @@ pub async fn register(
         username: r.username.as_str().to_owned(),
         display_name: r.display_name.as_str().to_owned(),
         avatar: None,
+        bot: false,
     };
     Ok((token, session, user))
 }
@@ -331,6 +337,7 @@ pub async fn join(pool: &PgPool, user: UserId, code: &str) -> Result<WorkspaceId
             .bind(invite)
             .execute(&mut *tx)
             .await?;
+        outbox::member_joined(&mut tx, WorkspaceId::from_uuid(workspace), user).await?;
     }
     tx.commit().await?;
     Ok(WorkspaceId::from_uuid(workspace))

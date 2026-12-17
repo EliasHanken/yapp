@@ -1,0 +1,245 @@
+//! The questions the confirm dialog asks: each names who or what, and says what happens.
+
+use super::Ask;
+
+/// The longest bit of a message quoted in "Delete this message?".
+const QUOTE_CHARS: usize = 80;
+
+/// Before a link opens whose text doesn't show where it goes: the real host, and the
+/// whole address.
+pub fn open_link(text: &str, host: &str, address: &str) -> Ask {
+    let mut text: String = text.trim().chars().take(QUOTE_CHARS).collect();
+    if text.chars().count() == QUOTE_CHARS {
+        text.push('…');
+    }
+    Ask {
+        title: format!("Open a link to {host}?"),
+        detail: format!("The link says “{text}”, but it goes to {address}"),
+        action: "Open link",
+    }
+}
+
+pub fn remove_member(name: &str, workspace: &str) -> Ask {
+    Ask {
+        title: format!("Remove {name} from {workspace}?"),
+        detail: format!(
+            "{name} loses access to its channels and messages at once. They can join again \
+             with a new invite."
+        ),
+        action: "Remove",
+    }
+}
+
+pub fn ban(name: &str, workspace: &str) -> Ask {
+    Ask {
+        title: format!("Ban {name} from {workspace}?"),
+        detail: format!(
+            "{name} is removed at once and can't join again, even with an invite, until \
+             someone unbans them. The ban is in the moderation log."
+        ),
+        action: "Ban",
+    }
+}
+
+pub fn remove_from_channel(name: &str, channel: &str) -> Ask {
+    Ask {
+        title: format!("Remove {name} from #{channel}?"),
+        detail: format!(
+            "{name} can no longer read or write in this private channel. Someone in it can \
+             add them again."
+        ),
+        action: "Remove",
+    }
+}
+
+pub fn leave_workspace(workspace: &str) -> Ask {
+    Ask {
+        title: format!("Leave {workspace}?"),
+        detail: "You lose access to its channels and messages. To come back you need a new \
+                 invite."
+            .into(),
+        action: "Leave",
+    }
+}
+
+pub fn leave_channel(channel: &str) -> Ask {
+    Ask {
+        title: format!("Leave #{channel}?"),
+        detail: "It's private: to come back, someone in it has to add you again.".into(),
+        action: "Leave",
+    }
+}
+
+pub fn block(name: &str) -> Ask {
+    Ask {
+        title: format!("Block {name}?"),
+        detail: format!(
+            "Neither of you can send direct messages to the other, a call between you ends, \
+             and {name}'s messages elsewhere are folded away for you. You can unblock them \
+             in Settings → Blocked."
+        ),
+        action: "Block",
+    }
+}
+
+/// Revoking an invite to `place` (a workspace's name, or none for a server invite).
+pub fn revoke_invite(place: Option<&str>, uses: u32, max_uses: u32) -> Ask {
+    let title = match place {
+        Some(place) => format!("Revoke this invite to {place}?"),
+        None => "Revoke this invite?".to_owned(),
+    };
+    Ask {
+        title,
+        detail: format!(
+            "The link stops working at once ({uses} of {max_uses} uses taken). People who \
+             already joined with it stay."
+        ),
+        action: "Revoke",
+    }
+}
+
+/// Uninstalling the app whose bot is `name` from `workspace`.
+pub fn uninstall_app(name: &str, workspace: &str) -> Ask {
+    Ask {
+        title: format!("Uninstall {name} from {workspace}?"),
+        detail: "Its bot leaves at once and its token stops working. Its messages stay. \
+                 Installing it again makes a new bot, approved again."
+            .into(),
+        action: "Uninstall",
+    }
+}
+
+/// Replacing the token of the bot `name`.
+pub fn new_bot_token(name: &str) -> Ask {
+    Ask {
+        title: format!("Make a new token for {name}?"),
+        detail: "The current token stops working at once, so the bot is offline until \
+                 whoever runs it has the new one."
+            .into(),
+        action: "Make new token",
+    }
+}
+
+pub fn sign_out() -> Ask {
+    Ask {
+        title: "Sign out of this device?".into(),
+        detail: "YAPP deletes what it keeps on this computer: messages, drafts and settings. \
+                 Signing in again needs your password."
+            .into(),
+        action: "Sign out",
+    }
+}
+
+/// Signing out another of your devices, called `device`.
+pub fn sign_out_device(device: &str) -> Ask {
+    Ask {
+        title: format!("Sign out {device}?"),
+        detail: "That device is signed out at once and needs your password to sign in again."
+            .into(),
+        action: "Sign out",
+    }
+}
+
+/// Deleting a message whose text is `body` (empty for one that's only files).
+pub fn delete_message(body: &str) -> Ask {
+    let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let detail = "It's deleted for everyone. This can't be undone.";
+    let title = if body.is_empty() {
+        "Delete this message?".to_owned()
+    } else {
+        format!("Delete “{}”?", quote(&body))
+    };
+    Ask {
+        title,
+        detail: detail.into(),
+        action: "Delete",
+    }
+}
+
+/// Deleting the custom emoji `:name:` from `workspace`.
+pub fn delete_emoji(name: &str, workspace: &str) -> Ask {
+    Ask {
+        title: format!("Delete :{name}: from {workspace}?"),
+        detail: "Nobody in the workspace can use it any more. This can't be undone.".into(),
+        action: "Delete",
+    }
+}
+
+/// Deleting the sticker `name`: the workspace's (`shared`) or your own.
+pub fn delete_sticker(name: &str, shared: bool) -> Ask {
+    let detail = match shared {
+        true => "Nobody in the workspace can send it any more.".to_owned(),
+        false => "It's gone from your stickers on all your devices.".to_owned(),
+    };
+    Ask {
+        title: format!("Delete the sticker “{name}”?"),
+        detail,
+        action: "Delete",
+    }
+}
+
+/// `text` cut to [`QUOTE_CHARS`] characters, with an ellipsis if it was longer.
+fn quote(text: &str) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(QUOTE_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{}…", head.trim_end())
+    } else {
+        head
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_question_names_who_or_what() {
+        let link = open_link("bank.example", "evil.example", "https://evil.example/x");
+        assert!(link.title.contains("evil.example"));
+        assert!(
+            link.detail.contains("bank.example") && link.detail.contains("https://evil.example/x")
+        );
+        assert!(remove_member("Markus", "Gamers").title.contains("Markus"));
+        assert!(remove_member("Markus", "Gamers").title.contains("Gamers"));
+        assert!(ban("Markus", "Gamers").title.contains("Markus"));
+        assert!(
+            remove_from_channel("Markus", "secret")
+                .title
+                .contains("#secret")
+        );
+        assert!(block("Markus").title.contains("Markus"));
+        assert!(leave_workspace("Gamers").title.contains("Gamers"));
+        assert!(leave_channel("secret").title.contains("#secret"));
+        assert!(revoke_invite(Some("Gamers"), 0, 1).title.contains("Gamers"));
+        assert!(
+            sign_out_device("YAPP desktop (macos)")
+                .title
+                .contains("macos")
+        );
+        assert!(delete_emoji("party", "Gamers").title.contains(":party:"));
+        assert!(delete_sticker("cat", false).title.contains("cat"));
+        assert!(delete_message("hello there").title.contains("hello there"));
+    }
+
+    #[test]
+    fn the_button_says_the_action() {
+        assert_eq!(remove_member("a", "b").action, "Remove");
+        assert_eq!(ban("a", "b").action, "Ban");
+        assert_eq!(block("a").action, "Block");
+        assert_eq!(revoke_invite(None, 0, 1).action, "Revoke");
+        assert_eq!(sign_out().action, "Sign out");
+        assert_eq!(delete_message("x").action, "Delete");
+    }
+
+    #[test]
+    fn a_long_message_is_quoted_short_on_one_line() {
+        let long = format!("first line\n\n{}", "word ".repeat(40));
+        let ask = delete_message(&long);
+        assert!(ask.title.starts_with("Delete “first line word"));
+        assert!(ask.title.ends_with("…”?"));
+        assert!(!ask.title.contains('\n'));
+        assert!(ask.title.chars().count() < QUOTE_CHARS + 15);
+        assert_eq!(delete_message("  ").title, "Delete this message?");
+    }
+}

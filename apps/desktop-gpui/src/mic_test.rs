@@ -1,48 +1,41 @@
-//! The microphone test on the Voice settings page: a live level from the microphone
-//! while the page is open, and "Check my mic", which records a few seconds and plays
-//! them back.
+//! The microphone test on the Voice settings page: a live level while the page is open,
+//! of what others would hear (through the noise suppression you picked), with what the
+//! microphone itself hears faintly behind it; and "Test my mic", which plays you
+//! yourself, live, as a call sends you. Both follow as you pick another preset.
 //!
-//! It hears the raw microphone, not what a call sends: calls run the microphone through
-//! LiveKit's device module, with echo cancellation, noise suppression and gain, and
-//! that module can't be listened to outside a room. The page says so.
+//! The level and what you hear go through the call's own processing chain
+//! ([`yapp_media_livekit::meter`], [`yapp_media_livekit::monitor`]): a call's device
+//! module can't be listened to outside a room, so the microphone is opened here, and
+//! its audio run through that chain. The chain runs only while the page is open, as
+//! much as it does in a call.
 //!
 //! A [`MicTest`] opens the microphone when it's made and closes it when it's dropped:
-//! the page makes one when it opens and drops it when it closes, so the microphone is
-//! open only then (opening it is what asks the system for permission, the first time).
-//! One thread owns the streams; dropping the test ends it.
+//! the page makes one when it opens and drops it when it closes or the devices change,
+//! so the microphone is open only then (opening it is what asks the system for
+//! permission, the first time). One thread owns the streams; dropping the test ends it,
+//! and what plays stops with it.
 //!
-//! The audio callbacks never lock or allocate: the level goes out through atomics, a
-//! recording through a bounded channel of fixed-size blocks (a full channel drops a
-//! block rather than wait), and playback reports its progress through atomics.
+//! The audio callbacks never lock or allocate: the level goes out through atomics, and
+//! the monitor's two sides meet in a lock-free queue.
 
-mod check;
-mod clip;
 pub mod level;
+pub mod session;
 mod streams;
+pub mod through;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use check::Checker;
-use clip::Player;
-use streams::Stream;
+use session::{Action, Event, Session};
+use streams::{Picked, Stream};
+use through::Through;
+use yapp_client_core::call::NoiseSuppression;
+use yapp_media_livekit::Monitor;
 
-/// How long "Check my mic" records.
-pub const CHECK_LENGTH: Duration = Duration::from_secs(5);
-
-/// How often the thread looks at how the check is going.
+/// How often the thread looks at how the test is going.
 const TICK: Duration = Duration::from_millis(50);
-
-/// Mono samples in one recorded block.
-const BLOCK: usize = 256;
-
-/// Blocks the channel holds between the thread's looks: over a second at 48 kHz.
-const BLOCKS: usize = 256;
-
-/// Some mono samples: the first `.1` of `.0`.
-type Block = ([f32; BLOCK], usize);
 
 /// What the test is doing.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,33 +44,29 @@ pub enum Status {
     Starting,
     /// Showing the level.
     Listening,
-    /// Recording for the check; how far along, from 0 to 1.
-    Recording(f32),
-    /// Playing the recording back; how far along.
-    Playing(f32),
-    /// Showing the level, but the last check couldn't be played back: why.
-    CheckFailed(Arc<str>),
+    /// You hear yourself, through `hearing` (what runs: Standard while Strong falls
+    /// back), on speakers judged `through`.
+    Monitoring {
+        hearing: NoiseSuppression,
+        through: Through,
+    },
+    /// Showing the level, but the last test couldn't play you back: why.
+    MonitorFailed(Arc<str>),
     /// The microphone couldn't be opened, or stopped: why.
     Failed(Arc<str>),
-}
-
-/// What the page asks of the test's thread.
-enum Command {
-    Check,
-    Cancel,
 }
 
 /// What the streams, the thread and the page share.
 #[derive(Default)]
 struct Shared {
     /// The loudest sample since the page last looked, as `f32` bits (non-negative, so
-    /// their order is the numbers').
+    /// their order is the numbers'): of what others would hear.
     peak: AtomicU32,
+    /// The same, of what the microphone itself heard.
+    raw_peak: AtomicU32,
     /// Whether the microphone has given anything but silence. A microphone the system
     /// won't let us have gives silence, not an error.
     heard: AtomicBool,
-    /// Whether the microphone's callback sends what it hears to be recorded.
-    recording: AtomicBool,
     /// Whether the microphone is the one asked for (`false`: not found by name, and
     /// the system default stands in).
     as_asked: AtomicBool,
@@ -85,24 +74,30 @@ struct Shared {
     status: Mutex<Option<Status>>,
 }
 
-/// Playback's progress, from its callback.
-#[derive(Default)]
-struct Progress {
-    /// From 0 to 1, as `f32` bits.
-    done: AtomicU32,
-    over: AtomicBool,
+impl Shared {
+    fn take_levels(&self) -> Levels {
+        let take = |peak: &AtomicU32| level::db(f32::from_bits(peak.swap(0, Ordering::Relaxed)));
+        Levels {
+            heard: take(&self.peak),
+            raw: take(&self.raw_peak),
+        }
+    }
 }
 
 /// The microphone, open for the test. Dropping it closes it at once.
 pub struct MicTest {
     shared: Arc<Shared>,
-    commands: mpsc::Sender<Command>,
+    commands: mpsc::Sender<Event>,
 }
 
 impl MicTest {
-    /// Opens the microphone `input` (by name; `None` is the system default), to play
-    /// checks on the speakers `output`.
-    pub fn start(input: Option<String>, output: Option<String>) -> MicTest {
+    /// Opens the microphone `input` (by name; `None` is the system default), its level
+    /// shown through `preset`, to play you back on the speakers `output`.
+    pub fn start(
+        input: Option<String>,
+        output: Option<String>,
+        preset: NoiseSuppression,
+    ) -> MicTest {
         let shared = Arc::new(Shared::default());
         shared.as_asked.store(true, Ordering::Relaxed);
         let (commands, rx) = mpsc::channel();
@@ -111,7 +106,7 @@ impl MicTest {
             let shared = shared.clone();
             std::thread::Builder::new()
                 .name("yapp-mic-test".into())
-                .spawn(move || run(&shared, input, output, &rx))
+                .spawn(move || run(&shared, input, output, preset, &rx))
         };
         if let Err(e) = thread {
             set_status(
@@ -122,10 +117,9 @@ impl MicTest {
         MicTest { shared, commands }
     }
 
-    /// The loudest the microphone was since this was last asked, in dBFS.
-    pub fn take_peak_db(&self) -> f32 {
-        let bits = self.shared.peak.swap(0, Ordering::Relaxed);
-        level::db(f32::from_bits(bits))
+    /// The loudest since this was last asked, in dBFS.
+    pub fn take_levels(&self) -> Levels {
+        self.shared.take_levels()
     }
 
     /// Whether the microphone has given any sound at all yet.
@@ -144,15 +138,29 @@ impl MicTest {
             .unwrap_or(Status::Starting)
     }
 
-    /// Record [`CHECK_LENGTH`], then play it back. Ignored while a check runs.
-    pub fn check(&self) {
-        let _ = self.commands.send(Command::Check);
+    /// Tell the test's thread `event` ([`Session`] says what it does).
+    pub fn send(&self, event: Event) {
+        let _ = self.commands.send(event);
     }
+}
 
-    /// Stop a running check and throw away what it recorded.
-    pub fn cancel(&self) {
-        let _ = self.commands.send(Command::Cancel);
-    }
+/// How loud, in dBFS.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Levels {
+    /// What others would hear: after the call's processing.
+    pub heard: f32,
+    /// What the microphone itself heard.
+    pub raw: f32,
+}
+
+/// What's open: the microphone, the chain its level (and what plays) goes through, and
+/// while you hear yourself, the speakers.
+struct Open {
+    mic: Stream,
+    /// Steers the chain. None if it couldn't be had: the level is then the
+    /// microphone's own.
+    chain: Option<Monitor>,
+    playing: Option<(Stream, Through)>,
 }
 
 /// The test's thread: open the microphone, then follow commands until the test is
@@ -161,144 +169,155 @@ fn run(
     shared: &Arc<Shared>,
     input: Option<String>,
     output: Option<String>,
-    commands: &Receiver<Command>,
+    preset: NoiseSuppression,
+    commands: &Receiver<Event>,
 ) {
-    let (blocks, recorded) = mpsc::sync_channel::<Block>(BLOCKS);
-    let mic = {
-        let shared = shared.clone();
-        let mut block: Block = ([0.0; BLOCK], 0);
-        streams::open_input(input.as_deref(), move |data, channels| {
-            hear(&shared, data, channels, &mut block, &blocks)
-        })
-    };
-    let mic = match mic {
+    let mic = match streams::input(input.as_deref()) {
         Ok(mic) => mic,
-        Err(e) => {
-            log::warn!("mic test: couldn't open the microphone: {e}");
-            set_status(shared, Status::Failed(e.into()));
-            return;
-        }
+        Err(e) => return failed(shared, &e),
     };
     shared.as_asked.store(mic.as_asked, Ordering::Relaxed);
+    let mut open = match listen(&mic, preset, shared) {
+        Ok(open) => open,
+        Err(e) => return failed(shared, &e),
+    };
     set_status(shared, Status::Listening);
-    let mut checker = Checker::default();
-    let mut playing: Option<(Stream, Arc<Progress>)> = None;
+    let mut session = Session::Listening { preset };
     loop {
-        match commands.recv_timeout(TICK) {
-            Ok(Command::Check) => {
-                if checker.start(mic.rate, CHECK_LENGTH) {
-                    drain(&recorded, |_| {});
-                    shared.recording.store(true, Ordering::Relaxed);
+        let event = match commands.recv_timeout(TICK) {
+            Ok(event) => Some(event),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Event::Closed),
+        };
+        if let Some(event) = event {
+            let (next, action) = session.step(event);
+            session = next;
+            if event == Event::Closed {
+                // The test was dropped: what's open closes as this returns.
+                return;
+            }
+            match action {
+                Some(Action::Open(preset)) => {
+                    // The microphone opens anew with the monitor in its callback.
+                    drop(open);
+                    open = match monitored(&mic, output.as_deref(), preset, shared) {
+                        Ok(monitored) => monitored,
+                        Err(why) => {
+                            session = Session::Listening { preset };
+                            set_status(shared, Status::MonitorFailed(why.into()));
+                            match listen(&mic, preset, shared) {
+                                Ok(open) => open,
+                                Err(e) => return failed(shared, &e),
+                            }
+                        }
+                    };
                 }
-            }
-            Ok(Command::Cancel) => {
-                shared.recording.store(false, Ordering::Relaxed);
-                checker.cancel();
-                playing = None;
-                drain(&recorded, |_| {});
-                set_status(shared, Status::Listening);
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
-        }
-        if mic.is_broken() {
-            set_status(shared, Status::Failed("the microphone stopped".into()));
-            return;
-        }
-        let mut clip = None;
-        drain(&recorded, |(samples, n)| {
-            if clip.is_none() {
-                clip = checker.hear(&samples[..n]);
-            }
-        });
-        if let Some(progress) = checker.progress() {
-            set_status(shared, Status::Recording(progress));
-        }
-        if let Some(clip) = clip {
-            shared.recording.store(false, Ordering::Relaxed);
-            playing = play(clip, output.as_deref(), shared);
-            if playing.is_none() {
-                checker.played();
+                Some(Action::Close) => {
+                    drop(open);
+                    open = match listen(&mic, session.preset(), shared) {
+                        Ok(open) => open,
+                        Err(e) => return failed(shared, &e),
+                    };
+                    set_status(shared, Status::Listening);
+                }
+                Some(Action::Switch(preset)) => {
+                    if let Some(chain) = &open.chain {
+                        chain.set_preset(preset);
+                    }
+                }
+                None => {}
             }
         }
-        if let Some((speakers, progress)) = &playing {
-            let done = f32::from_bits(progress.done.load(Ordering::Relaxed));
-            set_status(shared, Status::Playing(done));
-            if progress.over.load(Ordering::Relaxed) || speakers.is_broken() {
-                playing = None;
-                checker.played();
-                set_status(shared, Status::Listening);
-            }
+        if open.mic.is_broken() {
+            return failed(shared, "the microphone stopped");
+        }
+        let stopped = open
+            .playing
+            .as_ref()
+            .is_some_and(|(speakers, _)| speakers.is_broken());
+        if stopped {
+            session = Session::Listening {
+                preset: session.preset(),
+            };
+            open.playing = None;
+            set_status(shared, Status::MonitorFailed("the speakers stopped".into()));
+        }
+        let hearing = open.chain.as_mut().map(Monitor::tick);
+        if let (Some(hearing), Some((_, through))) = (hearing, &open.playing) {
+            set_status(
+                shared,
+                Status::Monitoring {
+                    hearing,
+                    through: *through,
+                },
+            );
         }
     }
 }
 
-/// Hands each block waiting in `recorded` to `each`.
-fn drain(recorded: &Receiver<Block>, mut each: impl FnMut(Block)) {
-    loop {
-        match recorded.try_recv() {
-            Ok(block) => each(block),
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,
+/// The microphone open for its level alone, through `preset`.
+fn listen(mic: &Picked, preset: NoiseSuppression, shared: &Arc<Shared>) -> Result<Open, String> {
+    let (chain, mut feed) = match yapp_media_livekit::meter(preset, mic.rate) {
+        Ok((chain, feed)) => (Some(chain), Some(feed)),
+        Err(why) => {
+            log::warn!("mic test: the meter shows the microphone as it is: {why}");
+            (None, None)
         }
-    }
+    };
+    let shared = shared.clone();
+    let mic = mic.open_input(move |data, channels| {
+        let raw = level::peak(data);
+        let heard = feed.as_mut().map_or(raw, |feed| feed.hear(data, channels));
+        note_level(&shared, raw, heard);
+    })?;
+    Ok(Open {
+        mic,
+        chain,
+        playing: None,
+    })
 }
 
-/// Starts playing `clip` on the speakers `output`; `None` (and why, in the status) if
-/// they couldn't be opened.
-fn play(
-    clip: clip::Clip,
+/// The microphone open with the monitor in its callback, playing on `output` through
+/// `preset`. Refused (and why) if the speakers can't be had.
+fn monitored(
+    mic: &Picked,
     output: Option<&str>,
-    shared: &Shared,
-) -> Option<(Stream, Arc<Progress>)> {
-    let progress = Arc::new(Progress::default());
-    let reports = progress.clone();
-    let speakers = streams::open_output(output, |rate| {
-        let mut player = Player::new(clip, rate);
-        move |out: &mut [f32], channels| {
-            player.fill(out, channels);
-            reports
-                .done
-                .store(player.progress().to_bits(), Ordering::Relaxed);
-            reports.over.store(player.is_done(), Ordering::Relaxed);
-        }
-    });
-    match speakers {
-        Ok(speakers) => Some((speakers, progress)),
-        Err(e) => {
-            log::warn!("mic test: couldn't open the speakers: {e}");
-            set_status(shared, Status::CheckFailed(e.into()));
-            None
-        }
-    }
+    preset: NoiseSuppression,
+    shared: &Arc<Shared>,
+) -> Result<Open, String> {
+    let speakers = streams::output(output)?;
+    let through = Through::of(&speakers.name);
+    let (mut monitor, mut feed, mut playback) =
+        yapp_media_livekit::monitor(preset, mic.rate, speakers.rate)?;
+    monitor.set_volume(through.volume());
+    let speakers = speakers.open_output(move |out, channels| playback.play(out, channels))?;
+    let shared_mic = shared.clone();
+    let mic = mic.open_input(move |data, channels| {
+        let heard = feed.hear(data, channels);
+        note_level(&shared_mic, level::peak(data), heard);
+    })?;
+    let hearing = monitor.tick();
+    set_status(shared, Status::Monitoring { hearing, through });
+    Ok(Open {
+        mic,
+        chain: Some(monitor),
+        playing: Some((speakers, through)),
+    })
 }
 
-/// The microphone's callback, on the audio thread: note the level, and while recording,
-/// send what's heard, mixed to one channel, in blocks. Never waits.
-fn hear(
-    shared: &Shared,
-    data: &[f32],
-    channels: usize,
-    block: &mut Block,
-    blocks: &SyncSender<Block>,
-) {
-    let peak = level::peak(data);
-    shared.peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
-    if peak > 0.0 {
+/// From the microphone's callback: `raw` is the loudest it heard, `heard` the loudest
+/// of what came out of the chain (what others would hear).
+fn note_level(shared: &Shared, raw: f32, heard: f32) {
+    shared.peak.fetch_max(heard.to_bits(), Ordering::Relaxed);
+    shared.raw_peak.fetch_max(raw.to_bits(), Ordering::Relaxed);
+    if raw > 0.0 {
         shared.heard.store(true, Ordering::Relaxed);
     }
-    if !shared.recording.load(Ordering::Relaxed) {
-        block.1 = 0;
-        return;
-    }
-    for frame in data.chunks_exact(channels.max(1)) {
-        block.0[block.1] = frame.iter().sum::<f32>() / frame.len() as f32;
-        block.1 += 1;
-        if block.1 == BLOCK {
-            // Full: the thread is behind, and this block is lost (the check runs on).
-            let _ = blocks.try_send(*block);
-            block.1 = 0;
-        }
-    }
+}
+
+fn failed(shared: &Shared, why: &str) {
+    log::warn!("mic test: {why}");
+    set_status(shared, Status::Failed(why.into()));
 }
 
 fn set_status(shared: &Shared, status: Status) {
@@ -308,4 +327,42 @@ fn set_status(shared: &Shared, status: Status) {
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     // Nothing here holds an invariant a panic midway could break.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_level_is_what_others_hear_with_the_microphones_own_behind_it() {
+        let shared = Shared::default();
+        // Two callbacks: noise the chain took most of out, then a little louder.
+        note_level(&shared, 0.5, 0.05);
+        note_level(&shared, 0.25, 0.1);
+        let levels = shared.take_levels();
+        assert!((levels.heard - level::db(0.1)).abs() < 0.01, "{levels:?}");
+        assert!((levels.raw - level::db(0.5)).abs() < 0.01, "{levels:?}");
+        assert!(shared.heard.load(Ordering::Relaxed));
+        let quiet = shared.take_levels();
+        assert_eq!(
+            (quiet.heard, quiet.raw),
+            (level::FLOOR_DB, level::FLOOR_DB),
+            "taken"
+        );
+    }
+
+    #[test]
+    fn silence_out_of_the_chain_still_counts_as_the_microphone_giving_sound() {
+        let shared = Shared::default();
+        note_level(&shared, 0.0, 0.0);
+        assert!(
+            !shared.heard.load(Ordering::Relaxed),
+            "a microphone we may not have"
+        );
+        note_level(&shared, 0.2, 0.0);
+        assert!(
+            shared.heard.load(Ordering::Relaxed),
+            "the chain took it all out"
+        );
+    }
 }
