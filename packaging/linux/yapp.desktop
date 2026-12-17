@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=YAPP
+Comment=Chat, voice and screen sharing with your community
+Exec=yapp
+Icon=yapp
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
