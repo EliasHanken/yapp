@@ -86,6 +86,25 @@ pub struct ShareVideo {
     /// received but never shown (the decoder dropped them). Frames whose packets were
     /// lost on the network count on neither side.
     pub dropped: Option<u64>,
+    /// Others' only: how it copes with what the network loses, since the share began.
+    pub recovery: Option<ShareRecovery>,
+}
+
+/// How a share received copes with loss, in totals since it began: what was lost, what
+/// was asked for again, and how often the picture froze. Shows why a share stalls.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ShareRecovery {
+    /// Packets lost on the way.
+    pub packets_lost: u64,
+    /// Lost packets asked for again (NACKs).
+    pub nacks: u64,
+    /// Fresh keyframes asked for, when what came couldn't be decoded (PLIs).
+    pub keyframes_asked: u64,
+    /// Keyframes decoded.
+    pub keyframes: u64,
+    /// Times the picture froze, and for how long in all.
+    pub freezes: u64,
+    pub frozen: Duration,
 }
 
 /// A call's numbers as an engine measures them, with people by the media server's name.

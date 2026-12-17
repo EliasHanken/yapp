@@ -44,7 +44,16 @@ impl FaultProxy {
                     continue;
                 };
                 let token = CancellationToken::new();
-                st.conns.lock().await.push(token.clone());
+                {
+                    // Cut while it was connecting upstream (refused, then `cut_all`
+                    // drained the list before it was in): it's cut too. Checked under
+                    // the lock `cut_all` drains with, so it's either drained or sees it.
+                    let mut conns = st.conns.lock().await;
+                    if !st.accepting.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    conns.push(token.clone());
+                }
                 let st2 = st.clone();
                 tokio::spawn(async move { pipe(client, server, token, st2).await });
             }

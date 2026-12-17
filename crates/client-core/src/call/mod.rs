@@ -43,7 +43,7 @@ pub use share::{
 };
 pub use stats::{
     CallQuality, CallStats, MeasuredPerson, MeasuredShare, MeasuredStats, NoiseFrames, PersonStats,
-    Reception, ShareStats, ShareVideo,
+    Reception, ShareRecovery, ShareStats, ShareVideo,
 };
 
 use crate::client::ClientHandle;
