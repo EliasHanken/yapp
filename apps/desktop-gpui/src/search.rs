@@ -58,7 +58,6 @@ pub enum EntryKind {
 }
 
 impl ChannelEntry {
-    /// The one other person, if it's a one-to-one conversation.
     /// The icon beside it: its own for a channel, people for a group conversation.
     fn icon(&self) -> Icon {
         match &self.kind {
@@ -67,6 +66,7 @@ impl ChannelEntry {
         }
     }
 
+    /// The one other person, if it's a one-to-one conversation.
     fn other_person(&self) -> Option<&UserDto> {
         match &self.kind {
             EntryKind::Conversation(others) => match others.as_slice() {
