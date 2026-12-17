@@ -53,6 +53,7 @@ mod icons;
 mod id_set;
 mod idle;
 mod image_viewer;
+mod image_zoom;
 mod lifecycle;
 mod links;
 mod list_scroll;

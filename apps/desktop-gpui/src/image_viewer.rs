@@ -1,21 +1,26 @@
 //! The image viewer (#147): a click on an image in a message opens it over the app on a
 //! dark backdrop, fitted to the window. ← and → step through the images loaded around
-//! it, Esc closes (see `escape.rs`), and its toolbar saves, copies, shows the file in
-//! its folder or opens it in the system's viewer. What it steps through is `gallery.rs`.
+//! it, Esc or a click on the backdrop closes (see `escape.rs`), and its toolbar saves,
+//! copies, shows the file in its folder or opens it in the system's viewer. The wheel,
+//! a pinch or + and − zoom in and out at the pointer, a drag pans, and a double-click,
+//! 1 and 0 switch between pixel for pixel and fitted. What it steps through is
+//! `gallery.rs`; the zoom is `image_zoom.rs`.
 
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, FocusHandle, FontWeight, Image, ImageFormat,
-    InteractiveElement as _, IntoElement as _, KeyDownEvent, ObjectFit, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
-    prelude::FluentBuilder as _, px,
+    AnyElement, ClipboardItem, Context, CursorStyle, FocusHandle, FontWeight, Image, ImageFormat,
+    InteractiveElement as _, IntoElement as _, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Role,
+    ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Window, div, img, prelude::FluentBuilder as _, px,
 };
 use yapp_protocol::http::AttachmentDto;
 
 use crate::attachments::LocalFile;
-use crate::gallery::{Gallery, SIDE_ROOM, TOP_ROOM, fitted_size};
+use crate::gallery::{Gallery, SIDE_ROOM, TOP_ROOM};
 use crate::icons::Icon;
+use crate::image_zoom::{Frame, KEY_STEP, Zoom, is_click};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::icon_button::{IconButton, icon_button};
@@ -28,6 +33,24 @@ pub(crate) struct ImageViewer {
     restore: Option<FocusHandle>,
     /// A line under the image about the last action ("Copied"), until the next step.
     note: Option<String>,
+    /// How far in the shown image is, and where it sits. Fitted again on each step.
+    zoom: Zoom,
+    /// A press on the stage, until it's released: a drag pans, a click on the backdrop
+    /// closes.
+    press: Option<Press>,
+}
+
+/// A press on the viewer's stage, in stage coordinates (see [`stage_point`]).
+struct Press {
+    from: (f32, f32),
+    last: (f32, f32),
+    on_image: bool,
+}
+
+/// `at` (in the window) on the viewer's stage, from its top left. The viewer covers
+/// the whole window, so its stage starts after the arrow column and the toolbar.
+fn stage_point(at: Point<Pixels>) -> (f32, f32) {
+    (at.x.as_f32() - SIDE_ROOM, at.y.as_f32() - TOP_ROOM)
 }
 
 impl Shell {
@@ -56,6 +79,8 @@ impl Shell {
             focus,
             restore,
             note: None,
+            zoom: Zoom::FIT,
+            press: None,
         });
         cx.notify();
     }
@@ -89,18 +114,116 @@ impl Shell {
             && viewer.gallery.step(by)
         {
             viewer.note = None;
+            viewer.zoom = Zoom::FIT;
+            viewer.press = None;
             cx.notify();
         }
     }
 
-    fn image_viewer_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
-        let by = match ev.keystroke.key.as_str() {
-            "left" => -1,
-            "right" => 1,
+    fn image_viewer_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let centre = (0.0, 0.0);
+        match ev.keystroke.key.as_str() {
+            "left" => self.step_image(-1, cx),
+            "right" => self.step_image(1, cx),
+            "+" | "=" => self.zoom_image(window, cx, |z, f| z.zoom_by(KEY_STEP, centre, f)),
+            "-" => self.zoom_image(window, cx, |z, f| z.zoom_by(1.0 / KEY_STEP, centre, f)),
+            "0" => self.zoom_image(window, cx, |z, _| {
+                std::mem::replace(z, Zoom::FIT) != Zoom::FIT
+            }),
+            "1" => self.zoom_image(window, cx, |z, f| {
+                z.is_fitted() && z.toggle_actual(centre, f)
+            }),
             _ => return,
-        };
+        }
         cx.stop_propagation();
-        self.step_image(by, cx);
+    }
+
+    /// The shown image's frame in this window, if it says its size.
+    fn viewer_frame(&self, window: &Window) -> Option<Frame> {
+        let info = self.image_viewer.as_ref()?.gallery.current().image?;
+        let size = window.viewport_size();
+        Some(Frame::new(info, size.width.as_f32(), size.height.as_f32()))
+    }
+
+    /// Change the shown image's zoom with `change`, redrawing if it did.
+    fn zoom_image(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Zoom, &Frame) -> bool,
+    ) {
+        let Some(frame) = self.viewer_frame(window) else {
+            return;
+        };
+        if let Some(viewer) = &mut self.image_viewer
+            && change(&mut viewer.zoom, &frame)
+        {
+            cx.notify();
+        }
+    }
+
+    fn viewer_scrolled(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(frame) = self.viewer_frame(window) else {
+            return;
+        };
+        let dy = ev.delta.pixel_delta(px(20.0)).y.as_f32();
+        let at = frame.centred(stage_point(ev.position));
+        cx.stop_propagation();
+        self.zoom_image(window, cx, |z, f| z.wheel(dy, at, f));
+    }
+
+    fn viewer_pinched(&mut self, ev: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(frame) = self.viewer_frame(window) else {
+            return;
+        };
+        let at = frame.centred(stage_point(ev.position));
+        cx.stop_propagation();
+        self.zoom_image(window, cx, |z, f| z.zoom_by(1.0 + ev.delta, at, f));
+    }
+
+    fn viewer_pressed(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let at = stage_point(ev.position);
+        let frame = self.viewer_frame(window);
+        let Some(viewer) = &mut self.image_viewer else {
+            return;
+        };
+        let on_image = frame.is_some_and(|f| f.hits_image(viewer.zoom, at));
+        viewer.press = Some(Press {
+            from: at,
+            last: at,
+            on_image,
+        });
+        if ev.click_count == 2
+            && on_image
+            && let Some(frame) = frame
+        {
+            let centre = frame.centred(at);
+            self.zoom_image(window, cx, |z, f| z.toggle_actual(centre, f));
+        }
+    }
+
+    fn viewer_dragged(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ev.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        let at = stage_point(ev.position);
+        let Some(press) = self.image_viewer.as_mut().and_then(|v| v.press.as_mut()) else {
+            return;
+        };
+        let (dx, dy) = (at.0 - press.last.0, at.1 - press.last.1);
+        press.last = at;
+        self.zoom_image(window, cx, |z, f| z.pan_by(dx, dy, f));
+    }
+
+    /// A release on the stage: a click on the backdrop (not a drag, not on the image)
+    /// closes the viewer.
+    fn viewer_released(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(press) = self.image_viewer.as_mut().and_then(|v| v.press.take()) else {
+            return;
+        };
+        if !press.on_image && is_click(press.from, stage_point(ev.position)) {
+            self.close_image_viewer(window, cx);
+        }
     }
 
     fn note_on_image(&mut self, note: impl Into<String>, cx: &mut Context<Self>) {
@@ -146,8 +269,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let frame = self.viewer_frame(window);
         let viewer = self.image_viewer.as_ref()?;
-        let (file, focus) = (viewer.gallery.current().clone(), viewer.focus.clone());
+        let (file, focus, zoom) = (
+            viewer.gallery.current().clone(),
+            viewer.focus.clone(),
+            viewer.zoom,
+        );
         let (position, note) = (viewer.gallery.position(), viewer.note.clone());
         let (previous, next) = (viewer.gallery.has_previous(), viewer.gallery.has_next());
         // Always dark, like a photo viewer, whichever appearance the app is in.
@@ -155,14 +283,16 @@ impl Shell {
         let c = t.colors;
         let path = self.local_file(&file, cx);
         let failed = matches!(self.local_files.get(&file.id), Some(LocalFile::Failed));
-        let window_size = window.viewport_size();
-        let (w, h) = file.image.map_or((1.0, 1.0), |info| {
-            fitted_size(
-                info,
-                window_size.width.as_f32(),
-                window_size.height.as_f32(),
-            )
-        });
+        let (left, top, w, h) = frame.map_or((0.0, 0.0, 1.0, 1.0), |f| f.placed(zoom));
+        // The 1:1 / fit switch: offered while there's something to switch to.
+        let switch = match (frame, zoom.is_fitted()) {
+            (Some(f), true) if f.actual() > 1.0 => Some((Icon::Enlarge, "Actual size", "1")),
+            (Some(_), false) => Some((Icon::Shrink, "Fit to window", "0")),
+            _ => None,
+        };
+        let percent = frame
+            .filter(|_| !zoom.is_fitted())
+            .map(|f| zoom.percent(&f));
 
         let toolbar = div()
             .h(px(TOP_ROOM))
@@ -179,13 +309,23 @@ impl Shell {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(file.name.clone()),
             )
-            .children(position.map(|p| {
+            .children(percent.into_iter().chain(position).map(|p| {
                 div()
                     .flex_none()
                     .text_size(px(t.size.small))
                     .text_color(c.muted)
                     .child(p)
             }))
+            .when_some(switch, |d, (glyph, label, keys)| {
+                d.child(
+                    IconButton::new("viewer-zoom", glyph, label)
+                        .shortcut(keys)
+                        .build(&t)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.zoom_image(window, cx, |z, f| z.toggle_actual((0.0, 0.0), f))
+                        })),
+                )
+            })
             .when_some(path.clone(), |d, path| {
                 let (copied, revealed, opened) = (file.clone(), path.clone(), path.clone());
                 d.child(
@@ -222,7 +362,10 @@ impl Shell {
             );
 
         let id = file.id;
-        let frame = div()
+        let picture_box = div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
             .w(px(w))
             .h(px(h))
             .flex()
@@ -231,7 +374,7 @@ impl Shell {
             .text_size(px(t.size.small))
             .text_color(c.muted);
         let picture = match (path, failed) {
-            (Some(path), _) => frame.child(
+            (Some(path), _) => picture_box.child(
                 // An id lets an animated image play (GPUI keeps its frame there).
                 img(path)
                     .id(SharedString::from(format!("viewer-img-{id}")))
@@ -240,7 +383,7 @@ impl Shell {
                     .with_loading(|| div().child("Loading…").into_any_element())
                     .with_fallback(|| div().child("Couldn't show this image").into_any_element()),
             ),
-            (None, true) => frame
+            (None, true) => picture_box
                 .flex_col()
                 .gap(Theme::space(2))
                 .child("Couldn't load this image")
@@ -252,7 +395,7 @@ impl Shell {
                         }),
                     ),
                 ),
-            (None, false) => frame.child("Loading…"),
+            (None, false) => picture_box.child("Loading…"),
         };
         let arrow = |id: &'static str, glyph, label: &'static str, keys, by: isize| {
             div().w(px(SIDE_ROOM)).flex().justify_center().child(
@@ -278,7 +421,43 @@ impl Shell {
                 ),
                 false => div().w(px(SIDE_ROOM)),
             })
-            .child(picture)
+            .child(
+                // The room between the arrows: the image, zoomed and panned, clipped to
+                // it; the backdrop around the image closes the viewer on a click.
+                div()
+                    .id("viewer-stage")
+                    .flex_1()
+                    .h_full()
+                    .relative()
+                    .overflow_hidden()
+                    .when(!zoom.is_fitted(), |d| d.cursor(CursorStyle::OpenHand))
+                    .on_scroll(
+                        cx.listener(|this, ev, window, cx| this.viewer_scrolled(ev, window, cx)),
+                    )
+                    .on_pinch(
+                        cx.listener(|this, ev, window, cx| this.viewer_pinched(ev, window, cx)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev, window, cx| this.viewer_pressed(ev, window, cx)),
+                    )
+                    .on_mouse_move(
+                        cx.listener(|this, ev, window, cx| this.viewer_dragged(ev, window, cx)),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, ev, window, cx| this.viewer_released(ev, window, cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| {
+                            if let Some(viewer) = &mut this.image_viewer {
+                                viewer.press = None;
+                            }
+                        }),
+                    )
+                    .child(picture),
+            )
             .child(match next {
                 true => arrow("viewer-next", Icon::Disclose, "Next image", "right", 1),
                 false => div().w(px(SIDE_ROOM)),
@@ -300,7 +479,9 @@ impl Shell {
                 .aria_label(SharedString::from(format!("Image: {}", file.name)))
                 .key_context("ImageViewer")
                 .track_focus(&focus)
-                .on_key_down(cx.listener(|this, ev, _, cx| this.image_viewer_key(ev, cx)))
+                .on_key_down(
+                    cx.listener(|this, ev, window, cx| this.image_viewer_key(ev, window, cx)),
+                )
                 .absolute()
                 .inset_0()
                 .occlude()
