@@ -1030,6 +1030,18 @@ impl ClientHandle {
             .mentions(sh.user.id, &sh.user.username, limit, blocked)
     }
 
+    /// The newest message mentioning you in `scope` (a channel's own messages, or one
+    /// thread's), not from people you've blocked.
+    pub fn newest_mention_in(
+        &self,
+        scope: crate::cache::MentionScope,
+    ) -> Result<Option<crate::cache::Mention>> {
+        let sh = &self.shared;
+        let blocked = |author| sh.blocks.contains(author);
+        let found = (sh.cache).mentions_in(sh.user.id, &sh.user.username, 1, scope, blocked)?;
+        Ok(found.into_iter().next())
+    }
+
     /// The current state of one of this user's sends (pending, sent with a seq, or failed).
     pub fn sent_message(&self, key: ClientMessageId) -> Result<Option<MessageView>> {
         self.shared

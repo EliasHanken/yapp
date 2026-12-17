@@ -2,6 +2,7 @@
 //! new message deserves a sound.
 
 use gpui::Context;
+use yapp_client_core::cache::MentionScope;
 use yapp_domain::{ChannelId, MessageId, UserId};
 use yapp_protocol::http::UserDto;
 
@@ -107,12 +108,11 @@ impl Shell {
     /// Whether the newest message mentioning you is a reply in the thread under `root`,
     /// newer than the last one noted.
     fn new_mention_in_thread(&mut self, root: MessageId) -> bool {
-        let Some(mention) = self.newest_mention() else {
+        let newest = self.client.newest_mention_in(MentionScope::Thread(root));
+        let Some(mention) = newest.ok().flatten() else {
             return false;
         };
-        // Noted only here, so another thread's or channel's check doesn't use it up.
-        let here = mention.message.thread_root == Some(root);
-        here && self.sounds.note_mention(Some(mention.message.local_id))
+        self.sounds.note_mention(Some(mention.message.local_id))
     }
 
     /// Whether `channel` is a direct or group conversation, and whether you muted it.
@@ -139,12 +139,15 @@ impl Shell {
     /// Whether the newest message mentioning you is in `channel`, unread, and newer
     /// than the last one noted (see [`Self::note_mentions_seen`]).
     fn unread_mention_in(&mut self, channel: ChannelId) -> bool {
-        let Some(mention) = self.newest_mention() else {
+        // The channel's own newest: a newer one in a thread doesn't hide it.
+        let newest = self
+            .client
+            .newest_mention_in(MentionScope::Channel(channel));
+        let Some(mention) = newest.ok().flatten() else {
             return false;
         };
         let read_to = self.client.read_up_to(channel).unwrap_or_default();
-        let unread = mention.channel_id == channel && mention.message.seq > Some(read_to);
-        // Noted only when it's this one, so a thread's check doesn't use it up.
+        let unread = mention.message.seq > Some(read_to);
         unread && self.sounds.note_mention(Some(mention.message.local_id))
     }
 

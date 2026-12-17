@@ -172,14 +172,20 @@ impl Sounds {
         }
     }
 
-    /// Note the newest mention of you (by local id): whether it is one not noted
-    /// before. The shell notes it on leaving the window too, so a mention you already
-    /// saw never sounds later for someone else's message.
+    /// Note the newest mention of you in some place (by local id, which grows as they
+    /// arrive): whether it came after every one noted before. The shell notes it on
+    /// leaving the window too, so a mention you already saw never sounds later for
+    /// someone else's message; and a channel's and a thread's checks never replay each
+    /// other's.
     pub fn note_mention(&mut self, newest: Option<i64>) -> bool {
         let Some(newest) = newest else {
             return false;
         };
-        self.last_mention.replace(newest) != Some(newest)
+        let news = self.last_mention.is_none_or(|noted| newest > noted);
+        if news {
+            self.last_mention = Some(newest);
+        }
+        news
     }
 
     fn act(&mut self, cues: Vec<Cue>, client: &ClientHandle) {
@@ -236,6 +242,17 @@ mod tests {
         assert!(sounds.note_mention(Some(8)));
         assert!(!sounds.note_mention(Some(8)));
         assert!(!sounds.note_mention(None));
+    }
+
+    /// Review of #230: a channel's and a thread's checks each note their own newest
+    /// mention; one noted earlier by the other is never news again.
+    #[test]
+    fn an_older_mention_noted_by_another_check_is_not_news_again() {
+        let mut sounds = Sounds::new(false);
+        assert!(sounds.note_mention(Some(10)), "the thread's");
+        assert!(sounds.note_mention(Some(12)), "the channel's, newer");
+        assert!(!sounds.note_mention(Some(10)), "the thread's again");
+        assert!(!sounds.note_mention(Some(11)), "older than one noted");
     }
 
     #[test]

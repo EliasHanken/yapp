@@ -11,7 +11,7 @@ use sqlx::PgPool;
 use support::proxy::FaultProxy;
 use support::{Env, eventually};
 use time::macros::datetime;
-use yapp_client_core::cache::{Cache, DeliveryState, Timeline};
+use yapp_client_core::cache::{Cache, DeliveryState, MentionScope, Timeline};
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{
     ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
@@ -1401,6 +1401,45 @@ async fn mentions_include_thread_replies_with_their_root() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].message.thread_root, Some(root.id));
     assert_eq!(found[0].message.body, "@me have a look");
+}
+
+/// Review of #230: the sound checks look for the newest mention in their own place, so
+/// a newer one in a thread doesn't hide an unread one in the channel, nor the reverse.
+#[tokio::test]
+async fn the_newest_mention_can_be_looked_up_by_place() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    let in_channel = msg(f.x, 2, &f.bob, "@me in the channel");
+    let in_thread = MessageDto {
+        created_at: in_channel.created_at + time::Duration::minutes(5),
+        ..reply(&root, 1, &f.bob, "@me in the thread")
+    };
+    let elsewhere = msg(f.y, 1, &f.bob, "@me elsewhere");
+    f.cache
+        .apply_messages(vec![root.clone(), in_channel, in_thread, elsewhere])
+        .await
+        .unwrap();
+    let newest = |scope| {
+        let found = f
+            .cache
+            .mentions_in(f.me.id, "me", 1, scope, |_| false)
+            .unwrap();
+        found.into_iter().next().map(|m| m.message.body)
+    };
+    assert_eq!(
+        newest(MentionScope::Anywhere).as_deref(),
+        Some("@me in the thread")
+    );
+    assert_eq!(
+        newest(MentionScope::Channel(f.x)).as_deref(),
+        Some("@me in the channel"),
+        "not the newer one in its thread"
+    );
+    assert_eq!(
+        newest(MentionScope::Thread(root.id)).as_deref(),
+        Some("@me in the thread")
+    );
+    assert_eq!(newest(MentionScope::Thread(MessageId::new())), None);
 }
 
 #[tokio::test]

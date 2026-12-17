@@ -143,6 +143,17 @@ pub struct Mention {
     pub message: MessageView,
 }
 
+/// Where to look for mentions of you.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MentionScope {
+    /// In every channel and thread held here.
+    Anywhere,
+    /// Among a channel's own messages (replies also sent there included).
+    Channel(ChannelId),
+    /// Among the replies only in the thread under this message.
+    Thread(MessageId),
+}
+
 /// What an outgoing message carries.
 pub(crate) struct Draft {
     pub(crate) body: String,
@@ -1612,6 +1623,29 @@ impl Cache {
         limit: usize,
         skip: impl Fn(UserId) -> bool,
     ) -> Result<Vec<Mention>> {
+        self.mentions_in(me, username, limit, MentionScope::Anywhere, skip)
+    }
+
+    /// [`Self::mentions`], only those in `scope`.
+    pub fn mentions_in(
+        &self,
+        me: UserId,
+        username: &str,
+        limit: usize,
+        scope: MentionScope,
+        skip: impl Fn(UserId) -> bool,
+    ) -> Result<Vec<Mention>> {
+        let (place, place_id) = match scope {
+            MentionScope::Anywhere => ("?5 IS NULL", None),
+            MentionScope::Channel(channel) => (
+                "m.channel_id = ?5 AND m.seq IS NOT NULL",
+                Some(blob(channel.as_uuid())),
+            ),
+            MentionScope::Thread(root) => (
+                "m.thread_root = ?5 AND m.seq IS NULL",
+                Some(blob(root.as_uuid())),
+            ),
+        };
         let needle = format!("@{}", username.to_lowercase());
         // The trigram index needs three characters; shorter names scan instead.
         let filter = if needle.chars().count() >= 3 {
@@ -1629,7 +1663,7 @@ impl Cache {
         let page = limit.saturating_mul(4).saturating_add(20);
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
-                "{} WHERE {filter} AND m.author_id <> ?2 AND NOT m.deleted \
+                "{} WHERE {filter} AND {place} AND m.author_id <> ?2 AND NOT m.deleted \
                  ORDER BY m.created_at_ms DESC, m.id DESC, m.local_id DESC LIMIT ?3 OFFSET ?4",
                 view::SELECT_ROWS
             ))?;
@@ -1637,7 +1671,13 @@ impl Cache {
             let mut offset = 0usize;
             while found.len() < limit {
                 let rows = stmt.query_map(
-                    params![pattern, blob(me.as_uuid()), page as i64, offset as i64],
+                    params![
+                        pattern,
+                        blob(me.as_uuid()),
+                        page as i64,
+                        offset as i64,
+                        place_id
+                    ],
                     |r| {
                         Ok(Mention {
                             channel_id: ChannelId::from_uuid(uuid_at(r, 24)?),
