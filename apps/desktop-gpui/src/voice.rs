@@ -134,6 +134,24 @@ fn out_of_step_line(choice: VoiceChoice) -> &'static str {
     }
 }
 
+/// What to say when a change of your mute or deafen didn't reach the server, if one
+/// didn't: going quieter (`out_of_step`, others may see you louder than `choice`) or
+/// louder (`louder`, the choice not told: you're still quieter).
+fn not_told_line(
+    out_of_step: bool,
+    choice: VoiceChoice,
+    louder: Option<VoiceChoice>,
+) -> Option<&'static str> {
+    if out_of_step {
+        return Some(out_of_step_line(choice));
+    }
+    let wanted = louder?;
+    Some(match choice.self_deaf && !wanted.self_deaf {
+        true => "Couldn't undeafen: you're still deafened",
+        false => "Couldn't unmute: you're still muted",
+    })
+}
+
 fn tone_color(tone: Tone, c: &crate::theme::ThemeColors) -> gpui::Hsla {
     match tone {
         Tone::Good => c.success,
@@ -395,8 +413,8 @@ impl Shell {
                                 .child(detail),
                         )
                         .when(no_devices, |d| d.child(self.render_no_devices_actions(cx)))
-                        .when(here && self.client.voice_out_of_step(), |d| {
-                            d.child(self.render_out_of_step(cx))
+                        .when_some(here.then(|| self.not_told()).flatten(), |d, line| {
+                            d.child(self.render_not_told(line, cx))
                         }),
                 )
                 .children(quality.map(|q| self.render_signal(signal(q), cx)))
@@ -470,7 +488,16 @@ impl Shell {
     /// Under "Microphone unavailable": try again, and on macOS, where to allow it.
     /// Your mute (or deafen) never reached the server: nothing is sent, but others may
     /// see you unmuted. Says so, with a way to tell them again.
-    fn render_out_of_step(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn not_told(&self) -> Option<&'static str> {
+        let client = &self.client;
+        not_told_line(
+            client.voice_out_of_step(),
+            client.voice_choice(),
+            client.voice_louder_not_told(),
+        )
+    }
+
+    fn render_not_told(&self, line: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         div()
@@ -479,11 +506,7 @@ impl Shell {
             .gap(Theme::space(2))
             .pt(px(2.0))
             .text_size(px(t.size.caption))
-            .child(
-                div()
-                    .text_color(c.warning)
-                    .child(out_of_step_line(self.client.voice_choice())),
-            )
+            .child(div().text_color(c.warning).child(line))
             .child(
                 form::link("voice-retell", "Try again", c.accent_text, &t).on_click(cx.listener(
                     |this, _, _, cx| {
@@ -572,6 +595,33 @@ mod tests {
             self_deaf: true,
         };
         assert!(out_of_step_line(deaf).starts_with("Couldn't tell others you deafened"));
+    }
+
+    #[test]
+    fn an_unmute_the_server_never_heard_says_you_are_still_muted() {
+        let open = VoiceChoice::default();
+        let muted = VoiceChoice {
+            self_mute: true,
+            self_deaf: false,
+        };
+        let deaf = VoiceChoice {
+            self_mute: true,
+            self_deaf: true,
+        };
+        assert_eq!(not_told_line(false, muted, None), None, "all told");
+        assert_eq!(
+            not_told_line(false, muted, Some(open)),
+            Some("Couldn't unmute: you're still muted")
+        );
+        assert_eq!(
+            not_told_line(false, deaf, Some(muted)),
+            Some("Couldn't undeafen: you're still deafened")
+        );
+        assert!(
+            not_told_line(true, muted, None)
+                .unwrap()
+                .contains("may see you unmuted")
+        );
     }
 
     fn channel(medium: ChannelMedium) -> ChannelSummary {
