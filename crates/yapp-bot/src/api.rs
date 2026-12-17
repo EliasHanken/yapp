@@ -1,0 +1,431 @@
+//! The bot API (`/v1/bot/…`, ADR-0016 sections 3, 7 and 8): what a bot does with its
+//! token. Each call needs its scope **and** the bot's ordinary read or post rule; a
+//! refusal comes back as [`Error::Api`] with the server's code (`missing_scope`,
+//! `rate_limited` with how long to wait, `not_found` for a channel it can't see).
+//!
+//! The token goes in one header of each request and nowhere else: not in a URL, not in
+//! an error, not in a log line.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use reqwest::{Method, Response};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use time::OffsetDateTime;
+use url::Url;
+use yapp_domain::{ChannelId, ClientMessageId, InteractionId, MessageId, Seq};
+use yapp_protocol::apps::BotSelfDto;
+use yapp_protocol::bot::{
+    BotEditRequest, BotHistoryResponse, BotMemberDto, BotMembersResponse, BotMessageDto,
+    BotPostRequest,
+};
+use yapp_protocol::http::{ErrorBody, ErrorCode};
+use yapp_protocol::interactions::{BotAnswerRequest, BotAnswerResponse};
+use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetNode};
+
+use crate::error::{Error, Result};
+use crate::message::Message;
+use crate::secret::{BotToken, TOKEN_ENV};
+
+/// The environment variable naming the server, and its default: a server on this
+/// machine.
+pub const SERVER_ENV: &str = "YAPP_SERVER";
+pub const DEFAULT_SERVER: &str = "http://127.0.0.1:7171";
+/// The environment variable naming a file that holds the token (mode `0600`), read when
+/// [`TOKEN_ENV`] isn't set.
+pub const TOKEN_FILE_ENV: &str = "YAPP_BOT_TOKEN_FILE";
+
+/// How long one request may take.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A client for the bot API, cheap to clone and share between handlers.
+#[derive(Clone)]
+pub struct Client {
+    inner: Arc<Inner>,
+}
+
+/// The server and a redacted token; nothing else is worth printing.
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("server", &self.inner.base.as_str())
+            .field("token", &self.inner.token)
+            .finish_non_exhaustive()
+    }
+}
+
+struct Inner {
+    http: reqwest::Client,
+    base: Url,
+    token: BotToken,
+    tls: Arc<rustls::ClientConfig>,
+}
+
+/// Which page of a channel's history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    /// The newest messages.
+    Latest,
+    /// Messages before this seq.
+    Before(Seq),
+    /// Messages after this seq.
+    After(Seq),
+}
+
+impl Client {
+    /// A client for the server at `server` (`http://127.0.0.1:7171`,
+    /// `https://chat.example.org`), with `token`.
+    pub fn new(server: &str, token: BotToken) -> Result<Client> {
+        let base = Url::parse(server)
+            .map_err(|e| Error::Config(format!("bad server address {server:?}: {e}")))?;
+        if !matches!(base.scheme(), "http" | "https") || base.host().is_none() {
+            return Err(Error::Config(format!(
+                "the server address should be http:// or https://, got {server:?}"
+            )));
+        }
+        let tls = crate::tls::client_config()?;
+        let http = reqwest::Client::builder()
+            .tls_backend_preconfigured(rustls::ClientConfig::clone(&tls))
+            .timeout(REQUEST_TIMEOUT)
+            .user_agent(concat!("yapp-bot/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| Error::Config(format!("HTTP client: {e}")))?;
+        Ok(Client {
+            inner: Arc::new(Inner {
+                http,
+                base,
+                token,
+                tls,
+            }),
+        })
+    }
+
+    /// A client from the environment: the server in [`SERVER_ENV`] (default
+    /// [`DEFAULT_SERVER`]), the token in [`TOKEN_ENV`] or else in the file
+    /// [`TOKEN_FILE_ENV`] names. This is how `yapp-cli app dev` hands them over.
+    pub fn from_env() -> Result<Client> {
+        let server = std::env::var(SERVER_ENV).unwrap_or_else(|_| DEFAULT_SERVER.to_owned());
+        let token = match (
+            std::env::var_os(TOKEN_ENV),
+            std::env::var_os(TOKEN_FILE_ENV),
+        ) {
+            (Some(_), _) => BotToken::from_env()?,
+            (None, Some(path)) => BotToken::from_file(std::path::Path::new(&path))?,
+            (None, None) => {
+                return Err(Error::Config(format!(
+                    "no bot token: set {TOKEN_ENV}, or {TOKEN_FILE_ENV} to a file only you \
+                     can read"
+                )));
+            }
+        };
+        Client::new(&server, token)
+    }
+
+    /// Who the bot is, and the version and scopes its installation approved.
+    pub async fn me(&self) -> Result<BotSelfDto> {
+        self.get(&["me"]).await
+    }
+
+    /// The workspace's members (`members:read`).
+    pub async fn members(&self) -> Result<Vec<BotMemberDto>> {
+        let r: BotMembersResponse = self.get(&["members"]).await?;
+        Ok(r.members)
+    }
+
+    /// A page of a channel's history, oldest first (`messages:read`).
+    pub async fn history(
+        &self,
+        channel: ChannelId,
+        page: Page,
+        limit: u16,
+    ) -> Result<BotHistoryResponse> {
+        let mut url = self.url(&["channels", &channel.to_string(), "messages"]);
+        {
+            let mut q = url.query_pairs_mut();
+            q.append_pair("limit", &limit.to_string());
+            match page {
+                Page::Latest => {}
+                Page::Before(seq) => {
+                    q.append_pair("before_seq", &seq.get().to_string());
+                }
+                Page::After(seq) => {
+                    q.append_pair("after_seq", &seq.get().to_string());
+                }
+            }
+        }
+        decode(self.send(Method::GET, url, None::<&()>).await?).await
+    }
+
+    /// Post `message` in `channel` (`messages:write`; buttons also need `commands`).
+    pub async fn post(
+        &self,
+        channel: ChannelId,
+        message: impl Into<Message>,
+    ) -> Result<BotMessageDto> {
+        let message = message.into();
+        let req = BotPostRequest {
+            client_message_id: ClientMessageId::new(),
+            body: message.body,
+            reply_to: None,
+            thread_root: None,
+            components: message.components,
+        };
+        let url = self.url(&["channels", &channel.to_string(), "messages"]);
+        decode(self.send(Method::POST, url, Some(&req)).await?).await
+    }
+
+    /// Replace one of its own messages' text and components (`messages:write`).
+    pub async fn edit(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        new: impl Into<Message>,
+    ) -> Result<BotMessageDto> {
+        let new = new.into();
+        let req = BotEditRequest {
+            body: new.body,
+            components: Some(new.components),
+        };
+        let url = self.message_url(channel, message, &[]);
+        decode(self.send(Method::PATCH, url, Some(&req)).await?).await
+    }
+
+    /// Delete one of its own messages (`messages:write`).
+    pub async fn delete(&self, channel: ChannelId, message: MessageId) -> Result<()> {
+        let url = self.message_url(channel, message, &[]);
+        self.send(Method::DELETE, url, None::<&()>).await.map(drop)
+    }
+
+    /// React to a message with `emoji` (a standard emoji, or `:name:` for the
+    /// workspace's own) (`reactions:write`).
+    pub async fn react(&self, channel: ChannelId, message: MessageId, emoji: &str) -> Result<()> {
+        let url = self.message_url(channel, message, &["reactions", emoji]);
+        self.send(Method::PUT, url, None::<&()>).await.map(drop)
+    }
+
+    /// Take its reaction back.
+    pub async fn unreact(&self, channel: ChannelId, message: MessageId, emoji: &str) -> Result<()> {
+        let url = self.message_url(channel, message, &["reactions", emoji]);
+        self.send(Method::DELETE, url, None::<&()>).await.map(drop)
+    }
+
+    /// Set what widget `widget_id` (from the manifest) shows in `channel` (`widgets`).
+    pub async fn set_widget(
+        &self,
+        channel: ChannelId,
+        widget_id: &str,
+        content: Vec<WidgetNode>,
+    ) -> Result<WidgetDto> {
+        let url = self.url(&["channels", &channel.to_string(), "widgets", widget_id]);
+        let req = SetWidgetRequest { content };
+        decode(self.send(Method::PUT, url, Some(&req)).await?).await
+    }
+
+    /// Clear widget `widget_id` in `channel`.
+    pub async fn clear_widget(&self, channel: ChannelId, widget_id: &str) -> Result<()> {
+        let url = self.url(&["channels", &channel.to_string(), "widgets", widget_id]);
+        self.send(Method::DELETE, url, None::<&()>).await.map(drop)
+    }
+
+    /// Answer interaction `id` before `expires_at`. Past it, or if the request can't
+    /// finish by then, this is [`Error::Expired`] and nothing more is sent: a late answer
+    /// would only be refused. Over a rate limit (one post a second in a channel, say), it
+    /// waits as the server asks and tries again, if that still fits before `expires_at`:
+    /// an answer that didn't post gives its claim back. [`crate::Interaction`] calls this
+    /// for you.
+    pub async fn answer(
+        &self,
+        id: InteractionId,
+        expires_at: OffsetDateTime,
+        answer: &BotAnswerRequest,
+    ) -> Result<BotAnswerResponse> {
+        let url = self.url(&["interactions", &id.to_string(), "answer"]);
+        loop {
+            let left = time_left(expires_at).ok_or(Error::Expired)?;
+            let sent = tokio::time::timeout(left, async {
+                decode(self.send(Method::POST, url.clone(), Some(answer)).await?).await
+            })
+            .await
+            .map_err(|_| Error::Expired)?;
+            match sent {
+                Err(e) if e.is(ErrorCode::InteractionExpired) => return Err(Error::Expired),
+                Err(Error::Api {
+                    code: ErrorCode::RateLimited,
+                    retry_after,
+                    ..
+                }) if retry_after.is_some_and(|wait| Some(wait) < time_left(expires_at)) => {
+                    tokio::time::sleep(retry_after.unwrap_or_default()).await;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// The bot gateway's address: this server's, over `ws` or `wss`.
+    pub(crate) fn gateway_url(&self) -> Url {
+        let mut url = self.url(&["gateway"]);
+        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+        url.set_scheme(scheme)
+            .unwrap_or_else(|()| unreachable!("http(s) becomes ws(s)"));
+        url
+    }
+
+    pub(crate) fn token(&self) -> &BotToken {
+        &self.inner.token
+    }
+
+    pub(crate) fn tls(&self) -> Arc<rustls::ClientConfig> {
+        Arc::clone(&self.inner.tls)
+    }
+
+    /// `/v1/bot/` and `segments`, each percent-encoded.
+    fn url(&self, segments: &[&str]) -> Url {
+        let mut url = self.inner.base.clone();
+        url.set_query(None);
+        url.path_segments_mut()
+            .unwrap_or_else(|()| unreachable!("http(s) URLs have paths"))
+            .pop_if_empty()
+            .extend(["v1", "bot"])
+            .extend(segments);
+        url
+    }
+
+    fn message_url(&self, channel: ChannelId, message: MessageId, rest: &[&str]) -> Url {
+        let (channel, message) = (channel.to_string(), message.to_string());
+        let mut segments = vec!["channels", &channel, "messages", &message];
+        segments.extend_from_slice(rest);
+        self.url(&segments)
+    }
+
+    async fn get<T: DeserializeOwned>(&self, segments: &[&str]) -> Result<T> {
+        decode(
+            self.send(Method::GET, self.url(segments), None::<&()>)
+                .await?,
+        )
+        .await
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<&(impl Serialize + ?Sized)>,
+    ) -> Result<Response> {
+        let mut req = self
+            .inner
+            .http
+            .request(method, url)
+            .bearer_auth(self.inner.token.expose());
+        if let Some(body) = body {
+            req = req.json(body);
+        }
+        let resp = req.send().await.map_err(network)?;
+        check(resp).await
+    }
+}
+
+/// How long until `deadline`, if it's still ahead.
+fn time_left(deadline: OffsetDateTime) -> Option<Duration> {
+    Duration::try_from(deadline - OffsetDateTime::now_utc())
+        .ok()
+        .filter(|left| !left.is_zero())
+}
+
+/// The response if it's a success; the server's error otherwise.
+async fn check(resp: Response) -> Result<Response> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
+    }
+    let retry_after = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_secs);
+    let (code, message) = match resp.json::<ErrorBody>().await {
+        Ok(body) => (body.error.code, body.error.message),
+        Err(_) => (
+            ErrorCode::Unknown,
+            status.canonical_reason().unwrap_or("error").to_owned(),
+        ),
+    };
+    Err(Error::Api {
+        status: status.as_u16(),
+        code,
+        message,
+        retry_after,
+    })
+}
+
+async fn decode<T: DeserializeOwned>(resp: Response) -> Result<T> {
+    resp.json().await.map_err(|e| Error::Decode(e.to_string()))
+}
+
+/// A transport error, without the URL (it holds ids, not secrets, but stays short).
+fn network(e: reqwest::Error) -> Error {
+    Error::Network(e.without_url().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn client(server: &str) -> Client {
+        Client::new(server, BotToken::new("yapp_b_test-token").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn urls_are_under_the_bot_api_and_encoded() {
+        let c = client("http://127.0.0.1:7171");
+        assert_eq!(c.url(&["me"]).as_str(), "http://127.0.0.1:7171/v1/bot/me");
+        let ch = ChannelId::new();
+        let m = MessageId::new();
+        let url = c.message_url(ch, m, &["reactions", "👍"]);
+        assert!(url.as_str().ends_with("/reactions/%F0%9F%91%8D"), "{url}");
+        assert!(
+            c.url(&["channels", "x", "widgets", "a/b"])
+                .as_str()
+                .ends_with("/widgets/a%2Fb")
+        );
+    }
+
+    #[test]
+    fn the_gateway_follows_the_scheme() {
+        assert_eq!(
+            client("http://127.0.0.1:7171").gateway_url().as_str(),
+            "ws://127.0.0.1:7171/v1/bot/gateway"
+        );
+        assert_eq!(
+            client("https://chat.example.org/").gateway_url().as_str(),
+            "wss://chat.example.org/v1/bot/gateway"
+        );
+    }
+
+    #[test]
+    fn only_http_servers() {
+        let token = || BotToken::new("yapp_b_test-token").unwrap();
+        assert!(Client::new("ftp://example.org", token()).is_err());
+        assert!(Client::new("not a url", token()).is_err());
+    }
+
+    #[test]
+    fn a_client_never_prints_its_token() {
+        let c = client("http://127.0.0.1:7171");
+        let shown = format!("{c:?}");
+        assert!(!shown.contains("test-token"), "{shown}");
+        assert!(shown.contains("<redacted>"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn an_expired_interaction_is_not_sent() {
+        // Nothing listens on port 9: a request would fail as a network error.
+        let c = client("http://127.0.0.1:9");
+        let past = OffsetDateTime::now_utc() - time::Duration::seconds(1);
+        let r = c
+            .answer(InteractionId::new(), past, &BotAnswerRequest::default())
+            .await;
+        assert!(matches!(r, Err(Error::Expired)), "{r:?}");
+    }
+}
