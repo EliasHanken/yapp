@@ -3,6 +3,7 @@
     {
       "app_id": "01900000-0000-7000-8000-000000000016",
       "bot": {
+        "bot": true,
         "display_name": "Poll",
         "id": "01900000-0000-7000-8000-000000000014",
         "username": "poll-bot"
@@ -10,6 +11,10 @@
       "enabled": true,
       "id": "01900000-0000-7000-8000-000000000015",
       "installed_at": "2026-12-16T10:00:00Z",
+      "last_delivery": {
+        "at": "2026-12-16T11:00:00Z",
+        "error": "HTTP 500"
+      },
       "manifest": {
         "host_api": "^1",
         "id": "com.example.poll",

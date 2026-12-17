@@ -67,7 +67,10 @@ fn dto(r: InviteRow) -> InviteDto {
         created_at: r.6,
         expires_at: r.7,
         created_by: match (r.8, r.9, r.10) {
-            (Some(id), Some(username), Some(name)) => Some(user_dto(id, username, name, r.11)),
+            // Instance admins make invites: always a person.
+            (Some(id), Some(username), Some(name)) => {
+                Some(user_dto(id, username, name, r.11, false))
+            }
             _ => None,
         },
     }
@@ -285,6 +288,7 @@ pub async fn register(
         username: r.username.as_str().to_owned(),
         display_name: r.display_name.as_str().to_owned(),
         avatar: None,
+        bot: false,
     };
     Ok((token, session, user))
 }
