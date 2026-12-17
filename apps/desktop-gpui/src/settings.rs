@@ -1149,8 +1149,10 @@ mod tests {
 
     #[test]
     fn a_retry_whose_account_lookup_fails_says_why_instead_of_loading_forever() {
-        let failed = || Remote::Failed("Can't reach the server.".into());
-        let (mut invites, mut rate_limits) = (Some(failed()), Some(failed()));
+        let why = "Can't reach the server.";
+        let mut invites: Option<Remote<Vec<InviteDto>>> = Some(Remote::Failed(why.into()));
+        let mut rate_limits: Option<Remote<Vec<RateLimitHitDto>>> =
+            Some(Remote::Failed(why.into()));
         // Try again puts both back to loading before asking.
         assert!(invites.as_mut().is_some_and(Remote::retry));
         assert!(rate_limits.as_mut().is_some_and(Remote::retry));
