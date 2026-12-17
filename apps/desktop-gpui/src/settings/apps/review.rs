@@ -149,19 +149,6 @@ pub fn read_manifest(text: &str) -> Result<Manifest, String> {
     })
 }
 
-/// What a scope lets an app do, in plain words; an unknown one by its name.
-pub fn scope_meaning(scope: &str) -> &str {
-    match scope {
-        "commands" => "Add slash commands, and answer them and its buttons",
-        "members:read" => "See who's in the workspace",
-        "messages:read" => "Read messages in the channels it can see",
-        "messages:write" => "Post messages, and edit and delete its own",
-        "reactions:write" => "Add and remove its own reactions",
-        "widgets" => "Show widgets in the Details panel",
-        other => other,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -286,13 +273,5 @@ mod tests {
         assert_eq!(review.target, Target::Upgrade(i.id));
         assert_eq!(review.action(), "Approve upgrade");
         assert!(review.note.unwrap().contains("1.0.0"));
-    }
-
-    #[test]
-    fn every_scope_has_plain_words() {
-        for scope in yapp_app_manifest::Scope::ALL {
-            assert_ne!(scope_meaning(scope.as_str()), scope.as_str(), "{scope}");
-        }
-        assert_eq!(scope_meaning("calendar:read"), "calendar:read");
     }
 }
