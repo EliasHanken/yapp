@@ -110,6 +110,23 @@ fn device_error(e: &yapp_client_core::ClientError) -> String {
     }
 }
 
+/// Escape (the Shell's `CloseTopmost` binding) while waiting for the push-to-talk key:
+/// end the wait and stop there, so Settings stays open; otherwise pass it on, and
+/// Settings closes. Returns whether a wait ended.
+///
+/// GPUI dispatches key bindings before key-down listeners, so
+/// [`SettingsPanel::capture_talk_key`] never sees an Escape that's bound (#115); this
+/// runs as an action on the settings root, before the Shell's handler further up.
+pub(super) fn cancel_talk_key_capture(capturing: &mut bool, cx: &mut gpui::App) -> bool {
+    if *capturing {
+        *capturing = false;
+        true
+    } else {
+        cx.propagate();
+        false
+    }
+}
+
 /// Why changing a voice setting didn't work.
 fn voice_error(e: &yapp_client_core::ClientError) -> String {
     errors::user_message(e, "this device")
@@ -242,8 +259,17 @@ impl SettingsPanel {
         self.after_voice_change(job, voice_error, cx);
     }
 
+    /// Escape on the settings root: ends a wait for the push-to-talk key, or closes
+    /// Settings (see [`cancel_talk_key_capture`]).
+    pub(super) fn escape_talk_key(&mut self, cx: &mut Context<Self>) {
+        if cancel_talk_key_capture(&mut self.voice.capturing_talk_key, cx) {
+            cx.notify();
+        }
+    }
+
     /// While waiting for the push-to-talk key: take the next key pressed (Escape
-    /// cancels), so it doesn't reach the rest of the window.
+    /// cancels), so it doesn't reach the rest of the window. A key with a binding, such
+    /// as Escape, reaches actions first: see [`cancel_talk_key_capture`].
     pub(super) fn capture_talk_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         if !self.voice.capturing_talk_key {
             return;
@@ -411,12 +437,12 @@ impl SettingsPanel {
                 .gap(Theme::space(3))
                 .child(div().child(key))
                 .child(
-                    form::link("talk-key-set", "Change", c.accent_text, &t).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    form::link("talk-key-set", "Change", c.accent_text, &t)
+                        .focusable()
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.voice.capturing_talk_key = true;
                             cx.notify();
-                        },
-                    )),
+                        })),
                 ),
             &t,
         );
@@ -470,5 +496,85 @@ mod tests {
             device_error(&yapp_client_core::ClientError::NotFound),
             "That device isn't connected now. Pick another."
         );
+    }
+
+    use gpui::{FocusHandle, InteractiveElement as _, KeyBinding, Render, TestAppContext, Window};
+
+    use crate::shell::CloseTopmost;
+
+    /// The settings root inside the Shell, as far as Escape goes: the Shell's binding
+    /// closes the panel, and the root waits for the push-to-talk key.
+    struct Host {
+        capturing: bool,
+        closed: usize,
+        keys: Vec<String>,
+        focus: FocusHandle,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .key_context("Shell")
+                .on_action(cx.listener(|this, _: &CloseTopmost, _, _| this.closed += 1))
+                .child(
+                    div()
+                        .track_focus(&self.focus)
+                        .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                            if this.capturing {
+                                cx.stop_propagation();
+                                this.capturing = false;
+                                this.keys.push(ev.keystroke.key.clone());
+                            }
+                        }))
+                        .on_action(cx.listener(|this, _: &CloseTopmost, _, cx| {
+                            cancel_talk_key_capture(&mut this.capturing, cx);
+                        })),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn escape_while_choosing_the_key_cancels_it_and_a_second_escape_closes(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.bind_keys([KeyBinding::new("escape", CloseTopmost, Some("Shell"))]));
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            capturing: true,
+            closed: 0,
+            keys: Vec::new(),
+            focus: cx.focus_handle(),
+        });
+        cx.update(|window, cx| window.focus(&host.read(cx).focus.clone(), cx));
+
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| {
+            let host = host.read(cx);
+            assert!(!host.capturing, "the key choice ended");
+            assert_eq!(host.closed, 0, "Settings stays open");
+            assert!(host.keys.is_empty(), "Escape isn't taken as the key");
+        });
+
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| assert_eq!(host.read(cx).closed, 1, "now Settings closes"));
+    }
+
+    #[gpui::test]
+    fn the_next_key_while_choosing_is_taken_as_the_key(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.bind_keys([KeyBinding::new("escape", CloseTopmost, Some("Shell"))]));
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            capturing: true,
+            closed: 0,
+            keys: Vec::new(),
+            focus: cx.focus_handle(),
+        });
+        cx.update(|window, cx| window.focus(&host.read(cx).focus.clone(), cx));
+
+        cx.simulate_keystrokes("f9");
+        cx.update(|_, cx| {
+            let host = host.read(cx);
+            assert_eq!(host.keys, ["f9"]);
+            assert!(!host.capturing);
+            assert_eq!(host.closed, 0);
+        });
     }
 }

@@ -2,7 +2,7 @@
 //! see images inline (animated GIF and WebP play), save other files.
 
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, Context, FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement,
@@ -12,9 +12,11 @@ use gpui::{
 };
 use yapp_client_core::composer::{Attached, Attachment};
 use yapp_client_core::error::ClientError;
+use yapp_client_core::{UploadKind, size_text};
 use yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE;
 use yapp_protocol::http::AttachmentDto;
 
+use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::text_input::PastedFile;
@@ -69,6 +71,28 @@ pub fn format_size(bytes: u64) -> String {
         value /= 1024.0;
     }
     format!("{value:.1} TB")
+}
+
+/// Where to save a file the user named `chosen` in the Save dialog, which suggested
+/// `suggested`: a name with no extension gets the suggested name's, so a file saved
+/// as `report` from `report.txt` is still a `.txt`. A name with its own extension
+/// stays as chosen, and so does one where adding the extension would land on a file
+/// that's already there, since the dialog only asked about overwriting the name chosen.
+pub(crate) fn with_suggested_extension(chosen: PathBuf, suggested: &str) -> PathBuf {
+    if chosen.extension().is_some() {
+        return chosen;
+    }
+    let Some(extension) = Path::new(suggested).extension() else {
+        return chosen;
+    };
+    let mut completed = chosen.clone().into_os_string();
+    completed.push(".");
+    completed.push(extension);
+    let completed = PathBuf::from(completed);
+    match completed.exists() {
+        true => chosen,
+        false => completed,
+    }
 }
 
 /// Pasted image data in a format every client shows inline. A bitmap pasted on
@@ -143,6 +167,24 @@ impl PendingFile {
             name,
         }
     }
+}
+
+/// Why a file named `name` of `size` bytes can't be sent when the server takes at most
+/// `limit` bytes ("big.bin is 30 MB. Files can be up to 25 MB."); none if it can, or
+/// if the limit isn't known yet (the server still checks).
+pub fn too_large(name: &str, size: u64, limit: Option<u64>) -> Option<String> {
+    let limit = limit?;
+    (size > limit).then(|| {
+        let why = ClientError::FileTooLarge {
+            what: UploadKind::File,
+            max_bytes: Some(limit),
+        };
+        format!(
+            "{name} is {}. {}",
+            size_text(size),
+            errors::sentence(&why.to_string())
+        )
+    })
 }
 
 /// Whether a file's name says it is an image the composer can show a thumbnail of
@@ -232,10 +274,17 @@ impl Shell {
         files: impl IntoIterator<Item = PendingFile>,
         cx: &mut Context<Self>,
     ) {
+        let limit = self.client.upload_limit();
         for file in files {
+            let attachment = file.attachment();
+            let over = too_large(&attachment.name, attachment.bytes, limit);
             let draft = self.composer.model_mut();
-            match draft.attach(file.attachment(), MAX_ATTACHMENTS_PER_MESSAGE) {
+            match draft.attach(attachment, MAX_ATTACHMENTS_PER_MESSAGE) {
                 Attached::Added => {
+                    // Said at once, and the chip stays marked until it's removed.
+                    if let Some(why) = over {
+                        self.show_problem(why);
+                    }
                     if let Some(temp) = file.temp {
                         self.pasted.insert(file.path, temp);
                     }
@@ -250,6 +299,16 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// Why the draft's files can't all go, naming the first too-large one.
+    pub(crate) fn draft_too_large(&self) -> Option<String> {
+        let limit = self.client.upload_limit();
+        self.composer
+            .model()
+            .attachments()
+            .iter()
+            .find_map(|f| too_large(&f.name, f.bytes, limit))
     }
 
     /// Take the draft's file at `index` off it.
@@ -277,7 +336,11 @@ impl Shell {
 
     /// The local copy of `file` if it's here; otherwise start fetching it (the list
     /// redraws when it arrives).
-    fn local_file(&mut self, file: &AttachmentDto, cx: &mut Context<Self>) -> Option<PathBuf> {
+    pub(crate) fn local_file(
+        &mut self,
+        file: &AttachmentDto,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
         match self.local_files.get(&file.id) {
             Some(LocalFile::Ready(path)) => return Some(path.clone()),
             Some(_) => return None,
@@ -317,11 +380,20 @@ impl Shell {
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
         let target = cx.prompt_for_new_path(&dir, Some(&file.name));
+        let suggested = file.name.to_string();
         let client = self.client.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(dest))) = target.await else {
                 return;
+            };
+            // Windows hides known extensions by default, and GPUI's save dialog sets
+            // no default extension, so an edited name comes back without one (#107).
+            // Elsewhere the extension is visible, so leaving it out is a choice.
+            let dest = if cfg!(windows) {
+                with_suggested_extension(dest, &suggested)
+            } else {
+                dest
             };
             let job = rt.spawn(async move {
                 let src = client.attachment_file(&file).await?;
@@ -342,7 +414,7 @@ impl Shell {
     }
 
     /// A message's files: images inline at their fitted size (click opens them in the
-    /// system viewer), other files as a name, size and "Save…".
+    /// image viewer, `image_viewer.rs`), other files as a name, size and "Save…".
     pub(crate) fn render_attachments(
         &mut self,
         files: &[AttachmentDto],
@@ -488,14 +560,14 @@ impl Shell {
                     .bg(c.hover)
             })
             .cursor_pointer();
+        let opened = file.clone();
         match (self.local_file(file, cx), self.local_files.get(&id)) {
             // Clickable frames are buttons, so assistive technology can find and press them.
             (Some(path), _) => frame
                 .role(Role::Button)
                 .aria_label(format!("Open {}", file.name))
-                .on_click(cx.listener({
-                    let path = path.clone();
-                    move |_, _, _, cx| cx.open_with_system(&path)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_image_viewer(opened.clone(), window, cx)
                 }))
                 // An id lets an animated image play (GPUI keeps its frame there).
                 .child(
@@ -584,6 +656,7 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let sending = self.sending;
+        let limit = self.client.upload_limit();
         div()
             .id("draft-files")
             .role(Role::List)
@@ -601,6 +674,7 @@ impl Shell {
                     .iter()
                     .enumerate()
                     .map(|(i, file)| {
+                        let over = too_large(&file.name, file.bytes, limit);
                         let picture = if file.image {
                             img(file.path.clone())
                                 .size(px(34.0))
@@ -622,11 +696,9 @@ impl Shell {
                         div()
                             .id(("draft-file", i))
                             .role(Role::ListItem)
-                            .aria_label(SharedString::from(format!(
-                                "{}, {}",
-                                file.name,
-                                format_size(file.bytes)
-                            )))
+                            .aria_label(SharedString::from(over.clone().unwrap_or_else(|| {
+                                format!("{}, {}", file.name, format_size(file.bytes))
+                            })))
                             .group("draft-file")
                             .w(px(196.0))
                             .flex()
@@ -637,7 +709,9 @@ impl Shell {
                             .py(px(5.0))
                             .rounded(px(t.radius.md))
                             .border_1()
-                            .border_color(c.line)
+                            // A file the server is known to refuse is marked until
+                            // it's taken off.
+                            .border_color(if over.is_some() { c.danger } else { c.line })
                             .bg(c.bg)
                             .child(picture)
                             .child(
@@ -656,8 +730,17 @@ impl Shell {
                                     .child(
                                         div()
                                             .text_size(px(t.size.caption - 0.5))
-                                            .text_color(c.muted)
-                                            .child(format_size(file.bytes)),
+                                            .text_color(if over.is_some() {
+                                                c.danger
+                                            } else {
+                                                c.muted
+                                            })
+                                            .child(match over {
+                                                Some(_) => {
+                                                    format!("{}, too large", size_text(file.bytes))
+                                                }
+                                                None => format_size(file.bytes),
+                                            }),
                                     ),
                             )
                             .when(!sending, |d| {
@@ -692,6 +775,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_saved_file_named_without_an_extension_gets_the_suggested_one() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let chosen = dir.path().join("æøå navn med mellomrom");
+        assert_eq!(
+            with_suggested_extension(chosen.clone(), "æøå navn med mellomrom.txt"),
+            dir.path().join("æøå navn med mellomrom.txt")
+        );
+        assert_eq!(
+            with_suggested_extension(dir.path().join("renamed"), "report.tar.gz"),
+            dir.path().join("renamed.gz"),
+            "only the last extension, as the dialog shows it"
+        );
+    }
+
+    #[test]
+    fn a_saved_file_keeps_the_extension_the_user_typed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let chosen = dir.path().join("notes.md");
+        assert_eq!(
+            with_suggested_extension(chosen.clone(), "notes.txt"),
+            chosen
+        );
+    }
+
+    #[test]
+    fn a_saved_file_without_a_suggested_extension_is_left_as_chosen() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let chosen = dir.path().join("renamed");
+        assert_eq!(with_suggested_extension(chosen.clone(), "Makefile"), chosen);
+    }
+
+    #[test]
+    fn adding_the_extension_never_overwrites_a_file_the_dialog_did_not_ask_about() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("report.txt"), b"keep me").expect("write");
+        let chosen = dir.path().join("report");
+        assert_eq!(
+            with_suggested_extension(chosen.clone(), "report.txt"),
+            chosen,
+            "report.txt is already there"
+        );
+    }
+
+    #[test]
     fn images_shrink_to_fit_keeping_their_shape() {
         assert_eq!(
             fit_within(100, 50, 360.0, 280.0),
@@ -721,6 +848,21 @@ mod tests {
         assert_eq!(
             pasted_image_name(ImageFormat::Webp, &at).rsplit('.').next(),
             Some("webp")
+        );
+    }
+
+    #[test]
+    fn a_file_over_the_limit_is_named_with_its_size_and_the_limit() {
+        const MB: u64 = 1024 * 1024;
+        assert_eq!(
+            too_large("big.bin", 30 * MB, Some(25 * MB)).as_deref(),
+            Some("big.bin is 30 MB. Files can be up to 25 MB.")
+        );
+        assert_eq!(too_large("ok.bin", 25 * MB, Some(25 * MB)), None);
+        assert_eq!(
+            too_large("big.bin", 30 * MB, None),
+            None,
+            "before the server says its limit, the server decides"
         );
     }
 

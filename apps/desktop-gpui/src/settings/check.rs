@@ -45,6 +45,7 @@ impl SettingsPanel {
             } else {
                 Toggled::False
             })
+            .when(enabled, |d| d.focusable())
             .tab_stop(enabled)
             .flex()
             .items_start()

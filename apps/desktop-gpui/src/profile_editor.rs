@@ -64,6 +64,8 @@ impl ProfileEditor {
         for input in [&name, &bio] {
             subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| cx.emit(Dismiss)));
         }
+        // Tab out of the bio to the next control, as from every other field (#118).
+        subs.push(form::tab_moves_on_from(&bio, window, cx));
         let mut editor = ProfileEditor {
             theme,
             rt,
@@ -322,14 +324,20 @@ impl ProfileEditor {
                     .items_center()
                     .gap(Theme::space(3))
                     .when(has_one, |d| {
-                        d.child(form::link(remove_id, "Remove", c.muted, &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.remove_image(which, cx)),
-                        ))
+                        d.child(
+                            form::link(remove_id, "Remove", c.muted, &t)
+                                .focusable()
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.remove_image(which, cx)),
+                                ),
+                        )
                     })
                     .child(
-                        button::secondary_button(change_id, change, &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.pick_image(which, cx)),
-                        ),
+                        button::secondary_button(change_id, change, &t)
+                            .focusable()
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.pick_image(which, cx)),
+                            ),
                     ),
             )
     }
@@ -381,6 +389,7 @@ impl Render for ProfileEditor {
             .child(
                 div().flex().child(
                     button::primary_button("save-profile", button, !self.busy, &t)
+                        .focusable()
                         .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                 ),
             )

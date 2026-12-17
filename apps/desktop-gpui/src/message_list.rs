@@ -150,6 +150,14 @@ impl MessageList {
         self.chunks.get(&chunk)?.get(ix % CHUNK).cloned()
     }
 
+    /// The rows read so far, in list order: the ones around what's been on screen, not
+    /// the whole channel (that could be 100k rows).
+    pub fn loaded_rows(&self) -> impl Iterator<Item = &MessageView> {
+        let mut chunks: Vec<_> = self.chunks.iter().collect();
+        chunks.sort_by_key(|(chunk, _)| **chunk);
+        chunks.into_iter().flat_map(|(_, rows)| rows.iter())
+    }
+
     /// The row with `local_id` among those already read (a row on screen is), without
     /// reading more.
     pub fn loaded_row(&self, local_id: i64) -> Option<MessageView> {

@@ -214,7 +214,8 @@ impl Render for MicCheck {
                             .py(px(5.0))
                             .when(!shown.can_press, |b| b.opacity(0.6).cursor_default())
                             .when(shown.can_press, |b| {
-                                b.on_click(cx.listener(|this, _, _, cx| this.press(cx)))
+                                b.focusable()
+                                    .on_click(cx.listener(|this, _, _, cx| this.press(cx)))
                             }),
                     )
                     // Takes the rest of the row and wraps there, rather than run off it.

@@ -28,7 +28,7 @@ use crate::cache::{
 };
 use crate::call::CallEngine;
 use crate::engine::{self, Shared, now_ms};
-use crate::error::{ClientError, Result};
+use crate::error::{ClientError, Result, UploadKind};
 use crate::paths::{attachments_dir, cache_path, instance_dir};
 use crate::reads::{self, PendingReads};
 use crate::session::{SavedSession, SessionStorage, TokenStore};
@@ -680,6 +680,19 @@ impl ClientHandle {
         self.enqueue(channel, draft).await
     }
 
+    /// The largest file the server takes with a message, in bytes; known once it has
+    /// said so on connecting.
+    pub fn upload_limit(&self) -> Option<u64> {
+        match self
+            .shared
+            .upload_limit
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            0 => None,
+            limit => Some(limit),
+        }
+    }
+
     /// Upload the file at `path` to send in `channel`. Needs a connection (uploads are
     /// not queued). The file is kept here too, so showing it needs no download.
     pub async fn upload_attachment(
@@ -693,19 +706,28 @@ impl ClientHandle {
             .unwrap_or_default();
         // Refused here when the server said it would refuse it: sending it anyway can
         // end in a reset connection instead of the server's answer (seen on Windows).
-        let limit = self
-            .shared
-            .upload_limit
-            .load(std::sync::atomic::Ordering::Relaxed);
-        if limit > 0 && tokio::fs::metadata(path).await?.len() > limit {
-            return Err(ClientError::FileTooLarge);
+        let limit = self.upload_limit();
+        let too_large = ClientError::FileTooLarge {
+            what: UploadKind::File,
+            max_bytes: limit,
+        };
+        if let Some(max) = limit
+            && tokio::fs::metadata(path).await?.len() > max
+        {
+            return Err(too_large);
         }
         let bytes = tokio::fs::read(path).await?;
-        let uploaded = self
+        let uploaded = match self
             .shared
             .api
             .upload_attachment(channel, &name, bytes.clone())
-            .await?;
+            .await
+            .map_err(ClientError::from)
+        {
+            // The server's answer has no limit in it; say the one it gave on connecting.
+            Err(ClientError::FileTooLarge { .. }) => return Err(too_large),
+            other => other?,
+        };
         self.keep_attachment(&uploaded, &bytes).await?;
         Ok(uploaded)
     }

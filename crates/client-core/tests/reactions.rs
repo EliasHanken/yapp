@@ -79,7 +79,10 @@ async fn reactions_missed_while_offline_arrive_on_reconnecting(pool: PgPool) {
     online(&bob).await;
     let ch = env.s.a_general;
     alice.send_message(ch, "movie night").await.unwrap();
-    assert!(eventually(T, || async { last_id(&bob, ch).is_some() }).await);
+    // bob can see it before alice's own copy has its server id (the broadcast can beat
+    // the answer to her send), so wait for both.
+    let id = || async { last_id(&bob, ch).is_some() && last_id(&alice, ch).is_some() };
+    assert!(eventually(T, id).await);
     let m = last_id(&alice, ch).unwrap();
     bob.react(ch, m, &ReactionEmoji::parse("🎬").unwrap(), true)
         .await
