@@ -1,5 +1,6 @@
 //! Helpers for tests that play a bot on the bot gateway (M3): connecting with its token
-//! in the opening request's header, reading events and acking them. Included by the tests that need them (`#[path]`).
+//! in the opening request's header, reading events and acking them. Included by the
+//! tests that need them (`#[path]`).
 #![allow(dead_code)]
 
 use std::time::Duration;
