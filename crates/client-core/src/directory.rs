@@ -5,7 +5,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use yapp_domain::Known;
+use yapp_domain::{ChannelMedium, Known};
 use yapp_protocol::http::ListWorkspacesResponse;
 
 use crate::api::ApiError;
@@ -76,16 +76,25 @@ impl Shared {
 }
 
 /// The list as this build can show it (the compatibility rule, ADR-0007): a channel
-/// of a kind or medium a newer server added (a forum, say) is left out, as one you
-/// can't see, so nothing downstream meets it and its frames find no channel to land
-/// in; your role, if this build doesn't know it, is a member's.
+/// of a kind or medium a newer server added is left out, as one you can't see, so
+/// nothing downstream meets it and its frames find no channel to land in; your role, if
+/// this build doesn't know it, is a member's. Forums are left out too until the app has
+/// their view (forum slice 1b), as an app from before forums would.
 pub(crate) fn as_this_build_sees_it(mut dir: ListWorkspacesResponse) -> ListWorkspacesResponse {
     for ws in &mut dir.workspaces {
         ws.role = ws.role.shown();
         ws.channels
-            .retain(|ch| ch.kind.is_known() && ch.medium.is_known());
+            .retain(|ch| ch.kind.is_known() && shown_medium(ch.medium));
     }
     dir
+}
+
+/// A medium this build shows: text and voice.
+fn shown_medium(medium: ChannelMedium) -> bool {
+    match medium {
+        ChannelMedium::Text | ChannelMedium::Voice => true,
+        ChannelMedium::Forum | ChannelMedium::Unknown => false,
+    }
 }
 
 #[cfg(test)]
@@ -121,6 +130,7 @@ mod tests {
                     channel(2, ChannelKind::Public, ChannelMedium::Unknown),
                     channel(3, ChannelKind::Unknown, ChannelMedium::Text),
                     channel(4, ChannelKind::Private, ChannelMedium::Voice),
+                    channel(5, ChannelKind::Public, ChannelMedium::Forum),
                 ],
             }],
             direct: Vec::new(),

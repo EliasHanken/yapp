@@ -90,6 +90,8 @@ fn describe(kind: ChannelKind, medium: ChannelMedium) -> &'static str {
         (Private | ChannelKind::Unknown, Text | ChannelMedium::Unknown) => "Private text channel",
         (Public, Voice) => "Public voice channel",
         (Private | ChannelKind::Unknown, Voice) => "Private voice channel",
+        (Public, ChannelMedium::Forum) => "Public forum",
+        (Private | ChannelKind::Unknown, ChannelMedium::Forum) => "Private forum",
     }
 }
 

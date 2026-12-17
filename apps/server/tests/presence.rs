@@ -210,6 +210,7 @@ fn an_older_status_never_replaces_a_newer_one() {
             wants_calls: false,
             wants_threads: false,
             wants_thread_follows: false,
+            wants_forums: false,
         });
         rx
     };

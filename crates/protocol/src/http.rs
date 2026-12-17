@@ -577,6 +577,9 @@ pub struct MessageDto {
     /// unread.
     #[serde(default, skip_serializing_if = "is_false")]
     pub silent: bool,
+    /// On a forum post's root (`forum.v1`): its title and when it was last active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forum_post: Option<crate::forum::ForumPostDto>,
 }
 
 /// A thread's summary (ADR-0015): what the line under its root shows.
@@ -1019,6 +1022,8 @@ pub enum RateLimitKind {
     Interactions,
     /// Voting in polls, and taking votes back (#161).
     Votes,
+    /// Starting forum posts (forums slice 1), on top of `Messages`.
+    ForumPosts,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

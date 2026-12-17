@@ -4,6 +4,7 @@
 
 pub mod command_option;
 mod custom_emoji;
+mod forum;
 mod ids;
 mod known;
 mod mention;
@@ -20,6 +21,7 @@ pub mod when;
 pub use custom_emoji::{
     CustomEmojiName, CustomEmojiNameError, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE,
 };
+pub use forum::{MAX_POST_TITLE_CHARS, PostTitle, PostTitleError};
 pub use ids::{
     AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId, IdParseError,
     InstallationId, InteractionId, InviteId, MessageId, PollOptionId, ProfileImageId,

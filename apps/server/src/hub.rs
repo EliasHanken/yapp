@@ -98,6 +98,8 @@ struct Conn {
     threads: bool,
     /// Negotiated `threads.follow.v1`.
     thread_follows: bool,
+    /// Negotiated `forum.v1`.
+    forums: bool,
 }
 
 /// Which of a channel's connections a frame may reach.
@@ -110,6 +112,9 @@ pub enum Audience {
     /// Only connections that negotiated `threads.follow.v1`: a `thread.state`, which an
     /// app that speaks threads but not follows doesn't know.
     ThreadFollows,
+    /// Only connections that negotiated `threads.follow.v1` and `forum.v1`: a
+    /// `thread.state` about a forum post, which an app without forums can't open.
+    ForumFollows,
 }
 
 impl Audience {
@@ -126,6 +131,7 @@ impl Audience {
             Audience::Everyone => true,
             Audience::Threads => conn.threads,
             Audience::ThreadFollows => conn.thread_follows,
+            Audience::ForumFollows => conn.thread_follows && conn.forums,
         }
     }
 }
@@ -152,6 +158,7 @@ pub struct Registration {
     pub wants_calls: bool,
     pub wants_threads: bool,
     pub wants_thread_follows: bool,
+    pub wants_forums: bool,
 }
 
 struct ConnEntry {
@@ -289,6 +296,7 @@ impl Hub {
             wants_calls,
             wants_threads,
             wants_thread_follows,
+            wants_forums,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -300,6 +308,7 @@ impl Hub {
             calls: wants_calls,
             threads: wants_threads,
             thread_follows: wants_thread_follows,
+            forums: wants_forums,
         };
         let mut out = voice::Outbox::default();
         let mut inner = self.write();

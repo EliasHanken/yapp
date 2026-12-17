@@ -79,8 +79,12 @@ pub enum ChannelMedium {
     #[default]
     Text,
     Voice,
-    /// A medium a newer server knows (a forum, say): the app hides the channel. Never
-    /// stored or accepted.
+    /// Posts instead of a running chat (docs/plans/2026-12-17-forum.md): each post is a
+    /// thread root with a title. Apps without `forum.v1` read it as `Unknown` and hide
+    /// the channel.
+    Forum,
+    /// A medium a newer server knows: the app hides the channel. Never stored or
+    /// accepted.
     #[serde(other)]
     Unknown,
 }
@@ -91,6 +95,7 @@ impl ChannelMedium {
         match self {
             ChannelMedium::Text => "text",
             ChannelMedium::Voice => "voice",
+            ChannelMedium::Forum => "forum",
             ChannelMedium::Unknown => "unknown",
         }
     }
@@ -99,6 +104,7 @@ impl ChannelMedium {
         match s {
             "text" => Some(ChannelMedium::Text),
             "voice" => Some(ChannelMedium::Voice),
+            "forum" => Some(ChannelMedium::Forum),
             _ => None,
         }
     }
@@ -191,5 +197,16 @@ mod known_tests {
         assert_eq!(ChannelMedium::parse("unknown"), None);
         assert!(!Role::Unknown.is_known() && Role::Member.is_known());
         assert!(!ChannelMedium::Unknown.is_known() && ChannelMedium::Voice.is_known());
+    }
+
+    #[test]
+    fn a_forum_is_a_medium_stored_and_sent_as_forum() {
+        assert_eq!(ChannelMedium::parse("forum"), Some(ChannelMedium::Forum));
+        assert_eq!(ChannelMedium::Forum.as_str(), "forum");
+        assert_eq!(
+            serde_json::to_string(&ChannelMedium::Forum).unwrap(),
+            "\"forum\""
+        );
+        assert!(ChannelMedium::Forum.is_known() && !ChannelMedium::Forum.is_text());
     }
 }

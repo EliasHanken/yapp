@@ -37,6 +37,7 @@ fn user() -> UserDto {
 
 fn message() -> MessageDto {
     MessageDto {
+        forum_post: None,
         components: Vec::new(),
         id: MessageId::from_uuid(uid(4)),
         channel_id: ChannelId::from_uuid(uid(3)),
@@ -189,6 +190,49 @@ fn golden_messages() {
         &SearchResponse {
             messages: vec![message()],
             has_more: false,
+        },
+    );
+}
+
+/// Forums (`forum.v1`, forum slice 1): a new post, a post's root, and a page of them.
+#[test]
+fn golden_forums() {
+    use yapp_protocol::forum::{CreatePostRequest, ForumPageResponse, ForumPostDto};
+    check(
+        "create_post_request",
+        &CreatePostRequest {
+            client_message_id: ClientMessageId::from_uuid(uid(5)),
+            title: "ALSA crackles after the update".into(),
+            body: "Since 6.8 every call crackles.".into(),
+            attachment_ids: Vec::new(),
+            reply_to: None,
+            gif: None,
+        },
+    );
+    let post = MessageDto {
+        forum_post: Some(ForumPostDto {
+            title: Some("ALSA crackles after the update".into()),
+            last_activity_at: datetime!(2026-12-17 09:30:00 UTC),
+        }),
+        ..message()
+    };
+    check("message_forum_post", &post);
+    check("rate_limit_forum_posts", &RateLimitKind::ForumPosts);
+    let deleted = MessageDto {
+        body: String::new(),
+        deleted: true,
+        forum_post: Some(ForumPostDto {
+            title: None,
+            last_activity_at: datetime!(2026-12-17 09:30:00 UTC),
+        }),
+        ..message()
+    };
+    check(
+        "forum_page_response",
+        &ForumPageResponse {
+            pinned: Vec::new(),
+            posts: vec![post, deleted],
+            next_cursor: Some("a.1797500000000000000.1797499800000000000.0190".into()),
         },
     );
 }

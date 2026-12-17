@@ -102,13 +102,16 @@ pub(crate) fn publish_post(state: &AppState, channel: ChannelId, posted: &messag
 }
 
 /// Tell each person whose state in a thread changed, on their own connections that
-/// speak thread follows.
+/// speak thread follows (and forums, for a forum post's).
 pub(crate) fn publish_thread_states(state: &AppState, changed: &[crate::thread_follows::Changed]) {
     for c in changed {
         let frame = ServerFrame::ThreadState(c.state.clone());
-        state
-            .hub
-            .send_to_user_as(c.user, &frame, Audience::ThreadFollows);
+        let audience = if c.in_forum {
+            Audience::ForumFollows
+        } else {
+            Audience::ThreadFollows
+        };
+        state.hub.send_to_user_as(c.user, &frame, audience);
     }
 }
 

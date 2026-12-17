@@ -16,7 +16,9 @@ use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, c
 use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
-use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION, THREADS, THREADS_ALSO, THREADS_FOLLOW};
+use yapp_protocol::version::{
+    FEATURES, FORUM, PROTOCOL_VERSION, THREADS, THREADS_ALSO, THREADS_FOLLOW,
+};
 
 use crate::api::{Api, ApiError, Page, code_name};
 use crate::cache::{AppliedDelta, Cache, OutboxItem, Timeline};
@@ -305,7 +307,7 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
     let hello = ClientFrame::Hello(Hello {
         protocol: PROTOCOL_VERSION,
         token: sh.api.token().expose().to_owned(),
-        features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
+        features: claimed_features().map(str::to_owned).collect(),
         resume,
         revisions,
     });
@@ -983,5 +985,24 @@ mod skipped_frames_tests {
             skipped.first_time(&format!(r#"{{"t":"x.{n}","d":{{}}}}"#));
         }
         assert_eq!(skipped.0.len(), SkippedFrames::MAX);
+    }
+}
+
+/// The features this app claims (in `hello` and on every HTTP request): the protocol's,
+/// but not forums until the app can show them (forum slice 1b). Until then a forum stays
+/// hidden, as for an app from before forums.
+pub(crate) fn claimed_features() -> impl Iterator<Item = &'static str> {
+    FEATURES.iter().copied().filter(|f| *f != FORUM)
+}
+
+#[cfg(test)]
+mod claimed_tests {
+    use super::*;
+
+    #[test]
+    fn the_app_does_not_claim_forums_before_it_shows_them() {
+        assert!(FEATURES.contains(&FORUM), "the protocol has them");
+        assert!(!claimed_features().any(|f| f == FORUM));
+        assert!(claimed_features().any(|f| f == THREADS_FOLLOW));
     }
 }

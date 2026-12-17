@@ -165,6 +165,7 @@ pub fn limit_name(kind: RateLimitKind) -> &'static str {
         RateLimitKind::NewConversations => "new conversation",
         RateLimitKind::Reactions => "reaction",
         RateLimitKind::Votes => "vote",
+        RateLimitKind::ForumPosts => "forum post",
         RateLimitKind::Gifs => "GIF search",
         RateLimitKind::Calls => "call",
         RateLimitKind::Voice => "voice change",

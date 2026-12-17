@@ -52,6 +52,7 @@ fn body(text: &str) -> MessageBody {
 /// A channel message at `n`.
 fn msg(ch: ChannelId, n: i64, author: &UserDto, text: &str) -> MessageDto {
     MessageDto {
+        forum_post: None,
         components: Vec::new(),
         id: MessageId::new(),
         channel_id: ch,

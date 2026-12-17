@@ -38,6 +38,7 @@ fn seq(n: i64) -> Seq {
 
 fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
     MessageDto {
+        forum_post: None,
         components: Vec::new(),
         id: MessageId::new(),
         channel_id: ch,

@@ -107,6 +107,21 @@ impl Env {
     }
 }
 
+/// Plain HTTP, for playing someone without a client: an admin, a bot, a newer app
+/// (reqwest is built without a default crypto provider, so it gets one).
+pub fn http() -> reqwest::Client {
+    let config =
+        rustls::ClientConfig::builder_with_provider(Arc::new(yapp_server::tls::crypto_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(config)
+        .build()
+        .unwrap()
+}
+
 /// How long a client may take to be back after the test server was down: past the
 /// client's reconnect cap (30 s), since each attempt that failed meanwhile doubled its
 /// wait (#33). Only a failing test waits this long.

@@ -434,6 +434,7 @@ mod tests {
     /// A message with a file, from the server.
     fn message() -> MessageDto {
         MessageDto {
+            forum_post: None,
             components: Vec::new(),
             id: MessageId::new(),
             channel_id: ChannelId::new(),

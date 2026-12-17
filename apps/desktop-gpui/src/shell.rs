@@ -1634,7 +1634,7 @@ impl Shell {
                         lead: Lead::Icon(voice::channel_icon(ch)),
                         aria: match ch.medium {
                             ChannelMedium::Voice => format!("Voice channel {}", ch.name),
-                            ChannelMedium::Text | ChannelMedium::Unknown => {
+                            ChannelMedium::Text | ChannelMedium::Forum | ChannelMedium::Unknown => {
                                 format!("Channel {}", ch.name)
                             }
                         },
