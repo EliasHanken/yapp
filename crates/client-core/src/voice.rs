@@ -710,7 +710,8 @@ impl Mine {
     }
 
     /// The gateway's word on your seat (`None`: you have none). A join on its way to
-    /// `joining` keeps what's for it.
+    /// `joining` keeps what's for it, as does a seat this device holds, passed as
+    /// `joining` when the word doesn't confirm it gone ([`Voices::replace`]).
     fn heard(&mut self, seat: Option<VoiceStateDto>, joining: Option<ChannelId>) {
         self.words += 1;
         let Some(seat) = seat else {
@@ -815,6 +816,11 @@ impl Voices {
             state.talking = false;
             state.pass_spent = false;
         }
+        // The server says this device holds no seat: nothing for one is awaited, or
+        // still to tell (your choice stays, for the next join).
+        if state.here.is_some() && here.is_none() && state.joining.is_none() {
+            state.mine.reset();
+        }
         state.here = here;
         let room = here.map(|c| c.to_string());
         if state
@@ -914,12 +920,32 @@ impl Voices {
     }
 
     /// A fresh snapshot replaces everything we knew. Your own seat in it (taken on any
-    /// device) also sets your choice, so this device's buttons match.
+    /// device) also sets your choice, so this device's buttons match. A snapshot older
+    /// than a join from this device says nothing of your seat: the join's own seat word,
+    /// and every change after it, follow it. One without your seat while this device holds
+    /// one doesn't discard what's on its way or still to tell: the seat word that follows
+    /// says whether the seat is gone ([`Self::set_here`]).
     pub(crate) fn replace(&self, me: UserId, states: Vec<VoiceStateDto>) {
         let mut state = self.lock();
+        let held = state.seats.get(&me).copied();
         state.seats = states.into_iter().map(|s| (s.user_id, s)).collect();
         state.seats_known = true;
+        let joined_since_ready = state.joining.is_some() && state.joining_on == state.connections;
+        if state.snapshot_due && (state.joined_before_snapshot || joined_since_ready) {
+            state.mine.me = Some(me);
+            match held {
+                Some(seat) => state.seats.insert(me, seat),
+                None => state.seats.remove(&me),
+            };
+            return;
+        }
         let mine = state.seats.get(&me).copied();
+        if mine.is_none() && state.here.is_some() {
+            state.mine.me = Some(me);
+            let held = state.joining.or(state.here);
+            state.mine.heard(None, held);
+            return;
+        }
         state.hear(me, mine);
     }
 
@@ -1739,6 +1765,74 @@ mod tests {
         voices.connected();
         voices.replace(me, Vec::new());
         assert!(voices.seats_known(), "the reconnect's snapshot");
+    }
+
+    /// Seen in CI: the connection's seat snapshot, taken before the join, arrived after
+    /// it (behind a slow frame), while a mute was on its way and an unmute was pressed.
+    /// Its "no seat of yours" wiped the unmute, and the mute's echo then settled you
+    /// muted. It's older than the join: it says nothing of your seat.
+    #[test]
+    fn a_seat_snapshot_older_than_the_join_keeps_a_press_on_its_way() {
+        let (me, room) = (UserId::new(), ChannelId::new());
+        let voices = Voices::default();
+        voices.connected();
+        let ticket = voices.begin_join(room);
+        voices.joined_room(me, room, vec![seat(me, room, false, false)], None, ticket);
+        let muting = tell(&voices, me, MUTED);
+        assert!(
+            voices.choose(me, |_| OPEN),
+            "pressed while the mute is on its way"
+        );
+        // The snapshot from before the join, then its seat word (none here).
+        voices.replace(me, Vec::new());
+        voices.set_here(None);
+        assert_eq!(
+            voices.of(me).map(|s| s.channel_id),
+            Some(room),
+            "still shown seated"
+        );
+        voices.answered(&muting);
+        let unmuting = voices
+            .next_tell(false)
+            .expect("the unmute is still to send");
+        assert_eq!(unmuting.sent, OPEN);
+        // The join's own word, the mute's echo, the unmute's answer and echo.
+        voices.joined(me, seat(me, room, false, false));
+        voices.joined(me, seat(me, room, true, false));
+        voices.answered(&unmuting);
+        voices.joined(me, seat(me, room, false, false));
+        assert_eq!(voices.choice(), OPEN, "the last press wins");
+    }
+
+    /// A word that you have no seat, while this device holds one, doesn't discard what's
+    /// on its way or still to tell; the server confirming the seat is gone does.
+    #[test]
+    fn a_word_without_your_seat_keeps_a_press_until_the_seat_is_confirmed_gone() {
+        let (me, room) = (UserId::new(), ChannelId::new());
+        let voices = Voices::default();
+        voices.connected();
+        voices.replace(me, vec![seat(me, room, false, false)]);
+        voices.set_here(Some(room));
+        let _muting = tell(&voices, me, MUTED);
+        assert!(voices.choose(me, |_| OPEN));
+        // A new connection's snapshot without your seat.
+        voices.forget();
+        voices.connected();
+        voices.replace(me, Vec::new());
+        {
+            let state = voices.lock();
+            assert!(state.mine.unsent, "the press is kept");
+            assert_eq!(state.mine.unechoed.len(), 1, "and the mute still awaited");
+        }
+        // Its seat word: none on this device. Now it's gone.
+        voices.set_here(None);
+        let state = voices.lock();
+        assert!(!state.mine.unsent && state.mine.unechoed.is_empty());
+        assert_eq!(
+            state.choice(),
+            OPEN,
+            "your latest choice, for the next join"
+        );
     }
 
     #[test]
