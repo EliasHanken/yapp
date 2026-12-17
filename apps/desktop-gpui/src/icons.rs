@@ -116,6 +116,7 @@ icons! {
     Code => "code",
     Link => "link",
     Copy => "copy",
+    Message => "message-circle",
 }
 
 /// Serves the bundled icons to GPUI (`Application::with_assets`).
