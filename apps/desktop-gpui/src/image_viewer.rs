@@ -130,9 +130,7 @@ impl Shell {
             "0" => self.zoom_image(window, cx, |z, _| {
                 std::mem::replace(z, Zoom::FIT) != Zoom::FIT
             }),
-            "1" => self.zoom_image(window, cx, |z, f| {
-                z.is_fitted() && z.toggle_actual(centre, f)
-            }),
+            "1" => self.zoom_image(window, cx, |z, f| z.zoom_to_actual(centre, f)),
             _ => return,
         }
         cx.stop_propagation();

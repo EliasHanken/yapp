@@ -154,6 +154,11 @@ impl Zoom {
         *self != before
     }
 
+    /// Pixel for pixel, centred on `at` (from the stage's centre), from any zoom.
+    pub fn zoom_to_actual(&mut self, at: (f32, f32), frame: &Frame) -> bool {
+        self.zoom_by(frame.actual() / self.scale, at, frame)
+    }
+
     /// The 1:1 / fit switch: from fitted to pixel for pixel, centred on `at` (from the
     /// stage's centre), and from any zoom back to fitted. An image that fits at its own
     /// size is already 1:1, so it stays.
@@ -328,6 +333,17 @@ mod tests {
         // An image already at its own size has nothing to switch to.
         let mut s = Zoom::FIT;
         assert!(!s.toggle_actual((0.0, 0.0), &small()));
+    }
+
+    #[test]
+    fn one_to_one_works_from_any_zoom_not_only_from_fitted() {
+        let f = photo();
+        let mut z = Zoom::FIT;
+        z.wheel(120.0, (0.0, 0.0), &f);
+        assert_ne!(z.percent(&f), "100%");
+        assert!(z.zoom_to_actual((0.0, 0.0), &f));
+        assert_eq!(z.percent(&f), "100%");
+        assert!(!z.zoom_to_actual((0.0, 0.0), &f), "already there");
     }
 
     #[test]
