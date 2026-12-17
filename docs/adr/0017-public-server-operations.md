@@ -40,17 +40,32 @@ agents: nobody is on call.
    verify*).
 4. **Who holds what:** the founder creates the Hetzner account, pays, and runs `hcloud
    context create yapp` in their own terminal, so the API token stays in their Mac's
-   `hcloud` config; scripts in `deploy/hetzner/` only call `hcloud --context yapp`, never
+   `hcloud` config; scripts in `deployment/hetzner/` only call `hcloud --context yapp`, never
    read or print the token, and every command that creates something paid waits for the
-   founder's yes. The founder also holds the domain, the Tailscale auth key, and the
-   backup decryption key (offline). No operator secret is in the repository, CI or
+   founder's yes. The founder also holds the domain, the Tailscale auth key, the backup
+   repository's passphrase and key (in a password manager), and the backup admin key
+   that alone can prune (on their Mac, never on a server). No operator secret is in the repository, CI or
    cloud-init user-data; host secrets are copied over Tailscale SSH after first boot
    (T50).
-5. **Backups:** `scripts/backup.sh` nightly, encrypted on the host with `age` to the
-   founder's public key, uploaded to storage in another location (*Storage Box or Object
-   Storage, choice and price to verify*) with credentials that can only add where the
-   storage allows it; 14 nightly and 8 weekly kept. A restore drill from a real backup on
-   a throwaway server before strangers arrive, then monthly.
+5. **Backups:** a nightly BorgBackup archive (the database and the uploads), encrypted by
+   Borg (`repokey-blake2`) and kept on a Hetzner Storage Box in another location.
+   - **A hacked server can't delete history.** The server's key is forced to `borg serve
+     --append-only` in the Storage Box's `authorized_keys`, so it can add archives but
+     never remove committed data (Borg's "append-only mode" notes; that the Storage Box
+     honours a forced command is *to verify*, with a check in the playbook). Pruning to
+     14 daily and 8 weekly, and compacting, happen only from the founder's Mac, with a
+     separate admin key that never lives on a server, after a `borg check`.
+   - **The server's process can't read the backup's credentials.** Backups run as a
+     separate `yapp-backup` user that owns the Storage Box key and the passphrase; the
+     server's unit can't see them (`InaccessiblePaths`). The backup reads Postgres
+     through a read-only role and the uploads through its group.
+   - **Trade-off:** Borg needs the passphrase to write, so it is on the server, and root
+     there can read old backups. That adds little, since root there already holds the
+     live data. Deletion and ransomware are the bigger risks, and append-only covers
+     them. No `age` layer on top: Borg couldn't deduplicate it, so storage would grow by
+     a full copy a night.
+   - A restore drill from a real archive on a throwaway server before strangers arrive,
+     then monthly.
 6. **Updates of the server:** CI builds the Linux server binary from a tag, with a
    SHA-256; `deploy.sh` fetches it, checks the hash, takes a backup, installs, and
    restarts with `--migrate`. Migrations only go forward, so rolling back means restoring
@@ -78,8 +93,13 @@ agents: nobody is on call.
 - **A managed database**: backups handled for us, at an extra monthly cost (*to verify*) on top of the box. Lost for the beta.
 - **The server's own TLS instead of Caddy**: one process fewer, but we'd write certificate
   renewal ourselves and LiveKit's signalling would still want a proxy. Lost.
-- **Backups encrypted with a key kept on the host (restic with a password)**: simpler, but
-  whoever takes the host can then read every backup. Lost.
+- **Backups encrypted with `age` to the founder's key, copied with rsync** (this ADR's first
+  draft): the server couldn't read old backups, but its storage credentials could
+  overwrite or delete them, and each night was a full copy. Lost to Borg append-only:
+  deletion is the bigger risk.
+- **Borg, plus `age` on each night's archive**: keeps old backups from the server, but
+  Borg can't deduplicate encrypted blobs. Lost; a monthly `age`-encrypted export from
+  the founder's Mac is the place to add it, if wanted.
 
 ## Consequences
 
