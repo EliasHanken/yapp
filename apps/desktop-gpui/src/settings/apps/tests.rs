@@ -14,7 +14,7 @@ use crate::a11y_tree;
 use crate::remote::Remote;
 use crate::theme::Theme;
 
-fn poll() -> InstallationDto {
+pub(super) fn poll() -> InstallationDto {
     InstallationDto {
         id: InstallationId::new(),
         app_id: AppId::new(),
@@ -41,6 +41,7 @@ fn poll() -> InstallationDto {
             at: datetime!(2026-12-16 11:00:00 UTC),
             error: Some("HTTP 500".into()),
         }),
+        needs_newer_server: false,
     }
 }
 
