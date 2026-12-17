@@ -123,6 +123,13 @@ LiveKit's side; it runs in CI):
 
 In every row the share kept its size (1280×720) and the voice was still heard.
 
+At 20 % loss a share could freeze for several seconds on Linux: a packet lost for good
+stops the picture until the next keyframe, and libwebrtc asks for one only after about
+3 s. Since then a watched share comes with repair packets (FlexFEC), and a stalled one
+asks for a keyframe after 1 s; the test now requires frames again within 3 s and at
+least 5 fps at 20 % loss. What that changed, and costs, is in
+[research/share-loss.md](../research/share-loss.md).
+
 ## Against the slice 0 spike's real capture
 
 The slice 0 spike did capture with ScreenCaptureKit, on the same Mac. It used a window

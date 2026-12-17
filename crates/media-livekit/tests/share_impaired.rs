@@ -2,9 +2,12 @@
 //! uneven, on the way from LiveKit to the people in a call, a watched share keeps
 //! arriving, at the size sent (a share keeps its resolution and gives up frames
 //! instead), and the voice is still heard beside it. Once the network is good again, so
-//! is the share. Prints what was measured, with each second of a scenario (frames,
-//! loss, NACKs, PLIs, keyframes, freezes) to tell a share that stalls from one that only
-//! slows.
+//! is the share. A picture that stops decoding (a packet lost for good) starts again
+//! within [`LONGEST_STALL`]: lost packets are repaired from FlexFEC sent with the share,
+//! and a stall gets a fresh keyframe (docs/research/share-loss.md). Prints what was
+//! measured, with each second of a scenario (frames, loss, NACKs, PLIs, keyframes,
+//! freezes, repair packets) to tell a share that stalls from one that only slows, and
+//! what the repairs cost.
 //!
 //! alice (440 Hz) shares generated frames, 1280×720 at 30 a second, and bob (660 Hz)
 //! watches, through YAPP's server and a real LiveKit, with `tc netem` as in
@@ -34,6 +37,9 @@ use yapp_media_livekit::capture::{FrameSize, TestPattern};
 const SETTLE: Duration = Duration::from_secs(4);
 /// How many one-second samples a scenario is measured over.
 const SAMPLES: usize = 6;
+/// The longest a watched share may show no new frame, from the moment the network
+/// turns bad: whole seconds without a frame decoded.
+const LONGEST_STALL: usize = 3;
 const SENT: FrameSize = FrameSize {
     width: 1280,
     height: 720,
@@ -61,7 +67,7 @@ const SCENARIOS: [Scenario; 3] = [
     Scenario {
         name: "20% loss",
         netem: &["loss", "20%"],
-        least_frame_rate: 2.0,
+        least_frame_rate: 5.0,
     },
 ];
 
@@ -70,8 +76,10 @@ const SCENARIOS: [Scenario; 3] = [
 struct Seen {
     /// Mean frames decoded a second.
     frame_rate: f32,
-    /// Mean bits a second received.
+    /// Mean bits a second received, repair packets included.
     bitrate: u32,
+    /// Mean bits a second of repair packets (FlexFEC) among them.
+    repair_bitrate: u32,
     /// Every size decoded at a sample.
     sizes: Vec<(u32, u32)>,
     /// Frames the decoder dropped over the samples.
@@ -101,13 +109,15 @@ impl Second {
             .frame_rate
             .map_or("   -".into(), |f| format!("{f:>4.1}"));
         format!(
-            "{fps} fps  lost {:>4}  nack {:>4}  pli {:>2}  keyframes {:>2}  freezes {} ({} ms)",
+            "{fps} fps  lost {:>4}  nack {:>4}  pli {:>2}  keyframes {:>2}  freezes {} ({} ms)  \
+             repairs {:>4}",
             r.packets_lost,
             r.nacks,
             r.keyframes_asked,
             r.keyframes,
             r.freezes,
             r.frozen.as_millis(),
+            r.repairs,
         )
     }
 }
@@ -121,16 +131,34 @@ fn moved(now: ShareRecovery, was: ShareRecovery) -> ShareRecovery {
         keyframes: now.keyframes.saturating_sub(was.keyframes),
         freezes: now.freezes.saturating_sub(was.freezes),
         frozen: now.frozen.saturating_sub(was.frozen),
+        repairs: now.repairs.saturating_sub(was.repairs),
+        repair_bytes: now.repair_bytes.saturating_sub(was.repair_bytes),
     }
+}
+
+/// The most seconds in a row of `seconds` without a frame decoded.
+fn longest_stall<'a>(seconds: impl IntoIterator<Item = &'a Second>) -> usize {
+    let mut longest = 0;
+    let mut stall = 0;
+    for second in seconds {
+        let decoded = second.frame_rate.is_some_and(|f| f >= 0.5);
+        stall = if decoded { 0 } else { stall + 1 };
+        longest = longest.max(stall);
+    }
+    longest
 }
 
 impl Seen {
     fn row(&self, name: &str) -> String {
         format!(
-            "{name:<22} share {:>5.1} fps {:>6} kbit/s dropped {:>3} at {:?}  voice loss {:>5.1}%  \
-             tone {:.2}  not connected {}/{SAMPLES}",
+            "{name:<22} share {:>5.1} fps {:>6} kbit/s, of which repairs {:>4} kbit/s \
+             (+{:>3.0}% on the share) dropped {:>3} at {:?}  voice loss {:>5.1}%  tone {:.2}  \
+             not connected {}/{SAMPLES}",
             self.frame_rate,
             self.bitrate / 1000,
+            self.repair_bitrate / 1000,
+            f64::from(self.repair_bitrate) * 100.0
+                / f64::from(self.bitrate.saturating_sub(self.repair_bitrate).max(1)),
             self.dropped,
             self.sizes,
             self.voice_loss * 100.0,
@@ -147,6 +175,23 @@ fn share_of(watcher: &Person, sharer: &Person) -> Option<ShareVideo> {
         .iter()
         .find(|s| s.user == sharer.id)
         .map(|s| s.video)
+}
+
+/// Each second of `watcher`'s view of `sharer`'s share, for `seconds` seconds.
+async fn each_second(watcher: &Person, sharer: &Person, seconds: usize) -> Vec<Second> {
+    let recovery_at = |w: &Person| share_of(w, sharer).and_then(|v| v.recovery);
+    let mut last = recovery_at(watcher).unwrap_or_default();
+    let mut each = Vec::new();
+    for _ in 0..seconds {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let now = recovery_at(watcher).unwrap_or(last);
+        each.push(Second {
+            frame_rate: share_of(watcher, sharer).and_then(|v| v.frame_rate),
+            recovery: moved(now, last),
+        });
+        last = now;
+    }
+    each
 }
 
 async fn observe(watcher: &Person, sharer: &Person) -> Seen {
@@ -185,7 +230,9 @@ async fn observe(watcher: &Person, sharer: &Person) -> Seen {
         }
     }
     let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
+    let repair_bytes: u64 = seconds.iter().map(|s| s.recovery.repair_bytes).sum();
     Seen {
+        repair_bitrate: (repair_bytes * 8 / SAMPLES as u64) as u32,
         frame_rate: mean(&rates),
         bitrate: (bitrates.iter().map(|b| u64::from(*b)).sum::<u64>()
             / bitrates.len().max(1) as u64) as u32,
@@ -243,13 +290,20 @@ async fn a_watched_share_keeps_its_size_and_the_voice_over_lossy_and_slow_networ
 
     for scenario in &SCENARIOS {
         let impaired = netem.impair(scenario.netem);
-        tokio::time::sleep(SETTLE).await;
+        let settling = each_second(&bob, &alice, SETTLE.as_secs() as usize).await;
         let seen = observe(&bob, &alice).await;
         eprintln!("{}", seen.row(scenario.name));
-        for (at, second) in seen.seconds.iter().enumerate() {
+        let all = || settling.iter().chain(&seen.seconds);
+        for (at, second) in all().enumerate() {
             eprintln!("  {}s  {}", at + 1, second.line());
         }
 
+        let stall = longest_stall(all());
+        assert!(
+            stall <= LONGEST_STALL,
+            "{}: frames start again within {LONGEST_STALL} s, not {stall}: {seen:?}",
+            scenario.name
+        );
         assert!(
             seen.frame_rate >= scenario.least_frame_rate,
             "{}: frames keep coming: {seen:?}",

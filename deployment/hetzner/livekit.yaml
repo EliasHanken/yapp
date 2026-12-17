@@ -18,6 +18,12 @@ rtc:
   # Hetzner Cloud servers carry their public address on the interface (to verify), so no
   # STUN lookup to a third party is needed to learn it.
   use_external_ip: false
+  # Repair packets for a watched screen share, sent only to watchers whose app asks
+  # for them: lost packets are rebuilt without a round trip, so a share doesn't freeze
+  # on a lossy downlink (docs/research/share-loss.md). Costs those watchers a quarter
+  # more of the share's bandwidth, or more under heavy loss.
+  flexfec:
+    downstream_enabled: true
 logging:
   level: info
 # As docs/self-hosting.md requires: removal voids the tokens a person holds, and the

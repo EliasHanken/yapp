@@ -8,6 +8,12 @@ rtc:
   tcp_port: 17891
   udp_port: 17892
   use_external_ip: false
+  # Repair packets for a watched screen share, sent only to watchers whose app asks
+  # for them: lost packets are rebuilt without a round trip, so a share doesn't freeze
+  # on a lossy downlink (docs/research/share-loss.md). Costs those watchers a quarter
+  # more of the share's bandwidth, or more under heavy loss.
+  flexfec:
+    downstream_enabled: true
 logging:
   level: info
 # Taking someone out also voids their tokens; YAPP's server requires it.

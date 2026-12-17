@@ -94,6 +94,8 @@ pub(super) fn measure(
                     freezes: u64::from(inbound.freeze_count),
                     frozen: Duration::try_from_secs_f64(inbound.total_freeze_duration)
                         .unwrap_or_default(),
+                    repairs: inbound.fec_packets_received,
+                    repair_bytes: inbound.fec_bytes_received,
                 });
                 shares.push(MeasuredShare {
                     identity: who.clone(),
@@ -288,7 +290,8 @@ mod tests {
     }
 
     /// How a share received copes with loss: packets lost, retransmissions and fresh
-    /// keyframes asked for, keyframes decoded, and freezes (shown when a share stalls).
+    /// keyframes asked for, keyframes decoded, freezes (shown when a share stalls), and
+    /// the repair packets that came with it.
     #[test]
     fn a_share_received_says_how_it_recovers_from_loss() {
         let mut seen = watching(9, "TR_alice", 60, 0, 200_000);
@@ -300,6 +303,8 @@ mod tests {
             rtp.inbound.key_frames_decoded = 2;
             rtp.inbound.freeze_count = 1;
             rtp.inbound.total_freeze_duration = 1.5;
+            rtp.inbound.fec_packets_received = 45;
+            rtp.inbound.fec_bytes_received = 54_000;
         }
         let (_, shares, _) = measure(&refs(&[seen]), &owners(), &VideoTotals::default(), None);
         assert_eq!(
@@ -311,6 +316,8 @@ mod tests {
                 keyframes: 2,
                 freezes: 1,
                 frozen: Duration::from_millis(1500),
+                repairs: 45,
+                repair_bytes: 54_000,
             })
         );
         let (sent, _, _) = measure(
