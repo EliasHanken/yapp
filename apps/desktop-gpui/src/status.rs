@@ -12,7 +12,8 @@ use crate::theme::Theme;
 pub fn color(status: Status, t: &Theme) -> Hsla {
     let c = t.colors;
     match status {
-        Status::Online => c.success,
+        // A status a newer server shows is drawn as online.
+        Status::Online | Status::Unknown => c.success,
         Status::Idle => c.warning,
         Status::DoNotDisturb => c.danger,
         Status::Offline => c.muted,
@@ -22,7 +23,7 @@ pub fn color(status: Status, t: &Theme) -> Hsla {
 /// What others see, in words.
 pub fn label(status: Status) -> &'static str {
     match status {
-        Status::Online => "Online",
+        Status::Online | Status::Unknown => "Online",
         Status::Idle => "Idle",
         Status::DoNotDisturb => "Do not disturb",
         Status::Offline => "Offline",
@@ -44,6 +45,7 @@ pub fn choice_hint(presence: Presence) -> &'static str {
         Presence::Idle => "Away for a bit",
         Presence::DoNotDisturb => "Tells others you're busy",
         Presence::Invisible => "Look offline, use everything",
+        Presence::Unknown => "Chosen in a newer version of YAPP",
     }
 }
 
@@ -60,7 +62,7 @@ pub fn badge(status: Status, size: f32, ring: Hsla, t: &Theme) -> AnyElement {
         .items_center()
         .justify_center();
     match status {
-        Status::Online => dot.bg(fill),
+        Status::Online | Status::Unknown => dot.bg(fill),
         Status::Idle => dot.bg(fill).overflow_hidden().child(
             // A crescent: a ring-coloured disc over the top left.
             div()

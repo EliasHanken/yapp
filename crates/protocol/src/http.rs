@@ -237,6 +237,7 @@ pub struct ProfileDto {
 /// `PUT /v1/account/presence`: the status you show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetPresenceRequest {
+    #[serde(deserialize_with = "crate::strict::known")]
     pub presence: Presence,
 }
 
@@ -351,9 +352,14 @@ pub struct CreateWorkspaceResponse {
 #[serde(deny_unknown_fields)]
 pub struct CreateChannelRequest {
     pub name: String,
+    #[serde(deserialize_with = "crate::strict::known")]
     pub kind: ChannelKind,
     /// Text (the default) or voice (M2a).
-    #[serde(default, skip_serializing_if = "ChannelMedium::is_text")]
+    #[serde(
+        default,
+        skip_serializing_if = "ChannelMedium::is_text",
+        deserialize_with = "crate::strict::known"
+    )]
     pub medium: ChannelMedium,
 }
 
@@ -379,6 +385,7 @@ pub struct ListMembersResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetRoleRequest {
+    #[serde(deserialize_with = "crate::strict::known")]
     pub role: Role,
 }
 

@@ -31,6 +31,19 @@ negotiation, and to adopt binary codecs only when measurements justify them.
 - **Compatibility rules:** clients ignore unknown frame types and unknown fields. The
   server rejects unknown client frame types with close code `4002`. Removing or
   repurposing a field requires a protocol bump.
+- **Unknown values** (amended 2026-12-17, after three features had to hide new values
+  from older apps by hand): every enum and tagged union a client decodes from server
+  output (HTTP answers, gateway frames, bot events) has an `Unknown` catch-all
+  (`#[serde(other)]`, or a known-type list where serde can't skip the payload), and
+  every place that reads one handles it: hide it (a channel of an unknown kind or
+  medium), show it plainly (an unknown role reads as a member and grants nothing; an
+  unknown status draws as online), or skip it (a frame type, a bot event). A value a
+  newer server adds never fails a whole response, frame or connection; an unknown frame
+  type is skipped and logged once per connection. **The server stays strict:** an enum
+  field in a request is decoded with `yapp_protocol::strict::known`, so a value it
+  doesn't know is refused (`invalid_request`) and never stored, and `deny_unknown_fields`
+  on requests stays. Each catch-all has a test in `crates/protocol/tests/newer_values.rs`
+  that takes a golden file, puts in a value no build knows, and decodes it.
 - **Golden fixtures:** `crates/protocol/tests/golden/*.json` freezes the serialized form of
   every type. A changed golden file is a protocol change and needs review.
 - **Close codes:** 4000 `auth_failed`, 4001 `unsupported_protocol`, 4002 `bad_frame`,

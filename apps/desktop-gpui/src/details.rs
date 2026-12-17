@@ -79,13 +79,17 @@ impl ChannelMembers {
     }
 }
 
-/// The channel in words, as the panel's first line.
+/// The channel in words, as the panel's first line. Kinds and media this build doesn't
+/// know never reach the sidebar (client-core leaves them out); were one to, it reads as
+/// the plainest, most private channel.
 fn describe(kind: ChannelKind, medium: ChannelMedium) -> &'static str {
+    use ChannelKind::{Private, Public};
+    use ChannelMedium::{Text, Voice};
     match (kind, medium) {
-        (ChannelKind::Public, ChannelMedium::Text) => "Public text channel",
-        (ChannelKind::Private, ChannelMedium::Text) => "Private text channel",
-        (ChannelKind::Public, ChannelMedium::Voice) => "Public voice channel",
-        (ChannelKind::Private, ChannelMedium::Voice) => "Private voice channel",
+        (Public, Text | ChannelMedium::Unknown) => "Public text channel",
+        (Private | ChannelKind::Unknown, Text | ChannelMedium::Unknown) => "Private text channel",
+        (Public, Voice) => "Public voice channel",
+        (Private | ChannelKind::Unknown, Voice) => "Private voice channel",
     }
 }
 
@@ -106,7 +110,7 @@ fn readers(others: &[UserDto]) -> String {
 /// within each.
 fn present_first(members: &mut [UserDto], status: impl Fn(&UserDto) -> Status) {
     let rank = |s: Status| match s {
-        Status::Online => 0,
+        Status::Online | Status::Unknown => 0,
         Status::Idle => 1,
         Status::DoNotDisturb => 2,
         Status::Offline => 3,

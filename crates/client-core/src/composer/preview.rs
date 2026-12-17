@@ -31,7 +31,8 @@ impl Hint {
     pub fn from_presence(person: &SeenPresence) -> Option<Hint> {
         let name = &person.name;
         let line = match (person.status, person.back_at) {
-            (Status::Online, _) => return None,
+            // A status a newer server shows is drawn as online.
+            (Status::Online | Status::Unknown, _) => return None,
             (Status::Idle, Some(back)) => {
                 format!(
                     "{name} is away until {:02}:{:02}",

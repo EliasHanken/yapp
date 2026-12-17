@@ -18,8 +18,8 @@ pub const EVENT_VERSION: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventEnvelope {
     pub delivery_id: DeliveryId,
-    /// `type` and `data`.
-    #[serde(flatten)]
+    /// `type` and `data`; a `type` this build doesn't know is [`Event::Unknown`].
+    #[serde(flatten, deserialize_with = "event_or_unknown")]
     pub event: Event,
     pub version: u32,
     pub app_id: AppId,
@@ -51,9 +51,26 @@ pub enum Event {
     /// Someone used one of its commands or clicked one of its buttons (M3 slice 5).
     #[serde(rename = "interaction")]
     Interaction(InteractionData),
+    /// An event a newer server sends: acknowledged and skipped. Never sent.
+    /// (`#[serde(other)]` can't skip an adjacently tagged variant's `data`, so
+    /// [`EventEnvelope`] decodes it by [`Event::KNOWN`].)
+    #[serde(skip)]
+    Unknown,
 }
 
 impl Event {
+    /// Every `type` this build knows.
+    pub const KNOWN: &[&str] = &[
+        "message.created",
+        "message.updated",
+        "message.deleted",
+        "reaction.added",
+        "workspace.member.joined",
+        "app.installed",
+        "app.uninstalled",
+        "interaction",
+    ];
+
     /// Its `type`, as manifests name it.
     pub fn type_name(&self) -> &'static str {
         match self {
@@ -65,8 +82,27 @@ impl Event {
             Event::AppInstalled(_) => "app.installed",
             Event::AppUninstalled(_) => "app.uninstalled",
             Event::Interaction(_) => "interaction",
+            Event::Unknown => "unknown",
         }
     }
+}
+
+/// Decode an envelope's event, reading a `type` this build doesn't know as
+/// [`Event::Unknown`] (the compatibility rule, ADR-0007), whatever its `data`.
+fn event_or_unknown<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Event, D::Error> {
+    #[derive(Deserialize)]
+    struct Raw {
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(default)]
+        data: serde_json::Value,
+    }
+    let raw = Raw::deserialize(d)?;
+    if !Event::KNOWN.contains(&raw.kind.as_str()) {
+        return Ok(Event::Unknown);
+    }
+    let tagged = serde_json::json!({ "type": raw.kind, "data": raw.data });
+    serde_json::from_value(tagged).map_err(serde::de::Error::custom)
 }
 
 /// `message.created` and `message.updated`: the message as it is now.

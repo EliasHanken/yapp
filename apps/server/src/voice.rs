@@ -215,7 +215,8 @@ async fn room_if_readable(
     match ChannelMedium::parse(&medium) {
         Some(ChannelMedium::Voice) => Ok(Some(Room::Voice)),
         Some(ChannelMedium::Text) => Ok(Some(Room::None)),
-        None => Err(AppError::Internal(anyhow::anyhow!(
+        // `parse` never gives Unknown; both mean the database holds something odd.
+        Some(ChannelMedium::Unknown) | None => Err(AppError::Internal(anyhow::anyhow!(
             "unknown medium {medium:?}"
         ))),
     }

@@ -13,7 +13,7 @@
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, ChannelKind, ChannelMedium, ChannelName, Role, Seq, UserId, WorkspaceId,
+    ChannelId, ChannelKind, ChannelMedium, ChannelName, Known, Role, Seq, UserId, WorkspaceId,
     WorkspaceName,
 };
 use yapp_protocol::http::{AuditAction, ChannelDto, MemberDto};
@@ -101,6 +101,12 @@ pub async fn create_channel(
     kind: ChannelKind,
     medium: ChannelMedium,
 ) -> Result<(ChannelDto, Vec<UserId>), AppError> {
+    // Requests refuse these already (`yapp_protocol::strict`); never store one.
+    if !kind.is_known() || !medium.is_known() {
+        return Err(AppError::InvalidRequest(
+            "a kind of channel this server doesn't know".into(),
+        ));
+    }
     let mut tx = pool.begin().await?;
     match role_of(&mut tx, actor, workspace).await? {
         None => return Err(AppError::NotFound),
@@ -137,7 +143,8 @@ pub async fn create_channel(
         return Err(AppError::NameTaken);
     }
     let can_see = match kind {
-        ChannelKind::Private => {
+        // Unknown is refused above; were it not, it would be as closed as private.
+        ChannelKind::Private | ChannelKind::Unknown => {
             sqlx::query("INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2)")
                 .bind(id.as_uuid())
                 .bind(actor.as_uuid())
@@ -337,7 +344,7 @@ pub async fn remove_member(
         let allowed = match actor_role {
             Role::Owner => true,
             Role::Admin => target_role == Role::Member,
-            Role::Member => false,
+            Role::Member | Role::Unknown => false,
         };
         if !allowed {
             return Err(AppError::Forbidden);

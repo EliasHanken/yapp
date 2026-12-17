@@ -126,7 +126,10 @@ async fn connection(bot: &Arc<Bot>, options: &Options) -> End {
                     }
                     Ok(BotServerFrame::Ready { .. }) => {}
                     // A frame a newer server sends: skip it.
-                    Err(_) => tracing::debug!("gateway: skipped a frame it doesn't know"),
+                    Ok(BotServerFrame::Unknown) => {
+                        tracing::debug!("gateway: skipped a frame it doesn't know");
+                    }
+                    Err(e) => tracing::warn!(error = %e, "gateway: skipped a frame it can't read"),
                 },
                 Some(Ok(Frame::Close(frame))) => return closed(frame, true),
                 Some(Ok(_)) => {}

@@ -57,4 +57,7 @@ pub enum BotServerFrame {
     },
     /// An event; answer with an `ack` naming its `delivery_id`.
     Event { event: Box<EventEnvelope> },
+    /// A frame a newer server sends: skipped. Never sent.
+    #[serde(other)]
+    Unknown,
 }

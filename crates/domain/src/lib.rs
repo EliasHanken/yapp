@@ -5,6 +5,7 @@
 pub mod command_option;
 mod custom_emoji;
 mod ids;
+mod known;
 mod mention;
 mod model;
 mod poll;
@@ -24,6 +25,7 @@ pub use ids::{
     InstallationId, InteractionId, InviteId, MessageId, PollOptionId, ProfileImageId,
     ScheduledMessageId, SessionId, StickerId, UserId, WorkspaceId,
 };
+pub use known::Known;
 pub use mention::{mention_at, mention_being_typed, mention_spans, mentions};
 pub use model::{
     ChannelKind, ChannelMedium, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DIRECT_MEMBERS,
