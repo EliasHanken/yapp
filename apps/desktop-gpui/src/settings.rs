@@ -20,7 +20,7 @@ use crate::form;
 use crate::icons::{Icon, icon};
 use crate::profile_editor::{Dismiss, ProfileEditor};
 use crate::remote::Remote;
-use crate::shell::input_colors;
+use crate::shell::{CloseTopmost, input_colors};
 use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
@@ -191,6 +191,43 @@ pub struct SettingsPanel {
     _tasks: Vec<Task<()>>,
 }
 
+/// What asking the server about this account says about the admin-only lists.
+enum AdminLookup {
+    /// The account couldn't be fetched, so whether this is an instance admin is unknown.
+    Unknown,
+    NotAdmin,
+    Admin {
+        invites: Remote<Vec<InviteDto>>,
+        /// `None` when the invites failed to load.
+        rate_limits: Option<Remote<Vec<RateLimitHitDto>>>,
+    },
+}
+
+/// Put `lookup` into the panel's admin-only lists, whose presence shows the "This server"
+/// tabs. Only a confirmed admin gets them: an unknown answer keeps what was known before,
+/// so a failed lookup neither shows them to someone else (#116) nor takes them away from
+/// an admin who's using them.
+fn apply_admin_lookup(
+    lookup: AdminLookup,
+    invites: &mut Option<Remote<Vec<InviteDto>>>,
+    rate_limits: &mut Option<Remote<Vec<RateLimitHitDto>>>,
+) {
+    match lookup {
+        AdminLookup::Unknown => {}
+        AdminLookup::NotAdmin => {
+            *invites = None;
+            *rate_limits = None;
+        }
+        AdminLookup::Admin {
+            invites: list,
+            rate_limits: hits,
+        } => {
+            *invites = Some(list);
+            *rate_limits = hits;
+        }
+    }
+}
+
 impl SettingsPanel {
     pub fn new(
         rt: tokio::runtime::Handle,
@@ -296,28 +333,31 @@ impl SettingsPanel {
     fn load_invites_if_admin(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = self.rt.spawn(async move {
-            if !client.account().await?.instance_admin {
-                return Ok(None);
+            match client.account().await {
+                Err(e) => {
+                    log::warn!("couldn't check whether this is an instance admin: {e}");
+                    AdminLookup::Unknown
+                }
+                Ok(account) if !account.instance_admin => AdminLookup::NotAdmin,
+                Ok(_) => {
+                    let hits = client.rate_limit_hits().await;
+                    match client.invites().await {
+                        Ok(list) => AdminLookup::Admin {
+                            invites: Remote::Loaded(list),
+                            rate_limits: Some(Remote::from_result(Ok(hits))),
+                        },
+                        Err(e) => AdminLookup::Admin {
+                            invites: Remote::Failed(errors::user_message(&e, "the server")),
+                            rate_limits: None,
+                        },
+                    }
+                }
             }
-            let hits = client.rate_limit_hits().await;
-            Ok(Some((client.invites().await?, hits)))
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let (invites, hits) = match job.await {
-                Ok(Ok(None)) => (None, None),
-                Ok(Ok(Some((list, hits)))) => (
-                    Some(Remote::Loaded(list)),
-                    Some(Remote::from_result(Ok(hits))),
-                ),
-                Ok(Err(e)) => {
-                    let failed = errors::user_message(&e, "the server");
-                    (Some(Remote::Failed(failed)), None)
-                }
-                Err(e) => (Some(Remote::Failed(e.to_string())), None),
-            };
+            let lookup = job.await.unwrap_or(AdminLookup::Unknown);
             let _ = this.update(cx, |this, cx| {
-                this.invites = invites;
-                this.rate_limits = hits;
+                apply_admin_lookup(lookup, &mut this.invites, &mut this.rate_limits);
                 cx.notify();
             });
         }));
@@ -864,6 +904,7 @@ impl Render for SettingsPanel {
         };
         form::trap_focus(div().id("settings"), &self.focus)
             .capture_key_down(cx.listener(|this, ev, _, cx| this.capture_talk_key(ev, cx)))
+            .on_action(cx.listener(|this, _: &CloseTopmost, _, cx| this.escape_talk_key(cx)))
             .role(Role::Dialog)
             .aria_label("Settings")
             .w(px(720.0))
@@ -955,5 +996,61 @@ mod tests {
             SettingsTab::groups(true, true),
             vec![you, device, workspace, server]
         );
+    }
+
+    fn server_groups(invites: &Option<Remote<Vec<InviteDto>>>) -> usize {
+        SettingsTab::groups(invites.is_some(), false)
+            .iter()
+            .filter(|g| g.title == "This server")
+            .count()
+    }
+
+    #[test]
+    fn a_failed_account_lookup_never_shows_the_server_tabs_to_a_non_admin() {
+        let (mut invites, mut rate_limits) = (None, None);
+        apply_admin_lookup(AdminLookup::Unknown, &mut invites, &mut rate_limits);
+        assert_eq!(server_groups(&invites), 0, "unknown is not admin");
+        assert!(rate_limits.is_none());
+
+        apply_admin_lookup(AdminLookup::NotAdmin, &mut invites, &mut rate_limits);
+        assert_eq!(server_groups(&invites), 0);
+    }
+
+    #[test]
+    fn an_admin_keeps_the_server_tabs_when_a_later_account_lookup_fails() {
+        let (mut invites, mut rate_limits) = (None, None);
+        apply_admin_lookup(
+            AdminLookup::Admin {
+                invites: Remote::Loaded(Vec::new()),
+                rate_limits: Some(Remote::Loaded(Vec::new())),
+            },
+            &mut invites,
+            &mut rate_limits,
+        );
+        assert_eq!(server_groups(&invites), 1);
+
+        apply_admin_lookup(AdminLookup::Unknown, &mut invites, &mut rate_limits);
+        assert_eq!(server_groups(&invites), 1, "what was known stays");
+        assert!(matches!(invites, Some(Remote::Loaded(_))));
+        assert!(matches!(rate_limits, Some(Remote::Loaded(_))));
+
+        apply_admin_lookup(AdminLookup::NotAdmin, &mut invites, &mut rate_limits);
+        assert_eq!(server_groups(&invites), 0, "no longer an admin");
+        assert!(rate_limits.is_none());
+    }
+
+    #[test]
+    fn an_admin_whose_invites_failed_to_load_still_sees_the_server_tabs() {
+        let (mut invites, mut rate_limits) = (None, None);
+        apply_admin_lookup(
+            AdminLookup::Admin {
+                invites: Remote::Failed("Couldn't reach the server.".into()),
+                rate_limits: None,
+            },
+            &mut invites,
+            &mut rate_limits,
+        );
+        assert_eq!(server_groups(&invites), 1, "the error shows on Invites");
+        assert!(matches!(invites, Some(Remote::Failed(_))));
     }
 }

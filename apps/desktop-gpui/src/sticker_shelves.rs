@@ -25,6 +25,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::danger_icon_button;
+use crate::ui::tooltip::Tooltip;
 
 const CELL: f32 = 76.0;
 
@@ -38,6 +39,45 @@ pub enum StickerEvent {
 /// lowercased): it contains it, ignoring case; everything matches an empty query.
 pub(crate) fn matches(name: &str, query: &str) -> bool {
     name.to_lowercase().contains(query)
+}
+
+/// What a loaded shelf says in place of stickers, if anything: `total` stickers, of
+/// which `matching` match the search; `searching` while the search box has text. While
+/// searching, a shelf with none to show says so, even an empty one, so it doesn't read
+/// "No stickers here yet." beside another shelf's "No matching stickers.".
+pub(crate) fn shelf_note(
+    collection: Stickers,
+    total: usize,
+    matching: usize,
+    searching: bool,
+) -> Option<&'static str> {
+    if searching && matching == 0 {
+        return Some("No matching stickers.");
+    }
+    (total == 0).then_some(match collection {
+        Stickers::Workspace(_) => "No stickers here yet.",
+        Stickers::Mine => "Add an image to make your first sticker.",
+    })
+}
+
+/// What the shelves' header shows besides Add: whether Edit is on, and what last went
+/// wrong.
+#[derive(Debug, Default, PartialEq)]
+struct Header {
+    /// The remove buttons show.
+    editing: bool,
+    /// What went wrong adding or removing a sticker.
+    error: Option<String>,
+}
+
+impl Header {
+    /// Show or hide the remove buttons. An old error from Add or a removal goes too:
+    /// it no longer fits what's shown, and leaving it until the next click would move
+    /// the stickers under the pointer as that click lands.
+    fn toggle_editing(&mut self) {
+        self.editing = !self.editing;
+        self.error = None;
+    }
 }
 
 /// A sticker, with its image once here.
@@ -74,9 +114,8 @@ pub struct StickerShelves {
     /// The open channel's workspace, and whether you keep its stickers.
     workspace: Option<(WorkspaceId, bool)>,
     shelves: Vec<(Stickers, Remote<Vec<Listed>>)>,
-    editing: bool,
     busy: bool,
-    error: Option<String>,
+    header: Header,
     /// The lists being fetched; replacing them cancels an older fetch, so it can't
     /// overwrite a newer one.
     loads: Vec<Task<()>>,
@@ -117,9 +156,8 @@ impl StickerShelves {
             query: String::new(),
             workspace,
             shelves,
-            editing: false,
             busy: false,
-            error: None,
+            header: Header::default(),
             loads: Vec::new(),
             _tasks: Vec::new(),
         };
@@ -170,7 +208,7 @@ impl StickerShelves {
             return;
         }
         self.busy = true;
-        self.error = None;
+        self.header.error = None;
         let job = self.rt.spawn(job);
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -178,8 +216,8 @@ impl StickerShelves {
                 this.busy = false;
                 match result {
                     Ok(Ok(())) => this.reload(cx),
-                    Ok(Err(e)) => this.error = Some(errors::user_message(&e, "the server")),
-                    Err(e) => this.error = Some(e.to_string()),
+                    Ok(Err(e)) => this.header.error = Some(errors::user_message(&e, "the server")),
+                    Err(e) => this.header.error = Some(e.to_string()),
                 }
                 cx.notify();
             });
@@ -246,11 +284,11 @@ impl StickerShelves {
         let c = t.colors;
         let (collection, stickers) = &self.shelves[i];
         let collection = *collection;
-        let (title, empty) = match collection {
-            Stickers::Workspace(_) => ("This workspace", "No stickers here yet."),
-            Stickers::Mine => ("Yours", "Add an image to make your first sticker."),
+        let title = match collection {
+            Stickers::Workspace(_) => "This workspace",
+            Stickers::Mine => "Yours",
         };
-        let removable = self.editing && self.keeps(collection);
+        let removable = self.header.editing && self.keeps(collection);
         let body = match stickers {
             Remote::Loading => div()
                 .text_color(c.muted)
@@ -260,81 +298,17 @@ impl StickerShelves {
                 .text_color(c.danger)
                 .child(e.clone())
                 .into_any_element(),
-            Remote::Loaded(list) if list.is_empty() => {
-                div().text_color(c.muted).child(empty).into_any_element()
-            }
-            Remote::Loaded(list)
-                if !list
-                    .iter()
-                    .any(|(st, _)| matches(st.name.as_str(), &self.query)) =>
-            {
-                div()
-                    .text_color(c.muted)
-                    .child("No matching stickers.")
-                    .into_any_element()
-            }
-            Remote::Loaded(list) => {
-                let shown = list
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (st, _))| matches(st.name.as_str(), &self.query));
-                let cells = shown.map(|(j, (sticker, image))| {
-                    let face = match image {
-                        Some(path) => img(path.clone())
-                            .id(SharedString::from(format!("sticker-img-{}", sticker.id)))
-                            .size(px(CELL - 12.0))
-                            .into_any_element(),
-                        None => div()
-                            .text_size(px(t.size.caption))
-                            .child(sticker.name.to_string())
-                            .into_any_element(),
-                    };
-                    let picked = sticker.clone();
-                    let id = sticker.id;
-                    let doomed = sticker.clone();
-                    div()
-                        .id(SharedString::from(format!("sticker-{i}-{j}")))
-                        .role(Role::Button)
-                        .aria_label(SharedString::from(sticker.name.to_string()))
-                        .map(reachable)
-                        .relative()
-                        .size(px(CELL))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(t.radius.sm))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(c.hover))
-                        .focus_visible(|s| s.border_1().border_color(c.focus_ring))
-                        .child(face)
-                        .when(!removable, |d| {
-                            d.on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(StickerEvent::Picked(picked.clone()))
-                            }))
-                        })
-                        .when(removable, |d| {
-                            d.child(
-                                div().absolute().top(px(2.0)).right(px(2.0)).child(
-                                    danger_icon_button(
-                                        SharedString::from(format!("sticker-remove-{id}")),
-                                        Icon::Delete,
-                                        "Delete",
-                                        &t,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| this.remove(collection, &doomed, cx),
-                                    )),
-                                ),
-                            )
-                        })
-                });
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(2.0))
-                    .children(cells)
-                    .into_any_element()
-            }
+            Remote::Loaded(list) => match shelf_note(
+                collection,
+                list.len(),
+                list.iter()
+                    .filter(|(st, _)| matches(st.name.as_str(), &self.query))
+                    .count(),
+                !self.query.is_empty(),
+            ) {
+                Some(note) => div().text_color(c.muted).child(note).into_any_element(),
+                None => self.render_cells(i, list, removable, cx),
+            },
         };
         div()
             .flex()
@@ -350,6 +324,82 @@ impl StickerShelves {
             .child(body)
             .into_any_element()
     }
+
+    /// The stickers of shelf `i` that match the search: click one to send it, or, while
+    /// `removable`, its button to delete it. Its name shows on hover.
+    fn render_cells(
+        &self,
+        i: usize,
+        list: &[Listed],
+        removable: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let collection = self.shelves[i].0;
+        let shown = list
+            .iter()
+            .enumerate()
+            .filter(|(_, (st, _))| matches(st.name.as_str(), &self.query));
+        let cells =
+            shown.map(|(j, (sticker, image))| {
+                let face = match image {
+                    Some(path) => img(path.clone())
+                        .id(SharedString::from(format!("sticker-img-{}", sticker.id)))
+                        .size(px(CELL - 12.0))
+                        .into_any_element(),
+                    None => div()
+                        .text_size(px(t.size.caption))
+                        .child(sticker.name.to_string())
+                        .into_any_element(),
+                };
+                let picked = sticker.clone();
+                let id = sticker.id;
+                let doomed = sticker.clone();
+                div()
+                    .id(SharedString::from(format!("sticker-{i}-{j}")))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(sticker.name.to_string()))
+                    .map(reachable)
+                    .relative()
+                    .size(px(CELL))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(t.radius.sm))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c.hover))
+                    .focus_visible(|s| s.border_1().border_color(c.focus_ring))
+                    .tooltip(Tooltip::builder(sticker.name.to_string(), t))
+                    .child(face)
+                    .when(!removable, |d| {
+                        d.on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(StickerEvent::Picked(picked.clone()))
+                        }))
+                    })
+                    .when(removable, |d| {
+                        d.child(
+                            div().absolute().top(px(2.0)).right(px(2.0)).child(
+                                danger_icon_button(
+                                    SharedString::from(format!("sticker-remove-{id}")),
+                                    Icon::Delete,
+                                    "Delete",
+                                    &t,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.remove(collection, &doomed, cx),
+                                )),
+                            ),
+                        )
+                    })
+            });
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(2.0))
+            .children(cells)
+            .into_any_element()
+    }
 }
 
 impl Render for StickerShelves {
@@ -359,7 +409,7 @@ impl Render for StickerShelves {
         let shelves: Vec<AnyElement> = (0..self.shelves.len())
             .map(|i| self.render_shelf(i, cx))
             .collect();
-        let edit_label = if self.editing { "Done" } else { "Edit" };
+        let edit_label = if self.header.editing { "Done" } else { "Edit" };
         div()
             .flex()
             .flex_col()
@@ -385,13 +435,13 @@ impl Render for StickerShelves {
                     .child(
                         crate::form::link("sticker-edit", edit_label, c.accent_text, &t).on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.editing = !this.editing;
+                                this.header.toggle_editing();
                                 cx.notify();
                             }),
                         ),
                     ),
             )
-            .children(self.error.clone().map(|e| {
+            .children(self.header.error.clone().map(|e| {
                 div()
                     .text_size(px(t.size.caption))
                     .text_color(c.danger)
@@ -453,6 +503,55 @@ mod tests {
         assert!(matches("Thumbs Up", "s up"));
         assert!(matches("Ünïcode", "ünï"));
         assert!(!matches("Thumbs Up", "down"));
+    }
+
+    #[test]
+    fn edit_and_done_clear_an_old_error() {
+        let mut header = Header {
+            editing: false,
+            error: Some("That file is larger than the server takes.".into()),
+        };
+        header.toggle_editing();
+        assert_eq!(
+            header,
+            Header {
+                editing: true,
+                error: None
+            },
+            "Edit shows the remove buttons, and the old error goes"
+        );
+        header.error = Some("Couldn't remove it.".into());
+        header.toggle_editing();
+        assert_eq!(
+            header,
+            Header::default(),
+            "Done hides them and clears it too"
+        );
+    }
+
+    #[test]
+    fn an_empty_shelf_says_no_match_while_searching() {
+        let ws = Stickers::Workspace(WorkspaceId::new());
+        assert_eq!(shelf_note(ws, 0, 0, false), Some("No stickers here yet."));
+        assert_eq!(
+            shelf_note(Stickers::Mine, 0, 0, false),
+            Some("Add an image to make your first sticker.")
+        );
+        assert_eq!(shelf_note(ws, 0, 0, true), Some("No matching stickers."));
+        assert_eq!(
+            shelf_note(Stickers::Mine, 0, 0, true),
+            Some("No matching stickers.")
+        );
+    }
+
+    #[test]
+    fn a_shelf_with_matches_shows_its_stickers() {
+        assert_eq!(shelf_note(Stickers::Mine, 3, 3, false), None);
+        assert_eq!(shelf_note(Stickers::Mine, 3, 1, true), None);
+        assert_eq!(
+            shelf_note(Stickers::Mine, 3, 0, true),
+            Some("No matching stickers.")
+        );
     }
 
     #[test]

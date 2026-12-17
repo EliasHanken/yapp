@@ -29,8 +29,13 @@ use yapp_server::calls::JoinPause;
 use yapp_server::testing::{add_member, insert_user};
 
 const CALLS: &[&str] = &["resume.v1", "voice.v1", "calls.v1"];
+/// How long to listen to be sure a frame doesn't come.
 const QUIET: Duration = Duration::from_millis(300);
-const WAIT: Duration = Duration::from_secs(3);
+/// How long a frame that must come may take. Every wait returns as soon as its frame
+/// is there, so only a failing test waits this long, and it is generous on purpose: a
+/// frame can depend on the database (a call's record is written in a transaction by a
+/// background task before it's sent), and a loaded CI runner once took over 3 s (#109).
+const WAIT: Duration = Duration::from_secs(30);
 
 impl Ctx {
     /// The conversation between `token`'s user and `with`.
