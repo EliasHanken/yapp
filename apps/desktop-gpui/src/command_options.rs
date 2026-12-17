@@ -105,15 +105,15 @@ impl Shell {
         let Some(form) = self.composer_mut(target).and_then(|c| c.options.as_mut()) else {
             return false;
         };
-        // Something typed, or ↑ ↓ moved through the list: Tab and Enter take from it.
-        let typed = !form.focused_value().trim().is_empty() || form.chose();
-        let chosen = candidates.get(form.highlighted().min(candidates.len().saturating_sub(1)));
+        // The row drawn lit (the best match once typed, or where ↑ ↓ went) is what Tab
+        // and Enter take; with none lit, Tab goes on and Enter runs.
+        let chosen = form.lit(candidates.len()).and_then(|at| candidates.get(at));
         match key {
             ListKey::Up | ListKey::Down => {
                 let by = if key == ListKey::Up { -1 } else { 1 };
                 form.move_highlight(by, candidates.len());
             }
-            ListKey::Tab | ListKey::Enter if typed && chosen.is_some() => {
+            ListKey::Tab | ListKey::Enter if chosen.is_some() => {
                 if let Some(chosen) = chosen {
                     form.take(chosen);
                 }
@@ -170,16 +170,13 @@ impl Shell {
 
     /// What `target`'s pills send, or the name of a required one left empty.
     pub(crate) fn option_inputs(
-        &mut self,
+        &self,
         target: ComposeTarget,
     ) -> Result<Vec<OptionInputDto>, String> {
-        let Some(form) = self.composer_mut(target).and_then(|c| c.options.as_mut()) else {
+        let Some(form) = self.composer(target).and_then(|c| c.options.as_ref()) else {
             return Ok(Vec::new());
         };
-        if let Some(missing) = form.missing() {
-            return Err(missing.to_owned());
-        }
-        Ok(form.inputs(local_time::now(), local_time::typed_instant))
+        form.to_send(local_time::now(), local_time::typed_instant)
     }
 
     /// What the focused pill's list offers: the workspace's people, the channels here.
@@ -318,13 +315,13 @@ impl Shell {
         }
         let t = self.theme;
         let c = t.colors;
-        let lit = form.highlighted().min(candidates.len() - 1);
+        let lit = form.lit(candidates.len());
         let rows = candidates.into_iter().enumerate().map(|(i, candidate)| {
             div()
                 .id(("option-candidate", i))
                 .role(Role::ListBoxOption)
                 .aria_label(SharedString::from(candidate.label.clone()))
-                .aria_selected(i == lit)
+                .aria_selected(Some(i) == lit)
                 .flex()
                 .items_center()
                 .gap(Theme::space(2))
@@ -332,8 +329,16 @@ impl Shell {
                 .px(Theme::space(2))
                 .rounded(px(t.radius.sm))
                 .cursor_pointer()
-                .when(i == lit, |d| d.bg(c.hover))
-                .hover(|s| s.bg(c.hover))
+                // Lit only from the form (the pointer moves it there), so the row
+                // drawn lit is always the one Enter takes.
+                .when(Some(i) == lit, |d| d.bg(c.hover))
+                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    let form = this.composer_mut(target).and_then(|c| c.options.as_mut());
+                    if let Some(form) = form.filter(|_| *over) {
+                        form.point_at(i);
+                        cx.notify();
+                    }
+                }))
                 .child(div().text_color(c.text).child(candidate.label.clone()))
                 .children(candidate.detail.clone().map(|detail| {
                     div()

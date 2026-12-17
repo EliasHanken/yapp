@@ -105,14 +105,76 @@ pub fn split_line(kinds: &[OptionKind], text: &str, now: PrimitiveDateTime) -> V
 
 /// How many of `words` (at least one) read as a time.
 fn time_words(words: &[&str], now: PrimitiveDateTime) -> usize {
-    (1..=words.len().min(MAX_TIME_WORDS))
-        .rev()
-        .find(|&n| {
-            let typed = words[..n].join(" ");
-            OffsetDateTime::parse(&typed, &Rfc3339).is_ok()
-                || matches!(parse_when(&typed, now), Ok(_) | Err(WhenError::Past))
-        })
-        .unwrap_or(1)
+    time_prefix(words, now).unwrap_or(1)
+}
+
+/// How many of the first `words` read as a time, the most that do; `None` if none.
+pub fn time_prefix(words: &[&str], now: PrimitiveDateTime) -> Option<usize> {
+    (1..=words.len().min(MAX_TIME_WORDS)).rev().find(|&n| {
+        let typed = words[..n].join(" ");
+        OffsetDateTime::parse(&typed, &Rfc3339).is_ok()
+            || matches!(parse_when(&typed, now), Ok(_) | Err(WhenError::Past))
+    })
+}
+
+/// Words that may follow a time to say it more exactly ("tomorrow" "at" "9" "am").
+const TIME_WORDS: [&str; 33] = [
+    "am",
+    "pm",
+    "a.m.",
+    "p.m.",
+    "at",
+    "in",
+    "next",
+    "m",
+    "min",
+    "mins",
+    "minute",
+    "minutes",
+    "h",
+    "hr",
+    "hrs",
+    "hour",
+    "hours",
+    "d",
+    "day",
+    "days",
+    "week",
+    "weeks",
+    "today",
+    "tomorrow",
+    "tonight",
+    "morning",
+    "afternoon",
+    "evening",
+    "noon",
+    "midnight",
+    "tmr",
+    "tmrw",
+    "weekday",
+];
+/// The days of the week, which may follow a time word too ("next friday").
+const WEEKDAYS: [&str; 7] = [
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+];
+
+/// Whether `word`, perhaps only begun, could still be part of a time: a number, or the
+/// start of a word times use. While typing a time, a word that can't be is the next
+/// option's.
+pub fn may_continue_time(word: &str) -> bool {
+    let word = word.to_lowercase();
+    word.is_empty()
+        || word.starts_with(|c: char| c.is_ascii_digit())
+        || TIME_WORDS
+            .iter()
+            .chain(&WEEKDAYS)
+            .any(|w| w.starts_with(&word))
 }
 
 /// Why a value can't be its option's.
@@ -230,6 +292,22 @@ mod tests {
 
     /// A Wednesday afternoon.
     const NOW: PrimitiveDateTime = datetime!(2026-12-16 14:10);
+
+    #[test]
+    fn a_word_that_cant_go_on_a_time_ends_it() {
+        let words = |t: &'static str| t.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(time_prefix(&words("tomorrow 9:00 water"), NOW), Some(2));
+        assert_eq!(time_prefix(&words("in 2 hours"), NOW), Some(3));
+        assert_eq!(time_prefix(&words("water"), NOW), None);
+        for more in [
+            "9", "9:3", "a", "am", "p", "at", "min", "hou", "w", "wed", "mor", "noon",
+        ] {
+            assert!(may_continue_time(more), "{more}");
+        }
+        for word in ["wa", "water", "stretch", "@bob", "#general", "plants"] {
+            assert!(!may_continue_time(word), "{word}");
+        }
+    }
 
     #[test]
     fn a_kind_reads_from_its_name() {
