@@ -269,6 +269,15 @@ beta plan's.
      - `a_translocated_app_asks_to_be_moved` (macOS)
      - `an_unwritable_install_offers_a_download_link`
      - `a_bundle_that_fails_codesign_is_not_swapped` (macOS, with a fake codesign)
+     - `a_second_update_before_a_restart_waits_for_the_restart`: once swapped, the app
+       runs from the one set aside, so `Installer` swaps nothing more until a restart
+       (`SwapError::RestartPending`), and a path the running app is at is never removed
+       (`System::is_running`; on Unix by file identity taken at start).
+     - `a_leftover_that_cant_be_removed_is_stepped_around`: spare names `.old-1` …
+       `.old-9`; with every one stuck, the download link
+       (`ManualReason::LeftoverInTheWay`).
+     - `can_swap` is asked before downloading, so an app that can't update itself
+       fetches nothing.
 6. **The UI** (desktop).
    - Settings → About: the channel picker, "Check now", and the state (up to date,
      downloading, "Restart to update", "update information expired").
@@ -290,8 +299,12 @@ beta plan's.
    - `scripts/release-macos.sh` builds with `YAPP_TEAM_ID` set to the team ID in
      `YAPP_SIGN_IDENTITY` (the `(…)` at its end), so a signed release requires its
      updates to be signed by our team (`CodeRequirement::OurTeam`, a `codesign -R`
-     designated requirement). Dev and ad-hoc builds have none: they check signatures
-     strictly but accept any team, and Settings › About says "unsigned build".
+     designated requirement that also pins the bundle id `dev.yapp.desktop`). A macOS
+     build without a team ID doesn't update itself: it offers the download page
+     (`ManualReason::UnsignedBuild`), and Settings › About says "unsigned build". Only a
+     build made with `YAPP_UPDATER_DEV` set (dev and tests) accepts any valid signature,
+     since an ad-hoc one passes `codesign --verify --strict`. #222's `release-macos.sh`
+     doesn't set `YAPP_TEAM_ID` yet: added with this step.
    - **Publishing order:** upload the download first, then the `.json.sig`, then the
      `.json` (or both to new names and switch atomically, if the host can; *to
      verify*). The app fetches the manifest and then its signature, so a check made

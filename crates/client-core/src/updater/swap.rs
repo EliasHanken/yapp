@@ -34,13 +34,21 @@ pub enum InstallKind {
 /// What a new macOS bundle's code signature must satisfy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodeRequirement {
-    /// Signed by our Apple team: `codesign -R` with the designated requirement
-    /// `anchor apple generic and certificate leaf[subject.OU] = "<team>"`.
+    /// A release: signed by our Apple team, as our app. `codesign -R` with the
+    /// designated requirement `anchor apple generic and identifier "dev.yapp.desktop"
+    /// and certificate leaf[subject.OU] = "<team>"`.
     OurTeam(String),
-    /// Any valid signature, checked strictly: dev and ad-hoc builds, which have no
-    /// team ID. Settings › About says "unsigned build".
+    /// Dev and test builds only (built with `YAPP_UPDATER_DEV` set): any valid
+    /// signature, checked strictly. An ad-hoc signature passes, so never in a release.
     AnyValidSignature,
+    /// Built without a team ID: the app doesn't update itself on macOS (it offers the
+    /// download page), since without our team nothing ties the new bundle to us.
+    /// Settings › About says "unsigned build".
+    Unsigned,
 }
+
+/// The release app's bundle identifier (`packaging/macos/Info.plist`).
+pub const BUNDLE_ID: &str = "dev.yapp.desktop";
 
 /// The team ID this build was made with: `YAPP_TEAM_ID` at compile time, set by
 /// `scripts/release-macos.sh` for signed releases. A malformed one fails the build.
@@ -70,11 +78,17 @@ const fn is_team_id(text: &str) -> bool {
 }
 
 impl CodeRequirement {
-    /// What this build requires: its team, if it was built with one.
+    /// What this build requires: its team, if it was built with one; any valid
+    /// signature in a dev build; else it doesn't update itself.
     pub fn of_this_build() -> CodeRequirement {
-        BUILD_TEAM_ID
-            .and_then(CodeRequirement::team)
-            .unwrap_or(CodeRequirement::AnyValidSignature)
+        match (
+            BUILD_TEAM_ID.and_then(CodeRequirement::team),
+            option_env!("YAPP_UPDATER_DEV"),
+        ) {
+            (Some(ours), _) => ours,
+            (None, Some(_)) => CodeRequirement::AnyValidSignature,
+            (None, None) => CodeRequirement::Unsigned,
+        }
     }
 
     /// Our team `id`, if it is one (ten capital letters or digits).
@@ -91,9 +105,9 @@ impl CodeRequirement {
     pub fn designated(&self) -> Option<String> {
         match self {
             CodeRequirement::OurTeam(team) => Some(format!(
-                "anchor apple generic and certificate leaf[subject.OU] = \"{team}\""
+                "anchor apple generic and identifier \"{BUNDLE_ID}\" and certificate leaf[subject.OU] = \"{team}\""
             )),
-            CodeRequirement::AnyValidSignature => None,
+            CodeRequirement::AnyValidSignature | CodeRequirement::Unsigned => None,
         }
     }
 }
@@ -122,6 +136,14 @@ impl Install {
         Install { required, ..self }
     }
 
+    pub fn kind(&self) -> InstallKind {
+        self.kind
+    }
+
+    pub fn app(&self) -> &Path {
+        &self.app
+    }
+
     fn dir(&self) -> &Path {
         self.app.parent().unwrap_or(Path::new("."))
     }
@@ -136,14 +158,27 @@ impl Install {
         self.dir().join(format!(".{name}.{suffix}"))
     }
 
-    fn staged(&self) -> PathBuf {
-        self.beside("new")
+    /// Where a new app is unpacked, then each spare name if a leftover there can't be
+    /// removed.
+    fn staged(&self) -> Vec<PathBuf> {
+        self.spares("new")
     }
 
-    fn aside(&self) -> PathBuf {
-        self.beside("old")
+    /// Where the old app is moved, and its spare names.
+    fn aside(&self) -> Vec<PathBuf> {
+        self.spares("old")
+    }
+
+    fn spares(&self, suffix: &str) -> Vec<PathBuf> {
+        std::iter::once(self.beside(suffix))
+            .chain((1..SPARE_NAMES).map(|n| self.beside(&format!("{suffix}-{n}"))))
+            .collect()
     }
 }
+
+/// How many names a staged or set-aside app may take (`.YAPP.app.old`, then
+/// `.YAPP.app.old-1` …), so one leftover that can't be removed doesn't block updates.
+const SPARE_NAMES: usize = 10;
 
 /// Why the app can't update itself in place: it offers the download page instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,12 +190,20 @@ pub enum ManualReason {
     ReadOnly,
     /// The app isn't where it says (not run from an AppImage, say).
     NotInstalled,
+    /// A macOS build without our team ID ("unsigned build"): see
+    /// [`CodeRequirement::Unsigned`].
+    UnsignedBuild,
+    /// Leftovers from earlier updates that can't be removed fill every spare name.
+    LeftoverInTheWay,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SwapError {
     #[error("this app can't update itself here")]
     Manual(ManualReason),
+    /// An update is already in and the app runs from the one set aside: restart first.
+    #[error("an update is waiting for a restart")]
+    RestartPending,
     #[error("the update couldn't be unpacked: {0}")]
     Unpack(String),
     #[error("the update's code signature didn't check out: {0}")]
@@ -180,6 +223,9 @@ pub trait System {
     /// Remove a file or a directory with everything in it; nothing there is fine.
     fn remove(&self, path: &Path) -> io::Result<()>;
     fn exists(&self, path: &Path) -> bool;
+    /// Whether the running app is at `path` now (after a swap, the one set aside). Such
+    /// a path is never removed.
+    fn is_running(&self, path: &Path) -> bool;
     /// Whether this user can create files in `dir`, without asking for a password.
     fn can_write(&self, dir: &Path) -> bool;
     /// macOS: whether `app` runs from a translocated copy.
@@ -192,24 +238,53 @@ pub trait System {
     fn make_executable(&self, path: &Path) -> io::Result<()>;
 }
 
+/// One app's updates from start to restart: once an update is swapped in, the app runs
+/// from the one set aside until it restarts, so nothing is swapped again; the app offers
+/// "Restart to update".
+#[derive(Debug)]
+pub struct Installer {
+    install: Install,
+    swapped: bool,
+}
+
+impl Installer {
+    pub fn new(install: Install) -> Installer {
+        Installer {
+            install,
+            swapped: false,
+        }
+    }
+
+    pub fn install(&self) -> &Install {
+        &self.install
+    }
+
+    /// An update is in: the next start runs it.
+    pub fn waiting_for_restart(&self) -> bool {
+        self.swapped
+    }
+
+    /// [`swap`] once; after that, [`SwapError::RestartPending`] (and `download` removed).
+    pub fn swap(&mut self, sys: &dyn System, download: &Path) -> Result<(), SwapError> {
+        if self.swapped {
+            let _ = sys.remove(download);
+            return Err(SwapError::RestartPending);
+        }
+        swap(sys, &self.install, download)?;
+        self.swapped = true;
+        Ok(())
+    }
+}
+
 /// Swap the update at `download` in for `install`. On success the new app is in place
 /// and starts on the next launch ("Restart to update"); on any failure the old app is
 /// where it was (or, if even that failed, [`SwapError::Stranded`] says where), and
-/// nothing half-made is left.
+/// nothing half-made is left. The download is removed, unless it became the app.
 pub fn swap(sys: &dyn System, install: &Install, download: &Path) -> Result<(), SwapError> {
-    if install.kind == InstallKind::MacBundle && sys.is_translocated(&install.app) {
-        return Err(SwapError::Manual(ManualReason::Translocated));
-    }
-    if !sys.can_write(install.dir()) {
-        return Err(SwapError::Manual(ManualReason::ReadOnly));
-    }
-    if !sys.exists(&install.app) {
-        return Err(SwapError::Manual(ManualReason::NotInstalled));
-    }
-    let result = match install.kind {
+    let result = can_swap(sys, install).and_then(|()| match install.kind {
         InstallKind::LinuxAppImage => swap_appimage(sys, install, download),
         InstallKind::MacBundle | InstallKind::WindowsExe => swap_aside(sys, install, download),
-    };
+    });
     // A fresh download is fetched for the next try; this one is done with, unless it
     // became the app (an AppImage).
     let became_the_app = install.kind == InstallKind::LinuxAppImage && result.is_ok();
@@ -217,6 +292,41 @@ pub fn swap(sys: &dyn System, install: &Install, download: &Path) -> Result<(), 
         let _ = sys.remove(download);
     }
     result
+}
+
+/// Whether `install` can update itself here; asked before downloading, so an app that
+/// can't gets the download link without fetching anything.
+pub fn can_swap(sys: &dyn System, install: &Install) -> Result<(), SwapError> {
+    let manual = |reason| Err(SwapError::Manual(reason));
+    if install.kind == InstallKind::MacBundle {
+        if install.required == CodeRequirement::Unsigned {
+            return manual(ManualReason::UnsignedBuild);
+        }
+        if sys.is_translocated(&install.app) {
+            return manual(ManualReason::Translocated);
+        }
+    }
+    if install.kind != InstallKind::LinuxAppImage
+        && install.aside().iter().any(|p| sys.is_running(p))
+    {
+        return Err(SwapError::RestartPending);
+    }
+    if !sys.can_write(install.dir()) {
+        return manual(ManualReason::ReadOnly);
+    }
+    if !sys.exists(&install.app) {
+        return manual(ManualReason::NotInstalled);
+    }
+    Ok(())
+}
+
+/// The first of `names` that is free, removing a leftover there if it can (never the
+/// running app).
+fn free_name(sys: &dyn System, names: Vec<PathBuf>) -> Result<PathBuf, SwapError> {
+    names
+        .into_iter()
+        .find(|p| !sys.exists(p) || (!sys.is_running(p) && sys.remove(p).is_ok() && !sys.exists(p)))
+        .ok_or(SwapError::Manual(ManualReason::LeftoverInTheWay))
 }
 
 /// The AppImage is the download: one rename over the old one.
@@ -228,10 +338,9 @@ fn swap_appimage(sys: &dyn System, install: &Install, download: &Path) -> Result
 
 /// Unpack beside the app, check it, move the old one aside, move the new one in.
 fn swap_aside(sys: &dyn System, install: &Install, download: &Path) -> Result<(), SwapError> {
-    let (staged, aside) = (install.staged(), install.aside());
-    // Leftovers from an earlier try that didn't finish.
-    let _ = sys.remove(&staged);
-    let _ = sys.remove(&aside);
+    // Past leftovers from an earlier try that didn't finish.
+    let staged = free_name(sys, install.staged())?;
+    let aside = free_name(sys, install.aside())?;
     if let Err(e) = sys.unpack(download, install.kind, &staged) {
         let _ = sys.remove(&staged);
         return Err(SwapError::Unpack(e));
@@ -256,17 +365,72 @@ fn swap_aside(sys: &dyn System, install: &Install, download: &Path) -> Result<()
     Ok(())
 }
 
-/// On start: remove what the last swap set aside, now that the old app isn't running.
+/// On start: remove what the last swap set aside and any half-made leftovers, now that
+/// the old app isn't running (never the running app). What can't be removed is stepped
+/// around by the next swap.
 pub fn finish_previous(sys: &dyn System, install: &Install) {
     if install.kind != InstallKind::LinuxAppImage && sys.exists(&install.app) {
-        let _ = sys.remove(&install.aside());
-        let _ = sys.remove(&install.staged());
+        for leftover in install.aside().into_iter().chain(install.staged()) {
+            if sys.exists(&leftover) && !sys.is_running(&leftover) {
+                let _ = sys.remove(&leftover);
+            }
+        }
     }
 }
 
 /// The real disk and tools. Run only by the app itself, on its own install.
 #[derive(Debug, Default)]
-pub struct RealSystem;
+pub struct RealSystem {
+    running: Option<Running>,
+}
+
+/// The running app's executable as it was at start: where it sits in the app, and
+/// (Unix) which file it is, so it's recognised after a swap moves it.
+#[derive(Debug)]
+struct Running {
+    within_app: PathBuf,
+    #[cfg(unix)]
+    file: (u64, u64),
+}
+
+impl RealSystem {
+    /// For the app running from `install`: made at start, before any swap.
+    pub fn for_this_process(install: &Install) -> RealSystem {
+        match std::env::current_exe() {
+            Ok(exe) => RealSystem::started_from(install, &exe),
+            Err(_) => RealSystem::default(),
+        }
+    }
+
+    /// As if the running app's executable were `exe`, inside `install`'s app (or the app
+    /// itself, for an exe or an AppImage).
+    pub fn started_from(install: &Install, exe: &Path) -> RealSystem {
+        let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+        let (exe, app) = (canonical(exe), canonical(&install.app));
+        let Ok(within_app) = exe.strip_prefix(&app).map(Path::to_owned) else {
+            return RealSystem::default();
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let Ok(meta) = std::fs::metadata(&exe) else {
+                return RealSystem::default();
+            };
+            RealSystem {
+                running: Some(Running {
+                    within_app,
+                    file: (meta.dev(), meta.ino()),
+                }),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            RealSystem {
+                running: Some(Running { within_app }),
+            }
+        }
+    }
+}
 
 impl System for RealSystem {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -287,6 +451,21 @@ impl System for RealSystem {
 
     fn exists(&self, path: &Path) -> bool {
         std::fs::symlink_metadata(path).is_ok()
+    }
+
+    #[cfg(unix)]
+    fn is_running(&self, path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt as _;
+        self.running.as_ref().is_some_and(|r| {
+            std::fs::metadata(path.join(&r.within_app)).is_ok_and(|m| (m.dev(), m.ino()) == r.file)
+        })
+    }
+
+    /// Windows won't remove a running exe (the remove fails and the swap steps around
+    /// it), so no file identity is needed there.
+    #[cfg(not(unix))]
+    fn is_running(&self, _path: &Path) -> bool {
+        false
     }
 
     fn can_write(&self, dir: &Path) -> bool {
