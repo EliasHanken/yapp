@@ -224,8 +224,8 @@ All three simply fail the check. Ours makes these rules explicit and tests them:
 Each step lands with its failing test first, then the code. The test names follow the
 beta plan's.
 
-1. **The manifest and its verification** (`crates/client-core/src/updater/manifest.rs`,
-   pure, no I/O).
+1. **The manifest and its verification** (`crates/updater`, its own crate, pure, no
+   I/O; built 2026-12-17 with steps 2 and 4's rules).
    - Format:
      `{ "channel", "platform", "version", "serial", "issued", "expires", "url", "size", "sha256", "min_version"? }`,
      canonical JSON bytes plus a detached base64 ed25519 signature.

@@ -31,7 +31,9 @@ citing vendor docs. The key findings:
 
 ## Decision
 
-We build our own minimal updater in `client-core`:
+We build our own minimal updater. Its pure logic (the manifest, the rollback and freeze
+rules, the download checks) is its own crate, `crates/updater`, with no I/O, so it is
+tested without a network. `client-core` fetches, stores and calls it:
 
 1. **Manifest:** one JSON manifest per channel and platform
    (`<channel>/<platform>.json`) with `channel`, `platform`, `version`, `serial`,
