@@ -98,4 +98,14 @@ git push origin pr-assets
 `![what it shows](https://github.com/<owner>/<repo>/blob/pr-assets/42/shot.png?raw=true)`
 
 `pr-assets` shares no history with `main` and is never merged; prune it when it grows.
+
+### Who takes them
+
+Only one session drives YAPP Dev at a time: two Claude sessions clicking the same bundle
+collide. So when several agents work in parallel, the agent that builds a change does
+not take screenshots. It writes the on-screen steps in the pull request (what to open,
+what to click, which edge states to try) and leaves the Screenshots section saying so.
+The lead session walks those steps in the sandbox before merging, adds the screenshots
+to the pull request, and sends the founder the ones that show progress. A visible
+change doesn't merge without its screenshots.
 Only the app window and sandbox data: no real names, messages or keys.
