@@ -47,6 +47,9 @@ impl<'de> Deserialize<'de> for Seq {
 pub enum ChannelKind {
     Public,
     Private,
+    /// A kind a newer server knows: the app hides the channel. Never stored or accepted.
+    #[serde(other)]
+    Unknown,
 }
 
 impl ChannelKind {
@@ -55,6 +58,7 @@ impl ChannelKind {
         match self {
             ChannelKind::Public => "public",
             ChannelKind::Private => "private",
+            ChannelKind::Unknown => "unknown",
         }
     }
 
@@ -75,6 +79,10 @@ pub enum ChannelMedium {
     #[default]
     Text,
     Voice,
+    /// A medium a newer server knows (a forum, say): the app hides the channel. Never
+    /// stored or accepted.
+    #[serde(other)]
+    Unknown,
 }
 
 impl ChannelMedium {
@@ -83,6 +91,7 @@ impl ChannelMedium {
         match self {
             ChannelMedium::Text => "text",
             ChannelMedium::Voice => "voice",
+            ChannelMedium::Unknown => "unknown",
         }
     }
 
@@ -116,6 +125,10 @@ pub enum Role {
     /// Manages channels.
     Admin,
     Member,
+    /// A role a newer server knows (a moderator, say): shown as a member, and given no
+    /// power by this build. Never stored or accepted.
+    #[serde(other)]
+    Unknown,
 }
 
 impl Role {
@@ -125,6 +138,15 @@ impl Role {
             Role::Owner => "owner",
             Role::Admin => "admin",
             Role::Member => "member",
+            Role::Unknown => "unknown",
+        }
+    }
+
+    /// How this build shows the role: one it doesn't know reads as a member.
+    pub fn shown(self) -> Role {
+        match self {
+            Role::Unknown => Role::Member,
+            known => known,
         }
     }
 
@@ -153,4 +175,21 @@ pub struct Message {
     pub client_message_id: ClientMessageId,
     pub body: MessageBody,
     pub created_at: OffsetDateTime,
+}
+
+crate::known::known_unless_unknown!(ChannelKind, ChannelMedium, Role);
+
+#[cfg(test)]
+mod known_tests {
+    use super::*;
+    use crate::Known;
+
+    #[test]
+    fn catch_alls_are_never_read_from_storage() {
+        assert_eq!(Role::parse("unknown"), None);
+        assert_eq!(ChannelKind::parse("unknown"), None);
+        assert_eq!(ChannelMedium::parse("unknown"), None);
+        assert!(!Role::Unknown.is_known() && Role::Member.is_known());
+        assert!(!ChannelMedium::Unknown.is_known() && ChannelMedium::Voice.is_known());
+    }
 }

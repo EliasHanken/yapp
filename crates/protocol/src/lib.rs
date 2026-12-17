@@ -3,6 +3,13 @@
 //! JSON over HTTP under `/v1` and a WebSocket gateway at `/v1/gateway`. Clients ignore
 //! unknown server frame types and unknown fields; the golden tests in `tests/golden`
 //! freeze the serialized form.
+//!
+//! **The compatibility rule** (ADR-0007): every enum and tagged union a client decodes
+//! from server output has an `Unknown` catch-all (`#[serde(other)]`), and every place
+//! that reads one handles it (hide it, show it plainly, or skip it). A value a newer
+//! server adds must never fail a whole response, frame or connection. Requests stay
+//! strict: an enum field in a request is decoded with [`strict::known`], so the server
+//! refuses what it doesn't know. `tests/newer_values.rs` holds one test per enum.
 
 pub mod apps;
 pub mod bot;
@@ -15,5 +22,6 @@ pub mod invite;
 pub mod polls;
 pub mod scheduled;
 pub mod share;
+pub mod strict;
 pub mod version;
 pub mod widgets;

@@ -4,6 +4,7 @@ pub mod proxy;
 
 use std::future::Future;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::PgPool;
@@ -11,12 +12,15 @@ use url::Url;
 use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::auth::hash_password;
+use yapp_server::hub::Hub;
 use yapp_server::testing::{Seeded, seed_basic_with_hash};
 
 pub const PW: &str = "pw-e2e-123";
 
 pub struct Env {
     pub srv: Option<RunningServer>,
+    /// The running server's hub, to send its connections what a test needs.
+    pub hub: Arc<Hub>,
     pub addr: SocketAddr,
     pub pool: PgPool,
     pub s: Seeded,
@@ -38,13 +42,11 @@ impl Env {
     #[allow(dead_code)]
     pub async fn with_config(pool: PgPool, config: Config) -> Env {
         let s = seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
-        let srv = spawn(
-            AppState::with_config(pool.clone(), config),
-            "127.0.0.1:0".parse().unwrap(),
-        )
-        .await
-        .unwrap();
+        let state = AppState::with_config(pool.clone(), config);
+        let hub = state.hub.clone();
+        let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
         Env {
+            hub,
             addr: srv.addr,
             srv: Some(srv),
             pool,
@@ -98,12 +100,9 @@ impl Env {
     }
 
     pub async fn start_server(&mut self) {
-        let srv = spawn(
-            AppState::with_config(self.pool.clone(), server_config()),
-            self.addr,
-        )
-        .await
-        .unwrap();
+        let state = AppState::with_config(self.pool.clone(), server_config());
+        self.hub = state.hub.clone();
+        let srv = spawn(state, self.addr).await.unwrap();
         self.srv = Some(srv);
     }
 }

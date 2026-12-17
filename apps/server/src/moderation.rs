@@ -180,7 +180,8 @@ pub async fn ban(
         return Err(AppError::InvalidRequest("you can't ban yourself".into()));
     }
     let allowed = match (actor_role, role_of(&mut tx, target, workspace).await?) {
-        (Role::Member, _) => false,
+        // A role this build doesn't know can't come from the database; no power.
+        (Role::Member | Role::Unknown, _) => false,
         (Role::Owner, _) => true,
         (Role::Admin, target_role) => matches!(target_role, None | Some(Role::Member)),
     };

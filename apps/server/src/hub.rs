@@ -473,6 +473,21 @@ impl Hub {
 
     /// Offer `frame` to the connections `targets` picks; a full queue evicts its
     /// connection (slow consumer).
+    /// Offer `text`, as it is, to every connection of `user`: how a test plays a newer
+    /// server sending what this build doesn't know.
+    #[cfg(feature = "testing")]
+    pub fn send_raw_to_user(&self, user: UserId, text: &str) -> PublishStats {
+        let text = EncodedFrame::from(text.to_owned());
+        let (stats, dead) = {
+            let inner = self.read();
+            let Some(conns) = inner.by_user.get(&user) else {
+                return PublishStats::default();
+            };
+            deliver(conns.iter(), &text)
+        };
+        self.finish(stats, dead)
+    }
+
     fn offer(
         &self,
         frame: &ServerFrame,

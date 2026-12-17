@@ -188,7 +188,7 @@ pub(crate) fn call_line(here: bool, state: CallState, channel: &str) -> CallLine
 /// voice channel, whose speaker icon stands in for the hash everywhere else.
 pub(crate) fn prose_name(ch: &ChannelSummary) -> String {
     match ch.medium {
-        ChannelMedium::Text => format!("#{}", ch.name),
+        ChannelMedium::Text | ChannelMedium::Unknown => format!("#{}", ch.name),
         ChannelMedium::Voice => ch.name.clone(),
     }
 }
@@ -197,8 +197,13 @@ pub(crate) fn prose_name(ch: &ChannelSummary) -> String {
 pub(crate) fn channel_icon(ch: &ChannelSummary) -> Icon {
     match (ch.medium, ch.kind) {
         (ChannelMedium::Voice, _) => Icon::Voice,
-        (ChannelMedium::Text, yapp_domain::ChannelKind::Private) => Icon::PrivateChannel,
-        (ChannelMedium::Text, yapp_domain::ChannelKind::Public) => Icon::Channel,
+        (
+            ChannelMedium::Text | ChannelMedium::Unknown,
+            yapp_domain::ChannelKind::Private | yapp_domain::ChannelKind::Unknown,
+        ) => Icon::PrivateChannel,
+        (ChannelMedium::Text | ChannelMedium::Unknown, yapp_domain::ChannelKind::Public) => {
+            Icon::Channel
+        }
     }
 }
 

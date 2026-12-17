@@ -5,6 +5,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use yapp_domain::Known;
+use yapp_protocol::http::ListWorkspacesResponse;
+
 use crate::api::ApiError;
 use crate::engine::Shared;
 use crate::error::ClientError;
@@ -72,9 +75,61 @@ impl Shared {
     }
 }
 
+/// The list as this build can show it (the compatibility rule, ADR-0007): a channel
+/// of a kind or medium a newer server added (a forum, say) is left out, as one you
+/// can't see, so nothing downstream meets it and its frames find no channel to land
+/// in; your role, if this build doesn't know it, is a member's.
+pub(crate) fn as_this_build_sees_it(mut dir: ListWorkspacesResponse) -> ListWorkspacesResponse {
+    for ws in &mut dir.workspaces {
+        ws.role = ws.role.shown();
+        ws.channels
+            .retain(|ch| ch.kind.is_known() && ch.medium.is_known());
+    }
+    dir
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Seq, WorkspaceId};
+    use yapp_protocol::http::{ChannelDto, WorkspaceDto};
+
+    fn channel(n: u128, kind: ChannelKind, medium: ChannelMedium) -> ChannelDto {
+        ChannelDto {
+            id: ChannelId::from_uuid(uuid::Uuid::from_u128(n)),
+            workspace_id: WorkspaceId::from_uuid(uuid::Uuid::from_u128(100)),
+            name: format!("c{n}"),
+            kind,
+            medium,
+            latest_seq: Seq::ZERO,
+            last_read_seq: Seq::ZERO,
+            topic: String::new(),
+            muted: false,
+        }
+    }
+
+    #[test]
+    fn channels_of_a_kind_or_medium_from_a_newer_server_are_hidden() {
+        let dir = ListWorkspacesResponse {
+            workspaces: vec![WorkspaceDto {
+                id: WorkspaceId::from_uuid(uuid::Uuid::from_u128(100)),
+                name: "w".into(),
+                role: Role::Unknown,
+                channels: vec![
+                    channel(1, ChannelKind::Public, ChannelMedium::Text),
+                    channel(2, ChannelKind::Public, ChannelMedium::Unknown),
+                    channel(3, ChannelKind::Unknown, ChannelMedium::Text),
+                    channel(4, ChannelKind::Private, ChannelMedium::Voice),
+                ],
+            }],
+            direct: Vec::new(),
+        };
+        let seen = as_this_build_sees_it(dir);
+        let ws = &seen.workspaces[0];
+        let names: Vec<&str> = ws.channels.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["c1", "c4"]);
+        assert_eq!(ws.role, Role::Member, "a role this build doesn't know");
+    }
 
     #[tokio::test]
     async fn an_older_fetch_is_not_stored_over_a_newer_one() {

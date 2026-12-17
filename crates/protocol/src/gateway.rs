@@ -325,6 +325,15 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "resync_required",
 ];
 
+/// A frame's type (`t`), whatever it is: for saying which one was skipped.
+pub fn frame_type(text: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Envelope {
+        t: String,
+    }
+    serde_json::from_str::<Envelope>(text).ok().map(|e| e.t)
+}
+
 impl ServerFrame {
     /// Decode a server frame. Returns `Ok(None)` for a frame type this build does not
     /// know (forward compatibility); a known type with an invalid payload is an error.

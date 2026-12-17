@@ -21,8 +21,9 @@ pub fn status_line(poll: &PollDto, now: OffsetDateTime) -> String {
     let count = match (poll.choice, n) {
         (PollChoice::One, 1) => "1 vote".to_owned(),
         (PollChoice::One, n) => format!("{n} votes"),
-        (PollChoice::Many, 1) => "1 person voted".to_owned(),
-        (PollChoice::Many, n) => format!("{n} people voted"),
+        // `voters` counts people, whatever a newer kind of poll does with votes.
+        (PollChoice::Many | PollChoice::Unknown, 1) => "1 person voted".to_owned(),
+        (PollChoice::Many | PollChoice::Unknown, n) => format!("{n} people voted"),
     };
     if poll.is_closed_at(now) {
         return format!("{count} · Final result");

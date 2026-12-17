@@ -132,7 +132,7 @@ impl Interaction {
             InteractionAction::Button { custom_id, .. }
             | InteractionAction::Select { custom_id, .. }
             | InteractionAction::WidgetButton { custom_id, .. } => split_custom_id(custom_id).1,
-            InteractionAction::Command { .. } => "",
+            InteractionAction::Command { .. } | InteractionAction::Unknown => "",
         }
     }
 

@@ -189,6 +189,7 @@ impl Shared {
         &self,
         dir: ListWorkspacesResponse,
     ) -> Result<(), ClientError> {
+        let dir = crate::directory::as_this_build_sees_it(dir);
         let ahead = self
             .cache
             .upsert_directory(dir.workspaces, dir.direct)
@@ -308,6 +309,7 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     check.tick().await;
     let mut heard = true;
+    let mut skipped = SkippedFrames::default();
     loop {
         let next = tokio::select! {
             n = ws.next() => n,
@@ -346,7 +348,13 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
                         return o;
                     }
                 }
-                Ok(None) => tracing::debug!("ignoring unknown gateway frame"),
+                // A frame type a newer server sends: skipped, and the connection
+                // carries on (the compatibility rule, ADR-0007).
+                Ok(None) => {
+                    if let Some(kind) = skipped.first_time(&t) {
+                        tracing::info!(frame = %kind, "skipping gateway frames of a type this build doesn't know");
+                    }
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, "malformed gateway frame");
                     return Outcome::Retry;
@@ -362,6 +370,21 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
             // Pings are answered by tungstenite while reading; pongs answer our checks.
             _ => {}
         }
+    }
+}
+
+/// The frame types a connection skipped, so each is logged once.
+#[derive(Default)]
+struct SkippedFrames(HashSet<String>);
+
+impl SkippedFrames {
+    /// Most types remembered: past this, more go unlogged.
+    const MAX: usize = 64;
+
+    /// The type of skipped frame `text`, the first time a frame of that type is skipped.
+    fn first_time(&mut self, text: &str) -> Option<String> {
+        let kind = yapp_protocol::gateway::frame_type(text)?;
+        (self.0.len() < Self::MAX && self.0.insert(kind.clone())).then_some(kind)
     }
 }
 
@@ -904,5 +927,32 @@ mod web_origin_tests {
         );
         assert_eq!(web_origin("ftp://chat.example.org"), None);
         assert_eq!(web_origin("not an address"), None);
+    }
+}
+
+#[cfg(test)]
+mod skipped_frames_tests {
+    use super::SkippedFrames;
+
+    #[test]
+    fn each_unknown_frame_type_is_logged_once() {
+        let mut skipped = SkippedFrames::default();
+        let forum = r#"{"t":"forum.post_updated","d":{"x":1}}"#;
+        assert_eq!(
+            skipped.first_time(forum).as_deref(),
+            Some("forum.post_updated")
+        );
+        assert_eq!(skipped.first_time(forum), None, "once");
+        let other = r#"{"t":"future.thing","d":{}}"#;
+        assert_eq!(skipped.first_time(other).as_deref(), Some("future.thing"));
+    }
+
+    #[test]
+    fn it_remembers_a_bounded_number_of_types() {
+        let mut skipped = SkippedFrames::default();
+        for n in 0..SkippedFrames::MAX + 10 {
+            skipped.first_time(&format!(r#"{{"t":"x.{n}","d":{{}}}}"#));
+        }
+        assert_eq!(skipped.0.len(), SkippedFrames::MAX);
     }
 }
