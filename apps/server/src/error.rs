@@ -26,7 +26,7 @@ pub enum AppError {
     Forbidden,
     #[error("invite is invalid, used or expired")]
     InvalidInvite,
-    #[error("this server doesn't let workspace owners make sign-up links")]
+    #[error("sign-up links aren't allowed in this workspace")]
     SignUpOff,
     #[error("username is taken")]
     UsernameTaken,

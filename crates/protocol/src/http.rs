@@ -858,7 +858,8 @@ pub enum ErrorCode {
     Forbidden,
     /// The invite code is unknown, revoked, used up or expired (one answer for all).
     InvalidInvite,
-    /// This server doesn't let workspace owners make links that create accounts.
+    /// Links that create accounts aren't allowed here: the server is off for them, or no
+    /// instance admin allowed this workspace.
     SignUpOff,
     UsernameTaken,
     /// A workspace already has a channel with that name.
