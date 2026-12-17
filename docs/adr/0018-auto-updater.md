@@ -40,7 +40,9 @@ We build our own minimal updater in `client-core`:
 2. **Keys:** the app compiles in two public keys, current and next, and accepts a
    manifest signed by either. Each release after a rotation carries a new next key.
 3. **Rollback and freeze:** the app refuses a manifest whose `version` isn't above the
-   installed one, or whose `serial` isn't above the highest it has seen (stored). It
+   installed one, or whose `serial` isn't above the highest it has seen for that channel
+   and platform (stored per pair: each channel counts its own serials, so one number
+   across channels would starve a tester who moves from beta to stable). It
    also refuses one past its `expires` time, which is at most 14 days after `issued`.
 4. **Download:**
    - only from the update host;

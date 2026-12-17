@@ -82,7 +82,7 @@ TUF names the two attacks that signing alone doesn't stop
 |---|---|---|---|
 | Velopack | Client compares versions (*to verify*) | No expiry documented | **Yes, as documented**: the feed and its hashes are unsigned, so OS code signing is the only barrier left (Authenticode or Gatekeeper, if they check a swapped-in file at all: *to verify*) |
 | Sparkle / WinSparkle | Offers only newer versions; nothing documented against a replayed old appcast | No expiry on the appcast | No, with EdDSA and a signed feed |
-| Our own | **Version floor**: the manifest's `version` must be above the installed one, and its `serial` above the highest the app has seen (stored), so an old signed manifest replays to nothing | **Expiry**: `expires` at most 14 days after `issued`; an expired manifest offers nothing and says so in Settings → About | No, without the key |
+| Our own | **Version floor**: the manifest's `version` must be above the installed one, and its `serial` above the highest the app has seen **for that channel and platform** (stored per pair, since each channel's manifests count on their own), so an old signed manifest replays to nothing | **Expiry**: `expires` at most 14 days after `issued`; an expired manifest offers nothing and says so in Settings → About | No, without the key |
 
 In every option, **whoever holds the signing key can run code on every user's machine**
 (beta plan, Risks). That is the residual in T55.
@@ -237,8 +237,13 @@ beta plan's.
      - `an_expired_manifest_offers_nothing`
      - `a_manifest_for_another_channel_or_platform_is_refused`
      - `a_manifest_with_unknown_fields_is_refused`
-2. **Channel state.** A stored `highest_serial` and `channel`.
-   - Tests: `switching_to_stable_never_downgrades`, `the_serial_survives_a_restart`.
+2. **Channel state.** The chosen `channel`, and a stored `highest_serial` **per
+   (channel, platform)**. Each channel's manifests count their own serials, so one
+   number across channels would make a tester who moves from beta to stable refuse every
+   stable manifest until stable's serial caught up: silently, no updates.
+   - Tests: `switching_to_stable_never_downgrades`,
+     `switching_from_beta_to_stable_still_takes_stable_updates`,
+     `the_serial_survives_a_restart`.
 3. **The check request.** A plain GET of
    `https://<updates host>/<channel>/<platform>.json`, with no cookie, token or device
    id, and a fixed User-Agent with the version only.
@@ -284,7 +289,7 @@ beta plan's.
   - Mitigation:
     - the manifest is ed25519-signed by the founder's offline key, with the next key
       compiled in for rotation;
-    - a version floor plus a stored serial stops rollback, and the expiry (at most 14
+    - a version floor plus a serial stored per channel and platform stops rollback, and the expiry (at most 14
       days) stops freeze;
     - SHA-256 and the announced size for each download;
     - `codesign --verify --strict` before the macOS swap;
