@@ -603,10 +603,7 @@ mod tests {
     fn an_empty_shelf_says_no_match_while_searching() {
         let empty = "No stickers here yet.";
         assert_eq!(shelf_note(empty, 0, 0, false), Some(empty));
-        assert_eq!(
-            shelf_note(empty, 0, 0, true),
-            Some("No matching stickers.")
-        );
+        assert_eq!(shelf_note(empty, 0, 0, true), Some("No matching stickers."));
     }
 
     #[test]
@@ -614,10 +611,7 @@ mod tests {
         let empty = "Add an image to make your first sticker.";
         assert_eq!(shelf_note(empty, 3, 3, false), None);
         assert_eq!(shelf_note(empty, 3, 1, true), None);
-        assert_eq!(
-            shelf_note(empty, 3, 0, true),
-            Some("No matching stickers.")
-        );
+        assert_eq!(shelf_note(empty, 3, 0, true), Some("No matching stickers."));
     }
 
     #[test]
