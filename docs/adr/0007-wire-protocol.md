@@ -37,7 +37,9 @@ negotiation, and to adopt binary codecs only when measurements justify them.
   (`#[serde(other)]`, or a known-type list where serde can't skip the payload), and
   every place that reads one handles it: hide it (a channel of an unknown kind or
   medium), show it plainly (an unknown role reads as a member and grants nothing; an
-  unknown status draws as online), or skip it (a frame type, a bot event). A value a
+  unknown status or presence has no dot and reads "Status unknown", never online,
+  which would claim an availability nobody knows), or skip it (a frame type, a bot
+  event). Never send an unknown value back, and never offer it as a choice. A value a
   newer server adds never fails a whole response, frame or connection; an unknown frame
   type is skipped and logged once per connection. **The server stays strict:** an enum
   field in a request is decoded with `yapp_protocol::strict::known`, so a value it

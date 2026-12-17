@@ -102,7 +102,7 @@ fn an_unknown_role_shows_as_a_member_and_may_not_manage() {
 }
 
 #[test]
-fn a_presence_from_a_newer_server_is_unknown_and_shows_online() {
+fn a_presence_from_a_newer_server_is_unknown_and_never_shows_online() {
     let f = frame(golden_with(
         "frame_presence_set",
         "/d/presence",
@@ -114,7 +114,11 @@ fn a_presence_from_a_newer_server_is_unknown_and_shows_online() {
             presence: Presence::Unknown
         }
     );
-    assert_eq!(Presence::Unknown.shown(true), Status::Online);
+    assert_eq!(
+        Presence::Unknown.shown(true),
+        Status::Unknown,
+        "not claimed online"
+    );
     assert_eq!(Presence::Unknown.shown(false), Status::Offline);
     assert!(!Presence::ALL.contains(&Presence::Unknown), "never offered");
 }

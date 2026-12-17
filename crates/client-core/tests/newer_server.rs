@@ -45,6 +45,11 @@ async fn what_a_newer_server_sends_never_breaks_the_connection(pool: PgPool) {
     assert!(eventually(T, || async { alice.typing_in(ch) == [b] }).await);
     assert_eq!(alice.status_of(b), Status::Unknown, "read, not refused");
     assert_eq!(alice.my_presence(), Presence::Unknown);
+    assert_eq!(
+        alice.my_status(),
+        Status::Unknown,
+        "neither online nor offline, never claimed online"
+    );
     while let Ok(event) = events.try_recv() {
         assert!(
             !matches!(event, ClientEvent::Connection(ref s) if *s != ConnectionState::Online),

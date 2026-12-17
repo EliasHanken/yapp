@@ -15,8 +15,9 @@ pub enum Presence {
     DoNotDisturb,
     /// Connected, but shown to others as offline.
     Invisible,
-    /// A choice a newer app made: shown as online while connected. Never offered,
-    /// stored or accepted.
+    /// A choice a newer app made: its status is unknown while connected (never drawn as
+    /// online, which would claim availability nobody knows). Never offered, stored,
+    /// sent or accepted.
     #[serde(other)]
     Unknown,
 }
@@ -30,8 +31,8 @@ pub enum Status {
     DoNotDisturb,
     #[default]
     Offline,
-    /// A status a newer server shows: drawn as online (the server only sends a status
-    /// other than offline for someone connected).
+    /// A status a newer server shows: neither online nor offline. Drawn with no dot,
+    /// and said as "Status unknown".
     #[serde(other)]
     Unknown,
 }
@@ -48,7 +49,8 @@ impl Presence {
     pub fn shown(self, connected: bool) -> Status {
         match (self, connected) {
             (_, false) | (Presence::Invisible, true) => Status::Offline,
-            (Presence::Online | Presence::Unknown, true) => Status::Online,
+            (Presence::Online, true) => Status::Online,
+            (Presence::Unknown, true) => Status::Unknown,
             (Presence::Idle, true) => Status::Idle,
             (Presence::DoNotDisturb, true) => Status::DoNotDisturb,
         }

@@ -110,10 +110,12 @@ fn readers(others: &[UserDto]) -> String {
 /// within each.
 fn present_first(members: &mut [UserDto], status: impl Fn(&UserDto) -> Status) {
     let rank = |s: Status| match s {
-        Status::Online | Status::Unknown => 0,
+        Status::Online => 0,
         Status::Idle => 1,
         Status::DoNotDisturb => 2,
-        Status::Offline => 3,
+        // Neither here nor gone: after those who are, before those who aren't.
+        Status::Unknown => 3,
+        Status::Offline => 4,
     };
     members.sort_by_cached_key(|u| (rank(status(u)), u.display_name.to_lowercase()));
 }
