@@ -25,10 +25,11 @@ impl Need {
 }
 
 /// Every surface that holds text.
-const SURFACES: [Token; 5] = [
+const SURFACES: [Token; 6] = [
     Token::Bg,
     Token::Sidebar,
     Token::Panel,
+    Token::Raised,
     Token::Hover,
     Token::Selected,
 ];
@@ -43,7 +44,12 @@ fn pairings() -> Vec<(Token, Token, Need)> {
         }
         pairs.push((FocusRing, surface, Need::Mark));
     }
-    for surface in [Bg, Sidebar, Panel, Hover] {
+    // The faintest hints repeat what's said elsewhere (a placeholder's hint, a
+    // command's usage): held to the 3:1 of large or incidental text, on the composer.
+    for surface in [Bg, Raised] {
+        pairs.push((Faint, surface, Need::Mark));
+    }
+    for surface in [Bg, Sidebar, Panel, Raised, Hover] {
         for words in [AccentText, Danger, Success, Warning] {
             pairs.push((words, surface, Need::Words));
         }
@@ -172,6 +178,9 @@ mod tests {
         // too.
         let decorative = [
             Token::Line,
+            Token::Edge,
+            Token::EdgeFocus,
+            Token::Lift,
             Token::Scrim,
             Token::ToastLine,
             Token::FocusGlow,

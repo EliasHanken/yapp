@@ -240,8 +240,13 @@ impl Shell {
         cx.notify();
     }
 
-    /// Send, and the chevron beside it that opens the menu.
-    pub(crate) fn render_send_split(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Send (labelled `label`: Run for a command), and the chevron beside it that opens
+    /// the menu.
+    pub(crate) fn render_send_split(
+        &self,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let open = self.send_menu.is_open();
@@ -250,7 +255,7 @@ impl Shell {
             .flex()
             .items_center()
             .child(
-                crate::composer::send_button(&t)
+                crate::composer::send_button(label, &t)
                     .rounded_r(px(0.0))
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             )
@@ -258,18 +263,20 @@ impl Shell {
                 div()
                     .id("send-options")
                     .role(Role::Button)
-                    .aria_label("Send options")
+                    .aria_label("Send later or silently")
+                    .map(crate::ui::focus::reachable)
                     .h(px(28.0))
-                    .px(px(6.0))
+                    .w(px(24.0))
                     .flex()
                     .items_center()
-                    .rounded_r(px(t.radius.sm))
+                    .justify_center()
+                    .rounded_r(px(7.0))
                     .border_l_1()
-                    .border_color(c.on_strong.opacity(0.25))
+                    .border_color(c.on_strong.opacity(0.22))
                     .bg(c.accent_strong)
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.9))
-                    .child(icon(Icon::Unfold, 14.0, c.on_strong))
+                    .child(icon(Icon::Unfold, 12.0, c.on_strong))
                     .on_click(cx.listener(|this, click, window, cx| {
                         this.toggle_send_menu(SendPage::Main, Some(click), window, cx)
                     })),
@@ -289,7 +296,7 @@ impl Shell {
         let failed = scheduled.iter().any(|m| m.failed.is_some());
         let (glyph, color) = match failed {
             true => (Icon::Failed, c.danger),
-            false => (Icon::Pending, c.soft),
+            false => (Icon::Pending, c.muted),
         };
         let label = SharedString::from(format!("Scheduled ({})", scheduled.len()));
         Some(
@@ -297,12 +304,18 @@ impl Shell {
                 .id("composer-scheduled")
                 .role(Role::Button)
                 .aria_label(label.clone())
+                .map(crate::ui::focus::reachable)
+                .flex_none()
+                .h(px(26.0))
+                .px(Theme::space(2))
                 .flex()
                 .items_center()
-                .gap(Theme::space(1))
+                .gap(px(5.0))
+                .rounded(px(7.0))
+                .text_size(px(t.size.caption))
                 .cursor_pointer()
                 .text_color(color)
-                .hover(|s| s.text_color(c.text))
+                .hover(|s| s.bg(c.hover).text_color(c.text))
                 .child(icon(glyph, 12.0, color))
                 .child(label)
                 .on_click(cx.listener(|this, click, window, cx| {
@@ -315,7 +328,9 @@ impl Shell {
     fn render_send_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let scheduled = self.client.scheduled();
-        let has_text = !self.composer.input.read(cx).text().trim().is_empty();
+        // A command runs: it isn't sent silently or later.
+        let has_text = !self.composer.input.read(cx).text().trim().is_empty()
+            && self.composer.command().is_none();
         let place = |m: &ScheduledMessageDto| self.place_name(m.channel_id);
         let seen = Seen {
             now: crate::local_time::now(),

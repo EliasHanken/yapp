@@ -246,7 +246,7 @@ mod tests {
                 "Insert emoji",
                 "Edit your last message",
                 "Reply to the last message",
-                "/poll <what>"
+                "/poll"
             ]
         );
         assert_eq!(palette.highlighted(), Some(0));
@@ -281,7 +281,7 @@ mod tests {
         let mut palette = open(&registry, &recents);
         assert!(palette.scope_tab(3, &registry, &cx, &recents));
         assert_eq!(palette.scope(), Scope::Apps);
-        assert_eq!(labels(palette.suggestions()), ["/poll <what>"]);
+        assert_eq!(labels(palette.suggestions()), ["/poll"]);
         assert!(palette.scope_tab(2, &registry, &cx, &recents));
         assert_eq!(palette.scope(), Scope::Commands);
         assert!(

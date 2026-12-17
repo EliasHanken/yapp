@@ -51,11 +51,6 @@ impl DraftStore {
         })
     }
 
-    /// Whether `text` is what's kept as `timeline`'s draft.
-    pub(crate) fn is_saved(&self, timeline: Timeline, text: &str) -> bool {
-        self.known.get(&timeline).is_some_and(|known| known == text)
-    }
-
     fn put(&mut self, timeline: Timeline, text: String) {
         if self.known.get(&timeline) == Some(&text) {
             return;
@@ -93,11 +88,7 @@ impl Shell {
         let text = text.to_owned();
         composer.draft_save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
-            let _ = this.update(cx, |this, cx| {
-                this.drafts.put(timeline, text);
-                // "Draft saved" shows.
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, _| this.drafts.put(timeline, text));
         }));
         true
     }
@@ -114,18 +105,21 @@ impl Shell {
         self.close_form(ComposeTarget::Channel, cx);
         self.composer.draft_save = None;
         self.composer.restored_draft = None;
+        // Its command's name with it: the text names it when it comes back.
+        let typed = self.composer.draft_text(cx);
         if let Some(from) = from {
             let (from, to) = (Timeline::Channel(from), Timeline::Channel(to));
             (self.composer.model_mut()).switch(&mut self.parked_drafts, from, to);
         }
+        self.composer.drop_command(cx);
+        self.composer.only_app = None;
         // A list for what was typed there doesn't belong here.
         self.composer.stop_suggesting(cx);
-        let typed = self.composer.input.read(cx).text().to_owned();
         if let Some(from) = from {
-            self.drafts.put(Timeline::Channel(from), typed.clone());
+            self.drafts.put(Timeline::Channel(from), typed);
         }
         let draft = self.drafts.get(&self.client, Timeline::Channel(to));
-        self.restore_draft(ComposeTarget::Channel, &typed, draft, cx);
+        self.restore_draft(ComposeTarget::Channel, draft, cx);
     }
 
     /// The thread just opened: put its draft in its composer.
@@ -134,7 +128,7 @@ impl Shell {
             return;
         };
         let draft = self.drafts.get(&self.client, timeline);
-        self.restore_draft(ComposeTarget::Thread, "", draft, cx);
+        self.restore_draft(ComposeTarget::Thread, draft, cx);
     }
 
     /// The thread is closing: save what's typed in its composer.
@@ -145,25 +139,20 @@ impl Shell {
         self.close_form(ComposeTarget::Thread, cx);
         if let Some(panel) = self.thread.as_mut() {
             panel.composer.draft_save = None;
-            let typed = panel.composer.input.read(cx).text().to_owned();
+            let typed = panel.composer.draft_text(cx);
             self.drafts.put(timeline, typed);
         }
     }
 
-    /// Put `draft` in `target`'s composer, which holds `typed`.
-    fn restore_draft(
-        &mut self,
-        target: ComposeTarget,
-        typed: &str,
-        draft: String,
-        cx: &mut Context<Self>,
-    ) {
-        if draft == typed {
-            return;
-        }
+    /// Put `draft` in `target`'s composer (a command's name in it becomes its chip as
+    /// it goes in).
+    fn restore_draft(&mut self, target: ComposeTarget, draft: String, cx: &mut Context<Self>) {
         let Some(composer) = self.composer_mut(target) else {
             return;
         };
+        if composer.input.read(cx).text() == draft {
+            return;
+        }
         composer
             .input
             .update(cx, |c, cx| c.set_text(draft.clone(), cx));

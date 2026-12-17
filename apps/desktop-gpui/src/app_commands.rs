@@ -1,10 +1,11 @@
-//! Slash commands in the composers: the app's own (`/poll`, #161) everywhere, and the
-//! channel's apps' (M3 slice 5) in the channel itself, a command not being a reply in
-//! a thread. `/` suggests them (the composer's action engine, see `suggestions.rs`);
-//! Tab or Enter takes one by #163's rules (`yapp_client_core::commands`). Enter on a
-//! draft naming an app's sends it to its bot instead of posting it, and the line under
-//! the composer says while the bot is answering, or that it didn't; the app's own opens
-//! its argument form (`command_form.rs`).
+//! Slash commands in the composers: the app's own (`/poll`, `/gif`, #161) where they
+//! work, and the channel's apps' (M3 slice 5) in the channel itself, a command not
+//! being a reply in a thread. `/` suggests them (the composer's action engine, see
+//! `suggestions.rs`); Tab fills one in as a chip (`command_chip.rs`) and Enter runs it,
+//! by #163's rules (`yapp_client_core::commands`). Enter on a draft naming an app's
+//! sends it to its bot instead of posting it, and the line under the composer says
+//! while the bot is answering, or that it didn't; `/poll` opens its argument form
+//! (`command_form.rs`), `/gif` the GIF picker.
 
 use std::time::Duration;
 
@@ -13,8 +14,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use yapp_client_core::commands::{
-    BUILTIN_COMMANDS, BuiltinCommand, Command, Commands, Completion, Enter, Offered, PickedCommand,
-    args_of, complete, name_range, on_enter, with_name,
+    BuiltinCommand, Command, Commands, Completion, Enter, Offered, PickedCommand, args_of,
+    builtin_commands, complete, name_range, on_enter,
 };
 use yapp_client_core::composer::sources::{app_command_action, builtin_command_action};
 use yapp_client_core::composer::{Action, Effect, Section, Session, Suggesting, Trigger};
@@ -68,18 +69,21 @@ impl Chosen {
 enum Owned {
     Message(String),
     Use(Chosen, String),
-    Complete(Chosen),
-    NoSuchCommand(String),
+    /// The one highlighted in the list runs, with what follows its name.
+    Complete(Chosen, String),
+    NoSuchCommand,
     Choose(Vec<Chosen>),
 }
 
 impl Owned {
-    fn of(enter: Enter<'_>) -> Owned {
+    fn of(enter: Enter<'_>, text: &str) -> Owned {
         match enter {
             Enter::Message(text) => Owned::Message(text.to_owned()),
             Enter::Use(command, args) => Owned::Use(Chosen::of(command), args.to_owned()),
-            Enter::Complete(command) => Owned::Complete(Chosen::of(command)),
-            Enter::NoSuchCommand(name) => Owned::NoSuchCommand(name.to_owned()),
+            Enter::Complete(command) => {
+                Owned::Complete(Chosen::of(command), args_of(text).to_owned())
+            }
+            Enter::NoSuchCommand(_) => Owned::NoSuchCommand,
             Enter::Choose(found) => Owned::Choose(found.into_iter().map(Chosen::of).collect()),
         }
     }
@@ -118,11 +122,11 @@ impl Shell {
     /// The commands you may use in `target`'s composer: the app's own everywhere, and
     /// the channel's apps' in the channel itself (a command isn't a reply in a thread).
     pub(crate) fn commands_in(&self, target: ComposeTarget) -> Commands<'_> {
-        let apps = match target {
-            ComposeTarget::Channel => self.commands_here().unwrap_or_default(),
-            ComposeTarget::Thread => &[],
+        let (builtins, apps) = match target {
+            ComposeTarget::Channel => (builtin_commands(false), self.commands_here()),
+            ComposeTarget::Thread => (builtin_commands(true), None),
         };
-        Commands::new(BUILTIN_COMMANDS, apps)
+        Commands::new(builtins, apps.unwrap_or_default())
     }
 
     /// The commands the list over `target`'s composer offers, for #163's rules: those
@@ -153,13 +157,15 @@ impl Shell {
         }
     }
 
-    /// `command` was picked for `target`'s composer: it's the one the draft uses, even if
-    /// another has the same name. An app's: the draft names it and keeps what followed
-    /// the name. The app's own: its arguments open as a form.
+    /// `command` was picked for `target`'s composer (Tab, a click, the palette): it's
+    /// the one the draft uses, even if another has the same name. An app's becomes the
+    /// draft's chip, what was typed after the name its argument. The app's own runs:
+    /// `/poll` opens its form, `/gif` the GIF picker.
     pub(crate) fn use_command(
         &mut self,
         target: ComposeTarget,
         command: Chosen,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.suggestion_recents.note(command.action().key);
@@ -170,15 +176,33 @@ impl Shell {
         let text = composer.input.read(cx).text().to_owned();
         match command {
             Chosen::Builtin(builtin) => {
-                self.open_command_form(target, builtin, args_of(&text), cx);
+                self.run_builtin_command(target, builtin, args_of(&text), window, cx);
             }
             Chosen::App(command) => {
-                composer.picked_command = Some(PickedCommand::of(&command));
-                let typed = with_name(&text, &command.name);
-                composer.input.update(cx, |c, cx| c.set_text(typed, cx));
+                composer.use_command(PickedCommand::of(&command), args_of(&text), cx);
             }
         }
         cx.notify();
+    }
+
+    /// Run one of the app's own commands in `target`'s composer, with `args`.
+    fn run_builtin_command(
+        &mut self,
+        target: ComposeTarget,
+        builtin: BuiltinCommand,
+        args: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if builtin == yapp_client_core::commands::GIF {
+            if let Some(composer) = self.composer_mut(target) {
+                composer.drop_command(cx);
+                composer.input.update(cx, |c, cx| c.clear(window, cx));
+            }
+            self.open_gif_picker(window, cx);
+        } else {
+            self.open_command_form(target, builtin, args, cx);
+        }
     }
 
     /// Ask which of `found`, commands sharing a name, is meant: nothing is taken until
@@ -204,7 +228,12 @@ impl Shell {
 
     /// Tab with commands offered: take the one highlighted, unless the person didn't
     /// choose it and another shares its name; then ask which (#163).
-    pub(crate) fn complete_command(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+    pub(crate) fn complete_command(
+        &mut self,
+        target: ComposeTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let next: Result<Chosen, Vec<Chosen>> =
             match complete(self.offered(target), self.commands_in(target)) {
                 Some(Completion::Take(command)) => Ok(Chosen::of(command)),
@@ -212,16 +241,17 @@ impl Shell {
                 None => return,
             };
         match next {
-            Ok(command) => self.use_command(target, command, cx),
+            Ok(command) => self.use_command(target, command, window, cx),
             Err(found) => self.offer_choice(target, &found, cx),
         }
     }
 
-    /// Enter with `text` in `target`'s composer, for commands: complete a name being
-    /// typed (as Tab), use a command (an app's goes to its bot, the app's own opens its
-    /// form), offer the commands that share a name, or refuse a `/name` nothing here
-    /// has. The text to post as a message if it's none of those (`//text` posts
-    /// `/text`); `None` when it was handled here.
+    /// Enter with `text` (the draft, a chip's name in front) in `target`'s composer, for
+    /// commands: run the one highlighted in the list, use the command (an app's goes to
+    /// its bot, the app's own opens its form or picker), offer the commands that share
+    /// a name, or keep a `/name` nothing here has (the line saying so shows). The text
+    /// to post as a message if it's none of those (`//text` posts `/text`); `None` when
+    /// it was handled here.
     pub(crate) fn command_or_message(
         &mut self,
         target: ComposeTarget,
@@ -229,22 +259,31 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        let picked = self.composer(target)?.picked_command.clone();
+        let picked = self.composer(target)?.command().cloned();
         let commands = self.commands_in(target);
         let enter = on_enter(text, commands, picked.as_ref(), self.offered(target));
-        match Owned::of(enter) {
+        match Owned::of(enter, text) {
             Owned::Message(text) => return Some(text),
-            Owned::Use(Chosen::Builtin(builtin), args) => {
-                self.open_command_form(target, builtin, &args, cx);
+            Owned::Use(command, args) | Owned::Complete(command, args) => {
+                if let Some(composer) = self.composer_mut(target) {
+                    composer.stop_suggesting(cx);
+                }
+                match command {
+                    Chosen::Builtin(builtin) => {
+                        self.run_builtin_command(target, builtin, &args, window, cx)
+                    }
+                    Chosen::App(command) => {
+                        let channel = self.channel?;
+                        self.send_to_app(channel, text, command, args, window, cx);
+                    }
+                }
             }
-            Owned::Use(Chosen::App(command), args) => {
-                let channel = self.channel?;
-                self.send_to_app(channel, text, command, args, window, cx);
-            }
-            Owned::Complete(command) => self.use_command(target, command, cx),
-            Owned::NoSuchCommand(name) => {
-                let line = format!("Nothing here has /{name}. Start with // to post a slash.");
-                self.show_problem_in(target, line);
+            Owned::NoSuchCommand => {
+                // The line in the composer says so, with the name it may have meant.
+                if let Some(composer) = self.composer_mut(target) {
+                    composer.typo_asked = true;
+                    composer.stop_suggesting(cx);
+                }
                 cx.notify();
             }
             Owned::Choose(found) => {
@@ -289,9 +328,9 @@ impl Shell {
                 match result {
                     Ok(Ok(_)) => {
                         // Gone once sent, unless you moved on or wrote something else.
-                        let same = s.composer.input.read(cx).text() == sent;
+                        let same = s.composer.draft_text(cx) == sent;
                         if s.channel == Some(channel) && same {
-                            s.composer.picked_command = None;
+                            s.composer.drop_command(cx);
                             s.composer.input.update(cx, |c, cx| c.clear(window, cx));
                         }
                         s.redraw_when_interactions_change(cx);

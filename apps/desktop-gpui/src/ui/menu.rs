@@ -92,6 +92,7 @@ pub struct MenuItem<A> {
     glyph: Option<Icon>,
     lead: Option<AnyElement>,
     keys: Option<&'static str>,
+    hint: Option<SharedString>,
     checked: Option<bool>,
     danger: bool,
     enabled: bool,
@@ -106,6 +107,7 @@ impl<A> MenuItem<A> {
             glyph: None,
             lead: None,
             keys: None,
+            hint: None,
             checked: None,
             danger: false,
             enabled: true,
@@ -131,9 +133,15 @@ impl<A> MenuItem<A> {
     }
 
     /// The shortcut that does the same, as GPUI writes key bindings (`"mod-z"`).
-    #[allow(dead_code)] // First used by the right-click menus (#144).
     pub fn shortcut(mut self, keys: &'static str) -> Self {
         self.keys = Some(keys);
+        self
+    }
+
+    /// Quiet words at the end that teach the fast way, where it isn't a key: a
+    /// command (`/poll`), what to type (`` ``` ``).
+    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.hint = Some(hint.into());
         self
     }
 
@@ -389,13 +397,19 @@ fn item_row<A>(item: MenuItem<A>, id: SharedString, lit: bool, t: &Theme) -> Sta
                         .child(detail)
                 })),
         )
-        .children(item.keys.map(|keys| {
-            div()
-                .flex_none()
-                .text_size(px(t.size.caption))
-                .text_color(c.muted)
-                .child(shortcut::label(keys))
-        }))
+        .children(
+            (item
+                .keys
+                .map(|keys| SharedString::from(shortcut::label(keys))))
+            .or(item.hint)
+            .map(|hint| {
+                div()
+                    .flex_none()
+                    .text_size(px(t.size.caption))
+                    .text_color(c.muted)
+                    .child(hint)
+            }),
+        )
         .when(item.checked == Some(true), |d| {
             d.child(icon(Icon::Check, 14.0, c.accent))
         })

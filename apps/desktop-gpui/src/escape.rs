@@ -1,6 +1,6 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (a question, a panel, the image viewer, the actions palette, a profile card, a menu (status, Send ▾), an enlarged share, an edit, quick reactions,
-//! suggestions, a command's form, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
+//! press (a question, a panel, the image viewer, the actions palette, a profile card, a menu (status, Send ▾, +, Aa), an enlarged share, an edit, quick reactions,
+//! suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
 
@@ -20,6 +20,10 @@ pub(crate) enum Layer {
     StatusMenu,
     /// The Send ▾ menu (#165).
     SendMenu,
+    /// The composer's + menu.
+    AddMenu,
+    /// The composer's Aa menu.
+    FormatMenu,
     CallDetails,
     EnlargedShare,
     Edit,
@@ -27,6 +31,8 @@ pub(crate) enum Layer {
     Suggestions,
     /// A command's form (`/poll`): back to plain text.
     CommandForm,
+    /// A command being written, its name a chip: cancelled, its text with it.
+    Command,
     DraftGif,
     Reply,
     Thread,
@@ -37,7 +43,7 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 19] = [
+    const TOP_FIRST: [Layer; 22] = [
         Layer::Confirm,
         Layer::Panel,
         Layer::ImageViewer,
@@ -45,12 +51,15 @@ impl Layer {
         Layer::ProfileCard,
         Layer::StatusMenu,
         Layer::SendMenu,
+        Layer::AddMenu,
+        Layer::FormatMenu,
         Layer::CallDetails,
         Layer::EnlargedShare,
         Layer::Edit,
         Layer::QuickReactions,
         Layer::Suggestions,
         Layer::CommandForm,
+        Layer::Command,
         Layer::DraftGif,
         Layer::Reply,
         Layer::Thread,
@@ -78,6 +87,8 @@ impl Shell {
             Layer::ProfileCard => self.close_profile_card(window, cx),
             Layer::StatusMenu => self.status_menu.close(),
             Layer::SendMenu => self.close_send_menu(window, cx),
+            Layer::AddMenu => self.close_add_menu(window, cx),
+            Layer::FormatMenu => self.close_format_menu(window, cx),
             Layer::CallDetails => self.call_details.close(),
             Layer::EnlargedShare => self.enlarged_share = None,
             Layer::Edit => self.cancel_edit(window, cx),
@@ -90,6 +101,7 @@ impl Shell {
                 }
             }
             Layer::CommandForm => self.close_form(self.writing_in(), cx),
+            Layer::Command => self.cancel_command(self.writing_in(), window, cx),
             Layer::DraftGif => self.remove_draft_gif(cx),
             Layer::Reply => {
                 self.cancel_reply(self.writing_in(), cx);

@@ -67,8 +67,16 @@ tokens! {
     sidebar => Sidebar,
     /// The workspace rail at the far left, a step quieter than the sidebar.
     rail => Rail,
-    /// Raised surfaces: menus, dialogs, the composer, cards.
+    /// Raised surfaces: menus, dialogs, cards.
     panel => Panel,
+    /// The composer's surface: one step lighter than the page it sits on.
+    raised => Raised,
+    /// The composer's hairline at rest.
+    edge => Edge,
+    /// The composer's hairline while you write in it: brighter, no colour.
+    edge_focus => EdgeFocus,
+    /// The soft shadow under the composer while you write in it.
+    lift => Lift,
     /// Hairlines between areas and around fields and cards.
     line => Line,
     /// Under the pointer.
@@ -81,6 +89,9 @@ tokens! {
     soft => Soft,
     /// Labels, hints, timestamps, placeholders.
     muted => Muted,
+    /// The quietest words: a hint that repeats what's said elsewhere ("/ commands", a
+    /// command's usage after the caret). Never the only place something is said.
+    faint => Faint,
     /// YAPP's one accent, for marks without words on them: unread dots, ticks, rings.
     accent => Accent,
     /// The accent under words: primary buttons, count badges, a mention of you.
@@ -186,7 +197,13 @@ mod tests {
     #[test]
     fn light_is_light_and_dark_is_dark() {
         let (light, dark) = (Theme::load(false).colors, Theme::load(true).colors);
-        for token in [Token::Bg, Token::Sidebar, Token::Panel, Token::Hover] {
+        for token in [
+            Token::Bg,
+            Token::Sidebar,
+            Token::Panel,
+            Token::Raised,
+            Token::Hover,
+        ] {
             assert!(light.get(token).l > 0.85, "{token:?}");
             assert!(dark.get(token).l < 0.15, "{token:?}");
         }
@@ -209,6 +226,9 @@ mod tests {
     #[test]
     fn only_tints_and_overlays_are_see_through() {
         let see_through = [
+            Token::Edge,
+            Token::EdgeFocus,
+            Token::Lift,
             Token::AccentPill,
             Token::MentionMe,
             Token::Selection,

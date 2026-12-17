@@ -33,9 +33,11 @@ fn person(p: &UserDto) -> Action {
         key: ActionKey::new("person", p.id),
         section: Section::People,
         label: p.display_name.clone(),
+        usage: None,
         detail: Some(format!("@{}", p.username)),
         trailing: None,
         visual: Visual::Person(p.id),
+        heading: None,
         spoken: format!("{} (@{})", p.display_name, p.username),
         keys: None,
         // The username first: it's unique, a display name may not be.

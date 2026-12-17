@@ -3,7 +3,7 @@
 //! see them (for hints).
 
 use time::Time;
-use yapp_domain::{ChannelId, MessageId, Status};
+use yapp_domain::{ChannelId, InstallationId, MessageId, Status};
 
 use crate::cache::Timeline;
 
@@ -57,6 +57,8 @@ pub struct ActionContext {
     /// The wall-clock time, for actions about when (sending later); `None` where no
     /// clock is wanted.
     pub now: Option<time::PrimitiveDateTime>,
+    /// Only this app's commands are offered: the composer's + menu opened `/` for it.
+    pub only_app: Option<InstallationId>,
 }
 
 impl ActionContext {
@@ -67,6 +69,7 @@ impl ActionContext {
             chip: None,
             audience: None,
             now: None,
+            only_app: None,
         }
     }
 

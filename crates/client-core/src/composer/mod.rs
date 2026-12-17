@@ -29,7 +29,7 @@ pub use list::{ListKey, ListNav, ListOutcome, Start};
 pub use model::{Attached, Attachment, Composer, Draft, Drafts, Picked};
 pub use palette::{Palette, PaletteOutcome, context_label};
 pub use preview::{Hint, Preview};
-pub use rank::{MatchKind, best_match, match_kind};
+pub use rank::{MatchKind, best_match, match_kind, typed_prefix};
 pub use recents::Recents;
 pub use registry::{Group, Registry, Suggestions};
 pub use scope::Scope;

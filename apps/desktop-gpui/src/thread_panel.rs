@@ -22,7 +22,9 @@ use crate::mention_pills;
 use crate::message_list::{MessageList, PENDING_GRACE_MS, time_label};
 use crate::selectable_text::SelectableText;
 use crate::shell::{Shell, input_colors};
-use crate::text_input::{Cancel, CaretMoved, Changed, MESSAGE_ROW, Navigate, Submit, TextInput};
+use crate::text_input::{
+    BackspaceAtStart, Cancel, CaretMoved, Changed, MESSAGE_ROW, Navigate, Submit, TextInput,
+};
 use crate::theme::Theme;
 use crate::ui::icon_button::icon_button;
 
@@ -92,6 +94,9 @@ impl Shell {
             }),
             cx.subscribe(&input, |this, _, _: &Changed, cx| {
                 this.composer_typed(ComposeTarget::Thread, cx)
+            }),
+            cx.subscribe(&input, |this, _, _: &BackspaceAtStart, cx| {
+                this.unchip_command(ComposeTarget::Thread, cx)
             }),
             cx.subscribe(&input, |this, input, _: &CaretMoved, cx| {
                 this.selection_moved(&input, cx);
@@ -197,7 +202,7 @@ impl Shell {
         if panel.composer.model().form().is_some() {
             return self.submit_form(ComposeTarget::Thread, window, cx);
         }
-        let draft = panel.composer.input.read(cx).text().to_string();
+        let draft = panel.composer.draft_text(cx);
         let Some(text) = self.command_or_message(ComposeTarget::Thread, &draft, window, cx) else {
             return;
         };
@@ -460,7 +465,6 @@ impl Shell {
             return div().into_any_element();
         };
         let focused = composer.input.focus_handle(cx).is_focused(window);
-        let input = composer.input.clone();
         let hint = match &error {
             Some(e) => div()
                 .text_color(c.danger)
@@ -494,7 +498,12 @@ impl Shell {
                                         .flex()
                                         .items_start()
                                         .gap(Theme::space(2))
-                                        .child(div().flex_1().min_w_0().child(input))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(self.render_text_row(ComposeTarget::Thread)),
+                                        )
                                         .child(
                                             icon_button("thread-emoji", Icon::Emoji, "Emoji", &t)
                                                 .size(px(MESSAGE_ROW))
@@ -521,7 +530,8 @@ impl Shell {
                                             ),
                                         ),
                                 )
-                            }),
+                            })
+                            .children(self.render_typo_line(ComposeTarget::Thread, cx)),
                     ),
             )
             .child(

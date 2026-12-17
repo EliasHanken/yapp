@@ -189,7 +189,19 @@ pub enum Format {
     Link,
 }
 
+/// A code block's fences, put around the selection or the caret.
+pub const CODE_BLOCK: (&str, &str) = ("```\n", "\n```");
+
 impl Format {
+    /// What goes before and after the caret to start `self` with nothing selected
+    /// (the formatting menu): `**` and `**` for bold, a link's brackets and address.
+    pub fn around_caret(self) -> (&'static str, &'static str) {
+        match self {
+            Format::Link => ("[", "](https://)"),
+            other => (other.marker(), other.marker()),
+        }
+    }
+
     fn marker(self) -> &'static str {
         match self {
             Format::Bold => "**",
@@ -979,5 +991,14 @@ mod tests {
             toggled("one\n\n two", 0..9, Format::Bold),
             Some(("**one**\n\n **two**".into(), "**one**\n\n **two**".into()))
         );
+    }
+
+    #[test]
+    fn with_nothing_selected_a_format_goes_around_the_caret() {
+        assert_eq!(Format::Bold.around_caret(), ("**", "**"));
+        assert_eq!(Format::Italic.around_caret(), ("*", "*"));
+        assert_eq!(Format::Code.around_caret(), ("`", "`"));
+        assert_eq!(Format::Link.around_caret(), ("[", "](https://)"));
+        assert!(Format::Link.around_caret().1.contains(LINK_PLACEHOLDER));
     }
 }

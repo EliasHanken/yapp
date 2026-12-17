@@ -83,7 +83,7 @@ impl Shell {
             return;
         };
         composer.stop_suggesting(cx);
-        composer.picked_command = None;
+        composer.drop_command(cx);
         // An edit opens over whatever was being written: kept for after.
         if purpose.edits() && composer.model().form().is_none() {
             composer.form_stash = Some(composer.input.read(cx).text().to_owned());

@@ -70,6 +70,10 @@ pub struct Composer {
     /// A command's arguments being filled in (`/poll`): while it's open, the input edits
     /// its fields instead of the text.
     form: Option<ArgForm>,
+    /// The command the draft uses, shown as a chip before the text (M3 slice 11): the
+    /// text is then its argument. Not kept with a draft: a kept draft's text names it
+    /// (`crate::commands::command_text`), and becomes a chip again when it's back.
+    command: Option<PickedCommand>,
 }
 
 impl Composer {
@@ -102,6 +106,20 @@ impl Composer {
 
     pub fn suggesting_mut(&mut self) -> Option<&mut Suggesting> {
         self.list.as_mut()
+    }
+
+    /// The command the draft uses, if its name became a chip.
+    pub fn command(&self) -> Option<&PickedCommand> {
+        self.command.as_ref()
+    }
+
+    /// Use `command`, or none: the text is its argument. A list open for a `/name`
+    /// closes, the name being done.
+    pub fn set_command(&mut self, command: Option<PickedCommand>) {
+        if command.is_some() && self.list.as_ref().is_some_and(Suggesting::for_command) {
+            self.list = None;
+        }
+        self.command = command;
     }
 
     /// The argument form being filled in, if any.
@@ -137,7 +155,9 @@ impl Composer {
     ) {
         text.clone_into(&mut self.draft.text);
         self.cursor = cursor;
-        self.list = Suggesting::update(self.list.take(), text, cursor, registry, cx, recents);
+        let list = Suggesting::update(self.list.take(), text, cursor, registry, cx, recents);
+        // An argument starting with a slash isn't another command.
+        self.list = list.filter(|l| self.command.is_none() || !l.for_command());
     }
 
     /// Open a choice the person must make (see [`Suggesting::choice`]).
@@ -231,6 +251,8 @@ impl Composer {
         self.list = None;
         // A half-filled form stays behind with the place it was for.
         self.form = None;
+        // The text that comes back names its command, if it has one.
+        self.command = None;
     }
 }
 
@@ -369,9 +391,11 @@ mod tests {
             key: ActionKey::new("builtin", "send-later"),
             section: Section::Commands,
             label: "Send later".into(),
+            usage: None,
             detail: None,
             trailing: None,
             visual: Visual::None,
+            heading: None,
             spoken: "Send later".into(),
             keys: None,
             terms: vec!["Send later".into()],
@@ -487,6 +511,35 @@ mod tests {
             Some("in the thread")
         );
         assert_eq!(drafts.get(b), None, "an empty draft isn't kept");
+    }
+
+    #[test]
+    fn with_a_command_chip_the_text_is_its_argument_not_another_command() {
+        use crate::composer::sources::AppCommands;
+        use crate::composer::sources::testing::command;
+        let roll = [command("roll", "Dice")];
+        let registry = Registry::new().with(AppCommands::new(&roll[..]));
+        let cx = in_channel();
+        let recents = Recents::default();
+        let mut composer = Composer::default();
+        composer.edit("/ro", 3, &registry, &cx, &recents);
+        assert!(composer.suggesting().is_some(), "the name's list");
+        let picked = PickedCommand::of(&roll[0]);
+        composer.set_command(Some(picked.clone()));
+        assert!(composer.suggesting().is_none(), "the name is done");
+        assert_eq!(composer.command(), Some(&picked));
+        composer.edit("/r", 2, &registry, &cx, &recents);
+        assert!(
+            composer.suggesting().is_none(),
+            "an argument, not a command"
+        );
+        let other = Timeline::Channel(ChannelId::new());
+        composer.switch(
+            &mut Drafts::default(),
+            Timeline::Channel(ChannelId::new()),
+            other,
+        );
+        assert_eq!(composer.command(), None, "its text names it when it's back");
     }
 
     #[test]

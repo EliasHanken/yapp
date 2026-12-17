@@ -39,7 +39,8 @@ use crate::selection::{TextPoint, TextSelection};
 use crate::settings::{SettingsEvent, SettingsPanel};
 use crate::status;
 use crate::text_input::{
-    Cancel, CaretMoved, Changed, EmptyUp, InputColors, Navigate, PastedFiles, Submit, TextInput,
+    BackspaceAtStart, Cancel, CaretMoved, Changed, EmptyUp, InputColors, Navigate, PastedFiles,
+    Submit, TextInput,
 };
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
@@ -149,6 +150,12 @@ pub struct Shell {
     pub(crate) send_menu: crate::popover::PopoverToggle,
     pub(crate) send_menu_keys: crate::ui::menu::MenuState,
     pub(crate) send_page: crate::send_menu::SendPage,
+    /// The composer's + menu (M3 slice 11) and its keys.
+    pub(crate) add_menu: crate::popover::PopoverToggle,
+    pub(crate) add_menu_keys: crate::ui::menu::MenuState,
+    /// The composer's Aa (formatting) menu and its keys.
+    pub(crate) format_menu: crate::popover::PopoverToggle,
+    pub(crate) format_menu_keys: crate::ui::menu::MenuState,
     /// A person's profile card, when one is open (#145).
     pub(crate) profile_card: crate::profile_card::ProfileCards,
     /// The poll whose author menu is open (#161).
@@ -348,8 +355,9 @@ impl Shell {
                 this.mark_seen_if_watching(cx);
             }),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
-                // In a command's form, ↑ in an empty field isn't "edit your last".
-                if !this.has_form(ComposeTarget::Channel) {
+                // In a command's form or after its chip, ↑ in an empty field isn't "edit
+                // your last".
+                if !this.has_form(ComposeTarget::Channel) && this.composer.command().is_none() {
                     this.edit_last(window, cx)
                 }
             }),
@@ -358,6 +366,9 @@ impl Shell {
             }),
             cx.subscribe(&composer, |this, _, _: &Changed, cx| {
                 this.composer_typed(ComposeTarget::Channel, cx)
+            }),
+            cx.subscribe(&composer, |this, _, _: &BackspaceAtStart, cx| {
+                this.unchip_command(ComposeTarget::Channel, cx)
             }),
             cx.subscribe(&composer, |this, input, _: &CaretMoved, cx| {
                 this.selection_moved(&input, cx);
@@ -391,6 +402,10 @@ impl Shell {
             send_menu: Default::default(),
             send_menu_keys: crate::ui::menu::MenuState::new(cx),
             send_page: Default::default(),
+            add_menu: Default::default(),
+            add_menu_keys: crate::ui::menu::MenuState::new(cx),
+            format_menu: Default::default(),
+            format_menu_keys: crate::ui::menu::MenuState::new(cx),
             profile_card: Default::default(),
             poll_menu: None,
             poll_menu_keys: crate::ui::menu::MenuState::new(cx),
@@ -938,6 +953,8 @@ impl Shell {
             Layer::Actions => self.actions.is_some(),
             Layer::StatusMenu => self.status_menu.is_open(),
             Layer::SendMenu => self.send_menu.is_open(),
+            Layer::AddMenu => self.add_menu.is_open(),
+            Layer::FormatMenu => self.format_menu.is_open(),
             Layer::ProfileCard => self.profile_card.is_open(),
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()
@@ -950,6 +967,9 @@ impl Shell {
                 .composer(self.writing_in)
                 .is_some_and(|c| c.suggesting()),
             Layer::CommandForm => self.has_form(self.writing_in),
+            Layer::Command => self
+                .composer(self.writing_in)
+                .is_some_and(|c| c.command().is_some()),
             // Not while it's being sent: it can't be taken back then.
             Layer::DraftGif => {
                 !self.sending

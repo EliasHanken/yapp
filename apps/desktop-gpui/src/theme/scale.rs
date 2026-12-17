@@ -22,8 +22,10 @@ pub struct Radius {
     pub sm: f32,
     /// Buttons, fields, menus, toasts.
     pub md: f32,
-    /// Dialogs and the composer.
+    /// Dialogs.
     pub lg: f32,
+    /// The composer.
+    pub xl: f32,
 }
 
 pub const RADIUS: Radius = Radius {
@@ -31,6 +33,7 @@ pub const RADIUS: Radius = Radius {
     sm: 6.0,
     md: 8.0,
     lg: 10.0,
+    xl: 12.0,
 };
 
 /// Type sizes, in px.
@@ -87,7 +90,12 @@ pub const LAYOUT: Layout = Layout {
 // Type and corners grow with their names, checked as the app compiles.
 const _: () =
     assert!(SIZE.caption < SIZE.small && SIZE.small < SIZE.body && SIZE.body < SIZE.title);
-const _: () = assert!(RADIUS.xs < RADIUS.sm && RADIUS.sm < RADIUS.md && RADIUS.md < RADIUS.lg);
+const _: () = assert!(
+    RADIUS.xs < RADIUS.sm
+        && RADIUS.sm < RADIUS.md
+        && RADIUS.md < RADIUS.lg
+        && RADIUS.lg < RADIUS.xl
+);
 
 #[cfg(test)]
 mod tests {

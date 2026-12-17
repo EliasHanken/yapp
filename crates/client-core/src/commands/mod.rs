@@ -2,10 +2,17 @@
 //! Whether a draft is a command rather than a message, and what Tab and Enter do with
 //! the list of commands open over it (#163's rules: a name several have is never
 //! guessed, the person picks). Which commands match what's typed is the composer's
-//! action engine (`composer::sources`). Pure, so the app's views only draw what these
-//! say.
+//! action engine (`composer::sources`). A command being written shows as a chip with
+//! a hint ([`line`]); a name nothing here has is caught before it's posted
+//! ([`spelling`]). Pure, so the app's views only draw what these say.
 
 use std::ops::Range;
+
+mod line;
+mod spelling;
+
+pub use line::{command_text, command_typed, ghost, unchipped, usage_parts};
+pub use spelling::{UnknownCommand, closest, unknown_command};
 
 use yapp_domain::InstallationId;
 use yapp_protocol::interactions::CommandDto;
@@ -48,15 +55,17 @@ pub fn args_of(text: &str) -> &str {
     }
 }
 
-/// One of the app's own commands: built in, offered everywhere you write (a channel, a
-/// conversation, a thread), whatever apps are installed.
+/// One of the app's own commands: built in, offered wherever you write (a channel, a
+/// conversation, and a thread when it works there), whatever apps are installed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinCommand {
     pub name: &'static str,
     /// What it does, in a few words, beside its name in the list.
     pub description: &'static str,
-    /// What may follow its name, as the list shows it.
+    /// What may follow its name, as the list shows it; empty when nothing does.
     pub usage: &'static str,
+    /// Whether it works in a thread's composer too.
+    pub in_threads: bool,
 }
 
 /// `/poll`: ask the people here a question (#161).
@@ -64,10 +73,59 @@ pub const POLL: BuiltinCommand = BuiltinCommand {
     name: "poll",
     description: "Ask the channel",
     usage: "<question>",
+    in_threads: true,
+};
+
+/// `/gif`: find a GIF to send. Not in a thread, whose composer sends text only.
+pub const GIF: BuiltinCommand = BuiltinCommand {
+    name: "gif",
+    description: "Find a GIF to send",
+    usage: "",
+    in_threads: false,
 };
 
 /// The app's own commands.
-pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[POLL];
+pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[POLL, GIF];
+
+/// Those that work in a thread's composer.
+pub const THREAD_COMMANDS: &[BuiltinCommand] = &[POLL];
+
+/// The app's own commands where you write: in a thread (`in_thread`) or not.
+pub fn builtin_commands(in_thread: bool) -> &'static [BuiltinCommand] {
+    match in_thread {
+        true => THREAD_COMMANDS,
+        false => BUILTIN_COMMANDS,
+    }
+}
+
+/// An app here and the commands it has, as the composer's + menu lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppWithCommands<'a> {
+    pub installation_id: InstallationId,
+    /// Its bot's name: what the app is called here.
+    pub name: &'a str,
+    /// Its commands' names, in the order it declared them.
+    pub commands: Vec<&'a str>,
+}
+
+/// Each app among `commands` once, in the order they're listed, with its commands.
+pub fn apps_of(commands: &[CommandDto]) -> Vec<AppWithCommands<'_>> {
+    let mut apps: Vec<AppWithCommands<'_>> = Vec::new();
+    for command in commands {
+        match apps
+            .iter_mut()
+            .find(|a| a.installation_id == command.installation_id)
+        {
+            Some(app) => app.commands.push(&command.name),
+            None => apps.push(AppWithCommands {
+                installation_id: command.installation_id,
+                name: &command.bot.display_name,
+                commands: vec![&command.name],
+            }),
+        }
+    }
+    apps
+}
 
 /// A command a draft can name: the app's own, or an app's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -620,6 +678,35 @@ mod tests {
             None,
             "not offered"
         );
+    }
+
+    #[test]
+    fn a_thread_offers_only_the_commands_that_work_there() {
+        let thread: Vec<&str> = builtin_commands(true).iter().map(|b| b.name).collect();
+        assert_eq!(thread, ["poll"]);
+        let channel: Vec<&str> = builtin_commands(false).iter().map(|b| b.name).collect();
+        assert_eq!(channel, ["poll", "gif"]);
+        for b in BUILTIN_COMMANDS {
+            assert_eq!(THREAD_COMMANDS.contains(b), b.in_threads, "{}", b.name);
+        }
+    }
+
+    #[test]
+    fn each_app_is_listed_once_with_its_commands() {
+        let demo = command("roll", "Demo");
+        let standup = CommandDto {
+            name: "standup".into(),
+            ..demo.clone()
+        };
+        let other = command("poll", "Polls");
+        let all = [demo.clone(), other.clone(), standup];
+        let apps = apps_of(&all);
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].name, "Demo");
+        assert_eq!(apps[0].installation_id, demo.installation_id);
+        assert_eq!(apps[0].commands, ["roll", "standup"]);
+        assert_eq!(apps[1].commands, ["poll"]);
+        assert!(apps_of(&[]).is_empty());
     }
 
     #[test]
