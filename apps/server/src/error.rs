@@ -26,6 +26,9 @@ pub enum AppError {
     Forbidden,
     #[error("invite is invalid, used or expired")]
     InvalidInvite,
+    /// One answer for an unknown user, a wrong code and a used one.
+    #[error("that username and recovery code don't work")]
+    InvalidRecovery,
     #[error("sign-up links aren't allowed in this workspace")]
     SignUpOff,
     #[error("username is taken")]
@@ -89,6 +92,7 @@ impl AppError {
             AppError::WrongPassword => ErrorCode::WrongPassword,
             AppError::Forbidden => ErrorCode::Forbidden,
             AppError::InvalidInvite => ErrorCode::InvalidInvite,
+            AppError::InvalidRecovery => ErrorCode::InvalidRecovery,
             AppError::SignUpOff => ErrorCode::SignUpOff,
             AppError::UsernameTaken => ErrorCode::UsernameTaken,
             AppError::NameTaken => ErrorCode::NameTaken,
@@ -119,6 +123,7 @@ impl AppError {
             AppError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             AppError::WrongPassword | AppError::Forbidden => StatusCode::FORBIDDEN,
             AppError::InvalidInvite => StatusCode::BAD_REQUEST,
+            AppError::InvalidRecovery => StatusCode::UNAUTHORIZED,
             AppError::SignUpOff => StatusCode::FORBIDDEN,
             AppError::UsernameTaken | AppError::NameTaken => StatusCode::CONFLICT,
             AppError::UnknownEndpoint => StatusCode::NOT_FOUND,

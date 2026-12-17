@@ -24,11 +24,11 @@ use yapp_protocol::http::{
     JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse, ListChannelMembersResponse,
     ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
     ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MemberDto,
-    MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto,
-    RateLimitHitDto, RateLimitHitsResponse, RateLimitKind, ReactionsResponse, RegisterRequest,
-    SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
-    StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto,
-    WorkspaceDto,
+    MessageDto, NewRecoveryCodesRequest, OpenDirectRequest, OpenDirectResponse, PostMessageRequest,
+    ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind, ReactionsResponse,
+    RecoverRequest, RecoveryCodesResponse, RegisterRequest, SearchResponse, SessionDto,
+    SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse,
+    ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto, WorkspaceDto,
 };
 use yapp_protocol::share::StartShareRequest;
 use yapp_protocol::version::FEATURES_HEADER;
@@ -230,6 +230,21 @@ pub(crate) async fn register(
 ) -> Result<LoginResponse, ApiError> {
     let resp = http
         .post(join(base, "/v1/accounts"))
+        .json(req)
+        .send()
+        .await
+        .map_err(transport)?;
+    check(resp).await?.json().await.map_err(transport)
+}
+
+/// `POST /v1/account/recover`, with no session.
+pub(crate) async fn recover(
+    http: &reqwest::Client,
+    base: &Url,
+    req: &RecoverRequest,
+) -> Result<LoginResponse, ApiError> {
+    let resp = http
+        .post(join(base, "/v1/account/recover"))
         .json(req)
         .send()
         .await
@@ -1017,6 +1032,23 @@ impl Api {
             .await
             .map_err(transport)?;
         check(resp).await.map(drop)
+    }
+
+    pub(crate) async fn new_recovery_codes(
+        &self,
+        password: &str,
+    ) -> Result<RecoveryCodesResponse, ApiError> {
+        let resp = self
+            .http
+            .post(join(&self.base, "/v1/account/recovery-codes"))
+            .bearer_auth(self.token.expose())
+            .json(&NewRecoveryCodesRequest {
+                password: password.to_owned(),
+            })
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
     }
 
     pub(crate) async fn change_password(&self, current: &str, new: &str) -> Result<(), ApiError> {

@@ -88,7 +88,8 @@ async fn a_newcomer_who_signs_up_lands_in_the_links_channel(pool: PgPool) {
         },
     )
     .await
-    .unwrap();
+    .unwrap()
+    .client;
     // Given only once the workspace list is held here, so the channel is too.
     let mut landing = None;
     assert!(

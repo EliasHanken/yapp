@@ -18,8 +18,8 @@ use yapp_domain::{
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, CreateInviteRequest, CreateWorkspaceInviteRequest, ErrorCode,
-    GifChange, InviteDto, LoginResponse, MemberDto, MessageDto, RegisterRequest, SessionDto,
-    UserDto,
+    GifChange, InviteDto, LoginResponse, MemberDto, MessageDto, RecoverRequest, RegisterRequest,
+    SessionDto, UserDto,
 };
 
 use crate::api::{self, Api, ApiError, Page, Token};
@@ -31,6 +31,7 @@ use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result, UploadKind};
 use crate::paths::{attachments_dir, cache_path, instance_dir};
 use crate::reads::{self, PendingReads};
+use crate::recovery_codes::RecoveryCodes;
 use crate::session::{SavedSession, SessionStorage, TokenStore};
 
 /// How to reach a server and where to keep local data.
@@ -119,6 +120,21 @@ pub struct JoinedWorkspace {
     pub workspace: WorkspaceId,
     /// The channel the link names, if it's still there and public: open it first.
     pub landing: Option<ChannelId>,
+}
+
+/// A new account, signed in, with its recovery codes to show once.
+pub struct SignedUp {
+    pub client: ClientHandle,
+    pub recovery_codes: RecoveryCodes,
+}
+
+impl std::fmt::Debug for SignedUp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignedUp")
+            .field("user", &self.client.user().username)
+            .field("recovery_codes", &self.recovery_codes)
+            .finish()
+    }
 }
 
 /// A new invite. `link` is the secret to share; the server shows it only this once.
@@ -344,8 +360,9 @@ impl ClientHandle {
 
     /// Create an account with an invite, save its session, and start syncing. The
     /// account is created on `config`'s server; an invite link naming another server is
-    /// the caller's to follow.
-    pub async fn register(config: ClientConfig, account: NewAccount<'_>) -> Result<ClientHandle> {
+    /// the caller's to follow. Its recovery codes come with it, this once (none from a
+    /// server that makes none).
+    pub async fn register(config: ClientConfig, account: NewAccount<'_>) -> Result<SignedUp> {
         check_origin(&config.server_origin)?;
         let invite =
             yapp_protocol::invite::parse(account.invite).ok_or(ClientError::NotAnInvite)?;
@@ -361,7 +378,7 @@ impl ClientHandle {
             display_name: display_name.as_str().to_owned(),
             password: password.as_str().to_owned(),
         };
-        let resp = api::register(&http.client, &config.server_origin, &req)
+        let mut resp = api::register(&http.client, &config.server_origin, &req)
             .await
             .map_err(|e| match e {
                 ApiError::Status {
@@ -377,6 +394,44 @@ impl ClientHandle {
                     message,
                     ..
                 } => ClientError::InvalidAccount(message),
+                other => other.into(),
+            })?;
+        let recovery_codes = RecoveryCodes::new(std::mem::take(&mut resp.recovery_codes));
+        let client = Self::signed_in(config, http, resp).await?;
+        Ok(SignedUp {
+            client,
+            recovery_codes,
+        })
+    }
+
+    /// Set a new password with a recovery code, when the old one is forgotten, and sign
+    /// in. Every other session of the account ends. A wrong, used or unknown code and an
+    /// unknown username are all [`ClientError::InvalidRecovery`].
+    pub async fn recover(
+        config: ClientConfig,
+        username: &str,
+        recovery_code: &str,
+        new_password: &str,
+    ) -> Result<ClientHandle> {
+        check_origin(&config.server_origin)?;
+        let new = NewPassword::parse(new_password)
+            .map_err(|e| ClientError::InvalidPassword(e.to_string()))?;
+        let code = yapp_protocol::recovery::canonical(recovery_code)
+            .ok_or(ClientError::InvalidRecovery)?;
+        let http = http_client(&config)?;
+        let req = RecoverRequest {
+            username: username.trim().to_owned(),
+            recovery_code: code,
+            new_password: new.as_str().to_owned(),
+        };
+        let resp = api::recover(&http.client, &config.server_origin, &req)
+            .await
+            .map_err(|e| match e {
+                ApiError::Status {
+                    code: ErrorCode::InvalidRequest,
+                    message,
+                    ..
+                } => ClientError::InvalidPassword(message),
                 other => other.into(),
             })?;
         Self::signed_in(config, http, resp).await
@@ -1418,6 +1473,23 @@ impl ClientHandle {
     }
 
     /// Change the password. Every other session is signed out; this one stays.
+    /// Ten new recovery codes, replacing those not yet used; needs the password.
+    pub async fn new_recovery_codes(&self, password: &str) -> Result<RecoveryCodes> {
+        let fresh = self
+            .shared
+            .api
+            .new_recovery_codes(password)
+            .await
+            .map_err(|e| match e {
+                ApiError::Status {
+                    code: ErrorCode::WrongPassword,
+                    ..
+                } => ClientError::WrongPassword,
+                other => other.into(),
+            })?;
+        Ok(RecoveryCodes::new(fresh.recovery_codes))
+    }
+
     pub async fn change_password(&self, current: &str, new: &str) -> Result<()> {
         let new =
             NewPassword::parse(new).map_err(|e| ClientError::InvalidPassword(e.to_string()))?;

@@ -1,6 +1,9 @@
 {
   "expires_at": "2026-12-20T10:00:00Z",
   "landing_channel_id": "01900000-0000-7000-8000-000000000003",
+  "recovery_codes": [
+    "yapp_r_0000-0000-0000-0001"
+  ],
   "token": "yapp_s_example",
   "user": {
     "display_name": "Alice",

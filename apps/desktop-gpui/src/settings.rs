@@ -33,6 +33,7 @@ mod appearance;
 mod apps;
 mod check;
 mod notifications;
+mod recovery;
 mod safety;
 mod sharing;
 mod sounds;
@@ -181,6 +182,8 @@ pub struct SettingsPanel {
     /// Outcome of the last password change: a confirmation or an error.
     password_result: Option<Result<String, String>>,
     changing: bool,
+    /// Recovery codes: how many are left, and making new ones.
+    recovery: recovery::RecoveryCodesState,
     voice: voice::VoicePage,
     /// Why the last sound setting didn't save.
     sounds_result: Option<String>,
@@ -284,6 +287,12 @@ impl SettingsPanel {
             );
         }
         let voice = voice::VoicePage::new(theme, cx);
+        let recovery = recovery::RecoveryCodesState::new(&theme, cx);
+        subs.push(cx.subscribe_in(
+            &recovery.password,
+            window,
+            |this, _, _: &Submit, window, cx| this.make_new_codes(window, cx),
+        ));
         let mut panel = SettingsPanel {
             theme,
             rt,
@@ -300,6 +309,7 @@ impl SettingsPanel {
             confirm,
             password_result: None,
             changing: false,
+            recovery,
             voice,
             sounds_result: None,
             notifications_result: None,
@@ -312,6 +322,7 @@ impl SettingsPanel {
             _tasks: Vec::new(),
         };
         panel.load_sessions(cx);
+        panel.load_codes_left(cx);
         panel.load_invites_if_admin(cx);
         panel.load_blocked(cx);
         panel
@@ -325,6 +336,9 @@ impl SettingsPanel {
         for input in self.fields() {
             input.update(cx, |i, cx| i.set_colors(colors, cx));
         }
+        self.recovery
+            .password
+            .update(cx, |i, cx| i.set_colors(colors, cx));
         self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
         self.voice.set_theme(theme, cx);
         if let Some(apps) = &self.apps {
@@ -963,7 +977,13 @@ impl Render for SettingsPanel {
         let c = t.colors;
         let content: AnyElement = match self.tab {
             SettingsTab::Profile => self.profile.clone().into_any_element(),
-            SettingsTab::Account => self.render_password(window, cx).into_any_element(),
+            SettingsTab::Account => div()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(6))
+                .child(self.render_password(window, cx))
+                .child(self.render_recovery(window, cx))
+                .into_any_element(),
             SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
             SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),
             SettingsTab::Appearance => self.render_appearance(cx).into_any_element(),

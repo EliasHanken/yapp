@@ -43,6 +43,10 @@ pub struct LoginResponse {
     /// public channel of the invite's workspace). Only to apps with `onboarding.v1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landing_channel_id: Option<ChannelId>,
+    /// After signing up: the account's ten recovery codes, said this once and never
+    /// again. Made only for apps with `onboarding.v1`, which show them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery_codes: Vec<String>,
 }
 
 impl std::fmt::Debug for LoginResponse {
@@ -52,6 +56,57 @@ impl std::fmt::Debug for LoginResponse {
             .field("expires_at", &self.expires_at)
             .field("user", &self.user)
             .field("landing_channel_id", &self.landing_channel_id)
+            .field("recovery_codes", &Redacted)
+            .finish()
+    }
+}
+
+/// `POST /v1/account/recover`, with no session: set a new password with a recovery
+/// code. Answered with a [`LoginResponse`]; every other session of the account ends.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoverRequest {
+    pub username: String,
+    pub recovery_code: String,
+    pub new_password: String,
+}
+
+impl std::fmt::Debug for RecoverRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecoverRequest")
+            .field("username", &self.username)
+            .field("recovery_code", &Redacted)
+            .field("new_password", &Redacted)
+            .finish()
+    }
+}
+
+/// `POST /v1/account/recovery-codes`: ten new recovery codes for the caller, replacing
+/// those not yet used. Needs the current password.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewRecoveryCodesRequest {
+    pub password: String,
+}
+
+impl std::fmt::Debug for NewRecoveryCodesRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewRecoveryCodesRequest")
+            .field("password", &Redacted)
+            .finish()
+    }
+}
+
+/// The answer to [`NewRecoveryCodesRequest`]: said this once and never again.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryCodesResponse {
+    pub recovery_codes: Vec<String>,
+}
+
+impl std::fmt::Debug for RecoveryCodesResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecoveryCodesResponse")
+            .field("recovery_codes", &Redacted)
             .finish()
     }
 }
@@ -98,6 +153,9 @@ pub struct AccountDto {
     pub user: UserDto,
     /// May create and revoke invites for this instance.
     pub instance_admin: bool,
+    /// Recovery codes not yet used. Only to apps with `onboarding.v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_codes_left: Option<u8>,
 }
 
 /// `POST /v1/invites` (instance admins). Omitted fields take the server's defaults.
@@ -864,6 +922,8 @@ pub enum ErrorCode {
     /// Links that create accounts aren't allowed here: the server is off for them, or no
     /// instance admin allowed this workspace.
     SignUpOff,
+    /// A recovery didn't work: the same for an unknown user, a wrong code or a used one.
+    InvalidRecovery,
     UsernameTaken,
     /// A workspace already has a channel with that name.
     NameTaken,

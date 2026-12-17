@@ -27,11 +27,12 @@ use yapp_protocol::http::{
     JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse,
     ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
     ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
-    MediaGrantDto, MessageDto, OpenDirectRequest, OpenDirectResponse, PinsResponse,
-    PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind,
-    ReactionsResponse, RegisterRequest, SavedResponse, SearchResponse, SendGifRequest,
-    SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse,
-    ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest,
+    MediaGrantDto, MessageDto, NewRecoveryCodesRequest, OpenDirectRequest, OpenDirectResponse,
+    PinsResponse, PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse,
+    RateLimitKind, ReactionsResponse, RecoverRequest, RecoveryCodesResponse, RegisterRequest,
+    SavedResponse, SearchResponse, SendGifRequest, SetActivityRequest, SetPresenceRequest,
+    SetRoleRequest, StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest,
+    UpdateVoiceRequest,
 };
 use yapp_protocol::share::StartShareRequest;
 
@@ -145,6 +146,7 @@ pub async fn login(
         expires_at: session.expires_at,
         user,
         landing_channel_id: None,
+        recovery_codes: Vec::new(),
     }))
 }
 
@@ -214,11 +216,17 @@ pub async fn change_password(
 pub async fn account(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
 ) -> Result<Json<AccountDto>, AppError> {
     let instance_admin = invites::is_instance_admin(&state.pool, session.user.id).await?;
+    let recovery_codes_left = match features.onboarding {
+        true => Some(crate::recovery::codes_left(&state.pool, session.user.id).await?),
+        false => None,
+    };
     Ok(Json(AccountDto {
         user: session.user,
         instance_admin,
+        recovery_codes_left,
     }))
 }
 
@@ -422,6 +430,8 @@ pub async fn register(
         meta,
         state.config.workspace_sign_up,
         &state.sign_up_ceilings,
+        // Only for apps that show them: no codes exist that nobody saw.
+        features.onboarding,
     )
     .await?;
     Ok(Json(LoginResponse {
@@ -429,7 +439,90 @@ pub async fn register(
         expires_at: registered.session.expires_at,
         user: registered.user,
         landing_channel_id: registered.landing.filter(|_| features.onboarding),
+        recovery_codes: registered.recovery_codes,
     }))
+}
+
+/// Set a new password with a recovery code, with no session; signs in.
+pub async fn recover(
+    State(state): State<AppState>,
+    client: Client,
+    headers: HeaderMap,
+    body: Result<Json<RecoverRequest>, JsonRejection>,
+) -> Result<Json<LoginResponse>, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    let limited = |r: auth::RetryAfter| AppError::RateLimited {
+        retry_after_s: r.0,
+        limit: None,
+    };
+    // Per address, and per (address, username) like signing in, with keys of their own.
+    // Not per username alone: anyone could then lock someone out of recovering by
+    // sending wrong codes for their name. Codes are 80 random bits, so the address's
+    // limit is what bounds guessing.
+    let username = req.username.trim().to_lowercase();
+    let keys = login_limit_keys(client.limit_key(), &username);
+    state
+        .login_ip_limiter
+        .check(&format!("recover:{}", keys[0]))
+        .map_err(limited)?;
+    state
+        .login_limiter
+        .check(&format!("recover:{}", keys[1]))
+        .map_err(limited)?;
+    let new = NewPassword::parse(&req.new_password)
+        .map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok());
+    let label = auth::session_label(user_agent);
+    let network = client.network();
+    let meta = auth::SessionMeta {
+        label: label.as_deref(),
+        client: Some(&network),
+    };
+    let recovered = crate::recovery::recover(
+        &state.pool,
+        &req.username,
+        &req.recovery_code,
+        &new,
+        meta,
+        &network,
+    )
+    .await?;
+    for id in recovered.ended {
+        state.hub.revoke_session(id);
+    }
+    // The account's sign-in delay was for its old password.
+    state
+        .login_backoff
+        .succeeded(auth::LoginSubject::Account(recovered.user.id));
+    Ok(Json(LoginResponse {
+        token: recovered.token,
+        expires_at: recovered.session.expires_at,
+        user: recovered.user,
+        landing_channel_id: None,
+        recovery_codes: Vec::new(),
+    }))
+}
+
+/// Ten new recovery codes for the caller, replacing those not yet used.
+pub async fn new_recovery_codes(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<NewRecoveryCodesRequest>, JsonRejection>,
+) -> Result<Json<RecoveryCodesResponse>, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    // A password guess, like changing the password: the same limit.
+    state
+        .login_limiter
+        .check(&password_change_key(&session))
+        .map_err(|r| AppError::RateLimited {
+            retry_after_s: r.0,
+            limit: None,
+        })?;
+    let recovery_codes =
+        crate::recovery::renew(&state.pool, session.user.id, &req.password).await?;
+    Ok(Json(RecoveryCodesResponse { recovery_codes }))
 }
 
 pub async fn list_workspaces(

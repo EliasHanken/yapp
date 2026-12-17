@@ -338,6 +338,8 @@ pub struct Registered {
     pub user: UserDto,
     /// Where to open first, if the invite names a channel that's still there and public.
     pub landing: Option<ChannelId>,
+    /// The account's recovery codes, as people read them; none unless asked for.
+    pub recovery_codes: Vec<String>,
 }
 
 /// Create an account with an invite and sign it in. The invite use, the account, its
@@ -345,13 +347,15 @@ pub struct Registered {
 /// invite unused. Every unusable code gets the same `InvalidInvite`, including a
 /// workspace sign-up link while `sign_up_allowed` is off, its workspace isn't allowed, or
 /// its maker isn't owner. A workspace's link must also find a place under `ceilings`,
-/// held only once the link is found usable and kept only if the account is made.
+/// held only once the link is found usable and kept only if the account is made. With
+/// `recovery_codes`, the account's codes are made in the same transaction.
 pub async fn register(
     pool: &PgPool,
     r: Registration<'_>,
     meta: SessionMeta<'_>,
     sign_up_allowed: bool,
     ceilings: &SignUpCeilings,
+    recovery_codes: bool,
 ) -> Result<Registered, AppError> {
     let hash = auth::token_hash(r.invite);
     // Cheap check first, so a bad code costs no password hashing and holds no place.
@@ -433,6 +437,10 @@ pub async fn register(
         outbox::member_joined(&mut tx, WorkspaceId::from_uuid(ws), id).await?;
     }
     let (token, session) = auth::insert_session(&mut *tx, id, meta).await?;
+    let recovery_codes = match recovery_codes {
+        true => crate::recovery::replace_codes(&mut tx, id).await?,
+        false => Vec::new(),
+    };
     tx.commit().await?;
     if let Some(places) = places {
         places.keep();
@@ -449,6 +457,7 @@ pub async fn register(
         session,
         user,
         landing: landing.map(ChannelId::from_uuid),
+        recovery_codes,
     })
 }
 
