@@ -1,6 +1,7 @@
 //! Wrapped text layout shared by the text input and selectable message text: shaping
 //! into stacked hard lines, offset ↔ position queries, and selection highlight quads.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use gpui::{
@@ -126,7 +127,8 @@ impl TextMetrics {
 }
 
 /// Shapes `text` wrapped to `width` (no wrapping when single-line) and stacks the lines.
-/// Flags get the bundled flags font where the system has none (`flags.rs`).
+/// Flags get the bundled flags font where the system has none (`flags.rs`), England,
+/// Scotland and Wales spelled with its stand-ins ([`flags::for_shaping`]).
 pub fn lay_out(
     text: SharedString,
     runs: &[TextRun],
@@ -141,6 +143,12 @@ pub fn lay_out(
     let starts = line_starts(&text);
     let flagged = flags::flag_font().and_then(|font| flags::with_flag_font(&text, runs, font));
     let runs = flagged.as_deref().unwrap_or(runs);
+    // England, Scotland and Wales in the flags font's stand-ins; same offsets.
+    let stood_in = match flagged.is_some().then(|| flags::for_shaping(&text)) {
+        Some(Cow::Owned(stood_in)) => Some(stood_in),
+        _ => None,
+    };
+    let text = stood_in.map_or(text, SharedString::from);
     let shaped = window
         .text_system()
         .shape_text(text, font_size, runs, width, None)

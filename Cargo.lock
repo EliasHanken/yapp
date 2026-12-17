@@ -9956,6 +9956,7 @@ dependencies = [
  "dirs 7.0.0",
  "gpui",
  "gpui_platform",
+ "harfrust 0.12.0",
  "image",
  "jiff",
  "log",

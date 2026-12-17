@@ -54,6 +54,8 @@ uuid = "1"
 gpui = { version = "0.3", features = ["test-support"] }
 # Dates written as literals in tests.
 time = { version = "0.3", features = ["macros"] }
+# Already in the tree through GPUI (usvg); MIT. Shapes the bundled flags font in its tests.
+harfrust = "0.12"
 
 # How long since the last keyboard or mouse input anywhere, for going idle on its own.
 [target.'cfg(target_os = "macos")'.dependencies]

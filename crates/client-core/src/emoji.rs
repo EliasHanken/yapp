@@ -19,6 +19,15 @@ pub const SHORTCODE_MIN: usize = 2;
 /// Emoji in messages from elsewhere are still shown as they are.
 pub const NEWEST: UnicodeVersion = UnicodeVersion::new(17, 0);
 
+/// The newest flag a picker offers. The Windows app draws flags in a bundled Twemoji 14
+/// font, because Windows' emoji font has none (`apps/desktop-gpui/src/flags.rs`), so a
+/// newer flag (Sark, Unicode 16) shows there as its letters.
+#[cfg(windows)]
+pub const NEWEST_FLAG: UnicodeVersion = UnicodeVersion::new(14, 0);
+/// The newest flag a picker offers: as [`NEWEST`] where the system's emoji font has flags.
+#[cfg(not(windows))]
+pub const NEWEST_FLAG: UnicodeVersion = NEWEST;
+
 const RECENT_KEY: &str = "emoji.recent";
 const TONE_KEY: &str = "emoji.skin_tone";
 
@@ -99,7 +108,12 @@ pub fn in_group(group: Group) -> impl Iterator<Item = &'static Emoji> {
 }
 
 fn drawable(e: &Emoji) -> bool {
-    e.unicode_version() <= NEWEST
+    let newest = if e.group() == Group::Flags {
+        NEWEST_FLAG
+    } else {
+        NEWEST
+    };
+    e.unicode_version() <= newest
 }
 
 /// `emoji` in `tone`, where it has skin tones; otherwise as it is.
@@ -174,6 +188,17 @@ mod tests {
             None,
             "pickle is Unicode 18"
         );
+    }
+
+    #[test]
+    fn flags_newer_than_the_windows_flags_font_are_not_offered_there() {
+        // The Windows app draws flags in a bundled Twemoji 14 font, which has no Sark.
+        let sark = emojis::get("🇨🇶").unwrap(); // Unicode 16
+        let norway = emojis::get("🇳🇴").unwrap();
+        let flags: Vec<_> = in_group(Group::Flags).collect();
+        assert!(flags.contains(&norway));
+        assert_eq!(flags.contains(&sark), !cfg!(windows));
+        assert_eq!(search("sark", 10).contains(&sark), !cfg!(windows));
     }
 
     fn strs(found: &[&Emoji]) -> Vec<String> {
