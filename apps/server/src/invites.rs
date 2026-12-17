@@ -286,6 +286,43 @@ pub async fn revoke(
     Ok(())
 }
 
+/// What the invite page may say about a usable invite.
+pub struct Preview {
+    /// The workspace it joins, if any.
+    pub workspace_name: Option<String>,
+    /// It makes accounts (else it's a join link for existing accounts).
+    pub creates_accounts: bool,
+}
+
+/// What the invite page shows for `code`, if it's usable now by the same rule as signing
+/// up and joining; `None` for every unusable code alike. Never uses it.
+pub async fn preview(
+    pool: &PgPool,
+    code: &str,
+    sign_up_allowed: bool,
+) -> Result<Option<Preview>, AppError> {
+    if !code.starts_with(CODE_PREFIX) {
+        return Ok(None);
+    }
+    const FIND: &str = concat!(
+        "SELECT w.name, i.creates_accounts FROM invites i \
+         LEFT JOIN workspaces w ON w.id = i.workspace_id \
+         WHERE i.token_hash = $1 AND ",
+        usable!(),
+        " AND ",
+        authorized!()
+    );
+    let found: Option<(Option<String>, bool)> = sqlx::query_as(FIND)
+        .bind(auth::token_hash(code))
+        .bind(sign_up_allowed)
+        .fetch_optional(pool)
+        .await?;
+    Ok(found.map(|(workspace_name, creates_accounts)| Preview {
+        workspace_name,
+        creates_accounts,
+    }))
+}
+
 /// A validated registration.
 pub struct Registration<'a> {
     pub invite: &'a str,

@@ -60,3 +60,26 @@ fn a_link_to_this_computer_is_told_apart() {
         assert!(!is_loopback(elsewhere), "{elsewhere}");
     }
 }
+
+#[test]
+fn the_app_link_names_the_host_and_the_code() {
+    use yapp_protocol::invite::app_link;
+    assert_eq!(
+        app_link("https://chat.example.org", "yapp_i_abc").as_deref(),
+        Some("yapp://invite/chat.example.org/yapp_i_abc")
+    );
+    assert_eq!(
+        app_link("http://127.0.0.1:7171/", "yapp_i_abc").as_deref(),
+        Some("yapp://invite/127.0.0.1:7171/yapp_i_abc")
+    );
+    for bad in [
+        "chat.example.org",
+        "ftp://chat.example.org",
+        "https://",
+        "https://chat.example.org/path",
+        "https://user@chat.example.org",
+        "https://chat.example.org?x=1",
+    ] {
+        assert_eq!(app_link(bad, "yapp_i_abc"), None, "{bad}");
+    }
+}

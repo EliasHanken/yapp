@@ -222,6 +222,11 @@ most 10 accounts an hour per workspace and 30 for all workspaces together
 (`YAPP_MAX_SIGN_UPS_PER_WORKSPACE_PER_HOUR`, `YAPP_MAX_SIGN_UPS_PER_HOUR`); your own
 invites count against neither.
 
+An invite link opened in a browser shows a plain page that names the workspace, offers
+the app's downloads and opens the link in the app. Set `YAPP_DOWNLOADS_URL` to where people
+get the app (an https address, such as your releases page); without it the page has no
+download links.
+
 ## 7. Backups
 
 `scripts/backup.sh` writes the database (a `pg_dump`) and the data directory, with
