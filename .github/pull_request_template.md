@@ -11,7 +11,9 @@ Closes #
 ## Screenshots
 
 <!-- For anything you can see: the app window only, sandbox data only. Before and after
-when it fixes a look. Drag images in here, or see docs/testing-on-screen.md. Delete this
+when it fixes a look. Drag images in here, or see docs/testing-on-screen.md. If you can't
+drive the app yourself, write the on-screen steps here instead; the lead adds the
+screenshots before merging (docs/testing-on-screen.md, "Who takes them"). Delete this
 section when nothing visible changed. -->
 
 ## Checklist
