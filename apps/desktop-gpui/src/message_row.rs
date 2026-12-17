@@ -117,8 +117,12 @@ impl Shell {
             .flatten();
         // A poll's question is its card's heading.
         let has_poll = poll.is_some();
+        // A root's summary line, or under a reply also sent here, the way to its thread.
         let thread_summary = (in_channel && !collapsed)
-            .then(|| self.render_thread_summary(&row, cx))
+            .then(|| {
+                self.render_thread_summary(&row, cx)
+                    .or_else(|| self.render_replied_in_thread(&row, cx))
+            })
             .flatten();
         let can = self.row_actions_for(pane, &row);
         // A send still in flight looks sent until it has taken noticeably long.

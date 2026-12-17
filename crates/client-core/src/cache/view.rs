@@ -133,14 +133,15 @@ struct Queries {
 
 const CHANNEL: Queries = Queries {
     sent_after: "SELECT seq FROM messages WHERE channel_id = ?1 AND seq > ?2 AND NOT deleted ORDER BY seq",
-    locals: "SELECT local_id FROM messages WHERE channel_id = ?1 AND thread_root IS NULL \
-             AND state <> 'sent' ORDER BY local_id",
+    locals: "SELECT local_id FROM messages WHERE channel_id = ?1 \
+             AND (thread_root IS NULL OR also_in_channel) AND state <> 'sent' ORDER BY local_id",
     sent_count: "SELECT count(*) FROM messages WHERE channel_id = ?1 AND seq IS NOT NULL AND NOT deleted",
     rows_between: concat!(
         select_rows!(),
         "WHERE m.channel_id = ?1 AND m.seq BETWEEN ?2 AND ?3 AND NOT m.deleted ORDER BY m.seq"
     ),
-    key_of: "SELECT seq FROM messages WHERE local_id = ?2 AND channel_id = ?1 AND thread_root IS NULL",
+    key_of: "SELECT seq FROM messages WHERE local_id = ?2 AND channel_id = ?1 \
+             AND (thread_root IS NULL OR seq IS NOT NULL OR also_in_channel)",
 };
 
 const THREAD: Queries = Queries {

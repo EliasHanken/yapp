@@ -36,7 +36,24 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 23;
+const SCHEMA_VERSION: i64 = 24;
+
+/// Whether the queued message `o` (its row `m`) is first in line: in its channel's queue
+/// if it shows in the channel (not a reply only in a thread), and in its thread's queue
+/// if it's a reply in one. So a reply also sent to the channel waits for both, and both
+/// timelines keep the order things were written in.
+macro_rules! outbox_head {
+    () => {
+        "((o.thread_root IS NOT NULL AND NOT m.also_in_channel)
+           OR o.local_id = (SELECT MIN(c.local_id) FROM outbox c
+               JOIN messages cm ON cm.local_id = c.local_id
+               WHERE c.channel_id = o.channel_id
+                 AND (c.thread_root IS NULL OR cm.also_in_channel)))
+         AND (o.thread_root IS NULL
+           OR o.local_id = (SELECT MIN(t.local_id) FROM outbox t
+               WHERE t.thread_root = o.thread_root))"
+    };
+}
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -106,6 +123,8 @@ pub struct OutboxItem {
     pub channel_id: ChannelId,
     /// The thread it's a reply in.
     pub thread_root: Option<MessageId>,
+    /// A reply in a thread that goes to the channel too.
+    pub also_in_channel: bool,
     pub client_message_id: ClientMessageId,
     pub body: String,
     pub attachments: Vec<AttachmentId>,
@@ -130,8 +149,24 @@ pub(crate) struct Draft {
     pub(crate) reply_to: Option<MessageId>,
     /// The thread it's a reply in.
     pub(crate) thread_root: Option<MessageId>,
+    /// In the channel too, when it's a reply in a thread.
+    pub(crate) also_in_channel: bool,
     /// Sent without notifying (#165).
     pub(crate) silent: bool,
+}
+
+impl Draft {
+    /// Text alone, as a reply in the thread under `root`, in the channel too if `also`.
+    fn in_thread(root: MessageId, body: &MessageBody, also: bool) -> Self {
+        Draft {
+            body: body.as_str().to_owned(),
+            attachments: Vec::new(),
+            reply_to: None,
+            thread_root: Some(root),
+            also_in_channel: also,
+            silent: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,6 +328,17 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        23 => {
+            // v24: a reply in a thread also sent to the channel (ADR-0015), shown in
+            // both while it's pending.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN also_in_channel INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 24;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         22 => {
@@ -918,6 +964,7 @@ impl Cache {
             attachments: Vec::new(),
             reply_to: None,
             thread_root: None,
+            also_in_channel: false,
             silent: false,
         };
         self.enqueue_text(channel, client_message_id, draft, author, now_ms)
@@ -934,13 +981,22 @@ impl Cache {
         author: UserDto,
         now_ms: i64,
     ) -> Result<i64> {
-        let draft = Draft {
-            body: body.as_str().to_owned(),
-            attachments: Vec::new(),
-            reply_to: None,
-            thread_root: Some(root),
-            silent: false,
-        };
+        let draft = Draft::in_thread(root, &body, false);
+        self.enqueue_text(channel, client_message_id, draft, author, now_ms)
+            .await
+    }
+
+    /// [`Cache::enqueue_send_in_thread`], also sent to the channel: shown in both.
+    pub async fn enqueue_reply_also_in_channel(
+        &self,
+        channel: ChannelId,
+        root: MessageId,
+        client_message_id: ClientMessageId,
+        body: MessageBody,
+        author: UserDto,
+        now_ms: i64,
+    ) -> Result<i64> {
+        let draft = Draft::in_thread(root, &body, true);
         self.enqueue_text(channel, client_message_id, draft, author, now_ms)
             .await
     }
@@ -959,6 +1015,7 @@ impl Cache {
             attachments,
             reply_to,
             thread_root,
+            also_in_channel,
             silent,
         } = draft;
         self.inner
@@ -972,9 +1029,10 @@ impl Cache {
                 let thread_root = thread_root.map(|m| blob(m.as_uuid()));
                 tx.execute(
                     "INSERT INTO messages (channel_id, author_id, client_message_id, body, created_at_ms,
-                     state, attachments, reply_to, reply_to_seq, thread_root, silent)
+                     state, attachments, reply_to, reply_to_seq, thread_root, silent,
+                     also_in_channel)
                      VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7,
-                      (SELECT seq FROM messages WHERE id = ?7), ?8, ?9)",
+                      (SELECT seq FROM messages WHERE id = ?7), ?8, ?9, ?10)",
                     params![
                         blob(channel.as_uuid()),
                         blob(author.id.as_uuid()),
@@ -984,7 +1042,8 @@ impl Cache {
                         attachments_json(&attachments),
                         reply_to.map(|m| blob(m.as_uuid())),
                         thread_root,
-                        silent
+                        silent,
+                        also_in_channel
                     ],
                 )?;
                 let local_id = tx.last_insert_rowid();
@@ -1352,17 +1411,18 @@ impl Cache {
     }
 
     /// The first queued message per timeline that is due at `now_ms` (FIFO per channel,
-    /// and per thread: a stuck reply in a thread holds up only that thread).
+    /// and per thread: a stuck reply in a thread holds up only that thread; one also
+    /// sent to the channel waits its turn in both).
     pub fn next_outbox(&self, now_ms: i64) -> Result<Vec<OutboxItem>> {
         self.inner.reads.with(|conn| {
-            let mut stmt = conn.prepare_cached(
+            let mut stmt = conn.prepare_cached(concat!(
                 "SELECT o.local_id, o.channel_id, m.client_message_id, m.body, o.attempts,
-                 m.attachments, m.reply_to, o.thread_root, m.silent
+                 m.attachments, m.reply_to, o.thread_root, m.silent, m.also_in_channel
                  FROM outbox o JOIN messages m ON m.local_id = o.local_id
-                 WHERE o.local_id IN (SELECT MIN(local_id) FROM outbox GROUP BY channel_id, thread_root)
-                   AND o.next_attempt_ms <= ?1
-                 ORDER BY o.local_id",
-            )?;
+                 WHERE ",
+                outbox_head!(),
+                " AND o.next_attempt_ms <= ?1 ORDER BY o.local_id"
+            ))?;
             let rows = stmt.query_map([now_ms], |r| {
                 Ok(OutboxItem {
                     local_id: r.get(0)?,
@@ -1375,6 +1435,7 @@ impl Cache {
                         .collect(),
                     reply_to: opt_uuid_at(r, 6)?.map(MessageId::from_uuid),
                     thread_root: opt_uuid_at(r, 7)?.map(MessageId::from_uuid),
+                    also_in_channel: r.get(9)?,
                     attempts: r.get(4)?,
                     silent: r.get(8)?,
                 })
@@ -1388,8 +1449,11 @@ impl Cache {
     pub fn next_outbox_due(&self) -> Result<Option<i64>> {
         self.inner.reads.with(|conn| {
             Ok(conn.query_row(
-                "SELECT MIN(next_attempt_ms) FROM outbox
-                 WHERE local_id IN (SELECT MIN(local_id) FROM outbox GROUP BY channel_id, thread_root)",
+                concat!(
+                    "SELECT MIN(o.next_attempt_ms) FROM outbox o
+                     JOIN messages m ON m.local_id = o.local_id WHERE ",
+                    outbox_head!()
+                ),
                 [],
                 |r| r.get(0),
             )?)
@@ -1474,11 +1538,11 @@ impl Cache {
         query: &MessageQuery<'_>,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
-        // Calls' records are the server's summaries, not anyone's words. Replies in
+        // Calls' records are the server's summaries, not anyone's words. Replies only in
         // threads come with the search slice of threads (ADR-0015); the app can't show
-        // them in place yet.
+        // them in place yet. Those also sent to the channel are found there.
         const FILTERS: &str =
-            "m.call IS NULL AND m.thread_root IS NULL AND (?3 IS NULL OR m.author_id IN
+            "m.call IS NULL AND (m.thread_root IS NULL OR m.seq IS NOT NULL) AND (?3 IS NULL OR m.author_id IN
                  (SELECT id FROM users WHERE lower(username) = ?3))
              AND (?4 IS NULL OR m.channel_id IN (SELECT id FROM channels WHERE name = ?4))";
         let filtered = query.from.is_some() || query.channel.is_some();
@@ -1548,7 +1612,7 @@ impl Cache {
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
                 "{} WHERE {filter} AND m.author_id <> ?2 AND NOT m.deleted \
-                 AND m.thread_root IS NULL \
+                 AND (m.thread_root IS NULL OR m.seq IS NOT NULL) \
                  ORDER BY m.created_at_ms DESC, m.id DESC, m.local_id DESC LIMIT ?3 OFFSET ?4",
                 view::SELECT_ROWS
             ))?;

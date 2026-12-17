@@ -16,7 +16,7 @@ use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, c
 use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
-use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION, THREADS};
+use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION, THREADS, THREADS_ALSO};
 
 use crate::api::{Api, ApiError, Page, code_name};
 use crate::cache::{AppliedDelta, Cache, OutboxItem, Timeline};
@@ -73,6 +73,8 @@ pub(crate) struct Shared {
     pub(crate) upload_limit: std::sync::atomic::AtomicU64,
     /// The server has threads (`threads.v1` in `ready`); false until known.
     pub(crate) server_threads: std::sync::atomic::AtomicBool,
+    /// Whether it takes a thread reply also sent to the channel (`threads.also.v1`).
+    pub(crate) server_threads_also: std::sync::atomic::AtomicBool,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
     /// until known, or when the server wasn't told.
     pub(crate) public_origin: std::sync::Mutex<Option<String>>,
@@ -141,6 +143,25 @@ impl Shared {
         let _ = self
             .events
             .send(ClientEvent::MessagesChanged { channel_id });
+    }
+
+    /// Say that a local row (queued, failed, retried) changed where it shows: its
+    /// thread, if it's a reply in one, and its channel unless it's only in the thread.
+    pub(crate) fn local_changed(
+        &self,
+        channel: ChannelId,
+        thread_root: Option<yapp_domain::MessageId>,
+        also_in_channel: bool,
+    ) {
+        if let Some(root) = thread_root {
+            let _ = self.events.send(ClientEvent::ThreadChanged {
+                channel_id: channel,
+                root,
+            });
+        }
+        if thread_root.is_none() || also_in_channel {
+            self.messages_changed(channel);
+        }
     }
 
     /// Say which channels and threads an apply changed.
@@ -362,6 +383,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             sh.voice.connected();
             sh.server_threads.store(
                 ready.features.iter().any(|f| f == THREADS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_threads_also.store(
+                ready.features.iter().any(|f| f == THREADS_ALSO),
                 std::sync::atomic::Ordering::Relaxed,
             );
             if let Some(limit) = ready.max_attachment_bytes {
@@ -716,6 +741,12 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
                 // GIFs aren't queued: they're sent at once (see `gifs.rs`).
                 gif: None,
                 thread_root: it.thread_root,
+                // Queued for a server that turned out not to take it (it would refuse
+                // the field): the reply goes to the thread alone rather than nowhere.
+                also_in_channel: it.also_in_channel
+                    && sh
+                        .server_threads_also
+                        .load(std::sync::atomic::Ordering::Relaxed),
                 poll: None,
                 silent: it.silent,
             },
@@ -767,16 +798,8 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
         }
     };
     match stored {
-        Ok(()) => match it.thread_root {
-            // Its row's delivery state changed (sent rows were announced above).
-            Some(root) => {
-                let _ = sh.events.send(ClientEvent::ThreadChanged {
-                    channel_id: it.channel_id,
-                    root,
-                });
-            }
-            None => sh.messages_changed(it.channel_id),
-        },
+        // Its row's delivery state changed (sent rows were announced above).
+        Ok(()) => sh.local_changed(it.channel_id, it.thread_root, it.also_in_channel),
         Err(e) => tracing::warn!(error = %e, "updating outbox failed"),
     }
 }

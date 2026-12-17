@@ -1343,6 +1343,7 @@ pub async fn send_gif(
             query: req.query,
         }),
         thread_root: None,
+        also_in_channel: false,
         poll: None,
         silent: false,
     };
@@ -1396,6 +1397,7 @@ async fn post(
     }
     .replying_to(req.reply_to)
     .in_thread(req.thread_root)
+    .also_in_channel(req.also_in_channel)
     .silently(req.silent);
     state.limit(RateLimitKind::Messages, session.user.id)?;
     let (content, chosen) = match req.gif {

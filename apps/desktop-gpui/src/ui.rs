@@ -6,6 +6,7 @@
 //! - [`focus::reachable`]: make a control reachable by Tab without clicks moving focus.
 //! - [`icon_button`]: an action shown as an icon, with a tooltip and its shortcut.
 //! - [`button`]: an action in words: primary, secondary, ghost or danger.
+//! - [`check_box`]: the box of a choice that is on or off.
 //! - [`row`]: one entry in a list: an icon, a label, something at the end.
 //! - [`section_label`]: the small heading over a group of rows.
 //! - [`property_row`]: a key and its value, as in the Details panel.
@@ -21,6 +22,7 @@
 
 pub mod avatar;
 pub mod button;
+pub mod check_box;
 pub mod empty_state;
 pub mod focus;
 pub mod icon_button;

@@ -61,6 +61,7 @@ impl DraftGif {
             attachments: files,
             reply_to: options.reply_to,
             thread_root: options.thread_root,
+            also_in_channel: options.also_in_channel,
             silent: options.silent,
             ..GifMessage::new(self.gif.clone(), self.query.clone())
         }
@@ -336,12 +337,17 @@ mod tests {
         let options = SendOptions {
             reply_to: Some(quoted),
             thread_root: Some(root),
+            also_in_channel: true,
             silent: false,
         };
         let sent = draft("hike", Some("hike")).message("this", Vec::new(), options);
         assert_eq!(
             (sent.text.as_str(), sent.reply_to, sent.thread_root),
             ("this", Some(quoted), Some(root))
+        );
+        assert!(
+            sent.also_in_channel,
+            "Also send to the channel goes with it"
         );
         assert_eq!(sent.gif, draft("hike", None).gif);
     }

@@ -85,6 +85,13 @@ pub(crate) fn publish_post(state: &AppState, channel: ChannelId, posted: &messag
                     message: message.clone(),
                 },
             );
+            // A reply also sent to the channel: its thread's new summary too.
+            if let Some(thread) = thread {
+                let summary = ServerFrame::ThreadUpdated {
+                    thread: thread.clone(),
+                };
+                state.hub.publish_to(channel, &summary, Audience::Threads);
+            }
         }
     }
 }
