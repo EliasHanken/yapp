@@ -93,6 +93,21 @@ impl Cache {
         })
     }
 
+    /// The message in `channel` whose thread had a reply most recently (one with replies
+    /// left), if any: what "Open the latest thread" opens.
+    pub fn latest_thread(&self, channel: ChannelId) -> Result<Option<MessageId>> {
+        self.inner.reads.with(|conn| {
+            let root = conn
+                .prepare_cached(
+                    "SELECT root_id FROM threads WHERE channel_id = ?1 AND reply_count > 0
+                     ORDER BY last_reply_at_ms DESC LIMIT 1",
+                )?
+                .query_row([blob(channel.as_uuid())], |r| uuid_at(r, 0))
+                .optional()?;
+            Ok(root.map(MessageId::from_uuid))
+        })
+    }
+
     /// Whether the thread under `root` is behind and you're in it: a summary that just
     /// arrived asks to be caught up.
     pub(crate) fn behind_and_yours(&self, root: MessageId, me: UserId) -> Result<bool> {

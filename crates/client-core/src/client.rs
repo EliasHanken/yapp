@@ -576,6 +576,14 @@ impl ClientHandle {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// The message in `channel` whose thread had a reply most recently, as held here.
+    pub fn latest_thread(&self, channel: ChannelId) -> Result<Option<MessageView>> {
+        match self.shared.cache.latest_thread(channel)? {
+            Some(root) => self.message(root),
+            None => Ok(None),
+        }
+    }
+
     /// Whether the server takes a thread reply also sent to the channel
     /// (`threads.also.v1`): offer "Also send to #channel" only then.
     pub fn server_takes_also_in_channel(&self) -> bool {

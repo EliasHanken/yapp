@@ -13,7 +13,7 @@ use gpui::{
 use yapp_client_core::commands::args_of;
 use yapp_client_core::composer::sources::{
     ATTACH, AppCommands, Builtin, Builtins, CREATE_POLL, EDIT_LAST, GIF, INSERT_EMOJI, MENTION,
-    REPLY_LAST, SEND_LATER, SEND_SILENTLY, STICKER,
+    OPEN_LATEST_THREAD, REPLY_LAST, SEND_LATER, SEND_SILENTLY, STICKER, THREAD_LAST,
 };
 use yapp_client_core::composer::{
     Action, Effect, ListKey, Palette, PaletteOutcome, Preview, Registry, Symbol, Visual,
@@ -145,7 +145,37 @@ impl Shell {
         if self.newest_answerable(target).is_some() {
             offered.push(REPLY_LAST);
         }
+        // Threads start and open from the channel, not inside one.
+        if target == ComposeTarget::Channel {
+            if self.newest_threadable().is_some() {
+                offered.push(THREAD_LAST);
+            }
+            if self.latest_thread().is_some() {
+                offered.push(OPEN_LATEST_THREAD);
+            }
+        }
         offered
+    }
+
+    /// The newest message in the channel that can start a thread.
+    fn newest_threadable(&mut self) -> Option<yapp_client_core::cache::MessageView> {
+        let threads = self.client.server_has_threads();
+        self.newest_rows(ComposeTarget::Channel)?
+            .into_iter()
+            .rev()
+            .find(|r| crate::thread_summary::can_start_thread(r, threads))
+    }
+
+    /// The thread in this channel replied to last, as held here.
+    fn latest_thread(&self) -> Option<yapp_client_core::cache::MessageView> {
+        self.client.latest_thread(self.channel?).ok().flatten()
+    }
+
+    /// ⇧⌘T: a thread under the newest message here, with the caret in its reply.
+    pub(crate) fn thread_on_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.newest_threadable() {
+            self.open_thread(&row, window, cx);
+        }
     }
 
     /// `target`'s newest rows, as far back as "edit your last message" looks.
@@ -301,6 +331,12 @@ impl Shell {
             b if b == REPLY_LAST => {
                 if let Some(row) = self.newest_answerable(target) {
                     self.start_reply(target, &row, window, cx);
+                }
+            }
+            b if b == THREAD_LAST => self.thread_on_last(window, cx),
+            b if b == OPEN_LATEST_THREAD => {
+                if let Some(root) = self.latest_thread() {
+                    self.open_thread(&root, window, cx);
                 }
             }
             b if b == CREATE_POLL => {
@@ -710,6 +746,7 @@ fn symbol_icon(symbol: Symbol) -> Icon {
         Symbol::Mention => Icon::AtSign,
         Symbol::Edit => Icon::Edit,
         Symbol::Reply => Icon::Reply,
+        Symbol::Thread => Icon::Thread,
         Symbol::Clock => Icon::Pending,
         Symbol::Silent => Icon::ChannelMuted,
         Symbol::Poll => Icon::Poll,

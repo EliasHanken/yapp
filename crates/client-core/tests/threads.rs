@@ -1299,3 +1299,35 @@ async fn an_also_sent_reply_keeps_its_place_in_the_channel_queue() {
     assert_eq!(heads(&f.cache), ["C"]);
     assert!(f.cache.next_outbox_due().unwrap().is_some());
 }
+
+/// Threads by keyboard: "Open the latest thread" opens the one replied to last here,
+/// not one in another channel, nor a thread whose replies are all deleted.
+#[tokio::test]
+async fn the_latest_thread_is_the_one_replied_to_last_here() {
+    let f = fixture().await;
+    assert_eq!(f.cache.latest_thread(f.x).unwrap(), None);
+    let (old, new) = (msg(f.x, 1, &f.bob, "old"), msg(f.x, 2, &f.bob, "new"));
+    let elsewhere = msg(f.y, 1, &f.bob, "elsewhere");
+    let emptied = msg(f.x, 3, &f.bob, "emptied");
+    let mut gone = summary(&emptied, 0, &[], 1);
+    gone.last_reply_at = emptied.created_at + time::Duration::hours(2);
+    let mut later = summary(&new, 1, &[&f.bob], 1);
+    later.last_reply_at = new.created_at + time::Duration::hours(1);
+    let mut latest_elsewhere = summary(&elsewhere, 1, &[&f.bob], 1);
+    latest_elsewhere.last_reply_at = elsewhere.created_at + time::Duration::hours(3);
+    let with = |m: &MessageDto, t: ThreadDto| MessageDto {
+        thread: Some(t),
+        ..m.clone()
+    };
+    f.cache
+        .apply_messages(vec![
+            with(&old, summary(&old, 2, &[&f.bob], 1)),
+            with(&new, later),
+            with(&elsewhere, latest_elsewhere),
+            with(&emptied, gone),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(f.cache.latest_thread(f.x).unwrap(), Some(new.id));
+    assert_eq!(f.cache.latest_thread(f.y).unwrap(), Some(elsewhere.id));
+}

@@ -40,6 +40,22 @@ pub fn summary_line(thread: &ThreadSummary, me: UserId, now_ms: i64, tz: &TimeZo
     }
 }
 
+/// What a screen reader says of the summary button: "3 replies, last from Carol 2 min
+/// ago, open thread".
+pub fn summary_label(thread: &ThreadSummary, me: UserId, now_ms: i64, tz: &TimeZone) -> String {
+    let count = match thread.reply_count {
+        1 => "1 reply".to_owned(),
+        n => format!("{n} replies"),
+    };
+    let last = match thread.repliers.first() {
+        Some(u) if u.id == me => "you".to_owned(),
+        Some(u) => u.display_name.clone(),
+        None => "someone".to_owned(),
+    };
+    let when = ago(thread.last_reply_at_ms, now_ms, tz);
+    format!("{count}, last from {last} {when}, open thread")
+}
+
 /// The people who replied last, newest first, without you.
 fn others(
     thread: &ThreadSummary,
@@ -97,12 +113,13 @@ impl Shell {
             .collect();
         let local_id = row.local_id;
         let opened = row.clone();
-        let label = SharedString::from(format!("Open the thread: {line}"));
+        let now = crate::message_list::now_ms();
+        let label = SharedString::from(summary_label(thread, me, now, &self.tz));
         let (count, rest) = line.split_once(" · ").unwrap_or((line.as_str(), ""));
         Some(
             div()
                 .id(("thread-summary", local_id as u64 as usize))
-                .role(Role::Link)
+                .role(Role::Button)
                 .aria_label(label)
                 .map(reachable)
                 // A chip under the message: the repliers' faces, the count, the rest
@@ -231,6 +248,22 @@ mod tests {
             line(&thread(4, &[&me, &bob], NOW - 26 * 3_600_000)),
             "4 replies · Bob · 5 Jan 2025, 07:00",
             "you're left out, and an older reply shows its date"
+        );
+    }
+
+    /// Threads by keyboard: the summary line is a button that says what it opens.
+    #[test]
+    fn the_summary_button_names_the_count_the_last_replier_and_when() {
+        let tz = TimeZone::UTC;
+        let (me, bob, carol) = (person("Me"), person("Bob"), person("Carol"));
+        let label = |t: &ThreadSummary| summary_label(t, me.id, NOW, &tz);
+        assert_eq!(
+            label(&thread(3, &[&carol, &bob], NOW - 2 * 60_000)),
+            "3 replies, last from Carol 2 min ago, open thread"
+        );
+        assert_eq!(
+            label(&thread(1, &[&me], NOW - 20_000)),
+            "1 reply, last from you just now, open thread"
         );
     }
 

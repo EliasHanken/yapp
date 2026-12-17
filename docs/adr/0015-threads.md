@@ -111,9 +111,14 @@ feature negotiation.
     the thread at it. The cache (v24) marks a pending one `also_in_channel`, so it shows
     in both timelines before it's sent, and the outbox sends it only when it's first in
     both its channel's queue and its thread's, so neither timeline's order changes.
-17. **Rows render from either list**: `render_row(pane, ix)`. In the thread, rows offer
+17. **Threads by keyboard** (pulled forward from slice 8): ⌘J offers "Reply in thread to
+    the last message" (also ⇧⌘T, Ctrl+Shift+T elsewhere) and "Open the latest thread"
+    (the one replied to last here); `t` starts one on the message whose bar shows; and
+    the summary line is a button ("3 replies, last from Carol 2 min ago, open thread")
+    that Tab reaches and Enter or Space opens.
+18. **Rows render from either list**: `render_row(pane, ix)`. In the thread, rows offer
     quoting only for now; the channel's rows gain "Reply in thread" and the summary line.
-18. **The thread panel takes the details panel's place** while open and closes when you
+19. **The thread panel takes the details panel's place** while open and closes when you
     switch channels or press Escape with nothing else open.
 
 ## Alternatives considered

@@ -62,6 +62,8 @@ actions!(
         ToggleActions,
         /// ⌘U: pick files to send with the message.
         AttachFiles,
+        /// ⇧⌘T: reply in a thread under the newest message here.
+        ThreadOnLast,
         NextChannel,
         PrevChannel,
         NextUnread,
@@ -2064,6 +2066,9 @@ impl Render for Shell {
             )
             .on_action(
                 cx.listener(|this, _: &AttachFiles, _, cx| this.pick_files(this.writing_in(), cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ThreadOnLast, window, cx| this.thread_on_last(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_settings(window, cx)),
