@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# Sets up the application on the public server, after cloud-init (ADR-0017 §2): Postgres,
+# Caddy, LiveKit, the YAPP server's unit, and the backup timer's place. Run as root on
+# the server, over Tailscale, from a copy of this directory and the repo's scripts/:
+#
+#   sudo deployment/hetzner/box/setup.sh /path/to/site.conf
+#
+# site.conf (not secret) names the site:
+#   YAPP_DOMAIN=chat.example.org
+#   MEDIA_DOMAIN=media.example.org
+#   ACME_EMAIL=ops@example.org
+#
+# Safe to run again: it never overwrites a secret it made before, and only replaces the
+# config files that come from this repository. Secrets are made here, on the server, and
+# never leave it: the LiveKit key and secret, and so the YAPP server's copy of them.
+#
+# Vendor facts, each to verify unless linked:
+# - Caddy's apt repository: https://caddyserver.com/docs/install
+# - LiveKit v1.14.0 release assets and their SHA-256 digests: from GitHub's release
+#   page (https://github.com/livekit/livekit/releases/tag/v1.14.0), the version the
+#   project tests against (.github/workflows/ci.yml)
+# - Ubuntu 24.04 ships Postgres 16 and `borgbackup` 1.2 (universe), with local peer
+#   authentication and an included conf.d directory by default (to verify)
+set -euo pipefail
+
+site=${1:?usage: box/setup.sh SITE_CONF}
+[ "$(id -u)" = 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
+here=$(cd "$(dirname "$0")/.." && pwd)        # deployment/hetzner
+# shellcheck source=/dev/null
+. "$site"
+: "${YAPP_DOMAIN:?site.conf must set YAPP_DOMAIN}"
+: "${MEDIA_DOMAIN:?site.conf must set MEDIA_DOMAIN}"
+: "${ACME_EMAIL:?site.conf must set ACME_EMAIL}"
+
+LIVEKIT_VERSION=1.14.0
+case "$(uname -m)" in
+    x86_64)
+        livekit_asset=livekit_${LIVEKIT_VERSION}_linux_amd64.tar.gz
+        livekit_sha=9e1e8fccab70d0b5c0c9a507e94d0935fa8aead7aeef9bb4140a1127a1af793b
+        ;;
+    aarch64)
+        livekit_asset=livekit_${LIVEKIT_VERSION}_linux_arm64.tar.gz
+        livekit_sha=30938fd4ffbee4d9e828e5c411342d7d3c9babe4dc0313b6046400ef7c4908c5
+        ;;
+    *) echo "unsupported machine $(uname -m)" >&2; exit 1 ;;
+esac
+
+step() { printf '==> %s\n' "$*"; }
+
+step "packages"
+export DEBIAN_FRONTEND=noninteractive
+if [ ! -f /etc/apt/sources.list.d/caddy-stable.list ]; then
+    apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl gnupg
+    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
+        | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
+        -o /etc/apt/sources.list.d/caddy-stable.list
+    chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg \
+        /etc/apt/sources.list.d/caddy-stable.list
+fi
+apt-get update
+apt-get install -y postgresql caddy borgbackup rsync perl openssl
+
+step "users and directories"
+id yapp >/dev/null 2>&1 || useradd --system --home /var/lib/yapp --create-home --shell /usr/sbin/nologin yapp
+id livekit >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin livekit
+# Backups run as their own user (threat model T49, T50): it holds the Storage Box key
+# and the Borg passphrase, which the YAPP server's process can't read, and it reads the
+# data directory through its group and Postgres through a read-only role.
+id yapp-backup >/dev/null 2>&1 \
+    || useradd --system --home /var/lib/yapp-backup --no-create-home --shell /usr/sbin/nologin yapp-backup
+install -d -o yapp -g yapp-backup -m 0750 /var/lib/yapp
+# setgid: new files and folders get the group yapp-backup; the server's UMask=0027
+# leaves them group-readable (yapp-server.service).
+install -d -o yapp -g yapp-backup -m 2750 /var/lib/yapp/data
+# Pre-deploy backups: root's alone (0711: `yapp-backup` may pass through to the
+# directory deploy.sh hands it, nobody may list or write here; box/predeploy.sh).
+install -d -o root -g root -m 0711 /var/lib/yapp-predeploy
+install -d -o yapp-backup -g yapp-backup -m 0700 /var/lib/yapp-backup /var/lib/yapp-backup/borg
+install -d -o root -g root -m 0755 /etc/yapp /opt/yapp /opt/yapp/releases
+install -d -o yapp-backup -g yapp-backup -m 0700 /etc/yapp/backup
+install -d -o root -g livekit -m 0750 /etc/livekit
+install -d -o caddy -g caddy -m 0750 /var/log/caddy
+
+step "postgres: socket only, peer authentication"
+pg_conf=$(find /etc/postgresql -maxdepth 3 -type d -name conf.d | head -n1)
+[ -n "$pg_conf" ] || { echo "no Postgres conf.d directory found" >&2; exit 1; }
+cat > "$pg_conf/10-yapp.conf" <<'CONF'
+# No TCP at all: the YAPP server and the backup connect over the Unix socket as `yapp`.
+listen_addresses = ''
+CONF
+systemctl enable --now postgresql
+systemctl restart postgresql
+grep -q 1 <<<"$(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_roles WHERE rolname = 'yapp'")" \
+    || runuser -u postgres -- createuser yapp
+grep -q 1 <<<"$(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname = 'yapp'")" \
+    || runuser -u postgres -- createdb --owner yapp yapp
+# The backup's role: may read every table (pg_read_all_data, Postgres 14 and later),
+# write none. Peer authentication maps the OS user yapp-backup to it.
+grep -q 1 <<<"$(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_roles WHERE rolname = 'yapp-backup'")" \
+    || runuser -u postgres -- createuser yapp-backup
+runuser -u postgres -- psql -qc 'GRANT pg_read_all_data TO "yapp-backup"'
+
+step "livekit $LIVEKIT_VERSION"
+if ! grep -qF "$LIVEKIT_VERSION" <<<"$(/usr/local/bin/livekit-server --version 2>/dev/null || true)"; then
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    curl -fsSL -o "$tmp/$livekit_asset" \
+        "https://github.com/livekit/livekit/releases/download/v$LIVEKIT_VERSION/$livekit_asset"
+    echo "$livekit_sha  $tmp/$livekit_asset" | sha256sum -c --quiet
+    tar -C "$tmp" -xzf "$tmp/$livekit_asset" livekit-server
+    install -m 0755 "$tmp/livekit-server" /usr/local/bin/livekit-server
+fi
+install -o root -g livekit -m 0640 "$here/livekit.yaml" /etc/livekit/livekit.yaml
+if [ ! -f /etc/livekit/keys.env ]; then
+    # Made here, never shown, never leaving the server.
+    key="yapp-$(openssl rand -hex 6)"
+    secret=$(openssl rand -hex 32)
+    ( umask 077; printf 'LIVEKIT_KEYS="%s: %s"\n' "$key" "$secret" > /etc/livekit/keys.env )
+fi
+
+step "the YAPP server's settings"
+if [ ! -f /etc/yapp/yapp.env ]; then
+    # shellcheck source=/dev/null
+    . /etc/livekit/keys.env
+    key=${LIVEKIT_KEYS%%: *}
+    secret=${LIVEKIT_KEYS#*: }
+    ( umask 077; cat > /etc/yapp/yapp.env <<ENV
+# Written by box/setup.sh. Secrets: YAPP_MEDIA_API_SECRET (and any GIF provider key
+# added later). Root only; systemd reads it before starting the server as \`yapp\`.
+# Peer authentication over the Unix socket, so there is no database password
+# (the socket form of the URL is to verify against sqlx's docs).
+DATABASE_URL=postgres:///yapp?host=/var/run/postgresql
+YAPP_DATA_DIR=/var/lib/yapp/data
+YAPP_PUBLIC_ORIGIN=https://$YAPP_DOMAIN
+YAPP_MEDIA_URL=wss://$MEDIA_DOMAIN
+YAPP_MEDIA_API_URL=http://127.0.0.1:7880
+YAPP_MEDIA_API_KEY=$key
+YAPP_MEDIA_API_SECRET=$secret
+ENV
+    )
+fi
+
+step "caddy"
+install -o root -g caddy -m 0640 "$here/Caddyfile" /etc/caddy/Caddyfile
+( umask 027
+  printf 'YAPP_DOMAIN=%s\nMEDIA_DOMAIN=%s\nACME_EMAIL=%s\n' \
+      "$YAPP_DOMAIN" "$MEDIA_DOMAIN" "$ACME_EMAIL" > /etc/caddy/site.env )
+chgrp caddy /etc/caddy/site.env
+install -d -m 0755 /etc/systemd/system/caddy.service.d
+install -m 0644 "$here/systemd/caddy-yapp.conf" /etc/systemd/system/caddy.service.d/yapp.conf
+
+step "units"
+for unit in yapp-server.service livekit.service yapp-backup.service yapp-backup.timer; do
+    install -m 0644 "$here/systemd/$unit" "/etc/systemd/system/$unit"
+done
+systemctl daemon-reload
+systemctl enable --now livekit
+systemctl enable caddy
+systemctl restart caddy
+# The server starts with its first deploy (box/deploy.sh), the backup timer once
+# /etc/yapp/backup/backup.env exists (README, "Backups").
+systemctl enable yapp-server
+if [ -f /etc/yapp/backup/backup.env ]; then systemctl enable --now yapp-backup.timer; fi
+
+step "done"
+echo "Next: deploy a release with box/deploy.sh, then set up backups (README)."

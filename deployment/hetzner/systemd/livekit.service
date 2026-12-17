@@ -1,0 +1,41 @@
+# LiveKit, the media server for voice and screen share (ADR-0009, ADR-0017 §2).
+# Binary: /usr/local/bin/livekit-server, a pinned release checked by box/setup.sh.
+# Config: /etc/livekit/livekit.yaml (no secrets). Keys: /etc/livekit/keys.env (root,
+# 0600) as LIVEKIT_KEYS="<key>: <secret>", read by systemd. The variable name is to
+# verify against LiveKit's docs; if it isn't read, LiveKit refuses to start without
+# keys, and the fallback is a 0600 key file named in livekit.yaml.
+# 7880 listens on every interface; only the two firewalls keep it private (whether
+# `--bind 127.0.0.1` would also move ICE over TCP is to verify, so it isn't used).
+[Unit]
+Description=LiveKit media server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=livekit
+Group=livekit
+EnvironmentFile=/etc/livekit/keys.env
+ExecStart=/usr/local/bin/livekit-server --config /etc/livekit/livekit.yaml
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65536
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

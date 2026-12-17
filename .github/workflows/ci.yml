@@ -176,6 +176,8 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo fmt --all --check
+      - name: Deployment files, offline checks (deployment/hetzner)
+        run: deployment/hetzner/check.sh
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo deny check
       # Run every test binary, so one failure does not hide the others.
