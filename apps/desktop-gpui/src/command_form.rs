@@ -287,7 +287,7 @@ impl Shell {
                             let options = SendOptions {
                                 reply_to,
                                 thread_root,
-                                silent: false,
+                                ..SendOptions::default()
                             };
                             client.schedule_message(channel, &text, at, options).await
                         }

@@ -407,6 +407,11 @@ pub struct PostMessageRequest {
     /// that thread. A server from before threads refuses the field (`invalid_request`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_root: Option<MessageId>,
+    /// With `thread_root`: post it in the channel too, as one message with both a seq and
+    /// a thread seq (ADR-0015). Then `reply_to` must be a message the channel shows. A
+    /// server from before this refuses the field (`invalid_request`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub also_in_channel: bool,
     /// Post it as a poll (#161): then `body` must be blank (the question becomes the
     /// text), and it carries no files or GIF. A server from before polls refuses the
     /// field (`invalid_request`).

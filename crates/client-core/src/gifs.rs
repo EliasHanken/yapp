@@ -47,6 +47,8 @@ pub struct GifMessage {
     pub reply_to: Option<MessageId>,
     /// In the thread under this message (ADR-0015), if any.
     pub thread_root: Option<MessageId>,
+    /// With `thread_root`: in the channel too.
+    pub also_in_channel: bool,
     /// Sent without notifying (#165).
     pub silent: bool,
 }
@@ -62,6 +64,7 @@ impl GifMessage {
             attachments: Vec::new(),
             reply_to: None,
             thread_root: None,
+            also_in_channel: false,
             silent: false,
         }
     }
@@ -85,6 +88,7 @@ impl GifMessage {
                 query: self.query.clone(),
             }),
             thread_root: self.thread_root,
+            also_in_channel: self.thread_root.is_some() && self.also_in_channel,
             poll: None,
             silent: self.silent,
         })

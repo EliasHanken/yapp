@@ -483,6 +483,7 @@ async fn migration_17_to_18_keeps_unsent_messages() {
              ALTER TABLE messages DROP COLUMN poll;
              ALTER TABLE messages DROP COLUMN poll_rev;
              ALTER TABLE messages DROP COLUMN silent;
+             ALTER TABLE messages DROP COLUMN also_in_channel;
              ALTER TABLE users DROP COLUMN bot;
              PRAGMA user_version = 17;",
         )
@@ -761,6 +762,7 @@ async fn migration_18_to_19_keeps_queued_replies_and_summaries() {
              ALTER TABLE messages DROP COLUMN poll;
              ALTER TABLE messages DROP COLUMN poll_rev;
              ALTER TABLE messages DROP COLUMN silent;
+             ALTER TABLE messages DROP COLUMN also_in_channel;
              ALTER TABLE users DROP COLUMN bot;
              PRAGMA user_version = 18;",
         )
@@ -1147,4 +1149,91 @@ async fn an_opened_thread_reads_from_the_cache_after_a_restart_offline(pool: PgP
     assert!(alice.refresh_thread(ch, root).await.is_err(), "offline");
     assert_eq!(thread_bodies(&alice, ch, root), ["held"], "still there");
     alice.shutdown().await;
+}
+
+/// Reply `n` in the thread under `root`, also sent to the channel at `channel_seq`.
+fn also_in_channel(
+    root: &MessageDto,
+    n: i64,
+    channel_seq: i64,
+    author: &UserDto,
+    text: &str,
+) -> MessageDto {
+    MessageDto {
+        seq: Some(seq(channel_seq)),
+        ..reply(root, n, author, text)
+    }
+}
+
+#[tokio::test]
+async fn one_row_shows_in_both_timelines() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    let delta = f
+        .cache
+        .apply_messages(vec![
+            root.clone(),
+            also_in_channel(&root, 1, 2, &f.bob, "both"),
+            reply(&root, 2, &f.bob, "only in the thread"),
+        ])
+        .await
+        .unwrap();
+    assert!(delta.channels.contains(&f.x));
+    assert!(delta.threads.contains(&(f.x, root.id)));
+
+    assert_eq!(bodies(&f.cache, Timeline::Channel(f.x)), ["root", "both"]);
+    assert_eq!(
+        bodies(&f.cache, thread_of(&root)),
+        ["both", "only in the thread"]
+    );
+    assert_eq!(f.cache.holes(f.x).unwrap(), Vec::new(), "seqs 1 and 2 held");
+}
+
+#[tokio::test]
+async fn a_pending_also_sent_reply_shows_in_both() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    f.cache.apply_messages(vec![root.clone()]).await.unwrap();
+    let key = ClientMessageId::new();
+    f.cache
+        .enqueue_reply_also_in_channel(f.x, root.id, key, body("both"), f.me.clone(), 1)
+        .await
+        .unwrap();
+    f.cache
+        .enqueue_send_in_thread(
+            f.x,
+            root.id,
+            ClientMessageId::new(),
+            body("only in the thread"),
+            f.me.clone(),
+            2,
+        )
+        .await
+        .unwrap();
+    assert_eq!(bodies(&f.cache, Timeline::Channel(f.x)), ["root", "both"]);
+    assert_eq!(
+        bodies(&f.cache, thread_of(&root)),
+        ["both", "only in the thread"]
+    );
+    let queued = f.cache.next_outbox(i64::MAX).unwrap();
+    assert_eq!(queued.len(), 1, "one queue per thread");
+    assert!(queued[0].also_in_channel);
+
+    // Sent: still one row in each, now in its place.
+    let sent = MessageDto {
+        client_message_id: key,
+        ..also_in_channel(&root, 1, 2, &f.me, "both")
+    };
+    f.cache.apply_messages(vec![sent.clone()]).await.unwrap();
+    for timeline in [Timeline::Channel(f.x), thread_of(&root)] {
+        let view = f.cache.open_timeline(timeline).unwrap();
+        let rows = view.rows(0..view.len()).unwrap();
+        let both: Vec<_> = rows.iter().filter(|r| r.body == "both").collect();
+        assert_eq!(both.len(), 1, "one row in {timeline:?}");
+        assert_eq!(
+            (both[0].id, &both[0].state),
+            (Some(sent.id), &DeliveryState::Sent)
+        );
+    }
+    assert_eq!(f.cache.open_channel(f.x).unwrap().len(), 2);
 }

@@ -210,6 +210,8 @@ pub struct SendOptions {
     pub reply_to: Option<MessageId>,
     /// In the thread under this message.
     pub thread_root: Option<MessageId>,
+    /// With `thread_root`: in the channel too, as one message shown in both.
+    pub also_in_channel: bool,
     /// Without notifying anyone (#165): no ping or mention badge; still unread.
     pub silent: bool,
 }
@@ -647,7 +649,7 @@ impl ClientHandle {
         let options = SendOptions {
             reply_to: quote,
             thread_root: Some(root),
-            silent: false,
+            ..SendOptions::default()
         };
         self.send_with(channel, text, Vec::new(), options).await
     }
@@ -676,6 +678,7 @@ impl ClientHandle {
             attachments,
             reply_to: options.reply_to,
             thread_root: options.thread_root,
+            also_in_channel: options.thread_root.is_some() && options.also_in_channel,
             silent: options.silent,
         };
         self.enqueue(channel, draft).await
@@ -920,6 +923,7 @@ impl ClientHandle {
             attachments: Vec::new(),
             reply_to: None,
             thread_root: None,
+            also_in_channel: false,
             silent: false,
         };
         self.enqueue(channel, draft).await
@@ -931,20 +935,12 @@ impl ClientHandle {
         draft: crate::cache::Draft,
     ) -> Result<ClientMessageId> {
         let key = ClientMessageId::new();
-        let thread_root = draft.thread_root;
+        let (thread_root, also) = (draft.thread_root, draft.also_in_channel);
         self.shared
             .cache
             .enqueue_text(channel, key, draft, self.shared.user.clone(), now_ms())
             .await?;
-        match thread_root {
-            Some(root) => {
-                let _ = self.shared.events.send(ClientEvent::ThreadChanged {
-                    channel_id: channel,
-                    root,
-                });
-            }
-            None => self.shared.messages_changed(channel),
-        }
+        self.shared.local_changed(channel, thread_root, also);
         self.shared.outbox_wake.notify_one();
         Ok(key)
     }

@@ -109,6 +109,7 @@ mod text_input;
 mod text_layout;
 mod text_model;
 mod theme;
+mod thread_also;
 mod thread_panel;
 mod thread_summary;
 mod toasting;

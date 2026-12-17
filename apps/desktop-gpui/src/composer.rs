@@ -379,6 +379,7 @@ impl Shell {
             return;
         }
         self.drop_problem_in(target);
+        let also_in_channel = self.take_also_send(target);
         let Some(composer) = self.composer_mut(target) else {
             return;
         };
@@ -387,6 +388,7 @@ impl Shell {
         let options = SendOptions {
             reply_to: replying_to.as_ref().map(|r| r.id),
             thread_root: timeline.thread_root(),
+            also_in_channel,
             silent,
         };
         let client = self.client.clone();
@@ -452,6 +454,7 @@ impl Shell {
         let options = SendOptions {
             reply_to,
             thread_root: timeline.thread_root(),
+            also_in_channel: self.take_also_send(target),
             silent,
         };
         let sent_gif = gif.clone();
@@ -574,7 +577,7 @@ impl Shell {
         .opened();
         let status = match target {
             ComposeTarget::Channel => self.render_channel_status(cx),
-            ComposeTarget::Thread => self.render_thread_status(),
+            ComposeTarget::Thread => self.render_thread_status(cx),
         };
         let (id, label) = match target {
             ComposeTarget::Channel => ("composer", "Message composer"),

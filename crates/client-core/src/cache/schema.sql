@@ -86,6 +86,9 @@ CREATE TABLE messages (
     -- row is local (pending or failed) when state <> 'sent'.
     thread_root       BLOB,
     thread_seq        INTEGER,
+    -- A reply in a thread also sent to the channel: shown in both while it's pending
+    -- (once sent, its seq says so).
+    also_in_channel   INTEGER NOT NULL DEFAULT 0,
     -- A poll (#161) as you see it (JSON, the protocol's PollDto with your picks), and
     -- the revision it's from: versioned apart from the text, as reactions are.
     poll              TEXT,

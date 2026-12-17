@@ -696,3 +696,160 @@ async fn a_reset_channel_gets_no_summary_replay(pool: PgPool) {
         ]
     );
 }
+
+impl Ctx {
+    /// Post `text` in the thread under `root` and in the channel too, quoting `quote`.
+    async fn reply_also_in_channel(
+        &self,
+        token: &str,
+        ch: ChannelId,
+        root: MessageId,
+        text: &str,
+        quote: Option<MessageId>,
+    ) -> reqwest::Response {
+        let mut body = json!({
+            "client_message_id": ClientMessageId::new(),
+            "body": text,
+            "thread_root": root,
+            "also_in_channel": true,
+        });
+        if let Some(q) = quote {
+            body["reply_to"] = json!(q);
+        }
+        self.post(token, ch, body).await
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn also_in_channel_takes_a_seq_and_a_thread_seq(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let root = c.say(&alice, ch, "root").await;
+    let only = c.replied(&bob, ch, root.id, "only here").await;
+
+    let r = c
+        .reply_also_in_channel(&bob, ch, root.id, "both", Some(root.id))
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let both: MessageDto = r.json().await.unwrap();
+    assert_eq!(both.seq.map(|s| s.get()), Some(root.seq.unwrap().get() + 1));
+    assert_eq!(both.thread_seq.map(|s| s.get()), Some(2));
+    assert_eq!(both.thread_root, Some(root.id));
+    let after = c.say(&alice, ch, "after").await;
+    assert_eq!(
+        after.seq.unwrap().get(),
+        both.seq.unwrap().get() + 1,
+        "no gap"
+    );
+
+    let history = c.history_page(&bob, ch, "").await;
+    assert_eq!(bodies(&history.messages), ["root", "both", "after"]);
+    let page: ThreadPageResponse = c.thread_page(&bob, ch, root.id).await.json().await.unwrap();
+    assert_eq!(bodies(&page.messages), ["only here", "both"]);
+    assert_eq!(page.root.thread.unwrap().reply_count, 2);
+
+    // In the channel it may quote only what the channel shows (ADR-0015 decision 6).
+    let r = c
+        .reply_also_in_channel(&bob, ch, root.id, "quoting", Some(only.id))
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(error_code(r).await, "invalid_request");
+    // Only a reply in a thread can also go to the channel.
+    let alone = json!({
+        "client_message_id": ClientMessageId::new(),
+        "body": "nowhere",
+        "also_in_channel": true,
+    });
+    assert_eq!(
+        c.post(&bob, ch, alone).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_resent_key_must_ask_for_the_same_place(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let bob = c.login("bob").await;
+    let ch = c.s.a_general;
+    let root = c.say(&bob, ch, "root").await;
+    let key = ClientMessageId::new();
+    let send = |also: bool| {
+        let body = json!({
+            "client_message_id": key,
+            "body": "once",
+            "thread_root": root.id,
+            "also_in_channel": also,
+        });
+        c.post(&bob, ch, body)
+    };
+    assert_eq!(send(true).await.status(), StatusCode::CREATED);
+    assert_eq!(send(true).await.status(), StatusCode::OK, "replayed");
+    assert_eq!(send(false).await.status(), StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_older_connection_gets_it_as_message_created(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let mut older = c.gateway(&bob).await;
+    let mut newer = c.gateway_with(&bob, &["resume.v1", THREADS]).await;
+    let root = c.say(&alice, ch, "root").await;
+    let r = c
+        .reply_also_in_channel(&alice, ch, root.id, "both", None)
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let both: MessageDto = r.json().await.unwrap();
+    let delete = c
+        .http
+        .delete(c.url(&format!("/v1/channels/{ch}/messages/{}", both.id)))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(delete.status(), StatusCode::OK);
+    c.say(&alice, ch, "after").await;
+
+    let mut seen = Vec::new();
+    loop {
+        match next_message_frame(&mut older).await {
+            ServerFrame::MessageCreated { message } if message.body == "after" => break,
+            ServerFrame::MessageCreated { message } => {
+                seen.push(format!("created {}", message.body))
+            }
+            ServerFrame::MessageUpdated { message } => {
+                seen.push(format!("updated {:?}", message.body))
+            }
+            other => panic!("the older connection got {other:?}"),
+        }
+    }
+    assert_eq!(seen, ["created root", "created both", "updated \"\""]);
+
+    let mut kinds = Vec::new();
+    loop {
+        match next_message_frame(&mut newer).await {
+            ServerFrame::MessageCreated { message } if message.body == "after" => break,
+            ServerFrame::MessageCreated { message } => {
+                kinds.push(format!("created {}", message.body))
+            }
+            ServerFrame::MessageUpdated { message } => {
+                kinds.push(format!("updated {:?}", message.body))
+            }
+            ServerFrame::ThreadUpdated { thread } => {
+                kinds.push(format!("summary {}", thread.reply_count))
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(
+        kinds,
+        [
+            "created root",
+            "created both",
+            "summary 1",
+            "updated \"\"",
+            "summary 0"
+        ]
+    );
+}

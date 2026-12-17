@@ -143,6 +143,25 @@ impl Shared {
             .send(ClientEvent::MessagesChanged { channel_id });
     }
 
+    /// Say that a local row (queued, failed, retried) changed where it shows: its
+    /// thread, if it's a reply in one, and its channel unless it's only in the thread.
+    pub(crate) fn local_changed(
+        &self,
+        channel: ChannelId,
+        thread_root: Option<yapp_domain::MessageId>,
+        also_in_channel: bool,
+    ) {
+        if let Some(root) = thread_root {
+            let _ = self.events.send(ClientEvent::ThreadChanged {
+                channel_id: channel,
+                root,
+            });
+        }
+        if thread_root.is_none() || also_in_channel {
+            self.messages_changed(channel);
+        }
+    }
+
     /// Say which channels and threads an apply changed.
     pub(crate) fn applied(&self, delta: &AppliedDelta) {
         for channel in &delta.channels {
@@ -716,6 +735,7 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
                 // GIFs aren't queued: they're sent at once (see `gifs.rs`).
                 gif: None,
                 thread_root: it.thread_root,
+                also_in_channel: it.also_in_channel,
                 poll: None,
                 silent: it.silent,
             },
@@ -767,16 +787,8 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
         }
     };
     match stored {
-        Ok(()) => match it.thread_root {
-            // Its row's delivery state changed (sent rows were announced above).
-            Some(root) => {
-                let _ = sh.events.send(ClientEvent::ThreadChanged {
-                    channel_id: it.channel_id,
-                    root,
-                });
-            }
-            None => sh.messages_changed(it.channel_id),
-        },
+        // Its row's delivery state changed (sent rows were announced above).
+        Ok(()) => sh.local_changed(it.channel_id, it.thread_root, it.also_in_channel),
         Err(e) => tracing::warn!(error = %e, "updating outbox failed"),
     }
 }

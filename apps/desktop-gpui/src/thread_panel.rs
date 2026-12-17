@@ -28,12 +28,13 @@ use crate::text_input::{
     PastedFiles, Submit, TextInput,
 };
 use crate::theme::Theme;
+use crate::thread_also::AlsoSend;
 use crate::ui::icon_button::icon_button;
 
 /// How wide the panel is: wider than the details panel, as it holds a conversation.
 const PANEL_WIDTH: f32 = 400.0;
 
-/// Under the thread's composer.
+/// Under the thread's composer, while "Also send" isn't offered.
 const HINT: &str = "Replies stay in the thread";
 
 pub(crate) struct ThreadPanel {
@@ -47,6 +48,8 @@ pub(crate) struct ThreadPanel {
     pub(crate) error: Option<String>,
     /// A reply to show once the replies are caught up (it wasn't held here yet).
     reveal: Option<MessageId>,
+    /// "Also send to #channel", unchecked each time the thread opens.
+    pub(crate) also: AlsoSend,
     _subs: Vec<Subscription>,
 }
 
@@ -151,6 +154,7 @@ impl Shell {
             composer,
             error: None,
             reveal: None,
+            also: AlsoSend::default(),
             _subs: subs,
         });
         self.restore_thread_draft(cx);
@@ -524,8 +528,9 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The line under the thread's composer: what went wrong, or how replies go.
-    pub(crate) fn render_thread_status(&self) -> Option<AnyElement> {
+    /// The line under the thread's composer: what went wrong, or "Also send to
+    /// #channel", or (while that isn't offered) that replies stay in the thread.
+    pub(crate) fn render_thread_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = self.theme.colors;
         let panel = self.thread.as_ref()?;
         Some(match &panel.error {
@@ -534,7 +539,10 @@ impl Shell {
                 .font_weight(FontWeight::MEDIUM)
                 .child(e.clone())
                 .into_any_element(),
-            None => div().text_color(c.muted).child(HINT).into_any_element(),
+            None => match self.render_also_send(cx) {
+                Some(check) => check,
+                None => div().text_color(c.muted).child(HINT).into_any_element(),
+            },
         })
     }
 }

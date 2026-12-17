@@ -58,8 +58,7 @@ impl Shell {
         let replying_to = self.composer.take_reply();
         let options = SendOptions {
             reply_to: replying_to.as_ref().map(|r| r.id),
-            thread_root: None,
-            silent: false,
+            ..SendOptions::default()
         };
         let client = self.client.clone();
         let typed = draft;

@@ -1,5 +1,6 @@
 //! The line under a message that has a thread ("3 replies · Bob, Carol · 2 min ago"),
-//! which opens it, and when a message may start one (ADR-0015).
+//! which opens it; "Replied in a thread" under a reply also sent to the channel; and when
+//! a message may start a thread (ADR-0015).
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -8,7 +9,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::cache::{DeliveryState, MessageView, ThreadSummary};
-use yapp_domain::UserId;
+use yapp_domain::{MessageId, UserId};
 
 use crate::icons::{Icon, icon};
 use crate::message_list::moment_label;
@@ -55,6 +56,15 @@ fn ago(ms: i64, now_ms: i64, tz: &TimeZone) -> String {
         m if m < 60 => format!("{m} min ago"),
         m if m < 24 * 60 => format!("{} h ago", m / 60),
         _ => moment_label(ms, tz),
+    }
+}
+
+/// The thread a channel row is a reply in, and the row's id, if it's a sent reply also
+/// sent to the channel: what "Replied in a thread" opens.
+pub fn replied_in_thread(row: &MessageView) -> Option<(MessageId, MessageId)> {
+    match (row.thread_root, row.id, row.seq) {
+        (Some(root), Some(id), Some(_)) => Some((root, id)),
+        _ => None,
     }
 }
 
@@ -128,6 +138,44 @@ impl Shell {
                 } else {
                     format!("· {rest}")
                 }))
+                .into_any_element(),
+        )
+    }
+
+    /// Under a reply also sent to the channel: "Replied in a thread", which opens the
+    /// thread at it.
+    pub(crate) fn render_replied_in_thread(
+        &mut self,
+        row: &MessageView,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (root, reply) = replied_in_thread(row)?;
+        let channel = self.channel?;
+        let t = self.theme;
+        let c = t.colors;
+        Some(
+            div()
+                .id(("replied-in-thread", row.local_id as u64 as usize))
+                .role(Role::Link)
+                .aria_label("Replied in a thread: open the thread")
+                .map(reachable)
+                .mt(px(2.0))
+                .self_start()
+                .flex()
+                .items_center()
+                .gap(Theme::space(1))
+                .px(px(2.0))
+                .rounded(px(t.radius.sm))
+                .cursor_pointer()
+                .text_size(px(t.size.small))
+                .text_color(c.muted)
+                .hover(|s| s.text_color(c.accent_text))
+                .focus_visible(|s| s.bg(c.hover))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_thread_at(channel, root, reply, window, cx)
+                }))
+                .child(icon(Icon::Thread, 12.0, c.muted))
+                .child("Replied in a thread")
                 .into_any_element(),
         )
     }
@@ -237,5 +285,24 @@ mod tests {
             ..row(DeliveryState::Sent)
         };
         assert!(!can_start_thread(&record, true), "a call's record");
+    }
+
+    #[test]
+    fn only_a_sent_reply_also_in_the_channel_links_to_its_thread() {
+        let root = MessageId::new();
+        let sent = row(DeliveryState::Sent);
+        assert_eq!(replied_in_thread(&sent), None, "a channel message");
+        let also = MessageView {
+            thread_root: Some(root),
+            ..sent.clone()
+        };
+        assert_eq!(replied_in_thread(&also), Some((root, also.id.unwrap())));
+        let only_in_thread = MessageView {
+            seq: None,
+            ..also.clone()
+        };
+        assert_eq!(replied_in_thread(&only_in_thread), None);
+        let pending = MessageView { id: None, ..also };
+        assert_eq!(replied_in_thread(&pending), None, "not sent yet");
     }
 }

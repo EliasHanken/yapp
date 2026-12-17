@@ -90,6 +90,11 @@ pub(crate) struct MessageRow {
 }
 
 impl MessageRow {
+    /// Whether it shows in the channel (it has a seq): a reply only in a thread doesn't.
+    fn in_channel(&self) -> bool {
+        self.seq.is_some()
+    }
+
     pub(crate) fn into_dto(self) -> Result<MessageDto, AppError> {
         Ok(MessageDto {
             id: MessageId::from_uuid(self.id),
@@ -166,6 +171,7 @@ pub struct Content {
     reply_to: Option<MessageId>,
     gif: Option<GifDto>,
     thread_root: Option<MessageId>,
+    also_in_channel: bool,
     components: Components,
     poll: Option<CheckedPoll>,
     silent: bool,
@@ -189,6 +195,7 @@ impl Content {
             reply_to: None,
             gif: None,
             thread_root: None,
+            also_in_channel: false,
             components: Components::default(),
             poll: None,
             silent: false,
@@ -220,6 +227,15 @@ impl Content {
         }
     }
 
+    /// In the channel too when `also` (a reply in a thread, ADR-0015): one message with
+    /// both a seq and a thread seq.
+    pub fn also_in_channel(self, also: bool) -> Self {
+        Content {
+            also_in_channel: also,
+            ..self
+        }
+    }
+
     /// A poll (#161): its question as the text, and no files or GIF.
     pub fn poll(poll: CheckedPoll) -> Self {
         Content {
@@ -228,6 +244,7 @@ impl Content {
             reply_to: None,
             gif: None,
             thread_root: None,
+            also_in_channel: false,
             components: Components::default(),
             poll: Some(poll),
             silent: false,
@@ -245,6 +262,11 @@ impl Content {
         Content { silent, ..self }
     }
 
+    /// Whether it shows in the channel: not in a thread, or also sent there.
+    fn in_channel(&self) -> bool {
+        self.thread_root.is_none() || self.also_in_channel
+    }
+
     fn is_empty(&self) -> bool {
         self.body.is_empty() && self.attachments.is_empty() && self.gif.is_none()
     }
@@ -258,6 +280,7 @@ impl From<MessageBody> for Content {
             reply_to: None,
             gif: None,
             thread_root: None,
+            also_in_channel: false,
             components: Components::default(),
             poll: None,
             silent: false,
@@ -348,6 +371,11 @@ async fn post_within(
     client_message_id: ClientMessageId,
     content: &Content,
 ) -> Result<PostOutcome, PostError> {
+    if content.also_in_channel && content.thread_root.is_none() {
+        return Err(PostError::App(AppError::InvalidRequest(
+            "only a reply in a thread can also go to the channel".to_owned(),
+        )));
+    }
     if !authz::can_post(&mut *tx, author, channel).await? {
         return Err(PostError::App(AppError::NotFound));
     }
@@ -370,6 +398,7 @@ async fn post_within(
     if let Some(row) = existing {
         if row.channel_id != channel.as_uuid()
             || row.thread_root != content.thread_root.map(|r| r.as_uuid())
+            || row.in_channel() != content.in_channel()
         {
             return Err(PostError::App(AppError::InvalidRequest(
                 "client_message_id reused".to_owned(),
@@ -388,29 +417,30 @@ async fn post_within(
         return Err(PostError::App(AppError::Forbidden));
     }
 
-    // Deleted ones too: a reply queued offline still sends, and a deleted root keeps
-    // its thread.
-    let (seq, thread_seq) = match content.thread_root {
-        None => {
-            if let Some(original) = content.reply_to {
-                // Only a channel message: one in a thread only has no seq to show older
-                // apps (ADR-0015).
-                let here: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND channel_id = $2 \
-                     AND seq IS NOT NULL)",
-                )
-                .bind(original.as_uuid())
-                .bind(channel.as_uuid())
-                .fetch_one(&mut *tx)
-                .await?;
-                if !here {
-                    return Err(PostError::App(AppError::InvalidRequest(
-                        "the message replied to isn't in this channel".to_owned(),
-                    )));
-                }
-            }
-            (Some(last_seq + 1), None)
+    // What's in the channel quotes only a channel message: one in a thread only has no
+    // seq to show older apps (ADR-0015).
+    if content.in_channel()
+        && let Some(original) = content.reply_to
+    {
+        let here: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND channel_id = $2 \
+             AND seq IS NOT NULL)",
+        )
+        .bind(original.as_uuid())
+        .bind(channel.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
+        if !here {
+            return Err(PostError::App(AppError::InvalidRequest(
+                "the message replied to isn't in this channel".to_owned(),
+            )));
         }
+    }
+    let seq = content.in_channel().then_some(last_seq + 1);
+    // Deleted roots too: a reply queued offline still sends, and a deleted root keeps
+    // its thread.
+    let thread_seq = match content.thread_root {
+        None => None,
         Some(root) => {
             threads::check_root(&mut *tx, channel, root)
                 .await
@@ -429,7 +459,7 @@ async fn post_within(
                 .bind(rev)
                 .execute(&mut *tx)
                 .await?;
-            (None, Some(thread_seq))
+            Some(thread_seq)
         }
     };
 
