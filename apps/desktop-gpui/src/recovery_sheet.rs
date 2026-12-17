@@ -106,18 +106,21 @@ impl RecoverySheet {
 }
 
 /// Write `text` to `path`, readable only by you where the system has such permissions.
+///
+/// The codes go into a fresh file in the same folder (made 0600 on Unix), which then
+/// replaces `path`: an existing file is never written into, so its permissions can't
+/// leak to the codes, and a failed save leaves no half-written file.
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(text.as_bytes())?;
-    file.sync_all()
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 impl Render for RecoverySheet {
@@ -227,5 +230,23 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    /// Saving over a file others can read must not keep its permissions: the mode of an
+    /// open only applies to a file it creates.
+    #[cfg(unix)]
+    #[test]
+    fn saving_over_a_readable_file_leaves_it_yours_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("codes.txt");
+        std::fs::write(&path, "an older, longer file than the codes\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, "yapp_r_AAAA\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "yapp_r_AAAA\n");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(names.len(), 1, "no temporary file is left behind");
     }
 }
