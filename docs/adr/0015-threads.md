@@ -167,3 +167,8 @@ feature negotiation.
   reply never changes its channel's unread. Opening a thread reads it on every device;
   unfollowed threads never badge or sound, and a followed thread's reply sounds by its
   channel's rules.
+- A deleted root with replies stays in the channel view (slice 7): the cache shows a
+  deleted row only while its thread has replies, as "Message deleted" with its summary
+  line, and an edit or delete of a root answers and goes out with its summary. Local
+  and server search find thread-only replies, marked "in a thread", and open them in
+  their thread; a moderator's delete of a reply is audited as "#channel, in a thread".

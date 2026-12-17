@@ -84,7 +84,47 @@ impl ChannelEntry {
 pub enum Target {
     Local(i64),
     Remote { message: MessageId, seq: Seq },
-    InThread { root: MessageId, message: MessageId },
+    InThread { root: MessageId, reply: Reply },
+}
+
+/// A reply to show in its thread: by its row here, or by its id once the thread's
+/// replies are fetched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reply {
+    Held(i64),
+    Server(MessageId),
+}
+
+impl Target {
+    /// Where a cached hit opens: in its thread if it's a reply only there.
+    pub fn of_cached(hit: &yapp_client_core::cache::SearchHit) -> Target {
+        match hit.in_thread {
+            Some(root) => Target::InThread {
+                root,
+                reply: Reply::Held(hit.local_id),
+            },
+            None => Target::Local(hit.local_id),
+        }
+    }
+
+    /// Where a message from the server opens (a search hit, a saved or pinned one): in
+    /// the channel at its seq, or in its thread if it's a reply only there; `None` if
+    /// it's neither.
+    pub fn of_server(m: &yapp_protocol::http::MessageDto) -> Option<Target> {
+        match (m.seq, m.thread_root) {
+            (Some(seq), _) => Some(Target::Remote { message: m.id, seq }),
+            (None, Some(root)) => Some(Target::InThread {
+                root,
+                reply: Reply::Server(m.id),
+            }),
+            (None, None) => None,
+        }
+    }
+
+    /// Whether it opens in a thread, as its row says ("in a thread").
+    pub fn in_thread(self) -> bool {
+        matches!(self, Target::InThread { .. })
+    }
 }
 
 #[derive(Clone)]
@@ -320,7 +360,7 @@ impl SearchOverlay {
                     let (text, highlight) = parse_snippet(&h.snippet);
                     Some(Hit::Message {
                         channel,
-                        target: Target::Local(h.local_id),
+                        target: Target::of_cached(&h),
                         text,
                         highlight,
                     })
@@ -377,12 +417,12 @@ impl SearchOverlay {
                             .into_iter()
                             .filter_map(|m| {
                                 let channel = this.channel(m.channel_id)?;
-                                // A reply only in a thread can't be opened in place yet.
-                                let seq = m.seq?;
+                                // A reply only in a thread opens there (ADR-0015).
+                                let target = Target::of_server(&m)?;
                                 let (text, highlight) = excerpt(&m.body, &words);
                                 Some(Hit::Message {
                                     channel,
-                                    target: Target::Remote { message: m.id, seq },
+                                    target,
                                     text,
                                     highlight,
                                 })
@@ -491,7 +531,12 @@ impl SearchOverlay {
                 Some(format!("@{}", p.username)),
             ),
             Hit::Command(command) => (command.label().into(), command.keys().map(shortcut::label)),
-            Hit::Message { channel, .. } => (channel.label.clone().into(), None),
+            Hit::Message {
+                channel, target, ..
+            } => (
+                channel.label.clone().into(),
+                target.in_thread().then(|| "in a thread".to_owned()),
+            ),
         };
         let aria: SharedString = match &end {
             Some(end) => format!("{title}, {end}").into(),
@@ -545,7 +590,13 @@ impl SearchOverlay {
                     .flex_1()
                     .min_w_0()
                     .text_size(px(t.size.small))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(Theme::space(2))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .children(end.map(|end| div().text_color(c.muted).child(end))),
+                    )
                     .child(
                         div()
                             .text_color(c.muted)
@@ -757,6 +808,35 @@ mod tests {
             context: "Acme".into(),
             kind: EntryKind::Channel(Icon::Channel),
         }
+    }
+
+    /// Slice 7: a reply only in a thread, found here or on the server, opens in its
+    /// thread and says so; one also sent to the channel opens in the channel.
+    #[test]
+    fn a_search_hit_in_a_thread_opens_it_there() {
+        let root = MessageId::new();
+        let cached = yapp_client_core::cache::SearchHit {
+            channel_id: ChannelId::new(),
+            local_id: 7,
+            snippet: "zebra".into(),
+            in_thread: Some(root),
+        };
+        // By its row here: one not sent yet has no id (#237 review).
+        let target = Target::of_cached(&cached);
+        assert_eq!(
+            target,
+            Target::InThread {
+                root,
+                reply: Reply::Held(7)
+            }
+        );
+        assert!(target.in_thread(), "marked \"in a thread\"");
+        let in_channel = yapp_client_core::cache::SearchHit {
+            in_thread: None,
+            ..cached
+        };
+        assert_eq!(Target::of_cached(&in_channel), Target::Local(7));
+        assert!(!Target::Local(7).in_thread());
     }
 
     fn message(text: &str) -> Hit {

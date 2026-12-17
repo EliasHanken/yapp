@@ -232,7 +232,22 @@ mod tests {
             thread: None,
             poll: None,
             silent: false,
+            deleted: false,
         }
+    }
+
+    /// #237 review: a deleted root holds its place, so it carries the "New messages"
+    /// line when it's the first new one, and the message after it doesn't repeat it.
+    #[test]
+    fn a_deleted_root_carries_the_new_line() {
+        let (me, them) = (UserId::new(), UserId::new());
+        let after = Seq::try_from(1).unwrap();
+        let gone = MessageView {
+            deleted: true,
+            ..row(them, Some(2))
+        };
+        assert!(starts_new(Some(&row(them, Some(1))), &gone, after, me));
+        assert!(!starts_new(Some(&gone), &row(them, Some(3)), after, me));
     }
 
     #[test]

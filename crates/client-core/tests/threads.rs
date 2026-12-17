@@ -433,8 +433,44 @@ async fn channel_counts_and_search_leave_thread_replies_out() {
         (1, 0),
         "the root only: a thread's mention is in Your mentions, not the channel's badge"
     );
-    // Search in threads comes with its own slice (7).
-    assert!(f.cache.search("zebra", 10).unwrap().is_empty());
+}
+
+/// Slice 7: search finds replies only in a thread too, saying which thread, so the app
+/// opens it there; a reply also sent to the channel is found once, in the channel.
+#[tokio::test]
+async fn local_search_finds_thread_replies_with_their_thread() {
+    let f = fixture().await;
+    let root = msg(f.y, 1, &f.bob, "root");
+    let only = reply(&root, 1, &f.bob, "zebra in the thread");
+    let also = MessageDto {
+        seq: Some(seq(2)),
+        ..reply(&root, 2, &f.bob, "zebra also in the channel")
+    };
+    f.cache
+        .apply_messages(vec![root.clone(), only.clone(), also.clone()])
+        .await
+        .unwrap();
+    // #237 review: your reply not sent yet has no id, but is found with its thread.
+    let pending = f
+        .cache
+        .enqueue_send_in_thread(
+            f.y,
+            root.id,
+            ClientMessageId::new(),
+            body("zebra on its way"),
+            f.me.clone(),
+            1,
+        )
+        .await
+        .unwrap();
+    let mut hits = f.cache.search("zebra", 10).unwrap();
+    hits.sort_by_key(|h| h.local_id);
+    let found: Vec<_> = hits.iter().map(|h| (h.channel_id, h.in_thread)).collect();
+    assert_eq!(
+        found,
+        [(f.y, Some(root.id)), (f.y, None), (f.y, Some(root.id))]
+    );
+    assert_eq!(hits[2].local_id, pending, "opened in its thread at its row");
 }
 
 /// Whether the cache at `path` indexes thread seqs only for replies: a channel message
@@ -1747,4 +1783,66 @@ async fn the_latest_thread_is_the_one_replied_to_last_here() {
     newest.last_reply_at = unheld.created_at + time::Duration::hours(5);
     f.cache.apply_thread(newest).await.unwrap();
     assert_eq!(f.cache.latest_thread(f.x).unwrap(), Some(new.id));
+}
+
+/// The tombstone of `m`, as the server sends it after a delete at `rev`.
+fn deleted(m: &MessageDto, rev: u64) -> MessageDto {
+    MessageDto {
+        body: String::new(),
+        deleted: true,
+        rev,
+        ..m.clone()
+    }
+}
+
+/// Slice 7: a deleted root with replies stays in the channel, as "Message deleted" with
+/// its summary line, so its thread can still be opened.
+#[tokio::test]
+async fn a_deleted_root_with_replies_stays_in_the_channel_view() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    let next = msg(f.x, 2, &f.bob, "next");
+    f.cache
+        .apply_messages(vec![root.clone(), next, reply(&root, 1, &f.me, "mine")])
+        .await
+        .unwrap();
+    f.cache
+        .apply_thread(summary(&root, 1, &[&f.me], 1))
+        .await
+        .unwrap();
+    f.cache
+        .apply_messages(vec![deleted(&root, 2)])
+        .await
+        .unwrap();
+    let view = f.cache.open_channel(f.x).unwrap();
+    assert_eq!(view.len(), 2);
+    let rows = view.rows(0..2).unwrap();
+    assert!(rows[0].deleted && rows[0].body.is_empty());
+    assert_eq!(rows[0].thread.as_ref().map(|t| t.reply_count), Some(1));
+    assert!(!rows[1].deleted);
+    // Its thread still opens with the root (deleted) and the reply.
+    assert_eq!(bodies(&f.cache, thread_of(&root)), ["mine"]);
+    assert!(f.cache.message(root.id).unwrap().unwrap().deleted);
+}
+
+/// Slice 7: without replies (none ever, or all deleted since) a deleted root goes, as
+/// any deleted message does.
+#[tokio::test]
+async fn a_deleted_root_without_replies_does_not() {
+    let f = fixture().await;
+    let lone = msg(f.x, 1, &f.bob, "lone");
+    let emptied = msg(f.x, 2, &f.bob, "emptied");
+    f.cache
+        .apply_messages(vec![lone.clone(), emptied.clone()])
+        .await
+        .unwrap();
+    f.cache
+        .apply_thread(summary(&emptied, 0, &[], 3))
+        .await
+        .unwrap();
+    f.cache
+        .apply_messages(vec![deleted(&lone, 4), deleted(&emptied, 5)])
+        .await
+        .unwrap();
+    assert_eq!(f.cache.open_channel(f.x).unwrap().len(), 0);
 }

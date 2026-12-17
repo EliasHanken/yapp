@@ -33,8 +33,10 @@ pub fn layout_for(prev: Option<&MessageView>, row: &MessageView, tz: &TimeZone) 
     };
     let header = new_day
         || prev.is_none_or(|p| {
-            // A call record is a line of its own, not a message to group under.
+            // A call record, or "Message deleted", is a line of its own, not a
+            // message to group under.
             p.call.is_some()
+                || p.deleted
                 || p.author.id != row.author.id
                 || row.created_at_ms - p.created_at_ms >= GROUP_GAP_MS
         });
@@ -262,6 +264,7 @@ mod tests {
             thread_seq: None,
             thread: None,
             silent: false,
+            deleted: false,
         }
     }
 
@@ -286,6 +289,20 @@ mod tests {
             after.header,
             "a message after a call record shows who wrote it"
         );
+    }
+
+    /// #237 review: "Message deleted" stands apart too, so the next message says who
+    /// wrote it, and a deleted root still gets the day line above it.
+    #[test]
+    fn a_deleted_root_stands_apart_from_messages() {
+        let tz = TimeZone::UTC;
+        let a = UserId::new();
+        let gone = MessageView {
+            deleted: true,
+            ..m(a, T0)
+        };
+        assert!(layout_for(Some(&gone), &m(a, T0 + 1000), &tz).header);
+        assert!(layout_for(None, &gone, &tz).day_separator.is_some());
     }
 
     #[test]

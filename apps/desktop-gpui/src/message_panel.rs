@@ -47,9 +47,12 @@ fn title(who: &str, place: Option<&ChannelEntry>, in_thread: bool) -> String {
 /// The listed form of `mention`, `place` being its channel as the sidebar names it.
 pub fn mention_row(mention: &Mention, place: Option<&ChannelEntry>, tz: &TimeZone) -> PanelRow {
     let m = &mention.message;
-    // A reply only in a thread opens there (threads slice 6b).
-    let in_thread = match (m.seq, m.thread_root, m.id) {
-        (None, Some(root), Some(message)) => Some(Target::InThread { root, message }),
+    // A reply only in a thread opens there (threads slice 6b), at its row here.
+    let in_thread = match (m.seq, m.thread_root) {
+        (None, Some(root)) => Some(Target::InThread {
+            root,
+            reply: crate::search::Reply::Held(m.local_id),
+        }),
         _ => None,
     };
     PanelRow {
@@ -66,14 +69,7 @@ pub fn mention_row(mention: &Mention, place: Option<&ChannelEntry>, tz: &TimeZon
 /// thread says so, and opens in its thread (ADR-0015); `None` for a message that has
 /// neither a seq nor a thread.
 pub fn server_row(m: &MessageDto, place: Option<&ChannelEntry>, tz: &TimeZone) -> Option<PanelRow> {
-    let target = match (m.seq, m.thread_root) {
-        (Some(seq), _) => Target::Remote { message: m.id, seq },
-        (None, Some(root)) => Target::InThread {
-            root,
-            message: m.id,
-        },
-        (None, None) => return None,
-    };
+    let target = Target::of_server(m)?;
     Some(PanelRow {
         channel: m.channel_id,
         target,
@@ -323,8 +319,8 @@ impl Shell {
                         Target::Remote { message, seq } => {
                             this.reveal_remote(channel, message, seq, cx)
                         }
-                        Target::InThread { root, message } => {
-                            this.open_thread_at(channel, root, message, window, cx)
+                        Target::InThread { root, reply } => {
+                            this.open_thread_at(channel, root, reply, window, cx)
                         }
                     }
                 }
@@ -372,6 +368,7 @@ mod tests {
                 thread: None,
                 poll: None,
                 silent: false,
+                deleted: false,
             },
         }
     }
@@ -403,7 +400,13 @@ mod tests {
         m.message.thread_root = Some(root);
         m.message.thread_seq = Some(yapp_domain::Seq::try_from(1).unwrap());
         let row = mention_row(&m, None, &TimeZone::UTC);
-        assert_eq!(row.target, Target::InThread { root, message: id });
+        assert_eq!(
+            row.target,
+            Target::InThread {
+                root,
+                reply: crate::search::Reply::Held(m.message.local_id)
+            }
+        );
         assert_eq!(row.title, "Alice in a thread");
         m.message.seq = Some(yapp_domain::Seq::try_from(4).unwrap());
         assert_eq!(
@@ -484,7 +487,7 @@ mod tests {
             row.target,
             Target::InThread {
                 root,
-                message: m.id
+                reply: crate::search::Reply::Server(m.id)
             }
         );
         let who = &m.author.display_name;

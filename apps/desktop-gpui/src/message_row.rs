@@ -70,6 +70,17 @@ impl Shell {
             && self
                 .new_after
                 .is_some_and(|after| unread::starts_new(prev.as_ref(), &row, after, me));
+        // Only a root with replies is shown deleted (ADR-0015): its thread still opens.
+        if row.deleted {
+            let t = self.theme;
+            return div()
+                .flex()
+                .flex_col()
+                .when(new_line, |d| d.child(new_divider(&t)))
+                .when_some(layout.day_separator, |d, day| d.child(day_divider(day, &t)))
+                .child(self.render_deleted_root(&row, cx))
+                .into_any_element();
+        }
         let hairline = model::hairline_above(
             layout.header,
             prev.is_none(),

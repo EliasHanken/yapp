@@ -21,6 +21,7 @@ use crate::errors;
 use crate::icons::Icon;
 use crate::mention_pills;
 use crate::message_list::{MessageList, time_label};
+use crate::search::Reply;
 use crate::selectable_text::SelectableText;
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{
@@ -47,7 +48,7 @@ pub(crate) struct ThreadPanel {
     /// Why the replies couldn't be fetched or a reply queued, until the next try.
     pub(crate) error: Option<String>,
     /// A reply to show once the replies are caught up (it wasn't held here yet).
-    reveal: Option<MessageId>,
+    reveal: Option<Reply>,
     /// "Also send to #channel", unchecked each time the thread opens.
     pub(crate) also: AlsoSend,
     _subs: Vec<Subscription>,
@@ -197,7 +198,7 @@ impl Shell {
         &mut self,
         channel: ChannelId,
         root: MessageId,
-        reply: MessageId,
+        reply: Reply,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -238,16 +239,28 @@ impl Shell {
     }
 
     /// Show the open thread's `reply`: now if it's held here, else once it's fetched.
-    fn reveal_reply(&mut self, reply: MessageId) {
-        let Some(panel) = self.thread.as_mut().filter(|t| t.root != reply) else {
+    fn reveal_reply(&mut self, reply: Reply) {
+        let row = self.held_row(reply);
+        // The root is above the replies, not one of them (#230).
+        let Some(panel) = self
+            .thread
+            .as_mut()
+            .filter(|t| !matches!(reply, Reply::Server(id) if id == t.root))
+        else {
             return;
         };
-        let held = (self.client.message(reply).ok().flatten())
-            .map(|row| row.local_id)
-            .filter(|&id| matches!(panel.list.view.position_of(id), Ok(Some(_))));
+        let held = row.filter(|&id| matches!(panel.list.view.position_of(id), Ok(Some(_))));
         match held {
             Some(local_id) => self.reveal_row(local_id),
             None => panel.reveal = Some(reply),
+        }
+    }
+
+    /// The row here holding `reply`, if any.
+    fn held_row(&self, reply: Reply) -> Option<i64> {
+        match reply {
+            Reply::Held(local_id) => Some(local_id),
+            Reply::Server(id) => self.client.message(id).ok().flatten().map(|r| r.local_id),
         }
     }
 
@@ -323,10 +336,8 @@ impl Shell {
                 };
                 let reveal = panel.reveal.take();
                 this.refresh_thread_list();
-                if let Some(reply) = reveal
-                    && let Ok(Some(row)) = this.client.message(reply)
-                {
-                    this.reveal_row(row.local_id);
+                if let Some(local_id) = reveal.and_then(|r| this.held_row(r)) {
+                    this.reveal_row(local_id);
                 }
                 cx.notify();
             });
@@ -467,6 +478,17 @@ impl Shell {
     fn render_thread_root(&mut self, row: &MessageView, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
+        if row.deleted {
+            return div()
+                .id("thread-root")
+                .role(Role::Article)
+                .aria_label(crate::thread_summary::DELETED)
+                .flex_none()
+                .px(Theme::space(4))
+                .py(Theme::space(3))
+                .child(crate::thread_summary::deleted_line(&t))
+                .into_any_element();
+        }
         let picture = self.render_avatar(&row.author, t.layout.avatar_size, cx);
         let time = time_label(row.created_at_ms, &self.tz);
         let body = match (
