@@ -6,8 +6,9 @@
 #
 # - Windows: YAPP.exe in a zip, UNSIGNED for now (SmartScreen warns). The signing step
 #   is a marked hook, off until an option is chosen and bought (docs/ops/releasing.md).
-# - Linux: the binary in a tar.gz. An AppImage needs appimagetool, which we don't have
-#   yet (docs/ops/releasing.md, "Linux AppImage").
+# - Linux: an AppImage, and the bare binary in a tar.gz. appimagetool and the AppImage
+#   runtime are downloaded here only, pinned and checked against their SHA-256
+#   (docs/ops/releasing.md, "Linux AppImage").
 # - Each build fails over the size budget (packaging/size-budget.env), and writes its
 #   size and SHA-256 to its summary.
 #
@@ -177,6 +178,47 @@ jobs:
             echo "### desktop-v$VERSION (Linux x86_64)"
             echo
             echo "| Asset | Installed size | SHA-256 |"
+            echo "|---|---|---|"
+            echo "| \`$asset\` | $size MB | \`$sha\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: AppImage (appimagetool and its runtime pinned, SHA-256 checked)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # appimagetool 1.9.1 and the type2 runtime 20251108. The SHA-256s are GitHub's
+          # digests of those release assets (read 2026-12-17). Without --runtime-file,
+          # appimagetool would fetch the newest runtime unchecked.
+          APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+          RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/appimage-tools"
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/appimagetool" "$APPIMAGETOOL_URL"
+          curl -fsSL -o "$tools/runtime" "$RUNTIME_URL"
+          echo "$APPIMAGETOOL_SHA256  $tools/appimagetool" | sha256sum -c --strict --quiet - \
+            || { echo "::error::appimagetool doesn't match its pinned SHA-256"; exit 1; }
+          echo "$RUNTIME_SHA256  $tools/runtime" | sha256sum -c --strict --quiet - \
+            || { echo "::error::the AppImage runtime doesn't match its pinned SHA-256"; exit 1; }
+          chmod +x "$tools/appimagetool"
+          appdir="$RUNNER_TEMP/YAPP.AppDir"
+          install -D -m 0755 target/dist/yapp-gpui "$appdir/usr/bin/yapp"
+          install -m 0644 packaging/linux/yapp.desktop "$appdir/yapp.desktop"
+          # A placeholder until the app has its own icon (Lucide, ISC: assets/icons/LICENSE).
+          install -m 0644 apps/desktop-gpui/assets/icons/messages-square.svg "$appdir/yapp.svg"
+          ln -s usr/bin/yapp "$appdir/AppRun"
+          asset="YAPP-$VERSION-linux-x86_64.AppImage"
+          # The runner has no FUSE: the tool unpacks itself and runs (to verify).
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tools/appimagetool" --no-appstream \
+            --runtime-file "$tools/runtime" "$appdir" "$asset"
+          sha=$(sha256sum "$asset" | cut -d' ' -f1)
+          size=$(awk -v b="$(stat -c %s "$asset")" 'BEGIN { printf "%.1f", b / 1e6 }')
+          gh release upload "desktop-v$VERSION" "$asset" --repo "$GITHUB_REPOSITORY"
+          {
+            echo "### desktop-v$VERSION (Linux x86_64, AppImage)"
+            echo
+            echo "| Asset | File size | SHA-256 |"
             echo "|---|---|---|"
             echo "| \`$asset\` | $size MB | \`$sha\` |"
           } >> "$GITHUB_STEP_SUMMARY"

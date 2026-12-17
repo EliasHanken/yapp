@@ -47,6 +47,15 @@ cargo = open("Cargo.toml").read()
 dist = re.search(r"^\[profile\.dist\]\n(.*?)(?:\n\n|\Z)", cargo, re.S | re.M).group(1)
 assert 'inherits = "release"' in dist and 'strip = "symbols"' in dist, dist
 
+# The AppImage's tools: downloaded in CI only, at pinned versions, refused on a mismatch.
+for tool in ("APPIMAGETOOL", "RUNTIME"):
+    url = re.search(rf"{tool}_URL: (https://github\.com/AppImage/\S+)", workflow)
+    sha = re.search(rf"{tool}_SHA256: ([0-9a-f]{{64}})\n", workflow)
+    assert url and "/continuous/" not in url.group(1) and sha, f"{tool} pinned to a release, with its SHA-256"
+    assert f'echo "${tool}_SHA256  ' in workflow, f"{tool} is checked before use"
+assert '--runtime-file "$tools/runtime"' in workflow, "appimagetool must not fetch a runtime itself"
+assert "appimagetool" not in release, "nothing AppImage runs on the founder's Mac"
+
 # Windows signing stays a marked, switched-off hook until an option is chosen.
 assert "vars.YAPP_WINDOWS_SIGNING == 'on'" in workflow and "HOOK" in workflow
 PY

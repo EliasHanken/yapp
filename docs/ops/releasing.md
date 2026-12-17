@@ -12,7 +12,7 @@ Each vendor fact is either cited or marked *to verify*.
 |---|---|---|---|
 | macOS (Apple silicon) | The founder's Mac: `scripts/release-macos.sh` | `YAPP-<version>-macos-arm64.dmg` holding `YAPP.app` | Developer ID, hardened runtime, notarized and stapled (the app and the DMG) |
 | Windows (x86_64) | GitHub Actions: `.github/workflows/desktop-release.yml` | `YAPP-<version>-windows-x86_64.zip` holding `YAPP.exe` | **No, not yet** (see "Windows signing") |
-| Linux (x86_64) | GitHub Actions: the same workflow | `YAPP-<version>-linux-x86_64.tar.gz` holding `yapp` | No (Linux has no common scheme); SHA-256 in the run's summary |
+| Linux (x86_64) | GitHub Actions: the same workflow | `YAPP-<version>-linux-x86_64.AppImage`, and the bare binary as `YAPP-<version>-linux-x86_64.tar.gz` | No (Linux has no common scheme); SHA-256 in the run's summary |
 
 - **Version:** taken from `apps/desktop-gpui/Cargo.toml`. The release is tagged
   `desktop-v<version>`.
@@ -135,15 +135,34 @@ The options, all *to verify* (price, eligibility, and how SmartScreen treats eac
 Deciding and buying is the founder's. Then the lead replaces the hook's `run` with the
 signing command, taking the secrets from the repository's secrets.
 
-## Linux AppImage (needs a tool we don't have)
+## Linux AppImage
 
-An AppImage needs `appimagetool` (or `linuxdeploy`). It isn't in Ubuntu's archive, so the
-workflow would download it. That means a pinned version with a pinned SHA-256, and the
-coordinator's yes first. Until then, Linux ships as a tar.gz. The binary needs the same
-system libraries as the CI job: libxkbcommon, Wayland or X11, Vulkan, ALSA, fontconfig
-(`.github/actions/linux-desktop-deps`).
+The release workflow downloads `appimagetool` 1.9.1 and the AppImage type2 runtime
+20251108 in CI. Both are pinned to those releases and checked against their SHA-256
+before use (GitHub's digests of the release assets, read 2026-12-17); a mismatch fails
+the build. Nothing AppImage runs on the founder's Mac. `--runtime-file` stops
+appimagetool from fetching the newest runtime unchecked, which it does by default
+([its README](https://github.com/AppImage/appimagetool)).
+
+The AppDir holds:
+- `usr/bin/yapp`, with `AppRun` linking to it;
+- `packaging/linux/yapp.desktop`;
+- a placeholder icon (Lucide's `messages-square`) until the app has its own.
+
+No libraries are bundled, so the AppImage needs the same system libraries as the
+tar.gz: libxkbcommon, Wayland or X11, Vulkan, ALSA, fontconfig
+(`.github/actions/linux-desktop-deps`). Bundling them (`linuxdeploy`) is for later if
+testers on other distributions hit missing libraries.
+
+To upgrade either tool, change its URL and SHA-256 in `desktop-release.yml` together:
+`packaging/check.sh` refuses a `continuous` URL or a missing hash.
 
 ## SBOM (a tool to pick)
+
+**TODO (on hold, 2026-12-17):** waiting for the founder's answer on turning on the
+repository's dependency graph (a repository setting). Then add the SBOM step to
+`desktop-release.yml`.
+
 
 AGENT.md §11 asks for an SBOM per release. None ships yet, because every option needs
 something new:
@@ -156,8 +175,9 @@ something new:
 
 ## Not done yet
 
-- **Intel Macs:** the release is Apple silicon only. A universal build needs the
-  `x86_64-apple-darwin` target and libwebrtc for it: two downloads, so to ask first.
+- **Intel Macs:** the beta is **Apple silicon only** (decision log in
+  `docs/roadmap.md`). A universal build needs the `x86_64-apple-darwin` target and
+  libwebrtc for it: two more downloads and build time. Revisit when a tester asks.
 - **App icon:** the bundle has none yet (`CFBundleIconFile`).
 - **The installers** (a DMG layout with an Applications link, a Windows installer,
   registering `yapp://`) come with beta slice 4.
@@ -175,4 +195,6 @@ something new:
    It uses ScreenCaptureKit's system picker, and macOS asks the person.
 5. Windows: that `7z` is on the `windows-2025` runner, and that the build with
    `--profile dist` links (fat LTO with libwebrtc's static C runtime).
-6. That the Linux tar.gz runs on a stock Ubuntu 24.04 desktop and on Fedora.
+6. That the Linux tar.gz and AppImage run on a stock Ubuntu 24.04 desktop and on Fedora.
+7. That `APPIMAGE_EXTRACT_AND_RUN=1` lets appimagetool run on the runner without FUSE,
+   and that the Lucide SVG is accepted as the AppImage's icon.
