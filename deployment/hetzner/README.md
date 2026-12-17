@@ -320,7 +320,7 @@ database. The team's data must go in **before** that, while the database is stil
   `deploy.sh` took just before. That backup records which release it was made under,
   and the rollback refuses one that doesn't match the release it goes back to.
   Messages sent between the deploy and the rollback are only in the kept copies.
-  Pre-deploy backups live in `/var/lib/yapp/pre-deploy/`.
+  Pre-deploy backups live in `/var/lib/yapp-predeploy/` (root's only).
 - **The server is gone:** create a new one (steps 3–5), give it a backup key added
   append-only (8.3, with the new server's key in place of `yapp-restore`'s), and restore
   last night's archive (8.4). Up to a day of messages is lost (T49).
@@ -361,7 +361,8 @@ Each of these is an assumption in the files above, not a checked fact:
 2. Storage Box: **that a key's `command="…",restrict` is honoured** (7.6's SFTP check);
    that `borg-1.2` is the remote Borg's name and `--restrict-to-repository yapp-borg`
    (relative to the sub-account's home) works; the host-key fingerprints; whether `.ssh`
-   exists for a new sub-account.
+   exists for a new sub-account. Borg 1.2: `extract --stdout` and `export-tar
+   --strip-components 4` as `box/restore-backup.sh` uses them (the rehearsal tests it).
 3. Tailscale: the access-policy syntax for the tag; that a stateful firewall dropping
    unsolicited inbound UDP still lets it connect (directly or through its relays).
 4. Ubuntu 24.04: Postgres 16 with `conf.d` included and local peer authentication by
@@ -373,7 +374,8 @@ Each of these is an assumption in the files above, not a checked fact:
    tokens at `info`; whether it also offers the Tailscale address as a candidate
    (harmless, but tidy to exclude).
 7. Caddy: the admin socket (`admin unix//run/caddy/admin.sock`) with `caddy reload` from
-   the packaged unit; the `{args[0]}` snippet syntax; the `regexp` log filter as written;
+   the packaged unit; the `{args[0]}` snippet syntax; that the `regexp` log filter also
+   covers request URIs in Caddy's error logs (the default logger);
    `caddy validate` on the Caddyfile (`check.sh` runs it where Caddy is installed).
 8. GitHub: on the release workflow's first run, that its asset name matches `deploy.sh`
    (`yapp-server-<version>-x86_64-linux.tar.gz`).

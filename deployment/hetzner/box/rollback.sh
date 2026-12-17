@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck source-path=SCRIPTDIR
 # Goes back to the release before the last deploy (ADR-0017 §6). Run as root:
 #
 #   sudo deployment/hetzner/box/rollback.sh             # switch the binary back
@@ -16,8 +17,12 @@ previous=$(readlink /opt/yapp/previous 2>/dev/null) \
 failed=$(readlink /opt/yapp/current)
 
 if [ "${1:-}" = --restore ]; then
-    backup=$(find /var/lib/yapp/pre-deploy -mindepth 1 -maxdepth 1 -type d | sort | tail -n1)
-    [ -n "$backup" ] || { echo "no pre-deploy backup in /var/lib/yapp/pre-deploy" >&2; exit 1; }
+    # shellcheck source=predeploy.sh
+    . "$(dirname "$0")/predeploy.sh"
+    predeploy_dir_is_roots
+    backup=$(find "$predeploy" -mindepth 1 -maxdepth 1 -type d | sort | tail -n1)
+    [ -n "$backup" ] || { echo "no pre-deploy backup in $predeploy" >&2; exit 1; }
+    predeploy_has_no_links "$backup"
     # Only a backup made under the release we go back to fits its schema.
     made_under=$(cat "$backup/RELEASE" 2>/dev/null || echo unknown)
     [ "$made_under" = "$(basename "$previous")" ] || {
@@ -31,8 +36,13 @@ if [ "${1:-}" = --restore ]; then
     mv /var/lib/yapp/data "/var/lib/yapp/data.failed-$stamp"
     install -d -o yapp -g yapp-backup -m 2750 /var/lib/yapp/data
     echo "==> restore $backup"
-    runuser -u yapp -- env DATABASE_URL='postgres:///yapp?host=/var/run/postgresql' \
-        YAPP_DATA_DIR=/var/lib/yapp/data "$previous/scripts/restore.sh" "$backup"
+    # restore.sh runs as `yapp`, from a copy it may read but not change.
+    copy=$(mktemp -d /var/tmp/yapp-rollback.XXXXXX)
+    trap 'rm -rf "$copy"' EXIT
+    install -o root -g yapp -m 0640 "$backup"/backup/{db.dump,files.tar.gz,SHA256SUMS} "$copy/"
+    chgrp yapp "$copy" && chmod 0750 "$copy"
+    (cd / && runuser -u yapp -- env DATABASE_URL='postgres:///yapp?host=/var/run/postgresql' \
+        YAPP_DATA_DIR=/var/lib/yapp/data "$previous/scripts/restore.sh" "$copy")
     # The backup user reads the data directory through its group (box/setup.sh).
     chgrp -R yapp-backup /var/lib/yapp/data
     chmod -R g+rX,g-w,o-rwx /var/lib/yapp/data

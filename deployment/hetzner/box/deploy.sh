@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck source-path=SCRIPTDIR
 # Deploys a server release built by CI (.github/workflows/server-release.yml) on the
 # public server (ADR-0017 §6). Run as root on the server:
 #
@@ -64,12 +65,24 @@ if [ "$tables" != 0 ]; then
     # A plain local copy on this server (the database is here anyway), kept until the
     # next deploy: what a rollback across a migration restores. RELEASE says which
     # release's schema it holds; box/rollback.sh restores it only into that release.
-    rm -rf /var/lib/yapp/pre-deploy/*
+    #
+    # In root's directory, which the server's process can't see or write (T50): root
+    # never deletes or writes where `yapp` could plant a link. The backup itself runs as
+    # `yapp-backup` (read-only database role, uploads through its group) in a fresh
+    # directory, which becomes root's, with no links in it, before root writes there.
+    # shellcheck source=predeploy.sh
+    . "$(dirname "$0")/predeploy.sh"
+    predeploy_dir_is_roots
+    find "$predeploy" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+    work=$(mktemp -d "$predeploy/$stamp.XXXXXX")
+    chown yapp-backup:yapp-backup "$work"
     scripts=${current:-$dest}/scripts
-    runuser -u yapp -- env DATABASE_URL='postgres:///yapp?host=/var/run/postgresql' \
-        YAPP_DATA_DIR=/var/lib/yapp/data \
-        "$scripts/backup.sh" "/var/lib/yapp/pre-deploy/$stamp"
-    echo "$under" > "/var/lib/yapp/pre-deploy/$stamp/RELEASE"
+    (cd / && runuser -u yapp-backup -- env DATABASE_URL='postgres:///yapp?host=/var/run/postgresql' \
+        YAPP_DATA_DIR=/var/lib/yapp/data "$scripts/backup.sh" "$work/backup")
+    chown -R root:root "$work"
+    chmod -R go-rwx "$work"
+    predeploy_has_no_links "$work"
+    printf '%s\n' "$under" | install -o root -g root -m 0600 /dev/stdin "$work/RELEASE"
 fi
 
 echo "==> switch to $tag"

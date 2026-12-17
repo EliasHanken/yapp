@@ -73,7 +73,9 @@ install -d -o yapp -g yapp-backup -m 0750 /var/lib/yapp
 # setgid: new files and folders get the group yapp-backup; the server's UMask=0027
 # leaves them group-readable (yapp-server.service).
 install -d -o yapp -g yapp-backup -m 2750 /var/lib/yapp/data
-install -d -o yapp -g yapp -m 0700 /var/lib/yapp/pre-deploy
+# Pre-deploy backups: root's alone (0711: `yapp-backup` may pass through to the
+# directory deploy.sh hands it, nobody may list or write here; box/predeploy.sh).
+install -d -o root -g root -m 0711 /var/lib/yapp-predeploy
 install -d -o yapp-backup -g yapp-backup -m 0700 /var/lib/yapp-backup /var/lib/yapp-backup/borg
 install -d -o root -g root -m 0755 /etc/yapp /opt/yapp /opt/yapp/releases
 install -d -o yapp-backup -g yapp-backup -m 0700 /etc/yapp/backup

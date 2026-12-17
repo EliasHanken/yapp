@@ -9,9 +9,11 @@
 #   sudo deployment/hetzner/box/restore-backup.sh yapp-2026-12-17T0315
 #
 # Reading needs only this server's append-only key: append-only forbids deleting, not
-# reading. The archive is unpacked as `yapp-backup`, reshaped into scripts/backup.sh's
-# layout, and restored by scripts/restore.sh as `yapp`, so the checks for an empty
-# database and data directory stay in one place.
+# reading. Borg streams the archive as `yapp-backup` (`extract --stdout`, `export-tar`)
+# straight into scripts/backup.sh's layout, in a directory only root writes: nothing
+# from the archive ever lands as a path root would follow. scripts/restore.sh then
+# restores it as `yapp`, so the checks for an empty database and data directory stay
+# in one place.
 set -euo pipefail
 
 archive=${1:?usage: box/restore-backup.sh ARCHIVE (see: borg.sh list)}
@@ -28,32 +30,34 @@ if systemctl is-active --quiet yapp-server; then
     exit 1
 fi
 
-# Not under /var/lib/yapp-backup (0700): `yapp` must reach the reshaped copy below.
-tmp=$(mktemp -d /var/tmp/yapp-restore.XXXXXX)
-trap 'rm -rf "$tmp"' EXIT
-chown yapp-backup:yapp-backup "$tmp"
-echo "==> extract $archive"
-(cd "$tmp" && runuser -u yapp-backup -- "$here/borg.sh" extract "::$archive")
-[ -f "$tmp/db.dump" ] && [ -d "$tmp/var/lib/yapp/data" ] \
-    || { echo "$archive doesn't hold db.dump and var/lib/yapp/data" >&2; exit 1; }
-
-# scripts/backup.sh's layout: db.dump, files.tar.gz, SHA256SUMS. Borg already checked
-# every chunk it read; these sums are only for restore.sh's own check.
-layout="$tmp/layout"
+# Root's alone (mktemp: 0700); `yapp` gets read access to layout/ and scripts/ below.
+safe=$(mktemp -d /var/tmp/yapp-restore.XXXXXX)
+trap 'rm -rf "$safe"' EXIT
+layout="$safe/layout"
 mkdir "$layout"
-mv "$tmp/db.dump" "$layout/db.dump"
-tar -C "$tmp/var/lib/yapp/data" -czf "$layout/files.tar.gz" .
+as_backup() { (cd / && runuser -u yapp-backup -- "$here/borg.sh" "$@"); }
+
+echo "==> read $archive"
+as_backup extract --stdout "::$archive" db.dump > "$layout/db.dump"
+# The archive holds the uploads as var/lib/yapp/data/… (Borg drops the leading /).
+as_backup export-tar --strip-components 4 "::$archive" - var/lib/yapp/data \
+    | gzip > "$layout/files.tar.gz"
+[ -s "$layout/db.dump" ] || { echo "$archive has no db.dump" >&2; exit 1; }
+# Borg checked every chunk it read; these sums are only for restore.sh's own check.
 (cd "$layout" && sha256sum db.dump files.tar.gz > SHA256SUMS)
-chown -R yapp:yapp "$layout"
+chown root:yapp "$layout" "$layout"/*
+chmod 0750 "$layout"
+chmod 0640 "$layout"/*
+
 # restore.sh runs as `yapp`, from a root-owned copy it can read wherever the original is.
-install -d -m 0755 "$tmp/scripts" "$tmp/scripts/lib"
-install -m 0755 "$scripts/restore.sh" "$tmp/scripts/restore.sh"
-install -m 0644 "$scripts/lib/pg.sh" "$tmp/scripts/lib/pg.sh"
-chmod 0711 "$tmp"      # `yapp` may pass through to $layout and scripts, not list the rest
+install -d -m 0755 "$safe/scripts" "$safe/scripts/lib"
+install -m 0755 "$scripts/restore.sh" "$safe/scripts/restore.sh"
+install -m 0644 "$scripts/lib/pg.sh" "$safe/scripts/lib/pg.sh"
+chmod 0711 "$safe"      # `yapp` may pass through to layout/ and scripts/, not list
 
 echo "==> restore"
-runuser -u yapp -- env DATABASE_URL='postgres:///yapp?host=/var/run/postgresql' \
-    YAPP_DATA_DIR=/var/lib/yapp/data "$tmp/scripts/restore.sh" "$layout"
+(cd / && runuser -u yapp -- env DATABASE_URL='postgres:///yapp?host=/var/run/postgresql' \
+    YAPP_DATA_DIR=/var/lib/yapp/data "$safe/scripts/restore.sh" "$layout")
 # The backup user reads the data directory through its group (box/setup.sh).
 chgrp -R yapp-backup /var/lib/yapp/data
 chmod -R g+rX,g-w,o-rwx /var/lib/yapp/data

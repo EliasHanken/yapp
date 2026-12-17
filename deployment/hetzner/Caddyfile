@@ -14,6 +14,13 @@
 	# No admin API on a TCP port; reloads go through systemd (`caddy reload` uses the
 	# socket below).
 	admin unix//run/caddy/admin.sock
+	# Caddy's own log (to journald): its errors can carry the request too, so the same
+	# filter as the access logs below (T54).
+	log default {
+		format filter {
+			request>uri regexp [?].* ?
+		}
+	}
 }
 
 (security_headers) {

@@ -85,8 +85,8 @@ for name, user in units.items():
 server = open("systemd/yapp-server.service").read()
 assert "--bind 127.0.0.1:7171" in server
 inaccessible = re.search(r"^InaccessiblePaths=(.*)$", server, re.M)
-assert inaccessible and {"/etc/yapp/backup", "/var/lib/yapp-backup"} <= set(inaccessible.group(1).split()), \
-    "the server must never see the backup's credentials (T50)"
+assert inaccessible and {"/etc/yapp/backup", "/var/lib/yapp-backup", "/var/lib/yapp-predeploy"} \
+    <= set(inaccessible.group(1).split()), "the server must never see the backup's credentials or root's copies (T50)"
 assert "UMask=0027" in server, "uploads must stay readable by the backup's group, by nobody else"
 print("  units: ok")
 
@@ -118,8 +118,19 @@ assert "is-active" not in deploy, "the pre-deploy backup must not depend on the 
 assert "/RELEASE" in deploy and "/RELEASE" in code("box/rollback.sh"), \
     "a pre-deploy backup records its release, and rollback checks it"
 restore = code("box/restore-backup.sh")
-assert "[ -L /opt/yapp/current ]" in restore and '"$tmp/scripts/restore.sh"' in restore, \
+assert "[ -L /opt/yapp/current ]" in restore and '"$safe/scripts/restore.sh"' in restore, \
     "restore runs a copy of restore.sh that `yapp` can read"
+assert "extract --stdout" in restore and "export-tar" in restore and not re.search(r"borg\.sh\" extract \"::", restore) \
+    and "chown yapp-backup" not in restore, \
+    "the archive streams into root's directory; it is never unpacked where root would follow its paths"
+rollback = code("box/rollback.sh")
+for name, text in (("deploy", deploy), ("rollback", rollback)):
+    assert "/var/lib/yapp/pre" not in text and "predeploy_dir_is_roots" in text, \
+        f"{name}: pre-deploy backups only in root's checked directory (T50)"
+assert "predeploy_has_no_links" in deploy and "predeploy_has_no_links" in rollback, \
+    "root never trusts a pre-deploy backup with links in it"
+assert "install -o root -g root -m 0600 /dev/stdin \"$work/RELEASE\"" in deploy, "RELEASE is written by install"
+assert "runuser -u yapp --" not in deploy, "the pre-deploy backup runs as yapp-backup, not the server's user"
 release = open("../../.github/workflows/server-release.yml").read()
 assert 'chmod 0755 "$stage"' in release and "--owner=0 --group=0 --numeric-owner" in release, \
     "the release archive is root's and readable"
@@ -127,6 +138,9 @@ print("  deploy, rollback, restore, release: ok")
 
 caddy = "\n".join(l for l in open("Caddyfile").read().splitlines() if not l.lstrip().startswith("#"))
 assert "log_credentials" not in caddy, "Caddy must keep redacting credentials in logs"
+glob_opts = re.search(r"\A\{\n(.*?)\n\}$", caddy.lstrip("\n"), re.S | re.M).group(1)
+assert re.search(r"log default \{\s*format filter \{\s*request>uri regexp \[\?\]\.\* \?\s*\}", glob_opts), \
+    "Caddy's default logger (errors) must drop query strings too (T54)"
 snippet = re.search(r"^\(access_log\) \{\n(.*?)\n\}$", caddy, re.S | re.M).group(1)
 assert re.search(r"format filter \{\s*request>uri regexp \[\?\]\.\* \?\s*\}", snippet), \
     "no query string may reach a log: LiveKit's access_token, search terms (T54)"
@@ -148,6 +162,16 @@ if command -v caddy >/dev/null; then
         caddy validate --adapter caddyfile --config "$tmp/Caddyfile" >/dev/null 2>&1 \
         || { caddy validate --adapter caddyfile --config "$tmp/Caddyfile"; exit 1; }
     caddy fmt Caddyfile >/dev/null 2>&1 || { echo "Caddyfile isn't formatted: caddy fmt --overwrite" >&2; exit 1; }
+    # Every logger Caddy ends up with, the default one included, drops query strings.
+    YAPP_DOMAIN=chat.example.org MEDIA_DOMAIN=media.example.org ACME_EMAIL=ops@example.org \
+        caddy adapt --config Caddyfile 2>/dev/null | python3 -c '
+import json, sys
+logs = json.load(sys.stdin)["logging"]["logs"]
+assert "default" in logs and len(logs) >= 3, sorted(logs)
+for name, log in logs.items():
+    uri = log.get("encoder", {}).get("fields", {}).get("request>uri", {})
+    assert uri.get("filter") == "regexp" and uri.get("regexp") == "[?].*", f"logger {name} keeps query strings"
+' 
     say "caddy validate and fmt: ok"
 else
     say "caddy: not installed, validate skipped"
