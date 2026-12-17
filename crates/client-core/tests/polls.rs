@@ -179,8 +179,11 @@ async fn votes_missed_while_offline_arrive_on_reconnecting(pool: PgPool) {
     assert!(eventually(PATIENCE, || async { seen(&bob, ch).is_some() }).await);
 
     env.stop_server().await;
+    // Alice too: the vote reaches her live, so she must be connected again first. Right
+    // after the stop either can still look `Online` (a Windows run on #184), so
+    // wait for both to notice before waiting for them to be back.
+    support::noticed_down(&[&alice, &bob]).await;
     env.start_server().await;
-    // Alice too: the vote reaches her live, so she must be connected again first.
     support::back_online(&[&alice, &bob]).await;
     let (poll, held) = at(ch, &last(&bob, ch).unwrap());
     bob.vote(poll, &held, held.options[1].id, true)
@@ -191,8 +194,9 @@ async fn votes_missed_while_offline_arrive_on_reconnecting(pool: PgPool) {
             seen(&alice, ch) == Some((vec![0, 1], 0))
         })
         .await,
-        "{:?}",
-        seen(&alice, ch)
+        "{:?}, alice {:?}",
+        seen(&alice, ch),
+        alice.connection()
     );
     // Stopped here, the pool's cleanup doesn't wait out the clients' connections.
     env.stop_server().await;

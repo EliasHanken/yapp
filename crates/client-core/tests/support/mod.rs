@@ -104,7 +104,25 @@ impl Env {
 /// wait (#33). Only a failing test waits this long.
 pub const BACK_ONLINE: Duration = Duration::from_secs(35);
 
+/// Wait until every one of `clients` has noticed that the server went away. Call it
+/// after `Env::stop_server` and before `Env::start_server` when the test needs each
+/// client on a new connection: right after the stop a client can still say `Online`,
+/// because it hasn't read the close yet, and then `back_online` returns at once.
+pub async fn noticed_down(clients: &[&ClientHandle]) {
+    let all = || async {
+        clients
+            .iter()
+            .all(|c| c.connection() != ConnectionState::Online)
+    };
+    assert!(
+        eventually(BACK_ONLINE, all).await,
+        "noticed the server stopped"
+    );
+}
+
 /// Wait until every one of `clients` is connected again after `Env::start_server`.
+/// A client that hasn't noticed the stop yet still looks connected, so when the test
+/// needs a new connection, call [`noticed_down`] first.
 pub async fn back_online(clients: &[&ClientHandle]) {
     let all = || async {
         clients
