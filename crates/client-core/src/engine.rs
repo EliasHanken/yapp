@@ -669,6 +669,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             sh.voice.replace(sh.user.id, states);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
             crate::declines::recheck(sh);
+            // A change kept while offline (or that failed) goes now.
+            crate::voice::tell_kept(sh);
         }
         ServerFrame::VoiceJoined(seat) => {
             crate::voice::learn_unknown(sh, [seat.user_id]);

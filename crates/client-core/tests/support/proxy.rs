@@ -17,6 +17,8 @@ pub struct FaultProxy {
 
 struct State {
     blackhole_downstream: AtomicBool,
+    /// While true, server→client bytes wait (nothing is lost): answers come late.
+    holding_downstream: tokio::sync::watch::Sender<bool>,
     accepting: AtomicBool,
     conns: Mutex<Vec<CancellationToken>>,
 }
@@ -27,6 +29,7 @@ impl FaultProxy {
         let addr = listener.local_addr().unwrap();
         let state = Arc::new(State {
             blackhole_downstream: AtomicBool::new(false),
+            holding_downstream: tokio::sync::watch::Sender::new(false),
             accepting: AtomicBool::new(true),
             conns: Mutex::new(Vec::new()),
         });
@@ -77,6 +80,12 @@ impl FaultProxy {
         self.state.accepting.store(on, Ordering::SeqCst);
     }
 
+    /// Forward client→server but hold server→client bytes back while true; they're
+    /// delivered, in order, once it's false again.
+    pub fn set_holding_downstream(&self, on: bool) {
+        self.state.holding_downstream.send_replace(on);
+    }
+
     /// Forward client→server but discard server→client bytes while true.
     pub fn set_blackhole_downstream(&self, on: bool) {
         self.state.blackhole_downstream.store(on, Ordering::SeqCst);
@@ -107,6 +116,10 @@ async fn pipe(client: TcpStream, server: TcpStream, token: CancellationToken, st
             };
             if st.blackhole_downstream.load(Ordering::SeqCst) {
                 continue;
+            }
+            let mut held = st.holding_downstream.subscribe();
+            if held.wait_for(|on| !*on).await.is_err() {
+                return;
             }
             if cw.write_all(&buf[..n]).await.is_err() {
                 return;
