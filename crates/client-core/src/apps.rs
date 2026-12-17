@@ -1,8 +1,9 @@
 //! Apps from the client (M3, ADR-0016): registering an app from its manifest and
 //! uploading new versions (instance admins, its developer), and installing it into a
 //! workspace, approving an upgrade, disabling, enabling or uninstalling it, or rotating
-//! its bot's token (the workspace's owner and admins). `yapp-cli app install` and the
-//! desktop's Apps settings page use these.
+//! its bot's token (the workspace's owner and admins); and, for any member, the apps at
+//! work in a workspace. `yapp-cli app install`, the desktop's Apps settings page and
+//! its member lists use these.
 //!
 //! The webhook secret and the bot token come back once, in responses whose `Debug` is
 //! redacted; what to do with them is the caller's to decide.
@@ -11,6 +12,7 @@ use yapp_domain::{AppId, InstallationId, WorkspaceId};
 use yapp_protocol::apps::{
     AppDto, Approval, BotTokenResponse, InstallAppRequest, InstallAppResponse, InstallationDto,
     ListAppsResponse, ListInstallationsResponse, ManifestUpload, RegisterAppResponse,
+    WorkspaceAppDto, WorkspaceAppsResponse,
 };
 
 use crate::api::ApiError;
@@ -33,7 +35,8 @@ impl ClientHandle {
     }
 
     /// The app registered under the manifest id `manifest_id` (`com.example.poll`), to
-    /// review before installing it. Any signed-in person may look.
+    /// review before installing it. Its developer, instance admins and workspaces'
+    /// owners and admins may look; to anyone else it isn't there.
     pub async fn app_by_manifest_id(&self, manifest_id: &str) -> Result<AppDto> {
         let path = format!("/v1/apps/lookup/{}", path_segment(manifest_id));
         Ok(self.shared.api.get_json(&path).await?)
@@ -64,6 +67,14 @@ impl ClientHandle {
         let path = format!("/v1/workspaces/{workspace}/apps");
         let r: ListInstallationsResponse = self.shared.api.get_json(&path).await?;
         Ok(r.installations)
+    }
+
+    /// The apps at work in `workspace`, as any member sees them: what each is, who
+    /// added it and what it may do, never how it's run.
+    pub async fn workspace_apps(&self, workspace: WorkspaceId) -> Result<Vec<WorkspaceAppDto>> {
+        let path = format!("/v1/workspaces/{workspace}/apps/summary");
+        let r: WorkspaceAppsResponse = self.shared.api.get_json(&path).await?;
+        Ok(r.apps)
     }
 
     /// Install `app` into `workspace`, approving exactly `approval` (the version and

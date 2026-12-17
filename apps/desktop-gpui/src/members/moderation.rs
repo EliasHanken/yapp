@@ -129,7 +129,7 @@ impl MembersPanel {
                                 person_row(
                                     &ban.user,
                                     None,
-                                    self.client.status_of(id),
+                                    Some(self.client.status_of(id)),
                                     &self.images,
                                     &t,
                                 )
