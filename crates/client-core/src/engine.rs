@@ -16,7 +16,7 @@ use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, c
 use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
-use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION, THREADS, THREADS_ALSO};
+use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION, THREADS, THREADS_ALSO, THREADS_FOLLOW};
 
 use crate::api::{Api, ApiError, Page, code_name};
 use crate::cache::{AppliedDelta, Cache, OutboxItem, Timeline};
@@ -75,6 +75,8 @@ pub(crate) struct Shared {
     pub(crate) server_threads: std::sync::atomic::AtomicBool,
     /// Whether it takes a thread reply also sent to the channel (`threads.also.v1`).
     pub(crate) server_threads_also: std::sync::atomic::AtomicBool,
+    /// Whether it keeps thread follows and read marks (`threads.follow.v1`).
+    pub(crate) server_thread_follows: std::sync::atomic::AtomicBool,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
     /// until known, or when the server wasn't told.
     pub(crate) public_origin: std::sync::Mutex<Option<String>>,
@@ -412,6 +414,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 ready.features.iter().any(|f| f == THREADS_ALSO),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            let follows = ready.features.iter().any(|f| f == THREADS_FOLLOW);
+            sh.server_thread_follows
+                .store(follows, std::sync::atomic::Ordering::Relaxed);
             if let Some(limit) = ready.max_attachment_bytes {
                 sh.upload_limit
                     .store(limit, std::sync::atomic::Ordering::Relaxed);
@@ -455,6 +460,15 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                     let req = SetActivityRequest { idle: true };
                     if let Err(e) = sh.api.set_activity(&req).await {
                         tracing::debug!(error = %e, "re-sending idle after connecting failed");
+                    }
+                });
+            }
+            // Nor were follows and read marks changed on other devices.
+            if follows {
+                let follows_sh = sh.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = follows_sh.refresh_followed().await {
+                        tracing::debug!(error = %e, "fetching followed threads after connecting failed");
                     }
                 });
             }
@@ -502,9 +516,11 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 }
             }
         }
-        // Kept and shown from slice 6b of threads; until then the account's list is the
-        // server's to keep.
-        ServerFrame::ThreadState(_) => {}
+        ServerFrame::ThreadState(state) => {
+            if let Err(e) = sh.thread_state(state).await {
+                tracing::warn!(error = %e, "storing a thread's state failed");
+            }
+        }
         ServerFrame::ThreadUpdated { thread } => {
             let (channel, root) = (thread.channel_id, thread.root_id);
             match sh.cache.apply_thread(thread).await {

@@ -131,6 +131,10 @@ pub enum ClientEvent {
         root: MessageId,
     },
     ChannelsChanged,
+    /// Which threads you follow, or how far you've read one, changed (here, on another
+    /// device, or in the list fetched on connecting); also when a followed thread's
+    /// unread may have changed by reading it here.
+    ThreadFollowsChanged,
     /// Where you have read the channel up to moved (here or on another device).
     ReadChanged {
         channel_id: ChannelId,
@@ -476,6 +480,7 @@ impl ClientHandle {
             upload_limit: Default::default(),
             server_threads: Default::default(),
             server_threads_also: Default::default(),
+            server_thread_follows: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),
             thread_catch_up: Default::default(),

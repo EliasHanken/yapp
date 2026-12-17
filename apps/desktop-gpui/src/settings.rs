@@ -118,7 +118,7 @@ impl SettingsTab {
             SettingsTab::Voice => Icon::Mic,
             SettingsTab::Sharing => Icon::Share,
             SettingsTab::Sounds => Icon::Voice,
-            SettingsTab::Notifications => Icon::ChannelUnmuted,
+            SettingsTab::Notifications => Icon::Bell,
             SettingsTab::Apps => Icon::Apps,
             SettingsTab::Invites => Icon::Invites,
             SettingsTab::RateLimits => Icon::RateLimits,

@@ -614,6 +614,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
         // Back to the v16 shape: no live-rows index, and no threads (v18, v19).
         c.execute_batch(
             "DROP INDEX messages_live;
+             DROP TABLE IF EXISTS thread_follows;
              DROP TABLE thread_drafts;
              DROP TABLE threads;
              DROP INDEX messages_thread_author;
@@ -733,7 +734,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -852,6 +853,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              DROP TABLE direct_members;
              DROP INDEX messages_author;
              DROP INDEX messages_live;
+             DROP TABLE IF EXISTS thread_follows;
              DROP TABLE thread_drafts;
              DROP TABLE threads;
              DROP INDEX messages_thread_author;

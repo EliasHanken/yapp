@@ -2,7 +2,7 @@
 //! new message deserves a sound.
 
 use gpui::Context;
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, MessageId, UserId};
 use yapp_protocol::http::UserDto;
 
 use super::cues::{self, Arrival, Moment, Seat};
@@ -62,25 +62,68 @@ impl Shell {
         if !self.sounds.is_audible() || self.window_active || !more_unread {
             return;
         }
-        let direct = self.directs.iter().find(|d| d.id == channel);
-        let muted = match direct {
-            Some(d) => d.muted,
-            None => (self.workspaces.iter().flat_map(|w| &w.channels))
-                .find(|c| c.id == channel)
-                .is_some_and(|c| c.muted),
-        };
+        let (direct, muted) = self.direct_and_muted(channel);
         let arrival = Arrival {
             focused: self.window_active,
             more_unread,
-            direct: direct.is_some(),
+            direct,
             muted,
             // Only looked up when it matters: a conversation you haven't muted sounds
             // anyway.
-            mentions_you: (direct.is_none() || muted) && self.unread_mention_in(channel),
+            mentions_you: (!direct || muted) && self.unread_mention_in(channel),
             silent: self.newest_is_silent(channel),
+            unfollowed_thread: false,
         };
         if cues::message_deserves_sound(arrival) {
             self.sounds.message(&self.client);
+        }
+    }
+
+    /// After the thread under `root` in `channel` changed, which had `unread_before`
+    /// unread replies: a sound if a followed thread has a new reply for you.
+    pub(crate) fn thread_sound(&mut self, channel: ChannelId, root: MessageId, unread_before: u32) {
+        let more_unread = self.followed.of(root) > unread_before;
+        if !self.sounds.is_audible() || self.window_active || !more_unread {
+            return;
+        }
+        let (direct, muted) = self.direct_and_muted(channel);
+        let newest = (self.client.open_thread(channel, root).ok())
+            .and_then(|v| v.rows(v.len().saturating_sub(1)..v.len()).ok())
+            .and_then(|rows| rows.into_iter().next());
+        let arrival = Arrival {
+            focused: self.window_active,
+            more_unread,
+            direct,
+            muted,
+            mentions_you: (!direct || muted) && self.new_mention_in_thread(root),
+            silent: newest.is_some_and(|m| m.silent),
+            unfollowed_thread: !self.followed.follows(root),
+        };
+        if cues::message_deserves_sound(arrival) {
+            self.sounds.message(&self.client);
+        }
+    }
+
+    /// Whether the newest message mentioning you is a reply in the thread under `root`,
+    /// newer than the last one noted.
+    fn new_mention_in_thread(&mut self, root: MessageId) -> bool {
+        let Some(mention) = self.newest_mention() else {
+            return false;
+        };
+        let here = mention.message.thread_root == Some(root);
+        self.sounds.note_mention(Some(mention.message.local_id)) && here
+    }
+
+    /// Whether `channel` is a direct or group conversation, and whether you muted it.
+    fn direct_and_muted(&self, channel: ChannelId) -> (bool, bool) {
+        match self.directs.iter().find(|d| d.id == channel) {
+            Some(d) => (true, d.muted),
+            None => {
+                let muted = (self.workspaces.iter().flat_map(|w| &w.channels))
+                    .find(|c| c.id == channel)
+                    .is_some_and(|c| c.muted);
+                (false, muted)
+            }
         }
     }
 

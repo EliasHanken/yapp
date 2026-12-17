@@ -276,14 +276,17 @@ pub struct Arrival {
     pub mentions_you: bool,
     /// The newest message was sent without notifying (#165).
     pub silent: bool,
+    /// A reply in a thread you don't follow (ADR-0015).
+    pub unfollowed_thread: bool,
 }
 
 /// A message deserves a sound when you aren't looking and it is for you: a
 /// conversation you haven't muted, or a mention anywhere (mentions get through mutes,
-/// as their badges do). Never one sent silently (#165).
+/// as their badges do). Never one sent silently (#165), nor a reply in a thread you
+/// don't follow: a followed thread's replies go by the rules of its channel.
 pub fn message_deserves_sound(a: Arrival) -> bool {
     let for_you = (a.direct && !a.muted) || a.mentions_you;
-    !a.focused && a.more_unread && !a.silent && for_you
+    !a.focused && a.more_unread && !a.silent && !a.unfollowed_thread && for_you
 }
 
 #[cfg(test)]
@@ -612,5 +615,35 @@ mod tests {
         let quiet = |a: Arrival| Arrival { silent: true, ..a };
         assert!(!message_deserves_sound(quiet(dm)), "sent silently");
         assert!(!message_deserves_sound(quiet(mention)), "a silent mention");
+    }
+
+    /// Threads slice 6b, the sound half (the badge half is in `thread_follows.rs`): a
+    /// followed thread's reply sounds by its channel's rules; an unfollowed one never.
+    #[test]
+    fn an_unfollowed_thread_never_badges_or_sounds() {
+        let in_a_dm = Arrival {
+            more_unread: true,
+            direct: true,
+            ..Arrival::default()
+        };
+        let mentioned = Arrival {
+            more_unread: true,
+            mentions_you: true,
+            ..Arrival::default()
+        };
+        assert!(
+            message_deserves_sound(in_a_dm),
+            "followed, in a conversation"
+        );
+        assert!(message_deserves_sound(mentioned), "followed, mentioned");
+        let unfollowed = |a: Arrival| Arrival {
+            unfollowed_thread: true,
+            ..a
+        };
+        assert!(!message_deserves_sound(unfollowed(in_a_dm)));
+        assert!(
+            !message_deserves_sound(unfollowed(mentioned)),
+            "not even a mention"
+        );
     }
 }

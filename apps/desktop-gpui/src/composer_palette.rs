@@ -755,7 +755,7 @@ fn symbol_icon(symbol: Symbol) -> Icon {
         Symbol::Reply => Icon::Reply,
         Symbol::Thread => Icon::Thread,
         Symbol::Clock => Icon::Pending,
-        Symbol::Silent => Icon::ChannelMuted,
+        Symbol::Silent => Icon::BellOff,
         Symbol::Poll => Icon::Poll,
     }
 }

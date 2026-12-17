@@ -16,7 +16,9 @@ use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{
     ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
 };
-use yapp_protocol::http::{ChannelDto, MessageDto, ThreadDto, UserDto, WorkspaceDto};
+use yapp_protocol::http::{
+    ChannelDto, FollowedThreadDto, MessageDto, ThreadDto, ThreadStateDto, UserDto, WorkspaceDto,
+};
 
 const T: Duration = Duration::from_secs(5);
 
@@ -416,7 +418,7 @@ async fn a_root_shows_its_newest_summary() {
 }
 
 #[tokio::test]
-async fn local_reads_leave_thread_replies_out() {
+async fn channel_counts_and_search_leave_thread_replies_out() {
     let f = fixture().await;
     let root = msg(f.y, 1, &f.bob, "root");
     f.cache
@@ -425,14 +427,12 @@ async fn local_reads_leave_thread_replies_out() {
         .unwrap();
     let ws = &f.cache.workspaces(f.me.id, "me").unwrap()[0];
     let y = ws.channels.iter().find(|c| c.id == f.y).unwrap();
-    assert_eq!((y.unread, y.mentions), (1, 0), "the root only");
-    // Mentions and search in threads come with their own slices (6, 7).
-    assert!(
-        f.cache
-            .mentions(f.me.id, "me", 10, |_| false)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        (y.unread, y.mentions),
+        (1, 0),
+        "the root only: a thread's mention is in Your mentions, not the channel's badge"
     );
+    // Search in threads comes with its own slice (7).
     assert!(f.cache.search("zebra", 10).unwrap().is_empty());
 }
 
@@ -470,7 +470,8 @@ async fn migration_17_to_18_keeps_unsent_messages() {
         // Back to the v17 shape.
         let c = rusqlite::Connection::open(&path).unwrap();
         c.execute_batch(
-            "DROP TABLE thread_drafts;
+            "DROP TABLE thread_follows;
+             DROP TABLE thread_drafts;
              DROP TABLE threads;
              DROP INDEX messages_thread_author;
              DROP INDEX messages_thread;
@@ -754,7 +755,8 @@ async fn migration_18_to_19_keeps_queued_replies_and_summaries() {
         // Back to the v18 shape: no thread cursors, no thread drafts.
         let c = rusqlite::Connection::open(&path).unwrap();
         c.execute_batch(
-            "DROP TABLE thread_drafts;
+            "DROP TABLE thread_follows;
+             DROP TABLE thread_drafts;
              DROP INDEX threads_behind;
              DROP INDEX messages_thread_author;
              ALTER TABLE threads DROP COLUMN contiguous_seq;
@@ -1298,6 +1300,260 @@ async fn an_also_sent_reply_keeps_its_place_in_the_channel_queue() {
         .unwrap();
     assert_eq!(heads(&f.cache), ["C"]);
     assert!(f.cache.next_outbox_due().unwrap().is_some());
+}
+
+// ---- following and unread (threads slice 6b) ------------------------------------------
+
+fn state(root: &MessageDto, following: bool, read: i64) -> ThreadStateDto {
+    ThreadStateDto {
+        channel_id: root.channel_id,
+        root_id: root.id,
+        following,
+        read_seq: seq(read),
+    }
+}
+
+#[tokio::test]
+async fn unread_in_a_thread_counts_others_replies_after_the_mark() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    let gone = MessageDto {
+        deleted: true,
+        body: String::new(),
+        ..reply(&root, 4, &f.bob, "four")
+    };
+    f.cache
+        .apply_messages(vec![
+            root.clone(),
+            reply(&root, 1, &f.bob, "one"),
+            reply(&root, 2, &f.me, "mine"),
+            reply(&root, 3, &f.bob, "three"),
+            gone,
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        f.cache.thread_unread(root.id, f.me.id).unwrap(),
+        0,
+        "not followed"
+    );
+    assert!(
+        f.cache
+            .apply_thread_state(state(&root, true, 1))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        f.cache.thread_unread(root.id, f.me.id).unwrap(),
+        1,
+        "Bob's third: not your own, not a deleted one"
+    );
+    // An older state doesn't move the mark back.
+    assert!(
+        !f.cache
+            .apply_thread_state(state(&root, true, 0))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        f.cache.mark_thread_read_to_newest(root.id).await.unwrap(),
+        Some(seq(4))
+    );
+    assert_eq!(f.cache.thread_unread(root.id, f.me.id).unwrap(), 0);
+    assert_eq!(
+        f.cache.mark_thread_read_to_newest(root.id).await.unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn thread_replies_never_change_channel_unread() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    f.cache.apply_messages(vec![root.clone()]).await.unwrap();
+    let before = f.cache.unread(f.x, f.me.id).unwrap();
+    f.cache
+        .apply_messages(vec![
+            reply(&root, 1, &f.bob, "one"),
+            reply(&root, 2, &f.bob, "two"),
+        ])
+        .await
+        .unwrap();
+    f.cache
+        .apply_thread_state(state(&root, true, 0))
+        .await
+        .unwrap();
+    assert_eq!(f.cache.unread(f.x, f.me.id).unwrap(), before);
+}
+
+#[tokio::test]
+async fn mentions_include_thread_replies_with_their_root() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    f.cache
+        .apply_messages(vec![
+            root.clone(),
+            reply(&root, 1, &f.bob, "@me have a look"),
+        ])
+        .await
+        .unwrap();
+    let found = f.cache.mentions(f.me.id, "me", 10, |_| false).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].message.thread_root, Some(root.id));
+    assert_eq!(found[0].message.body, "@me have a look");
+}
+
+#[tokio::test]
+async fn followed_threads_backfill_at_once() {
+    let f = fixture().await;
+    // Followed (a mention, say) though you never wrote in it; and one you wrote in
+    // but unfollowed. Both are behind.
+    let followed = msg(f.x, 1, &f.bob, "followed");
+    let left = msg(f.x, 2, &f.me, "left");
+    let with = |m: &MessageDto, t: ThreadDto| MessageDto {
+        thread: Some(t),
+        ..m.clone()
+    };
+    f.cache
+        .apply_messages(vec![
+            with(&followed, summary(&followed, 3, &[&f.bob], 1)),
+            with(&left, summary(&left, 2, &[&f.bob], 1)),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        f.cache.threads_behind(f.me.id).unwrap(),
+        [(f.x, left.id)],
+        "before any follow state: threads you're in"
+    );
+    f.cache
+        .apply_thread_state(state(&followed, true, 0))
+        .await
+        .unwrap();
+    f.cache
+        .apply_thread_state(state(&left, false, 0))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.cache.threads_behind(f.me.id).unwrap(),
+        [(f.x, followed.id)]
+    );
+}
+
+#[tokio::test]
+async fn the_followed_list_replaces_what_was_held_and_counts_unread() {
+    let f = fixture().await;
+    let (a, b) = (msg(f.x, 1, &f.bob, "a"), msg(f.x, 2, &f.bob, "b"));
+    let with = |m: &MessageDto, t: ThreadDto| MessageDto {
+        thread: Some(t),
+        ..m.clone()
+    };
+    f.cache
+        .apply_messages(vec![
+            with(&a, summary(&a, 1, &[&f.bob], 1)),
+            with(&b, summary(&b, 2, &[&f.bob], 1)),
+            reply(&b, 1, &f.bob, "b1"),
+            reply(&b, 2, &f.bob, "b2"),
+        ])
+        .await
+        .unwrap();
+    f.cache
+        .apply_thread_state(state(&a, true, 0))
+        .await
+        .unwrap();
+    // The server's list says: only b, read to 1.
+    let listed = FollowedThreadDto {
+        root: with(&b, summary(&b, 2, &[&f.bob], 1)),
+        read_seq: seq(1),
+    };
+    f.cache.replace_followed(vec![listed]).await.unwrap();
+    let list = f.cache.followed_threads(f.me.id).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].root_id, list[0].unread), (b.id, 1));
+    assert!(!f.cache.thread_follow(a.id).unwrap().unwrap().following);
+}
+
+/// Slice 6b: a thread you follow counts others' replies after your read mark, on every
+/// device; reading it clears that everywhere; unfollowing stops it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_followed_thread_counts_new_replies_until_read_on_every_device(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    assert!(alice.server_has_thread_follows());
+    let ch = env.s.a_general;
+    let root = sent(&alice, alice.send_message(ch, "lunch?").await.unwrap()).await;
+    assert!(eventually(T, || async { bob.message(root).unwrap().is_some() }).await);
+    assert_eq!(alice.thread_follow(root).unwrap(), None);
+
+    let mut events = alice.events();
+    sent(
+        &bob,
+        bob.send_in_thread(ch, root, "noon?", None).await.unwrap(),
+    )
+    .await;
+    // Alice started it, so she follows it now; Bob's reply is unread for her.
+    assert!(
+        eventually(T, || async { alice.thread_unread(root).unwrap() == 1 }).await,
+        "alice: {:?}",
+        alice.thread_follow(root)
+    );
+    assert!(alice.thread_follow(root).unwrap().unwrap().following);
+    assert_eq!(bob.thread_unread(root).unwrap(), 0, "his own reply");
+    let listed = alice.followed_threads().unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|t| (t.root_id, t.unread))
+            .collect::<Vec<_>>(),
+        [(root, 1)]
+    );
+    let mut told = false;
+    while let Ok(ev) = events.try_recv() {
+        told |= ev == ClientEvent::ThreadFollowsChanged;
+    }
+    assert!(told, "alice's app was told");
+
+    // Her other device fetches what she follows on connecting.
+    let phone = ClientHandle::login(
+        env.config(env.origin(), "alice-phone"),
+        "alice",
+        support::PW,
+    )
+    .await
+    .unwrap();
+    online(&phone).await;
+    assert!(
+        eventually(T, || async {
+            phone
+                .followed_threads()
+                .unwrap()
+                .iter()
+                .any(|t| t.root_id == root)
+        })
+        .await
+    );
+    phone.refresh_thread(ch, root).await.unwrap();
+    assert_eq!(phone.thread_unread(root).unwrap(), 1);
+
+    // Reading it on the desktop clears it on the phone too.
+    alice.read_thread(ch, root).await.unwrap();
+    assert_eq!(alice.thread_unread(root).unwrap(), 0);
+    assert!(eventually(T, || async { phone.thread_unread(root).unwrap() == 0 }).await);
+
+    // Unfollowed, Bob's next reply counts for nobody and her list drops it.
+    alice.set_thread_following(ch, root, false).await.unwrap();
+    assert!(eventually(T, || async { alice.followed_threads().unwrap().is_empty() }).await);
+    sent(
+        &bob,
+        bob.send_in_thread(ch, root, "1pm?", None).await.unwrap(),
+    )
+    .await;
+    assert!(eventually(T, || async { thread_bodies(&alice, ch, root).len() == 2 }).await);
+    assert_eq!(alice.thread_unread(root).unwrap(), 0);
+    assert!(!alice.thread_follow(root).unwrap().unwrap().following);
+    phone.shutdown().await;
 }
 
 /// Threads by keyboard: "Open the latest thread" opens the one replied to last here,

@@ -11,10 +11,13 @@ use super::codec::{blob, uuid_at};
 use super::{Cache, seq};
 use crate::error::Result;
 
-/// You're in the thread under `t.root_id`: you wrote the message it's under, or a reply
-/// in it. Both are index lookups (the message's id; `messages_thread_author`).
+/// The thread under `t.root_id` is yours to keep caught up: you follow it, as the server
+/// said (threads slice 6), or, with no word from it (an older server, or not yet), you're
+/// in it: you wrote the message it's under, or a reply in it. All are index lookups (the
+/// follow's key; the message's id; `messages_thread_author`).
 const YOU_ARE_IN: &str =
-    "(EXISTS (SELECT 1 FROM messages r WHERE r.id = t.root_id AND r.author_id = ?1)
+    "coalesce((SELECT f.following FROM thread_follows f WHERE f.root_id = t.root_id),
+     EXISTS (SELECT 1 FROM messages r WHERE r.id = t.root_id AND r.author_id = ?1)
      OR EXISTS (SELECT 1 FROM messages m
          WHERE m.thread_root = t.root_id AND m.author_id = ?1))";
 

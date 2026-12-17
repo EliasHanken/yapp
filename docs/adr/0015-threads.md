@@ -161,5 +161,9 @@ feature negotiation.
   connections that negotiated `threads.follow.v1`, and `GET /v1/account/threads` lists the threads you follow
   in channels you can read (the newest 200 by activity), each root with its summary and
   your read mark. A server with all this says `threads.follow.v1` in `ready.features`;
-  apps call the new endpoints only then. The app side (unread, the Threads list,
-  sounds) comes in slice 6b.
+  apps call the new endpoints only then. Apps keep a copy (cache v25 `thread_follows`),
+  kept by `thread.state` and the list fetched on connecting, and count a followed
+  thread's unread from the replies they hold: others' replies after the mark. A thread
+  reply never changes its channel's unread. Opening a thread reads it on every device;
+  unfollowed threads never badge or sound, and a followed thread's reply sounds by its
+  channel's rules.

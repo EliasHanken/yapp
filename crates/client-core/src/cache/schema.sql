@@ -143,6 +143,15 @@ CREATE INDEX threads_behind ON threads (last_reply_at_ms) WHERE contiguous_seq <
 CREATE INDEX messages_thread_author ON messages (thread_root, author_id)
     WHERE thread_root IS NOT NULL;
 
+-- Which threads you follow and how far you've read each (a thread seq), as the server
+-- last said or as read here (ADR-0015, threads slice 6).
+CREATE TABLE thread_follows (
+    root_id    BLOB PRIMARY KEY,
+    channel_id BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+    following  INTEGER NOT NULL DEFAULT 0,
+    read_seq   INTEGER NOT NULL DEFAULT 0
+);
+
 -- What you typed in a thread's composer and haven't sent (this device only), as
 -- channels.draft is for a channel's.
 CREATE TABLE thread_drafts (

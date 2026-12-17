@@ -19,6 +19,7 @@ mod directory;
 pub mod emoji;
 mod engine;
 pub mod error;
+mod follows;
 pub mod format;
 pub mod gifs;
 mod input_sensitivity;

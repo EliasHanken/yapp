@@ -47,11 +47,16 @@ fn title(who: &str, place: Option<&ChannelEntry>, in_thread: bool) -> String {
 /// The listed form of `mention`, `place` being its channel as the sidebar names it.
 pub fn mention_row(mention: &Mention, place: Option<&ChannelEntry>, tz: &TimeZone) -> PanelRow {
     let m = &mention.message;
+    // A reply only in a thread opens there (threads slice 6b).
+    let in_thread = match (m.seq, m.thread_root, m.id) {
+        (None, Some(root), Some(message)) => Some(Target::InThread { root, message }),
+        _ => None,
+    };
     PanelRow {
         channel: mention.channel_id,
-        target: Target::Local(m.local_id),
+        target: in_thread.unwrap_or(Target::Local(m.local_id)),
         message: m.id,
-        title: title(&m.author.display_name, place, false),
+        title: title(&m.author.display_name, place, in_thread.is_some()),
         text: preview(&m.body, m.attachments.len(), m.gif.is_some()),
         when: moment_label(m.created_at_ms, tz),
     }
@@ -386,6 +391,25 @@ mod tests {
         assert_eq!(row.when, "1 Jan 1970, 00:00");
         assert_eq!((row.channel, row.target), (m.channel_id, Target::Local(7)));
         assert_eq!(mention_row(&m, None, &TimeZone::UTC).title, "Alice");
+    }
+
+    /// Threads slice 6b: a mention in a reply only in a thread says so and opens there;
+    /// one also sent to the channel opens in the channel.
+    #[test]
+    fn a_mention_in_a_thread_opens_the_thread() {
+        let (root, id) = (MessageId::new(), MessageId::new());
+        let mut m = mention("@bob noon?");
+        m.message.id = Some(id);
+        m.message.thread_root = Some(root);
+        m.message.thread_seq = Some(yapp_domain::Seq::try_from(1).unwrap());
+        let row = mention_row(&m, None, &TimeZone::UTC);
+        assert_eq!(row.target, Target::InThread { root, message: id });
+        assert_eq!(row.title, "Alice in a thread");
+        m.message.seq = Some(yapp_domain::Seq::try_from(4).unwrap());
+        assert_eq!(
+            mention_row(&m, None, &TimeZone::UTC).target,
+            Target::Local(7)
+        );
     }
 
     #[test]

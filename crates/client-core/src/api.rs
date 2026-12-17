@@ -907,6 +907,45 @@ impl Api {
         .await
     }
 
+    /// Follow (`on`) or unfollow the thread under `root`.
+    pub(crate) async fn follow_thread(
+        &self,
+        channel: ChannelId,
+        root: MessageId,
+        on: bool,
+    ) -> Result<(), ApiError> {
+        let method = if on {
+            reqwest::Method::PUT
+        } else {
+            reqwest::Method::DELETE
+        };
+        self.send(
+            method,
+            &format!("/v1/channels/{channel}/threads/{root}/follow"),
+        )
+        .await
+    }
+
+    pub(crate) async fn mark_thread_read(
+        &self,
+        channel: ChannelId,
+        root: MessageId,
+        seq: Seq,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/channels/{channel}/threads/{root}/read");
+        self.send_json(reqwest::Method::PUT, &path, &MarkReadRequest { seq })
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn followed_threads(
+        &self,
+    ) -> Result<Vec<yapp_protocol::http::FollowedThreadDto>, ApiError> {
+        let r: yapp_protocol::http::FollowedThreadsResponse =
+            self.get_json("/v1/account/threads").await?;
+        Ok(r.threads)
+    }
+
     pub(crate) async fn mark_read(&self, channel: ChannelId, seq: Seq) -> Result<(), ApiError> {
         let path = format!("/v1/channels/{channel}/read");
         self.send_json(reqwest::Method::PUT, &path, &MarkReadRequest { seq })
