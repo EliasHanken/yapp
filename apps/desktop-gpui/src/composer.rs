@@ -443,8 +443,8 @@ impl Shell {
         }
     }
 
-    /// The channel's composer (C2): at rest one slim line (⌘J, the placeholder, a quiet
-    /// hint); while you write, a frame with a focus ring holding the reply line, the text,
+    /// The channel's composer (C2): at rest one slim line (⌘J, the placeholder,
+    /// "Scheduled (n)" while you have some, a quiet hint); while you write, a frame with a focus ring holding the reply line, the text,
     /// the files and a footer of keys that work here, "Draft saved" and Send. The ⌘J
     /// palette opens above it.
     pub(crate) fn render_composer(
@@ -514,6 +514,8 @@ impl Shell {
                         .line_height(px(MESSAGE_ROW))
                         .child(self.composer.input.clone()),
                 )
+                // Your scheduled messages stay one click away while the box rests.
+                .children(self.render_scheduled_pill(cx))
                 .child(
                     div()
                         .flex_none()
