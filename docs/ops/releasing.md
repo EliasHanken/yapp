@@ -22,6 +22,12 @@ Each vendor fact is either cited or marked *to verify*.
 - **Size budget:** `packaging/size-budget.env` is the one place it's set: **64 MB now,
   target 60 or less**. MB means 1,000,000 bytes, as Finder and Explorer count. Every build
   prints its installed size and fails over the budget.
+- **Measured on 2026-12-17** (Apple silicon, `--profile dist`, shaders compiled at launch):
+  - `YAPP.app` is **62.4 MB** installed; `release` with its default strip would be
+    67.2 MB.
+  - The DMG is 34.4 MB.
+  - The dSYM matches the binary's UUID and holds its symbols; the shipped binary has
+    none.
 
 ## [Founder] One-time steps on your Mac
 
@@ -160,7 +166,7 @@ something new:
 
 ## To verify on the first real release
 
-1. That `strip = "symbols"` runs after the dSYM is written, so the dSYM keeps the symbols.
+1. The size with precompiled shaders (the Metal library is added; expected to be small).
 2. That notarytool's JSON has `status` and `id` as `release-macos.sh` reads them, and
    that `Accepted` is the success value.
 3. `LSMinimumSystemVersion` 11.0 (the Rust toolchain's default for Apple silicon), on the

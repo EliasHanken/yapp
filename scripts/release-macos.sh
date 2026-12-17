@@ -117,7 +117,7 @@ bundle_id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
 plutil -extract NSMicrophoneUsageDescription raw "$app/Contents/Info.plist" >/dev/null \
     || { echo "Info.plist has no NSMicrophoneUsageDescription" >&2; exit 1; }
 # Symbols for crash reports (beta slice 8): kept with the release, never shipped.
-if [ -n "$dsym" ] && [ -d "$dsym" ]; then cp -R "$dsym" "$out/$name.dSYM"; fi
+if [ -n "$dsym" ] && [ -d "$dsym" ]; then cp -RL "$dsym" "$out/$name.dSYM"; fi   # cargo leaves a link
 
 echo "==> size"
 bytes=$(find "$app" -type f -exec stat -f %z {} + | awk '{ s += $1 } END { print s + 0 }')
