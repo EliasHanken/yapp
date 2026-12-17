@@ -475,6 +475,7 @@ impl ClientHandle {
             custom_emoji: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),
+            server_threads_also: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),
             thread_catch_up: Default::default(),
@@ -572,6 +573,14 @@ impl ClientHandle {
     pub fn server_has_threads(&self) -> bool {
         self.shared
             .server_threads
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the server takes a thread reply also sent to the channel
+    /// (`threads.also.v1`): offer "Also send to #channel" only then.
+    pub fn server_takes_also_in_channel(&self) -> bool {
+        self.shared
+            .server_threads_also
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 

@@ -379,7 +379,7 @@ impl Shell {
             return;
         }
         self.drop_problem_in(target);
-        let also_in_channel = self.take_also_send(target);
+        let also_in_channel = self.also_send_wanted(target);
         let Some(composer) = self.composer_mut(target) else {
             return;
         };
@@ -401,7 +401,7 @@ impl Shell {
             let _ = this.update(cx, |s, cx| {
                 let at = notice_line(s.composer_showing(timeline));
                 match result {
-                    Ok(Ok(_)) => return,
+                    Ok(Ok(_)) => return s.also_send_done(timeline),
                     Ok(Err(e)) => s.show_failure_in(at, "Not queued", &e, cx),
                     Err(e) => s.show_problem_in(at, format!("Not queued: {e}")),
                 }
@@ -454,7 +454,7 @@ impl Shell {
         let options = SendOptions {
             reply_to,
             thread_root: timeline.thread_root(),
-            also_in_channel: self.take_also_send(target),
+            also_in_channel: self.also_send_wanted(target),
             silent,
         };
         let sent_gif = gif.clone();
@@ -514,6 +514,7 @@ impl Shell {
             gif,
             reply_to,
         } = sent;
+        self.also_send_done(timeline);
         if gif.is_some() && self.draft_gifs.get(timeline) == gif.as_ref() {
             self.draft_gifs.take(timeline);
         }

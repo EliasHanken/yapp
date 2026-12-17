@@ -38,6 +38,23 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
 const SCHEMA_VERSION: i64 = 24;
 
+/// Whether the queued message `o` (its row `m`) is first in line: in its channel's queue
+/// if it shows in the channel (not a reply only in a thread), and in its thread's queue
+/// if it's a reply in one. So a reply also sent to the channel waits for both, and both
+/// timelines keep the order things were written in.
+macro_rules! outbox_head {
+    () => {
+        "((o.thread_root IS NOT NULL AND NOT m.also_in_channel)
+           OR o.local_id = (SELECT MIN(c.local_id) FROM outbox c
+               JOIN messages cm ON cm.local_id = c.local_id
+               WHERE c.channel_id = o.channel_id
+                 AND (c.thread_root IS NULL OR cm.also_in_channel)))
+         AND (o.thread_root IS NULL
+           OR o.local_id = (SELECT MIN(t.local_id) FROM outbox t
+               WHERE t.thread_root = o.thread_root))"
+    };
+}
+
 pub(crate) struct Inner {
     writer: writer::Writer,
     reads: read::ReadPool,
@@ -1394,17 +1411,18 @@ impl Cache {
     }
 
     /// The first queued message per timeline that is due at `now_ms` (FIFO per channel,
-    /// and per thread: a stuck reply in a thread holds up only that thread).
+    /// and per thread: a stuck reply in a thread holds up only that thread; one also
+    /// sent to the channel waits its turn in both).
     pub fn next_outbox(&self, now_ms: i64) -> Result<Vec<OutboxItem>> {
         self.inner.reads.with(|conn| {
-            let mut stmt = conn.prepare_cached(
+            let mut stmt = conn.prepare_cached(concat!(
                 "SELECT o.local_id, o.channel_id, m.client_message_id, m.body, o.attempts,
                  m.attachments, m.reply_to, o.thread_root, m.silent, m.also_in_channel
                  FROM outbox o JOIN messages m ON m.local_id = o.local_id
-                 WHERE o.local_id IN (SELECT MIN(local_id) FROM outbox GROUP BY channel_id, thread_root)
-                   AND o.next_attempt_ms <= ?1
-                 ORDER BY o.local_id",
-            )?;
+                 WHERE ",
+                outbox_head!(),
+                " AND o.next_attempt_ms <= ?1 ORDER BY o.local_id"
+            ))?;
             let rows = stmt.query_map([now_ms], |r| {
                 Ok(OutboxItem {
                     local_id: r.get(0)?,
@@ -1431,8 +1449,11 @@ impl Cache {
     pub fn next_outbox_due(&self) -> Result<Option<i64>> {
         self.inner.reads.with(|conn| {
             Ok(conn.query_row(
-                "SELECT MIN(next_attempt_ms) FROM outbox
-                 WHERE local_id IN (SELECT MIN(local_id) FROM outbox GROUP BY channel_id, thread_root)",
+                concat!(
+                    "SELECT MIN(o.next_attempt_ms) FROM outbox o
+                     JOIN messages m ON m.local_id = o.local_id WHERE ",
+                    outbox_head!()
+                ),
                 [],
                 |r| r.get(0),
             )?)

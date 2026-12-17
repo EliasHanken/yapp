@@ -30,6 +30,11 @@ pub const SHARE: &str = "share.v1";
 /// that ask for this; older apps never see one.
 pub const THREADS: &str = "threads.v1";
 
+/// A reply in a thread also sent to the channel: `also_in_channel` on
+/// `PostMessageRequest` (ADR-0015, threads slice 5). A server without it refuses the
+/// field, so an app offers it only when the server has this.
+pub const THREADS_ALSO: &str = "threads.also.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -40,6 +45,7 @@ pub const FEATURES: &[&str] = &[
     CALLS,
     SHARE,
     THREADS,
+    THREADS_ALSO,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP

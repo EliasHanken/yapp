@@ -827,6 +827,9 @@ async fn two_apps_see_each_others_replies_live(pool: PgPool) {
     online(&alice).await;
     online(&bob).await;
     assert!(alice.server_has_threads());
+    // Review of #213: "Also send to #channel" is offered only by a server that says it
+    // takes the field.
+    assert!(alice.server_takes_also_in_channel());
     let ch = env.s.a_general;
     let root = sent(&alice, alice.send_message(ch, "lunch?").await.unwrap()).await;
     assert!(eventually(T, || async { bob.message(root).unwrap().is_some() }).await);
@@ -1236,4 +1239,63 @@ async fn a_pending_also_sent_reply_shows_in_both() {
         );
     }
     assert_eq!(f.cache.open_channel(f.x).unwrap().len(), 2);
+}
+
+/// Review of #213: a reply also sent to the channel keeps its place in both queues.
+/// Queued offline as A (channel), T (thread only), B (also in the channel), C (channel):
+/// B waits for A and for T, and C waits for B, so both timelines keep their order.
+#[tokio::test]
+async fn an_also_sent_reply_keeps_its_place_in_the_channel_queue() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    f.cache.apply_messages(vec![root.clone()]).await.unwrap();
+    let keys: Vec<ClientMessageId> = (0..4).map(|_| ClientMessageId::new()).collect();
+    let me = || f.me.clone();
+    f.cache
+        .enqueue_send(f.x, keys[0], body("A"), me(), 1)
+        .await
+        .unwrap();
+    f.cache
+        .enqueue_send_in_thread(f.x, root.id, keys[1], body("T"), me(), 2)
+        .await
+        .unwrap();
+    f.cache
+        .enqueue_reply_also_in_channel(f.x, root.id, keys[2], body("B"), me(), 3)
+        .await
+        .unwrap();
+    f.cache
+        .enqueue_send(f.x, keys[3], body("C"), me(), 4)
+        .await
+        .unwrap();
+    let heads = |cache: &Cache| -> Vec<String> {
+        let mut due: Vec<String> = (cache.next_outbox(i64::MAX).unwrap().into_iter())
+            .map(|it| it.body)
+            .collect();
+        due.sort();
+        due
+    };
+    let sent = |dto: MessageDto, key| MessageDto {
+        client_message_id: key,
+        ..dto
+    };
+    assert_eq!(heads(&f.cache), ["A", "T"]);
+    f.cache
+        .apply_messages(vec![sent(msg(f.x, 2, &f.me, "A"), keys[0])])
+        .await
+        .unwrap();
+    assert_eq!(heads(&f.cache), ["T"], "B still waits for T in the thread");
+    f.cache
+        .apply_messages(vec![sent(reply(&root, 1, &f.me, "T"), keys[1])])
+        .await
+        .unwrap();
+    assert_eq!(heads(&f.cache), ["B"], "C waits for B in the channel");
+    f.cache
+        .apply_messages(vec![sent(
+            also_in_channel(&root, 2, 3, &f.me, "B"),
+            keys[2],
+        )])
+        .await
+        .unwrap();
+    assert_eq!(heads(&f.cache), ["C"]);
+    assert!(f.cache.next_outbox_due().unwrap().is_some());
 }

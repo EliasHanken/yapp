@@ -54,6 +54,14 @@ pub(crate) struct ThreadPanel {
 }
 
 impl ThreadPanel {
+    /// The timeline it shows.
+    pub(crate) fn timeline(&self) -> Timeline {
+        Timeline::Thread {
+            channel: self.channel,
+            root: self.root,
+        }
+    }
+
     /// Whether it shows the thread under `root` in `channel`.
     pub(crate) fn shows(&self, channel: ChannelId, root: MessageId) -> bool {
         self.channel == channel && self.root == root

@@ -70,8 +70,10 @@ feature negotiation.
     every request. Search, pins and saved include thread-only replies only for such
     requests. New endpoints (only new apps call them):
     `POST /v1/channels/{id}/messages` with `thread_root` and `also_in_channel` (an older
-    server refuses the fields with `invalid_request`; an also-sent reply goes out as
-    `message.created`, so older apps see it, followed by `thread.updated`) and
+    server refuses the fields with `invalid_request`, so apps offer "Also send" only when
+    `ready.features` has `threads.also.v1`, and send the field only when it's true; an
+    also-sent reply goes out as `message.created`, so older apps see it, followed by
+    `thread.updated`) and
     `GET /v1/channels/{id}/threads/{root}/messages?before_seq|after_seq&limit`, which
     answers `ThreadPageResponse { root, messages, has_more }`, ascending by `thread_seq`.
     The plan also listed a separate `thread` field there; it is left out because `root`
@@ -107,7 +109,8 @@ feature negotiation.
     thread opens and after each send, and isn't offered while the reply quotes one only
     in the thread. Such a reply shows "Replied in a thread" in the channel, which opens
     the thread at it. The cache (v24) marks a pending one `also_in_channel`, so it shows
-    in both timelines before it's sent.
+    in both timelines before it's sent, and the outbox sends it only when it's first in
+    both its channel's queue and its thread's, so neither timeline's order changes.
 17. **Rows render from either list**: `render_row(pane, ix)`. In the thread, rows offer
     quoting only for now; the channel's rows gain "Reply in thread" and the summary line.
 18. **The thread panel takes the details panel's place** while open and closes when you
