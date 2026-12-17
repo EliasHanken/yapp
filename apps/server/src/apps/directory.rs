@@ -1,0 +1,112 @@
+//! What every member of a workspace sees of its apps (M3): those at work there, enabled
+//! and not switched off, each with its bot, the approved version's name, description
+//! and commands, who added it and when, and the scopes it was approved for. Managers
+//! see the rest (manifest, delivery, upgrades) in [`super::installs`]; none of it is
+//! read here, apart from the manifest's name, description and commands.
+
+use sqlx::{FromRow, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
+use yapp_app_manifest::Manifest;
+use yapp_domain::{UserId, WorkspaceId};
+use yapp_protocol::apps::{AppCommandDto, WorkspaceAppDto};
+
+use crate::error::AppError;
+use crate::profiles::user_dto;
+use crate::workspaces;
+
+#[derive(FromRow)]
+struct Row {
+    manifest: String,
+    scopes: Vec<String>,
+    added_at: OffsetDateTime,
+    bot_id: Uuid,
+    bot_username: String,
+    bot_display_name: String,
+    bot_avatar: Option<Uuid>,
+    adder_id: Option<Uuid>,
+    adder_username: Option<String>,
+    adder_display_name: Option<String>,
+    adder_avatar: Option<Uuid>,
+    adder_bot: Option<bool>,
+}
+
+const WORKING_APPS: &str = "\
+    SELECT v.manifest, v.scopes, i.created_at AS added_at, \
+           b.id AS bot_id, b.username AS bot_username, b.display_name AS bot_display_name, \
+           b.avatar_id AS bot_avatar, \
+           p.id AS adder_id, p.username AS adder_username, \
+           p.display_name AS adder_display_name, p.avatar_id AS adder_avatar, \
+           p.kind = 'bot' AS adder_bot \
+    FROM app_installations i \
+    JOIN apps a ON a.id = i.app_id \
+    JOIN app_versions v ON v.id = i.version_id \
+    JOIN users b ON b.id = i.bot_id \
+    LEFT JOIN users p ON p.id = i.installed_by \
+    WHERE i.workspace_id = $1 AND i.enabled AND a.killed_at IS NULL \
+    ORDER BY lower(b.display_name), i.id";
+
+/// The apps at work in `workspace`, for `viewer`, who must be a member: to anyone else
+/// it's `NotFound`, as the workspace's members are.
+pub async fn for_members(
+    pool: &PgPool,
+    viewer: UserId,
+    workspace: WorkspaceId,
+) -> Result<Vec<WorkspaceAppDto>, AppError> {
+    let mut conn = pool.acquire().await?;
+    if workspaces::role_of(&mut *conn, viewer, workspace)
+        .await?
+        .is_none()
+    {
+        return Err(AppError::NotFound);
+    }
+    let rows: Vec<Row> = sqlx::query_as(WORKING_APPS)
+        .bind(workspace.as_uuid())
+        .fetch_all(&mut *conn)
+        .await?;
+    rows.into_iter().map(Row::into_dto).collect()
+}
+
+impl Row {
+    fn into_dto(self) -> Result<WorkspaceAppDto, AppError> {
+        let manifest = Manifest::from_json(&self.manifest)
+            .map_err(|e| AppError::Internal(anyhow::anyhow!("a stored manifest: {e}")))?;
+        // Commands work only when they were approved.
+        let commands = match self.scopes.iter().any(|s| s == "commands") {
+            true => manifest
+                .commands()
+                .iter()
+                .map(|c| AppCommandDto {
+                    name: c.name.clone(),
+                    description: c.description.clone(),
+                })
+                .collect(),
+            false => Vec::new(),
+        };
+        let added_by = match (self.adder_id, self.adder_username, self.adder_display_name) {
+            (Some(id), Some(username), Some(display_name)) => Some(user_dto(
+                id,
+                username,
+                display_name,
+                self.adder_avatar,
+                self.adder_bot.unwrap_or(false),
+            )),
+            _ => None,
+        };
+        Ok(WorkspaceAppDto {
+            bot: user_dto(
+                self.bot_id,
+                self.bot_username,
+                self.bot_display_name,
+                self.bot_avatar,
+                true,
+            ),
+            name: manifest.name().to_owned(),
+            description: manifest.description().map(str::to_owned),
+            added_by,
+            added_at: self.added_at,
+            commands,
+            scopes: self.scopes,
+        })
+    }
+}
