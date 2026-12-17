@@ -1,0 +1,28 @@
+[package]
+name = "yapp-update-tool"
+version = "0.0.1"
+description = "The release side of the desktop app's updates (ADR-0018): make the update keys, sign a manifest, and check a published one with the app's own verifier. Runs on the founder's Mac."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "yapp-update"
+path = "src/main.rs"
+
+[dependencies]
+# The app's own rules: what it signs here is read by the same code in the app.
+yapp-updater = { path = "../updater" }
+base64 = "0.23"
+ring = "0.17"
+serde = "1"
+serde_json = "1"
+time = { version = "0.3", features = ["serde-well-known"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -304,10 +304,12 @@ beta plan's.
      `a_clock_far_behind_says_updates_are_paused` (the About state for `FromTheFuture`;
      never "up to date").
 7. **The release side.**
-   - `scripts/sign-update-manifest.sh` runs on the founder's Mac, with the key offline
-     or in the keychain. It writes the manifest from the release's assets and their
-     SHA-256 (from #222's outputs), signs it, and checks it with the app's verifier
-     before upload.
+   - Built 2026-12-17. `yapp-update` (`crates/update-tool`) makes the keys (0600, never
+     overwritten), signs a manifest, and verifies a pair with the app's own `verify`.
+     `scripts/publish-update.sh` runs it on the founder's Mac, taking the key from a 0600
+     file or from stdin (a password manager), and uploads with `scp` (*the update host is
+     to decide*). The release steps are in `docs/ops/releasing.md`. Tests in
+     `crates/update-tool/tests/tool.rs`, including the publish script's dry run.
    - `scripts/release-macos.sh` builds with `YAPP_TEAM_ID` set to the team ID in
      `YAPP_SIGN_IDENTITY` (the `(…)` at its end), so a signed release requires its
      updates to be signed by our team (`CodeRequirement::OurTeam`, a `codesign -R`
@@ -315,8 +317,10 @@ beta plan's.
      build without a team ID doesn't update itself: it offers the download page
      (`ManualReason::UnsignedBuild`), and Settings › About says "unsigned build". Only a
      build made with `YAPP_UPDATER_DEV` set (dev and tests) accepts any valid signature,
-     since an ad-hoc one passes `codesign --verify --strict`. #222's `release-macos.sh`
-     doesn't set `YAPP_TEAM_ID` yet: added with this step.
+     since an ad-hoc one passes `codesign --verify --strict`. A real release refuses to
+     go without the team ID, `YAPP_UPDATE_SOURCE` and `YAPP_UPDATE_KEY`
+     (`packaging/check.sh` runs each refusal). CI builds Windows and Linux with the
+     same public values, from repository variables.
    - **Publishing order:** upload the download first, then the `.json.sig`, then the
      `.json` (or both to new names and switch atomically, if the host can; *to
      verify*). The app fetches the manifest and then its signature, so a check made

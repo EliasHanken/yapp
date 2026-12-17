@@ -10115,6 +10115,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-update-tool"
+version = "0.0.1"
+dependencies = [
+ "base64 0.23.1",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "yapp-updater",
+]
+
+[[package]]
 name = "yapp-updater"
 version = "0.0.1"
 dependencies = [

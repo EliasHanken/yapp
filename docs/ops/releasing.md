@@ -71,6 +71,37 @@ Each vendor fact is either cited or marked *to verify*.
    `xcodebuild -showComponent MetalToolchain` then says `Status: installed`. Until then,
    the release script refuses to build a real release; a dry run falls back to compiling
    shaders at launch.
+4. **The update keys** (beta slice 3, ADR-0018). Apps install an update only if its
+   manifest is signed by a key compiled into them: the current one, or the next one, so
+   the key can change without stranding anyone.
+   - Make both on your Mac, offline if you like:
+
+     ```sh
+     cargo run --release -p yapp-update-tool -- keygen ~/yapp-update-current.key
+     cargo run --release -p yapp-update-tool -- keygen ~/yapp-update-next.key
+     ```
+
+     Each prints its **public** key (44 characters of base64). Keep those two lines: they
+     are `YAPP_UPDATE_KEY` and `YAPP_UPDATE_NEXT_KEY`, and they aren't secret.
+   - Each file is the **private** key, readable only by you (0600); the tool refuses to
+     overwrite one. Copy each file's contents into your password manager (or onto an
+     offline drive), then delete the files.
+   - **Never** put a private key on a server, in CI, in the repository or in a chat.
+     `packaging/check.sh` fails if one is committed, and no workflow signs updates.
+   - Losing the current key is survivable while the next key is safe: sign with the next
+     one, and ship a release that names a new next key. Losing both strands every app
+     until it's reinstalled by hand.
+5. **The update host** (*to decide*). It's a static HTTPS host the apps fetch from:
+   - `<source>stable/<platform>.json` and `<source>beta/<platform>.json`, each with a
+     `.json.sig` beside it;
+   - the downloads under `<source>downloads/`.
+
+   It must serve without redirects: the apps never follow one. `YAPP_UPDATE_SOURCE` is
+   its base URL, ending in `/`. `YAPP_UPDATE_UPLOAD` is the same folder for `scp`
+   (`user@host:/path/`), with `stable/`, `beta/` and `downloads/` made in it. Once it
+   exists, set the repository variables `YAPP_UPDATE_SOURCE`, `YAPP_UPDATE_KEY` and
+   `YAPP_UPDATE_NEXT_KEY` (Settings → Secrets and variables → Actions → Variables), so the
+   Windows and Linux builds check for updates too.
 
 ## Each release
 
@@ -82,8 +113,17 @@ Each vendor fact is either cited or marked *to verify*.
 3. **[Founder]** On your Mac, on `main` at the same commit:
 
    ```sh
-   YAPP_SIGN_IDENTITY="Developer ID Application: <your name> (<team id>)" scripts/release-macos.sh
+   YAPP_SIGN_IDENTITY="Developer ID Application: <your name> (<team id>)" \
+   YAPP_UPDATE_SOURCE=https://<update host>/desktop/ \
+   YAPP_UPDATE_KEY=<current public key> YAPP_UPDATE_NEXT_KEY=<next public key> \
+       scripts/release-macos.sh
    ```
+
+   A real release refuses to start without `YAPP_UPDATE_SOURCE` and `YAPP_UPDATE_KEY`, or
+   without a team ID at the end of the identity. The app is built with that team ID
+   (`YAPP_TEAM_ID`), so it installs only updates signed by your team, as
+   `dev.yapp.desktop`. A dry run has no team: its app says "unsigned build" and doesn't
+   update itself.
 
    It works through these steps:
    - refuses a tree with changes, prints the commit, and compares it with the commit the
@@ -115,6 +155,38 @@ Each vendor fact is either cited or marked *to verify*.
    - Joining a voice channel must ask for the microphone with YAPP's sentence.
 5. **[Lead]** Publish the draft: `gh release edit desktop-v<version> --draft=false`. It
    stays marked as a pre-release during the beta.
+6. **[Founder] Publish the updates**, once per platform, from the release's assets:
+   - The macOS DMG.
+   - The Windows zip (*to verify: whether the swap unpacks the zip as shipped*).
+   - The Linux AppImage.
+
+   Take the private key from your password manager straight into the script:
+
+   ```sh
+   <your password manager's read command> | \
+     YAPP_UPDATE_SOURCE=https://<update host>/desktop/ YAPP_UPDATE_KEY=<current public key> \
+     YAPP_UPDATE_UPLOAD=<user>@<update host>:/<path>/ \
+       scripts/publish-update.sh beta macos-aarch64 target/release-macos/YAPP-<version>-macos-arm64.dmg
+   ```
+
+   The script does these steps:
+   - It refuses a file that isn't this version's.
+   - It signs the manifest with the key (a serial from the time it signs, live 7 days;
+     `YAPP_UPDATE_DAYS` up to 14), and refuses a key the apps don't trust.
+   - It checks the manifest with the app's own verifier.
+   - It uploads **the download, then the signature, then the manifest**. An app checking
+     mid-upload sees a pair that doesn't match, fetches again, and says "changed, retry
+     later", never tampering.
+   - It fetches all three back over HTTPS, as an app does (no redirects), compares them
+     with what it signed, and verifies them again.
+
+   `scripts/publish-update.sh --dry-run` signs and checks without the network, and prints
+   the uploads and fetches. **Sign again before a manifest expires**, or apps report "the
+   update information has expired" (a freeze, on purpose).
+
+The **download page** the apps send people to when they can't update themselves is a
+constant, `DOWNLOAD_PAGE` in `apps/desktop-gpui/src/updates.rs`: this repository's GitHub
+releases page for now (*to decide: a site of our own*).
 
 `scripts/release-macos.sh --dry-run` runs everything that needs no certificate and no
 network: the build, the bundle, the size gate, an ad hoc signature under the same
