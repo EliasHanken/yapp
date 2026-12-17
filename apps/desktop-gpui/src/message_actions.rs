@@ -14,10 +14,11 @@ pub fn toolbar_shown(row: i64, hovered_row: Option<i64>, over_toolbar: Option<i6
 
 /// May `me` edit `row`?
 pub fn can_edit(row: &MessageView, me: UserId) -> bool {
-    row.author.id == me && is_on_server(row)
+    row.author.id == me && is_on_server(row) && !row.deleted
 }
 
-/// Sent, so the server knows it (pending and failed rows aren't there yet).
+/// Sent, so the server knows it (pending and failed rows aren't there yet). A deleted
+/// root (shown for its thread) is neither edited nor deleted again.
 fn is_on_server(row: &MessageView) -> bool {
     row.state == DeliveryState::Sent && row.id.is_some()
 }
@@ -26,6 +27,7 @@ fn is_on_server(row: &MessageView) -> bool {
 /// `None` in a conversation.
 pub fn can_delete(row: &MessageView, me: UserId, moderator_role: Option<Role>) -> bool {
     is_on_server(row)
+        && !row.deleted
         && (row.author.id == me || moderator_role.is_some_and(|r| r.manages_channels()))
 }
 
@@ -114,6 +116,16 @@ mod tests {
             "not yet on the server"
         );
         assert!(!can_edit(&row(other, DeliveryState::Sent, "x"), me));
+        let gone = MessageView {
+            deleted: true,
+            ..row(me, DeliveryState::Sent, "x")
+        };
+        assert!(!can_edit(&gone, me), "a deleted root (#237 review)");
+        assert_eq!(last_editable(std::slice::from_ref(&gone), me), None);
+        assert!(
+            !can_delete(&gone, me, Some(Role::Owner)),
+            "it's gone already"
+        );
     }
 
     #[test]

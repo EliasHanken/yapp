@@ -84,14 +84,25 @@ impl ChannelEntry {
 pub enum Target {
     Local(i64),
     Remote { message: MessageId, seq: Seq },
-    InThread { root: MessageId, message: MessageId },
+    InThread { root: MessageId, reply: Reply },
+}
+
+/// A reply to show in its thread: by its row here, or by its id once the thread's
+/// replies are fetched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reply {
+    Held(i64),
+    Server(MessageId),
 }
 
 impl Target {
     /// Where a cached hit opens: in its thread if it's a reply only there.
     pub fn of_cached(hit: &yapp_client_core::cache::SearchHit) -> Target {
         match hit.in_thread {
-            Some((root, message)) => Target::InThread { root, message },
+            Some(root) => Target::InThread {
+                root,
+                reply: Reply::Held(hit.local_id),
+            },
             None => Target::Local(hit.local_id),
         }
     }
@@ -104,7 +115,7 @@ impl Target {
             (Some(seq), _) => Some(Target::Remote { message: m.id, seq }),
             (None, Some(root)) => Some(Target::InThread {
                 root,
-                message: m.id,
+                reply: Reply::Server(m.id),
             }),
             (None, None) => None,
         }
@@ -803,15 +814,22 @@ mod tests {
     /// thread and says so; one also sent to the channel opens in the channel.
     #[test]
     fn a_search_hit_in_a_thread_opens_it_there() {
-        let (root, id) = (MessageId::new(), MessageId::new());
+        let root = MessageId::new();
         let cached = yapp_client_core::cache::SearchHit {
             channel_id: ChannelId::new(),
             local_id: 7,
             snippet: "zebra".into(),
-            in_thread: Some((root, id)),
+            in_thread: Some(root),
         };
+        // By its row here: one not sent yet has no id (#237 review).
         let target = Target::of_cached(&cached);
-        assert_eq!(target, Target::InThread { root, message: id });
+        assert_eq!(
+            target,
+            Target::InThread {
+                root,
+                reply: Reply::Held(7)
+            }
+        );
         assert!(target.in_thread(), "marked \"in a thread\"");
         let in_channel = yapp_client_core::cache::SearchHit {
             in_thread: None,

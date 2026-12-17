@@ -316,8 +316,8 @@ impl Shell {
                         Target::Remote { message, seq } => {
                             this.reveal_remote(channel, message, seq, cx)
                         }
-                        Target::InThread { root, message } => {
-                            this.open_thread_at(channel, root, message, window, cx)
+                        Target::InThread { root, reply } => {
+                            this.open_thread_at(channel, root, reply, window, cx)
                         }
                     }
                 }
@@ -478,7 +478,7 @@ mod tests {
             row.target,
             Target::InThread {
                 root,
-                message: m.id
+                reply: crate::search::Reply::Server(m.id)
             }
         );
         let who = &m.author.display_name;

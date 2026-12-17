@@ -1278,8 +1278,8 @@ impl Shell {
                         Some(Target::Remote { message, seq }) => {
                             this.reveal_remote(*channel, *message, *seq, cx)
                         }
-                        Some(Target::InThread { root, message }) => {
-                            this.open_thread_at(*channel, *root, *message, window, cx)
+                        Some(Target::InThread { root, reply }) => {
+                            this.open_thread_at(*channel, *root, *reply, window, cx)
                         }
                         None => {}
                     }

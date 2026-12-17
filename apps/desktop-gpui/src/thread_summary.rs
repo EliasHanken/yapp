@@ -13,6 +13,7 @@ use yapp_domain::{MessageId, UserId};
 
 use crate::icons::{Icon, icon};
 use crate::message_list::moment_label;
+use crate::search::Reply;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -258,7 +259,7 @@ impl Shell {
                 .hover(|s| s.text_color(c.accent_text))
                 .focus_visible(|s| s.bg(c.hover))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_thread_at(channel, root, reply, window, cx)
+                    this.open_thread_at(channel, root, Reply::Server(reply), window, cx)
                 }))
                 .child(icon(Icon::Thread, 12.0, c.muted))
                 .child("Replied in a thread")

@@ -449,10 +449,27 @@ async fn local_search_finds_thread_replies_with_their_thread() {
         .apply_messages(vec![root.clone(), only.clone(), also.clone()])
         .await
         .unwrap();
+    // #237 review: your reply not sent yet has no id, but is found with its thread.
+    let pending = f
+        .cache
+        .enqueue_send_in_thread(
+            f.y,
+            root.id,
+            ClientMessageId::new(),
+            body("zebra on its way"),
+            f.me.clone(),
+            1,
+        )
+        .await
+        .unwrap();
     let mut hits = f.cache.search("zebra", 10).unwrap();
     hits.sort_by_key(|h| h.local_id);
     let found: Vec<_> = hits.iter().map(|h| (h.channel_id, h.in_thread)).collect();
-    assert_eq!(found, [(f.y, Some((root.id, only.id))), (f.y, None),]);
+    assert_eq!(
+        found,
+        [(f.y, Some(root.id)), (f.y, None), (f.y, Some(root.id))]
+    );
+    assert_eq!(hits[2].local_id, pending, "opened in its thread at its row");
 }
 
 /// Whether the cache at `path` indexes thread seqs only for replies: a channel message

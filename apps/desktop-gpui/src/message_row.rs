@@ -63,10 +63,6 @@ impl Shell {
             let time = time_label(row.created_at_ms, &self.tz);
             return self.render_call_record(&row, &call, time.into());
         }
-        // Only a root with replies is shown deleted (ADR-0015): its thread still opens.
-        if row.deleted {
-            return self.render_deleted_root(&row, cx);
-        }
         let prev = row_before(ix, head.as_ref(), |p| list.row(p));
         let layout = layout_for(prev.as_ref(), &row, &self.tz);
         let me = self.client.user_id();
@@ -74,6 +70,17 @@ impl Shell {
             && self
                 .new_after
                 .is_some_and(|after| unread::starts_new(prev.as_ref(), &row, after, me));
+        // Only a root with replies is shown deleted (ADR-0015): its thread still opens.
+        if row.deleted {
+            let t = self.theme;
+            return div()
+                .flex()
+                .flex_col()
+                .when(new_line, |d| d.child(new_divider(&t)))
+                .when_some(layout.day_separator, |d, day| d.child(day_divider(day, &t)))
+                .child(self.render_deleted_root(&row, cx))
+                .into_any_element();
+        }
         let hairline = model::hairline_above(
             layout.header,
             prev.is_none(),
