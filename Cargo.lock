@@ -9868,12 +9868,14 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
+ "base64 0.23.1",
  "emojis",
  "fastrand",
  "futures-util",
  "keyring-core",
  "rcgen",
  "reqwest 0.13.5",
+ "ring",
  "rusqlite",
  "rustls",
  "rustls-platform-verifier",
@@ -9895,6 +9897,7 @@ dependencies = [
  "yapp-domain",
  "yapp-protocol",
  "yapp-server",
+ "yapp-updater",
  "zbus-secret-service-keyring-store",
 ]
 

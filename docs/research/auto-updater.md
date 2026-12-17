@@ -277,6 +277,14 @@ beta plan's.
      or in the keychain. It writes the manifest from the release's assets and their
      SHA-256 (from #222's outputs), signs it, and checks it with the app's verifier
      before upload.
+   - **Publishing order:** upload the download first, then the `.json.sig`, then the
+     `.json` (or both to new names and switch atomically, if the host can; *to
+     verify*). The app fetches the manifest and then its signature, so a check made
+     during the upload can see an old manifest with a new signature. It fetches both
+     again once on a mismatch, and calls a pair that changed again "update information
+     changed, retry later", never tampering (`CheckError::Changing`). Only the same
+     bytes failing twice count as a bad signature. The script checks the published pair
+     with the app's verifier after upload.
    - `packaging/check.sh` asserts the private key is never in the repository or CI.
    - **[Founder]** generates the current and next key pairs on their Mac and keeps them
      offline. Backing them up in a password manager is the beta's accepted risk.
