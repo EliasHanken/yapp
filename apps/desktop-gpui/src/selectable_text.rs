@@ -47,6 +47,23 @@ fn pill_hit(rows: &[(usize, Bounds<Pixels>)], p: Point<Pixels>) -> Option<(usize
     rows.iter().copied().find(|(_, row)| row.contains(&p))
 }
 
+/// The links among `segments`: where each is, and its address. A link's runs
+/// (`[**a**b](…)` is two) are one link, so pressing any part of it goes with all of
+/// its text.
+fn links_in(segments: &[Segment]) -> Vec<(Range<usize>, SharedString)> {
+    let mut links: Vec<(Range<usize>, SharedString)> = Vec::new();
+    for s in segments {
+        let Some(url) = &s.style.link else { continue };
+        match links.last_mut() {
+            Some((range, last)) if range.end == s.range.start && last.as_ref() == &**url => {
+                range.end = s.range.end
+            }
+            _ => links.push((s.range.clone(), url.to_string().into())),
+        }
+    }
+    links
+}
+
 pub struct SelectableText {
     text: SharedString,
     color: Hsla,
@@ -126,9 +143,7 @@ impl SelectableText {
     /// it) say how each run looks, in `colors`. A message's text, its markup taken out
     /// (`client_core::format::rendered`).
     pub fn formatted(mut self, segments: Vec<Segment>, colors: RichColors) -> Self {
-        self.links = (segments.iter())
-            .filter_map(|s| Some((s.range.clone(), s.style.link.clone()?.into())))
-            .collect();
+        self.links = links_in(&segments);
         self.styles = Some((segments, colors));
         self
     }
@@ -451,7 +466,16 @@ impl Element for SelectableText {
 mod tests {
     use gpui::{Bounds, point, px, size};
 
-    use super::pill_hit;
+    use super::{links_in, pill_hit};
+
+    #[test]
+    fn a_link_in_several_styles_is_one_link() {
+        let shown = yapp_client_core::format::rendered("see [**the** docs](https://a.example) ok");
+        let links = links_in(&shown.segments);
+        assert_eq!(links.len(), 1);
+        assert_eq!(&shown.text[links[0].0.clone()], "the docs");
+        assert_eq!(links[0].1.as_ref(), "https://a.example");
+    }
 
     #[test]
     fn a_press_finds_the_pill_row_under_it() {

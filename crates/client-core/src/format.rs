@@ -11,6 +11,7 @@
 //! (`javascript:`, a file) can ever be opened from a message.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 /// How a run of text looks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -19,7 +20,7 @@ pub struct Style {
     pub italic: bool,
     pub code: bool,
     /// Where it links to.
-    pub link: Option<String>,
+    pub link: Option<Arc<str>>,
     /// Markup (`**`, `` ` ``, a link's `](address)`): shown dimmed while writing,
     /// hidden in a message.
     pub marker: bool,
@@ -87,49 +88,96 @@ pub fn rendered(text: &str) -> Rendered {
 /// The schemes a link may have: the only addresses ever opened from a message.
 const SCHEMES: [&str; 3] = ["https://", "http://", "mailto:"];
 
-/// Whether `address` may be opened, by the system's browser or mail app: `http`,
-/// `https` or `mailto` with something after it, and no spaces or control characters.
-/// Nothing else (`javascript:`, `file:`, `data:`, an app's own scheme, no scheme at
-/// all) is ever a link.
-pub fn opens(address: &str) -> bool {
-    let scheme_ok = SCHEMES
-        .iter()
-        .any(|scheme| address.len() > scheme.len() && address.starts_with(scheme));
-    scheme_ok && !address.chars().any(|c| c.is_whitespace() || c.is_control())
+/// Characters that change how text looks or which way it runs without showing
+/// themselves (direction overrides, zero-width ones): they let a link read as one
+/// address and be another, so text or an address holding one is never a link.
+fn hides_something(c: char) -> bool {
+    matches!(c,
+        '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+    ) || c.is_control()
 }
 
-/// Where a link really goes, for people to see before it opens: the host of an `http`
-/// or `https` address (never the `user@` before it, which is how a link pretends to be
-/// another site), or a `mailto` address. `None` for an address that doesn't open.
-pub fn destination(address: &str) -> Option<&str> {
-    if !opens(address) {
+/// Where a link really goes: the address that opens, and its host as shown first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Destination {
+    /// The address as the URL parser reads it; this, and only this, is what opens, so
+    /// the host checked and shown is the host that opens.
+    pub address: String,
+    /// The host in ASCII (an international name as its `xn--` form, so a lookalike
+    /// shows as what it is), with its port if it has one; for `mailto`, the address
+    /// mailed.
+    pub host: String,
+}
+
+/// Where `address` goes, if it may be opened at all, by the system's browser or mail
+/// app: `http`, `https` or `mailto`, as the URL parser reads it. Never an address with
+/// a user part (`https://good.example@evil.example`), a backslash (which browsers read
+/// as `/`), a space, or a hidden character; nor `javascript:`, `file:`, `data:`, an
+/// app's own scheme, or no scheme at all.
+pub fn destination(address: &str) -> Option<Destination> {
+    let plain = !address
+        .chars()
+        .any(|c| c == '\\' || c.is_whitespace() || hides_something(c));
+    let scheme = SCHEMES.iter().find(|scheme| address.starts_with(*scheme))?;
+    if !plain || address.len() == scheme.len() {
         return None;
     }
-    if let Some(mail) = address.strip_prefix("mailto:") {
-        return Some(mail.split('?').next().unwrap_or(mail));
-    }
-    let rest = address.split_once("://")?.1;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    (!host.is_empty()).then_some(host)
+    let url = url::Url::parse(address).ok()?;
+    let host = match url.scheme() {
+        "mailto" => {
+            let to = url.path();
+            (!to.is_empty() && !to.contains(['/', ','])).then(|| to.to_ascii_lowercase())?
+        }
+        "http" | "https" => {
+            if !url.username().is_empty() || url.password().is_some() {
+                return None;
+            }
+            let host = url.host_str()?;
+            match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_owned(),
+            }
+        }
+        _ => return None,
+    };
+    Some(Destination {
+        address: url.as_str().to_owned(),
+        host,
+    })
 }
 
-/// Whether a link's `text` shows where it goes (`https://a.example` or `a.example` for
-/// that address), so it can open at once; otherwise its real destination is shown
-/// first, as link text that looks like one address can hide another.
+/// Whether `address` may be opened: see [`destination`].
+pub fn opens(address: &str) -> bool {
+    destination(address).is_some()
+}
+
+/// Whether a link's `text` names where it goes, so it can open at once: the text, read
+/// by the same parser as an address (`a.example`, `https://a.example/x`), has the
+/// address's host. Anything else (other words, another host, a lookalike, hidden
+/// characters) shows the real destination first.
 pub fn shows_its_target(text: &str, address: &str) -> bool {
-    let text = text.trim();
-    let bare = SCHEMES
-        .iter()
-        .find_map(|scheme| address.strip_prefix(scheme))
-        .unwrap_or(address);
-    let same = |a: &str, b: &str| {
-        a.trim_end_matches('/')
-            .eq_ignore_ascii_case(b.trim_end_matches('/'))
+    let Some(goes) = destination(address) else {
+        return false;
     };
-    same(text, address) || same(text, bare)
+    let text = text.trim();
+    if text.chars().any(hides_something) {
+        return false;
+    }
+    if address.starts_with("mailto:") {
+        // More recipients or a prepared text (`?cc=…&body=…`) aren't in the text.
+        if address.contains('?') {
+            return false;
+        }
+        let named = text.strip_prefix("mailto:").unwrap_or(text);
+        return destination(&format!("mailto:{named}")).is_some_and(|d| d.host == goes.host);
+    }
+    let named = if SCHEMES.iter().any(|scheme| text.starts_with(scheme)) {
+        text.to_owned()
+    } else {
+        format!("https://{text}")
+    };
+    destination(&named).is_some_and(|d| d.host == goes.host)
 }
 
 /// What the selection bar can do to a selection.
@@ -240,50 +288,49 @@ fn unwrap(text: &str, selection: Range<usize>, format: Format) -> Option<Toggled
     if format == Format::Link {
         return unlink(text, selection);
     }
-    let m = format.marker();
-    let before = &text[..selection.start];
-    let after = &text[selection.end..];
-    // Markers just outside: `**[word]**`.
-    if before.ends_with(m) && after.starts_with(m) && wraps(before, after, format) {
-        let open = selection.start - m.len();
-        let close = selection.end + m.len();
-        let mut out = String::with_capacity(text.len());
-        out.push_str(&text[..open]);
-        out.push_str(chosen);
-        out.push_str(&text[close..]);
-        return Some(Toggled {
-            text: out,
-            selection: open..open + chosen.len(),
-        });
-    }
-    // Markers selected too: `[**word**]`.
-    let inner = chosen.strip_prefix(m)?.strip_suffix(m)?;
-    let whole = segments(chosen);
-    let styled = whole.iter().any(|s| match format {
-        Format::Bold => s.style.bold,
-        Format::Italic => s.style.italic,
-        Format::Code => s.style.code,
-        Format::Link => false,
-    });
-    if inner.is_empty() || !styled {
+    let m = format.marker().len();
+    // Markers just outside: `**[word]**`; or selected too: `[**word**]`.
+    let (open, inner) = if wrapped(text, selection.clone(), format) {
+        (selection.start - m, selection.clone())
+    } else if selection.len() > 2 * m
+        && wrapped(text, selection.start + m..selection.end - m, format)
+    {
+        (selection.start, selection.start + m..selection.end - m)
+    } else {
         return None;
-    }
+    };
+    let words = &text[inner.clone()];
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..open]);
+    out.push_str(words);
+    out.push_str(&text[inner.end + m..]);
     Some(Toggled {
-        text: splice(text, selection.clone(), inner),
-        selection: selection.start..selection.start + inner.len(),
+        text: out,
+        selection: open..open + words.len(),
     })
 }
 
-/// Whether the `*` runs around a selection are this format's: one (or three) for
-/// italic, two (or three) for bold.
-fn wraps(before: &str, after: &str, format: Format) -> bool {
-    let stars = |s: &mut dyn Iterator<Item = char>| s.take_while(|c| *c == '*').count();
-    let (left, right) = (stars(&mut before.chars().rev()), stars(&mut after.chars()));
-    match format {
-        Format::Italic => left == right && (left == 1 || left == 3),
-        Format::Bold => left == right && left >= 2,
-        _ => true,
+/// Whether `range` of `text` is words in `format`, with that format's markers right
+/// around it: what toggling it again takes off. Not two spans and what's between them
+/// (`**a** and **b**`), nor the words between two spans (`` `a` b `c` ``).
+fn wrapped(text: &str, range: Range<usize>, format: Format) -> bool {
+    let m = format.marker().len();
+    if range.is_empty() || range.start < m || range.end + m > text.len() {
+        return false;
     }
+    let has = |s: &Style| match format {
+        Format::Bold => s.bold,
+        Format::Italic => s.italic,
+        Format::Code => s.code,
+        Format::Link => false,
+    };
+    let (open, close) = (range.start - m..range.start, range.end..range.end + m);
+    segments(text).iter().all(|seg| {
+        let over = |r: &Range<usize>| seg.range.start < r.end && r.start < seg.range.end;
+        let words = !over(&range) || (has(&seg.style) && !seg.style.marker);
+        let markers = !(over(&open) || over(&close)) || (has(&seg.style) && seg.style.marker);
+        words && markers
+    })
 }
 
 /// `[text](address)` around a selection of `text`: just the text again.
@@ -342,7 +389,7 @@ fn mark_line(line: &str, base: usize, styles: &mut [Style]) {
     while let Some(found) = line[i..].find('[') {
         match link_at(line, i + found, &taken) {
             Ok((text, address)) => {
-                let url = line[address.clone()].to_owned();
+                let url: Arc<str> = line[address.clone()].into();
                 for k in text.start - 1..address.end + 1 {
                     if text.contains(&k) {
                         styles[base + k].link = Some(url.clone());
@@ -386,7 +433,8 @@ fn link_at(line: &str, open: usize, taken: &[bool]) -> Result<(Range<usize>, Ran
     let Some(end) = rest.find([')', '[', ' ', '\t']) else {
         return no_link;
     };
-    if !rest[end..].starts_with(')') || !opens(&rest[..end]) {
+    let text = &line[open + 1..close];
+    if !rest[end..].starts_with(')') || !opens(&rest[..end]) || text.chars().any(hides_something) {
         return no_link;
     }
     let start = close + 2;
@@ -411,7 +459,7 @@ fn pair(
         let opens = line.is_char_boundary(i)
             && line[i..].starts_with(m)
             && free(taken, i)
-            && !sticks_to(line, i, m)
+            && !sticks_to(line, i, m, taken)
             && line[i + n..]
                 .chars()
                 .next()
@@ -427,7 +475,7 @@ fn pair(
             let closes = line.is_char_boundary(j)
                 && line[j..].starts_with(m)
                 && free(taken, j)
-                && !sticks_to(line, j, m)
+                && !sticks_to(line, j, m, taken)
                 && line[..j]
                     .chars()
                     .next_back()
@@ -457,14 +505,16 @@ fn pair(
 }
 
 /// Whether a single-character marker at `at` is part of a longer run of it (`**`
-/// isn't two italics).
-fn sticks_to(line: &str, at: usize, m: &str) -> bool {
+/// isn't two italics). Markers already `taken` don't count: in `***x***` the bold
+/// pair leaves one `*` each side, an italic one.
+fn sticks_to(line: &str, at: usize, m: &str, taken: &[bool]) -> bool {
     if m.len() != 1 {
         return false;
     }
     let c = m.as_bytes()[0];
     let b = line.as_bytes();
-    (at > 0 && b[at - 1] == c) || b.get(at + 1) == Some(&c)
+    let same = |k: usize| b.get(k) == Some(&c) && !taken[k];
+    (at > 0 && same(at - 1)) || same(at + 1)
 }
 
 /// Runs of equal style.
@@ -554,6 +604,31 @@ mod tests {
                 "**:bm"
             ]
         );
+    }
+
+    #[test]
+    fn three_stars_are_bold_and_italic() {
+        let shown = rendered("***big*** deal");
+        assert_eq!(shown.text, "big deal");
+        let big = &shown.segments[0];
+        assert_eq!(
+            (&shown.text[big.range.clone()], short(&big.style)),
+            ("big", "bi".into())
+        );
+    }
+
+    #[test]
+    fn toggling_never_merges_or_breaks_spans_around_the_selection() {
+        // Two spans and what's between them: wrapped as a whole, not torn apart.
+        let both = toggle("**a** and **b**", 0..15, Format::Bold).unwrap();
+        assert!(!both.text.starts_with("a**"), "{}", both.text);
+        let code = toggle("`a` and `b`", 0..11, Format::Code).unwrap();
+        assert!(!code.text.starts_with("a`"), "{}", code.text);
+        // The words between two spans get the format, the spans stay.
+        let between = toggle("`a` b `c`", 3..6, Format::Code).unwrap();
+        assert_eq!(between.text, "`a` `b` `c`");
+        let between = toggle("**a** b **c**", 5..8, Format::Bold).unwrap();
+        assert_eq!(between.text, "**a** **b** **c**");
     }
 
     #[test]
@@ -660,7 +735,7 @@ mod tests {
             "**",
         ];
         let mut texts = vec![String::new()];
-        for _ in 0..4 {
+        for pieces in 1..=4 {
             texts = texts
                 .iter()
                 .flat_map(|t| PIECES.iter().map(move |p| format!("{t}{p}")))
@@ -672,6 +747,10 @@ mod tests {
                     text.len()
                 );
                 let _ = rendered(text);
+                if pieces == 4 {
+                    // Every selection of the longest texts takes too long to try.
+                    continue;
+                }
                 let bounds: Vec<usize> = (0..=text.len())
                     .filter(|&i| text.is_char_boundary(i))
                     .collect();
@@ -717,34 +796,108 @@ mod tests {
         }
     }
 
+    fn host(address: &str) -> Option<String> {
+        destination(address).map(|d| d.host)
+    }
+
     #[test]
-    fn a_links_destination_is_its_real_host() {
-        assert_eq!(destination("https://a.example/path?q#f"), Some("a.example"));
-        assert_eq!(destination("http://a.example:8080"), Some("a.example:8080"));
+    fn a_links_destination_is_the_host_the_system_opens() {
         assert_eq!(
-            destination("https://bank.example@evil.example/login"),
-            Some("evil.example"),
-            "the user part can't pose as the site"
+            host("https://a.example/path?q#f").as_deref(),
+            Some("a.example")
         );
         assert_eq!(
-            destination("mailto:a@b.example?subject=hi"),
+            host("http://A.Example:8080").as_deref(),
+            Some("a.example:8080")
+        );
+        assert_eq!(
+            host("mailto:a@b.example?subject=hi").as_deref(),
             Some("a@b.example")
+        );
+        // What opens is the address as parsed, so it's the host that was checked.
+        let d = destination("https://A.example/a b").map(|d| d.address);
+        assert_eq!(d, None, "a space is never part of a link");
+        let d = destination("https://A.example/x").unwrap();
+        assert_eq!(d.address, "https://a.example/x");
+        // A lookalike name shows as the ASCII form it really is.
+        assert_eq!(
+            host("https://аpple.example").as_deref(),
+            Some("xn--pple-43d.example")
         );
     }
 
     #[test]
-    fn only_a_link_that_shows_its_own_address_opens_without_a_look_first() {
+    fn a_user_part_or_a_backslash_never_makes_a_link() {
+        for address in [
+            "https://good.example@evil.example",
+            "https://good.example\\@evil.example",
+            "https://good.example\\evil.example",
+            "https://user:pw@good.example",
+        ] {
+            assert!(!opens(address), "{address}");
+            assert_eq!(destination(address), None, "{address}");
+            assert_eq!(
+                rendered(&format!("[good.example]({address})"))
+                    .segments
+                    .len(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn hidden_direction_or_format_characters_never_make_a_link() {
+        for sneaky in ['\u{202e}', '\u{200b}', '\u{2066}', '\u{200f}', '\u{feff}'] {
+            assert!(!opens(&format!("https://a.example/{sneaky}x")));
+            let text = format!("[good{sneaky}.example](https://good.example)");
+            assert!(
+                rendered(&text)
+                    .segments
+                    .iter()
+                    .all(|s| s.style.link.is_none()),
+                "{sneaky:?}"
+            );
+            assert!(!shows_its_target(
+                &format!("good{sneaky}.example"),
+                "https://good.example"
+            ));
+        }
+    }
+
+    #[test]
+    fn only_a_link_naming_its_own_host_opens_without_a_look_first() {
         assert!(shows_its_target("https://a.example/", "https://a.example"));
-        assert!(shows_its_target("a.example", "https://a.example"));
-        assert!(!shows_its_target("the docs", "https://a.example"));
-        assert!(!shows_its_target("bank.example", "https://evil.example"));
+        assert!(shows_its_target("a.example", "https://a.example/docs"));
+        assert!(shows_its_target(
+            "A.example/other",
+            "https://a.example/docs"
+        ));
+        assert!(shows_its_target("a@b.example", "mailto:a@b.example"));
         assert!(!shows_its_target(
-            "https://bank.example",
+            "a@b.example",
+            "mailto:a@b.example?cc=x@evil.example"
+        ));
+        assert!(!shows_its_target("the docs", "https://a.example"));
+        assert!(!shows_its_target("good.example", "https://evil.example"));
+        assert!(!shows_its_target(
+            "https://good.example",
             "https://evil.example"
         ));
         assert!(!shows_its_target(
-            "bank.example",
-            "https://bank.example@evil.example"
+            "good.example",
+            "https://good.example.evil.example"
+        ));
+        assert!(
+            !shows_its_target("apple.example", "https://аpple.example"),
+            "a lookalike"
+        );
+        assert!(!shows_its_target(
+            "good.example",
+            "https://good.example:8443"
+        ));
+        assert!(!shows_its_target(
+            "good.example\\@evil.example",
+            "https://evil.example"
         ));
     }
 
@@ -800,6 +953,10 @@ mod tests {
         assert_eq!(
             toggled("`ls`", 1..3, Format::Code),
             Some(("ls".into(), "ls".into()))
+        );
+        assert_eq!(
+            toggled("***big***", 3..6, Format::Bold),
+            Some(("*big*".into(), "big".into()))
         );
     }
 

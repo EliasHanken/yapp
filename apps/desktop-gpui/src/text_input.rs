@@ -1166,7 +1166,9 @@ impl TextInput {
         }
         if self.formatting.is_some() {
             context.add("formatting");
-            if !self.selected_range.is_empty() {
+            // Only words can be formatted: with just spaces selected, ⌘K stays search.
+            let words = self.content.get(self.selected_range.clone());
+            if words.is_some_and(|w| !w.trim().is_empty()) {
                 context.add("selected");
             }
         }
