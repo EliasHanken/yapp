@@ -165,16 +165,34 @@ impl Shell {
             also: AlsoSend::default(),
             _subs: subs,
         });
+        // Scrolling down to the newest replies of a followed thread with some unread
+        // reads them, as a channel's do.
+        if let Some(panel) = &self.thread {
+            panel
+                .list
+                .state
+                .set_scroll_handler(crate::list_scroll::after_scroll(
+                    cx.entity().downgrade(),
+                    move |s: &mut Self, _, cx| {
+                        if s.followed.of(root_id) > 0 {
+                            s.read_thread_if_watching(cx);
+                        }
+                    },
+                ));
+        }
         self.restore_thread_draft(cx);
         self.client.show_thread(Some((channel, root_id)));
         self.fetch_thread(channel, root_id, cx);
+        // Opening it reads what's held; what the fetch brings is read as it arrives.
+        self.read_thread_if_watching(cx);
         self.focus_composer_of(ComposeTarget::Thread, window, cx);
         cx.notify();
     }
 
     /// Open the thread under `root` in `channel` (the channel just opened) at its reply
-    /// `reply`, as a pinned or saved reply does: from the cache if the root is held
-    /// here, else once the thread's newest page has arrived.
+    /// `reply`, as a pinned or saved reply does (`reply` being `root`: at its newest,
+    /// as the Threads list does): from the cache if the root is held here, else once
+    /// the thread's newest page has arrived.
     pub(crate) fn open_thread_at(
         &mut self,
         channel: ChannelId,
@@ -221,7 +239,7 @@ impl Shell {
 
     /// Show the open thread's `reply`: now if it's held here, else once it's fetched.
     fn reveal_reply(&mut self, reply: MessageId) {
-        let Some(panel) = self.thread.as_mut() else {
+        let Some(panel) = self.thread.as_mut().filter(|t| t.root != reply) else {
             return;
         };
         let held = (self.client.message(reply).ok().flatten())
@@ -373,6 +391,7 @@ impl Shell {
                     .text_color(c.muted)
                     .child(place),
             )
+            .children(self.render_follow_button(cx))
             .child(
                 icon_button("thread-close", Icon::Close, "Close the thread", &t)
                     .on_click(cx.listener(|this, _, window, cx| this.close_thread(window, cx))),

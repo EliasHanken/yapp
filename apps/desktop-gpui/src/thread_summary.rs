@@ -130,7 +130,13 @@ impl Shell {
         let local_id = row.local_id;
         let opened = row.clone();
         let now = crate::message_list::now_ms();
-        let label = SharedString::from(summary_label(thread, me, now, &self.tz));
+        // A followed thread with replies you haven't read: a dot, and said first.
+        let unread = row.id.is_some_and(|id| self.followed.of(id) > 0);
+        let label = summary_label(thread, me, now, &self.tz);
+        let label = SharedString::from(match unread {
+            true => format!("New replies, {label}"),
+            false => label,
+        });
         let (count, rest) = line.split_once(" · ").unwrap_or((line.as_str(), ""));
         Some(
             div()
@@ -159,6 +165,15 @@ impl Shell {
                     cx.listener(move |this, _, window, cx| this.open_thread(&opened, window, cx)),
                 )
                 .child(icon(Icon::Thread, 14.0, c.accent))
+                .when(unread, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .size(px(8.0))
+                            .rounded_full()
+                            .bg(c.accent_strong),
+                    )
+                })
                 .children(faces)
                 .child(
                     div()

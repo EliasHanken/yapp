@@ -89,6 +89,7 @@ pub(crate) enum ModalKind {
     Members,
     Mentions,
     Saved,
+    Threads,
     Pins,
     ChannelEditor,
     SharePicker,
@@ -218,6 +219,8 @@ pub struct Shell {
     pub(crate) typing_ticker: Option<Task<()>>,
     /// Which messages are saved (to show the Save action's state).
     pub(crate) saved_ids: crate::saved::SavedIds,
+    /// The threads you follow and their unread replies.
+    pub(crate) followed: crate::thread_follows::ThreadUnread,
     /// The open channel's pinned messages, if you may pin there.
     pub(crate) pinned: Option<crate::pins::PinnedHere>,
     /// The message being edited in place.
@@ -397,6 +400,8 @@ impl Shell {
         ];
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let your_share_hidden = client.your_share_hidden();
+        // As this device last knew them, until the server's list arrives.
+        let followed = crate::thread_follows::ThreadUnread::held(&client);
         let mut shell = Shell {
             theme,
             rt,
@@ -446,6 +451,7 @@ impl Shell {
             notice_ticker: None,
             typing_ticker: None,
             saved_ids: Default::default(),
+            followed,
             pinned: None,
             editing: None,
             selection_bar: false,
@@ -613,7 +619,11 @@ impl Shell {
                 {
                     self.refresh_thread_list();
                 }
+                // Its unread, your read mark, and a sound if it's news for you.
+                self.follows_changed(cx);
             }
+            // Summary lines' dots and the Threads count are read while rendering.
+            Some(ClientEvent::ThreadFollowsChanged) => self.follows_changed(cx),
             // Names and pictures on messages come from the cache: re-read what's shown.
             Some(ClientEvent::UserChanged { .. }) => {
                 self.channel_members.forget();
@@ -701,6 +711,9 @@ impl Shell {
                 self.connection = state;
             }
             Some(ClientEvent::ChannelsChanged) | None => {
+                if ev.is_none() {
+                    self.follows_changed(cx);
+                }
                 // Who can read a channel may have changed with it.
                 self.channel_members.forget();
                 self.workspace_apps.forget();
@@ -1722,8 +1735,9 @@ impl Shell {
             .child(card)
     }
 
-    /// The top of the sidebar: search (⌘K), your mentions and your saved messages, each
-    /// a row that opens its panel.
+    /// The top of the sidebar: search (⌘K), your mentions, your saved messages and the
+    /// threads you follow (with how many have new replies), each a row that opens its
+    /// panel.
     fn render_places(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
@@ -1764,6 +1778,28 @@ impl Shell {
                 .child(
                     place("open-saved", Icon::Save, "Saved messages", "Saved messages")
                         .on_click(cx.listener(|this, _, window, cx| this.open_saved(window, cx))),
+                )
+            })
+            .when(self.offers_follows(), |d| {
+                let unread = self.followed.threads_with_unread();
+                let name = match unread {
+                    0 => "Threads".to_owned(),
+                    1 => "Threads, 1 with new replies".to_owned(),
+                    n => format!("Threads, {n} with new replies"),
+                };
+                let mut row = Row::new("open-threads", "Threads").lead(icon(
+                    Icon::Thread,
+                    t.layout.icon,
+                    c.muted,
+                ));
+                if unread > 0 {
+                    row = row.end(pill::count(unread.to_string(), pill::Count::Unread, &t));
+                }
+                d.child(
+                    row.build(&t)
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(name))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_threads(window, cx))),
                 )
             })
     }
@@ -1838,7 +1874,7 @@ impl Shell {
             row = row.after_label(icon(Icon::Call, 12.0, c.accent));
         }
         if muted {
-            row = row.after_label(icon(Icon::ChannelMuted, 12.0, c.muted));
+            row = row.after_label(icon(Icon::BellOff, 12.0, c.muted));
         }
         if let Some(badge) = badge {
             row = row.end(badge);
@@ -1965,9 +2001,9 @@ impl Shell {
                     .children(self.render_block_toggle(cx))
                     .when_some(self.channel.filter(|_| !self.fixture), |d, channel| {
                         let (glyph, label) = if self.is_muted(channel) {
-                            (Icon::ChannelMuted, "Unmute notifications")
+                            (Icon::BellOff, "Unmute notifications")
                         } else {
-                            (Icon::ChannelUnmuted, "Mute notifications")
+                            (Icon::Bell, "Mute notifications")
                         };
                         d.child(
                             icon_button("toggle-muted", glyph, label, &t)

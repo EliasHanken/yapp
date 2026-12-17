@@ -5,6 +5,7 @@
 
 mod codec;
 mod drafts;
+mod follows;
 mod polls;
 mod prefs;
 mod read;
@@ -31,12 +32,13 @@ use yapp_protocol::interactions::ComponentDto;
 
 use crate::error::{ClientError, Result};
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
+pub use follows::{FollowedThread, ThreadFollow};
 pub use polls::PollChanged;
 pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timeline, TimelineView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 24;
+const SCHEMA_VERSION: i64 = 25;
 
 /// Whether the queued message `o` (its row `m`) is first in line: in its channel's queue
 /// if it shows in the channel (not a reply only in a thread), and in its thread's queue
@@ -139,6 +141,17 @@ pub struct OutboxItem {
 pub struct Mention {
     pub channel_id: ChannelId,
     pub message: MessageView,
+}
+
+/// Where to look for mentions of you.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MentionScope {
+    /// In every channel and thread held here.
+    Anywhere,
+    /// Among a channel's own messages (replies also sent there included).
+    Channel(ChannelId),
+    /// Among the replies only in the thread under this message.
+    Thread(MessageId),
 }
 
 /// What an outgoing message carries.
@@ -328,6 +341,22 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        24 => {
+            // v25: which threads you follow and how far you've read each (threads
+            // slice 6).
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE thread_follows (
+                     root_id   BLOB PRIMARY KEY,
+                     channel_id BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+                     following INTEGER,
+                     read_seq  INTEGER NOT NULL DEFAULT 0
+                 );
+                 PRAGMA user_version = 25;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         23 => {
@@ -1581,8 +1610,8 @@ impl Cache {
         })
     }
 
-    /// Messages from others that mention `username` (in channels: mentions in threads
-    /// come with their own slice, ADR-0015), newest first (in the same
+    /// Messages from others that mention `username`, in channels and in threads (a
+    /// thread reply's row says which: ADR-0015), newest first (in the same
     /// millisecond, by the server's id, which follows the order it took them in), at most
     /// `limit`,
     /// leaving out authors `skip` names: the text index finds `@username` anywhere, then
@@ -1594,6 +1623,29 @@ impl Cache {
         limit: usize,
         skip: impl Fn(UserId) -> bool,
     ) -> Result<Vec<Mention>> {
+        self.mentions_in(me, username, limit, MentionScope::Anywhere, skip)
+    }
+
+    /// [`Self::mentions`], only those in `scope`.
+    pub fn mentions_in(
+        &self,
+        me: UserId,
+        username: &str,
+        limit: usize,
+        scope: MentionScope,
+        skip: impl Fn(UserId) -> bool,
+    ) -> Result<Vec<Mention>> {
+        let (place, place_id) = match scope {
+            MentionScope::Anywhere => ("?5 IS NULL", None),
+            MentionScope::Channel(channel) => (
+                "m.channel_id = ?5 AND m.seq IS NOT NULL",
+                Some(blob(channel.as_uuid())),
+            ),
+            MentionScope::Thread(root) => (
+                "m.thread_root = ?5 AND m.seq IS NULL",
+                Some(blob(root.as_uuid())),
+            ),
+        };
         let needle = format!("@{}", username.to_lowercase());
         // The trigram index needs three characters; shorter names scan instead.
         let filter = if needle.chars().count() >= 3 {
@@ -1611,8 +1663,7 @@ impl Cache {
         let page = limit.saturating_mul(4).saturating_add(20);
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
-                "{} WHERE {filter} AND m.author_id <> ?2 AND NOT m.deleted \
-                 AND (m.thread_root IS NULL OR m.seq IS NOT NULL) \
+                "{} WHERE {filter} AND {place} AND m.author_id <> ?2 AND NOT m.deleted \
                  ORDER BY m.created_at_ms DESC, m.id DESC, m.local_id DESC LIMIT ?3 OFFSET ?4",
                 view::SELECT_ROWS
             ))?;
@@ -1620,7 +1671,13 @@ impl Cache {
             let mut offset = 0usize;
             while found.len() < limit {
                 let rows = stmt.query_map(
-                    params![pattern, blob(me.as_uuid()), page as i64, offset as i64],
+                    params![
+                        pattern,
+                        blob(me.as_uuid()),
+                        page as i64,
+                        offset as i64,
+                        place_id
+                    ],
                     |r| {
                         Ok(Mention {
                             channel_id: ChannelId::from_uuid(uuid_at(r, 24)?),

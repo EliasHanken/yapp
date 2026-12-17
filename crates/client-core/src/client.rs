@@ -131,6 +131,10 @@ pub enum ClientEvent {
         root: MessageId,
     },
     ChannelsChanged,
+    /// Which threads you follow, or how far you've read one, changed (here, on another
+    /// device, or in the list fetched on connecting); also when a followed thread's
+    /// unread may have changed by reading it here.
+    ThreadFollowsChanged,
     /// Where you have read the channel up to moved (here or on another device).
     ReadChanged {
         channel_id: ChannelId,
@@ -476,6 +480,8 @@ impl ClientHandle {
             upload_limit: Default::default(),
             server_threads: Default::default(),
             server_threads_also: Default::default(),
+            server_thread_follows: Default::default(),
+            follow_fetch: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),
             thread_catch_up: Default::default(),
@@ -1022,6 +1028,18 @@ impl ClientHandle {
         let blocked = |author| sh.blocks.contains(author);
         sh.cache
             .mentions(sh.user.id, &sh.user.username, limit, blocked)
+    }
+
+    /// The newest message mentioning you in `scope` (a channel's own messages, or one
+    /// thread's), not from people you've blocked.
+    pub fn newest_mention_in(
+        &self,
+        scope: crate::cache::MentionScope,
+    ) -> Result<Option<crate::cache::Mention>> {
+        let sh = &self.shared;
+        let blocked = |author| sh.blocks.contains(author);
+        let found = (sh.cache).mentions_in(sh.user.id, &sh.user.username, 1, scope, blocked)?;
+        Ok(found.into_iter().next())
     }
 
     /// The current state of one of this user's sends (pending, sent with a seq, or failed).
