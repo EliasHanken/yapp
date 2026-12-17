@@ -105,6 +105,10 @@ pub struct ShareRecovery {
     /// Times the picture froze, and for how long in all.
     pub freezes: u64,
     pub frozen: Duration,
+    /// Repair packets (FlexFEC) received, from which lost packets are rebuilt without
+    /// asking again, and their bytes: what the repairs cost.
+    pub repairs: u64,
+    pub repair_bytes: u64,
 }
 
 /// A call's numbers as an engine measures them, with people by the media server's name.
