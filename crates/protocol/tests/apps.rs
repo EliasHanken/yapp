@@ -136,6 +136,47 @@ fn golden_apps() {
 }
 
 #[test]
+fn what_members_see_of_a_workspace_s_apps() {
+    check(
+        "workspace_apps_response",
+        &WorkspaceAppsResponse {
+            apps: vec![WorkspaceAppDto {
+                bot: bot(),
+                name: "Poll".into(),
+                description: Some("Quick polls".into()),
+                added_by: Some(UserDto {
+                    id: UserId::from_uuid(uid(1)),
+                    username: "alice".into(),
+                    display_name: "Alice".into(),
+                    avatar: None,
+                    bot: false,
+                }),
+                added_at: datetime!(2026-12-16 10:00 UTC),
+                commands: vec![AppCommandDto {
+                    name: "poll".into(),
+                    description: "Start a poll".into(),
+                }],
+                scopes: vec!["commands".into(), "messages:write".into()],
+            }],
+        },
+    );
+    // Nothing optional is sent when it's empty.
+    let bare = serde_json::to_value(WorkspaceAppDto {
+        bot: bot(),
+        name: "Poll".into(),
+        description: None,
+        added_by: None,
+        added_at: datetime!(2026-12-16 10:00 UTC),
+        commands: vec![],
+        scopes: vec![],
+    })
+    .unwrap();
+    for absent in ["description", "added_by", "commands"] {
+        assert!(bare.get(absent).is_none(), "{absent}");
+    }
+}
+
+#[test]
 fn a_webhook_address_is_a_string_or_null() {
     check(
         "app_webhook",

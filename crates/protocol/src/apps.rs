@@ -150,6 +150,44 @@ pub struct ListInstallationsResponse {
     pub installations: Vec<InstallationDto>,
 }
 
+/// An app working in a workspace, as every member sees it
+/// (`GET /v1/workspaces/{id}/apps/summary`): enough to know what it is and what it may
+/// see and do, never how it's run. There's no manifest, webhook, token, secret, pending
+/// upgrade or switch-off detail here; disabled and switched-off apps aren't listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceAppDto {
+    /// The app's user in the workspace.
+    pub bot: UserDto,
+    /// The approved version's name and description.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Who installed it, while their account exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_by: Option<UserDto>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub added_at: OffsetDateTime,
+    /// Its slash commands, when it was approved for `commands`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<AppCommandDto>,
+    /// What it was approved to do, as scope names (`messages:read`).
+    pub scopes: Vec<String>,
+}
+
+/// One of an app's slash commands, in [`WorkspaceAppDto`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppCommandDto {
+    /// What follows the `/`.
+    pub name: String,
+    pub description: String,
+}
+
+/// `GET /v1/workspaces/{id}/apps/summary` (any member).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceAppsResponse {
+    pub apps: Vec<WorkspaceAppDto>,
+}
+
 /// `POST /v1/installations/{id}/token`: a new token for the bot; the old one stops
 /// working. Shown this once.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

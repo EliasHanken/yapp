@@ -238,6 +238,8 @@ pub struct Shell {
     /// Local copies of profile pictures and banners, as fetched.
     pub(crate) profile_images: ProfileImages,
     pub(crate) channel_members: crate::details::ChannelMembers,
+    /// The open channel's workspace's apps, for their cards.
+    pub(crate) workspace_apps: crate::workspace_apps::WorkspaceApps,
     /// GIF files, in memory only, shared with the picker.
     pub(crate) gif_images: Entity<crate::gif_images::GifImages>,
     /// Favorite GIFs, in memory for drawing.
@@ -446,6 +448,7 @@ impl Shell {
             local_files: HashMap::new(),
             profile_images: ProfileImages::default(),
             channel_members: Default::default(),
+            workspace_apps: Default::default(),
             gif_images,
             gif_library,
             modal: None,
@@ -586,6 +589,7 @@ impl Shell {
             // Names and pictures on messages come from the cache: re-read what's shown.
             Some(ClientEvent::UserChanged { .. }) => {
                 self.channel_members.forget();
+                self.workspace_apps.forget();
                 self.refresh_list();
             }
             // Statuses are read while rendering (the open panel redraws with us); yours
@@ -671,6 +675,7 @@ impl Shell {
             Some(ClientEvent::ChannelsChanged) | None => {
                 // Who can read a channel may have changed with it.
                 self.channel_members.forget();
+                self.workspace_apps.forget();
                 self.channels_changed(cx);
                 self.observe_sounds(cx);
                 self.notify_rings(cx);
@@ -1023,6 +1028,29 @@ impl Shell {
         if self.modal_is(ModalKind::Settings) || self.fixture {
             return self.close_modal(window, cx);
         }
+        self.show_settings(window, cx);
+    }
+
+    /// Settings → This workspace → Apps, on the app whose bot is `bot`.
+    pub(crate) fn open_app_settings(
+        &mut self,
+        bot: yapp_domain::UserId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.fixture {
+            return;
+        }
+        let panel = self.show_settings(window, cx);
+        panel.update(cx, |p, cx| p.show_app(bot, cx));
+    }
+
+    /// Open the settings, in place of any other dialog.
+    fn show_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Entity<SettingsPanel> {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let open = self.workspaces.get(self.ws_ix);
         let workspace = open.map(|w| (w.id, w.name.clone()));
@@ -1044,7 +1072,8 @@ impl Shell {
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
             },
         );
-        self.open_modal(ModalKind::Settings, panel, sub, window, cx);
+        self.open_modal(ModalKind::Settings, panel.clone(), sub, window, cx);
+        panel
     }
 
     /// May you edit the open channel's name and topic? Owners and admins of its workspace.
