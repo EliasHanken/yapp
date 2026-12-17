@@ -103,7 +103,7 @@ impl ComposerState {
     pub(crate) fn draft_text(&self, cx: &App) -> String {
         let text = self.input.read(cx).text();
         match (self.model.command(), &self.options) {
-            (Some(command), Some(form)) => command_text(&command.name, &form.line()),
+            (Some(command), Some(form)) => command_text(&command.name, &form.draft_line()),
             (Some(command), None) => command_text(&command.name, text),
             (None, _) => text.to_owned(),
         }
@@ -118,6 +118,8 @@ impl ComposerState {
     /// text's start then turns the chip back into text.
     pub(crate) fn use_command(&mut self, command: PickedCommand, args: &str, cx: &mut App) {
         self.only_app = None;
+        // Another command's pills don't carry over; the new one's are built after.
+        self.options = None;
         self.model.set_command(Some(command));
         self.sync_list_open(cx);
         let args = args.to_owned();
@@ -748,6 +750,37 @@ mod tests {
 
     fn resting() -> Open {
         Open::default()
+    }
+
+    /// /remind's pills, then an option-less command picked: none of /remind's carry
+    /// over into it (or are sent with it).
+    #[gpui::test]
+    fn picking_another_command_drops_the_last_ones_pills(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        use time::macros::datetime;
+        use yapp_protocol::interactions::{CommandOptionDto, OptionKindDto};
+        let theme = crate::theme::Theme::load(false);
+        let input = cx.update(|cx| {
+            cx.new(|cx| {
+                crate::text_input::TextInput::new("Message", crate::shell::input_colors(&theme), cx)
+            })
+        });
+        let mut composer = ComposerState::new(input);
+        let who = CommandOptionDto {
+            name: "who".into(),
+            kind: OptionKindDto::Person,
+            required: true,
+            hint: None,
+            choices: vec![],
+        };
+        let now = datetime!(2026-12-16 14:10);
+        composer.options = Some(OptionForm::new(vec![who], "@bob", now));
+        let roll = PickedCommand {
+            installation_id: None,
+            name: "roll".into(),
+        };
+        cx.update(|cx| composer.use_command(roll, "2d6", cx));
+        assert!(composer.options.is_none());
     }
 
     #[test]
