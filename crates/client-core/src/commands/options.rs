@@ -55,13 +55,22 @@ pub const QUICK_TIMES: [(&str, &str); 3] = [
 /// The last entry of a time pill's list: clears it for a time of one's own.
 pub const PICK_A_TIME: &str = "Pick a time…";
 
+/// In a line, a pill left empty that has a filled one after it: `_ tomorrow 9:00
+/// stretch` comes back with who empty, not "tomorrow" in it.
+pub const EMPTY_PILL: &str = "_";
+
 impl OptionForm {
     /// The form for `options`, filled from `line` (what followed the command's name).
     /// The caret stays in the last pill filled while its word is still being typed (no
     /// space after it yet); otherwise it's in the first empty one (or the last).
     pub fn new(options: Vec<CommandOptionDto>, line: &str, now: PrimitiveDateTime) -> OptionForm {
         let kinds: Vec<OptionKind> = options.iter().map(|o| kind_of(o.kind)).collect();
-        let values = split_line(&kinds, line, now);
+        let mut values = split_line(&kinds, line, now);
+        for value in &mut values {
+            if value == EMPTY_PILL {
+                value.clear();
+            }
+        }
         let first_empty = values.iter().position(String::is_empty);
         let typing = !line.is_empty() && !line.ends_with(char::is_whitespace);
         let last = values.len().saturating_sub(1);
@@ -116,7 +125,11 @@ impl OptionForm {
             OptionKind::Person | OptionKind::Channel | OptionKind::Number | OptionKind::Choice
         );
         let last = self.focus + 1 == self.options.len();
-        if one_word && !last && text.trim_start().contains(char::is_whitespace) {
+        if one_word
+            && !last
+            && text.trim_start().contains(char::is_whitespace)
+            && self.spreads_into_empty(text, now)
+        {
             self.spread(self.focus, text, now);
             return true;
         }
@@ -150,6 +163,17 @@ impl OptionForm {
             Some(n) if n < words.len() && rest_empty => !may_continue_time(words[n]),
             _ => false,
         }
+    }
+
+    /// Whether `text`, spread from the focused pill on, puts words only in pills still
+    /// empty: a paste never overwrites what's there (it stays as typed instead).
+    fn spreads_into_empty(&self, text: &str, now: PrimitiveDateTime) -> bool {
+        let at = self.focus;
+        let kinds: Vec<OptionKind> = self.options[at..].iter().map(|o| kind_of(o.kind)).collect();
+        let split = split_line(&kinds, text, now);
+        (split.iter().zip(&self.values[at..]))
+            .skip(1)
+            .all(|(word, there)| word.is_empty() || there.is_empty())
     }
 
     /// Fill the pills from `at` on with `text`, a value each; the caret goes to the
@@ -243,13 +267,25 @@ impl OptionForm {
             .collect())
     }
 
-    /// The line the pills say, for a draft: `@bob tomorrow 9:00 stretch`.
+    /// The words the pills say, as the command's text: `@bob tomorrow 9:00 stretch`.
     pub fn line(&self) -> String {
-        let given: Vec<&str> = self
-            .values
-            .iter()
+        let given: Vec<&str> = (self.values.iter())
             .map(|v| v.trim())
             .filter(|v| !v.is_empty())
+            .collect();
+        given.join(" ")
+    }
+
+    /// The line kept as a draft: an empty pill before a filled one keeps its place as
+    /// [`EMPTY_PILL`], so the draft comes back into the same pills.
+    pub fn draft_line(&self) -> String {
+        let filled = self.values.iter().rposition(|v| !v.trim().is_empty());
+        let given: Vec<&str> = (self.values.iter())
+            .take(filled.map_or(0, |last| last + 1))
+            .map(|v| match v.trim() {
+                "" => EMPTY_PILL,
+                v => v,
+            })
             .collect();
         given.join(" ")
     }
@@ -349,6 +385,14 @@ impl OptionForm {
     pub fn lit(&self, count: usize) -> Option<usize> {
         let typed = !self.focused_value().trim().is_empty();
         (count > 0 && (typed || self.chose)).then(|| self.highlighted.min(count - 1))
+    }
+
+    /// What Enter or Tab takes from `candidates` (the focused pill's list).
+    /// The lit row, unless it's already what the pill holds (`@bob` typed with
+    /// `@bobby` offered too): then there's nothing to take, and Enter runs.
+    pub fn to_take<'c>(&self, candidates: &'c [Candidate]) -> Option<&'c Candidate> {
+        let there = self.focused_value().trim();
+        (self.lit(candidates.len()).and_then(|at| candidates.get(at))).filter(|c| c.value != there)
     }
 
     /// The pointer is on row `at`: it's lit.
@@ -451,6 +495,45 @@ mod tests {
         assert_eq!(form.values(), ["@bob", "tomorrow 9:00", "water the plants"]);
         assert_eq!(form.focus(), 2);
         assert_eq!(form.line(), "@bob tomorrow 9:00 water the plants");
+    }
+
+    /// A draft keeps each pill in its place, so it comes back into the same pills.
+    #[test]
+    fn a_draft_line_keeps_an_empty_pills_place() {
+        let mut form = OptionForm::new(remind(), "", NOW);
+        form.next(NOW);
+        form.type_text("tomorrow 9:00", NOW);
+        form.next(NOW);
+        form.type_text("stretch", NOW);
+        assert_eq!(form.draft_line(), "_ tomorrow 9:00 stretch");
+        assert_eq!(form.line(), "tomorrow 9:00 stretch", "what the app is sent");
+        let back = OptionForm::new(remind(), &form.draft_line(), NOW);
+        assert_eq!(back.values(), ["", "tomorrow 9:00", "stretch"]);
+        assert_eq!(back.focus(), 0, "the empty one");
+        let form = OptionForm::new(remind(), "@bob in 2 h", NOW);
+        assert_eq!(
+            form.draft_line(),
+            "@bob in 2 h",
+            "nothing after: no place to keep"
+        );
+    }
+
+    /// Pasting into a one-word pill fills the pills after it only where they're empty.
+    #[test]
+    fn a_paste_never_overwrites_a_filled_pill() {
+        let mut form = OptionForm::new(remind(), "_ tomorrow 9:00", NOW);
+        assert_eq!(form.focus(), 0);
+        form.type_text("@bob in 2h", NOW);
+        assert_eq!(form.values()[1], "tomorrow 9:00", "kept");
+        assert_eq!(
+            form.focused_value(),
+            "@bob in 2h",
+            "what's pasted stays where it went"
+        );
+        // A word and a space still move on.
+        form.type_text("@bob ", NOW);
+        assert_eq!(form.values(), ["@bob", "tomorrow 9:00", ""]);
+        assert_ne!(form.focus(), 0);
     }
 
     #[test]
@@ -584,6 +667,36 @@ mod tests {
         );
         form.type_text("large", NOW);
         assert_eq!(form.candidates(known)[0].value, "Large");
+    }
+
+    /// `@bob` typed with `@bobby` also offered: the lit `@bob` is already there, so
+    /// there's nothing to take and Enter can run.
+    #[test]
+    fn a_lit_row_already_in_the_pill_is_not_taken_again() {
+        let people = [
+            ("bob".to_owned(), "Bob".to_owned()),
+            ("bobby".to_owned(), "Bobby".to_owned()),
+        ];
+        let known = Known {
+            people: &people,
+            channels: &[],
+        };
+        let mut form = OptionForm::new(remind(), "", NOW);
+        form.type_text("@bo", NOW);
+        let offered = form.candidates(known);
+        assert_eq!(
+            form.to_take(&offered).map(|c| c.value.as_str()),
+            Some("@bob")
+        );
+        form.type_text("@bob", NOW);
+        let offered = form.candidates(known);
+        assert_eq!(offered.len(), 2, "@bobby still offered");
+        assert_eq!(form.to_take(&offered), None);
+        form.move_highlight(1, offered.len());
+        assert_eq!(
+            form.to_take(&offered).map(|c| c.value.as_str()),
+            Some("@bobby")
+        );
     }
 
     #[test]

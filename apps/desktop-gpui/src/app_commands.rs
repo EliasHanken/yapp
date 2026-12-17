@@ -14,8 +14,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use yapp_client_core::commands::{
-    BuiltinCommand, Command, Commands, Completion, Enter, Offered, PickedCommand, args_of,
-    builtin_commands, complete, name_range, on_enter,
+    BuiltinCommand, Command, Commands, Completion, Enter, Offered, OptionForm, PickedCommand,
+    args_of, builtin_commands, complete, name_range, on_enter,
 };
 use yapp_client_core::composer::sources::{app_command_action, builtin_command_action};
 use yapp_client_core::composer::{Action, Effect, Section, Session, Suggesting, Trigger};
@@ -335,6 +335,9 @@ impl Shell {
                 return;
             }
         };
+        // With pills, the text is what they say (the draft's place-keepers left out).
+        let args =
+            (self.composer(target).and_then(|c| c.options.as_ref())).map_or(args, OptionForm::line);
         let offset = crate::local_time::offset_minutes();
         let sent = text.to_owned();
         let client = self.client.clone();
