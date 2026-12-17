@@ -1,12 +1,13 @@
 //! The shell's side of profile cards: open one for a person from what was pressed,
 //! fetch their profile and the workspaces you share, draw it over the window, run its
-//! buttons, and close it with the keys going back where they were.
+//! buttons, and close it with the keys going back where they were. An app's card opens,
+//! floats and closes the same way, in its place (`app`).
 
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, FocusHandle, InteractiveElement as _, IntoElement as _,
-    MouseDownEvent, Pixels, Point, SharedString, Window,
+    AnyElement, App, ClickEvent, Context, Div, FocusHandle, InteractiveElement as _,
+    IntoElement as _, MouseDownEvent, Pixels, Point, SharedString, Stateful, Window,
 };
 use yapp_protocol::http::{ProfileDto, UserDto};
 
@@ -14,6 +15,8 @@ use super::model::{self, CardAction, Opener, Reopen};
 use super::{CardContent, Fetched, PICTURE};
 use crate::shell::Shell;
 use crate::ui::menu;
+
+mod app;
 
 /// The card that's open, if one is, and the rule for the button that opened it.
 #[derive(Default)]
@@ -39,6 +42,8 @@ pub(crate) struct OpenCard {
     focus: FocusHandle,
     /// What had the keys before the card took them.
     return_focus: Option<FocusHandle>,
+    /// An app's card, for its bot `user`, in place of the profile card.
+    app: Option<Box<yapp_protocol::apps::WorkspaceAppDto>>,
 }
 
 /// Where a click happened: the press for the mouse, the pressed element's corner for
@@ -62,17 +67,31 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(at) = self.should_open_card(user.id, click, window, cx) {
+            self.open_profile_card(user, opener, at, window, cx);
+        }
+    }
+
+    /// Where to open the card of `user` (a person, or an app's bot) that `click` asks
+    /// for; `None` when the click closes the card it opened instead.
+    fn should_open_card(
+        &mut self,
+        user: yapp_domain::UserId,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Point<Pixels>> {
         let (at, pressed) = click_point(click);
-        if !self.profile_card.reopen.should_open(pressed, user.id) {
-            return;
+        if !self.profile_card.reopen.should_open(pressed, user) {
+            return None;
         }
         // From the keyboard, pressing it again closes the card it opened.
-        let same = self.profile_card.open.as_ref().map(|c| c.user.id) == Some(user.id);
+        let same = self.profile_card.open.as_ref().map(|c| c.user.id) == Some(user);
         if same {
             self.close_profile_card(window, cx);
-            return;
+            return None;
         }
-        self.open_profile_card(user, opener, at, window, cx);
+        Some(at)
     }
 
     /// The card of whoever a mention (`@alice`) names, below the point it was pressed
@@ -112,15 +131,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.status_menu.close();
-        let return_focus = match self.profile_card.open.take() {
-            // Opened from inside another card: the keys go back where that one found them.
-            Some(card) => card.return_focus,
-            None => window.focused(cx),
-        };
+        let (focus, return_focus) = self.take_keys_for_card(window, cx);
         let yours = user.id == self.client.user_id();
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
         self.profile_card.open = Some(OpenCard {
             opener,
             at,
@@ -129,12 +141,30 @@ impl Shell {
             focus,
             return_focus,
             user: user.clone(),
+            app: None,
         });
         self.fetch_profile(user.clone(), cx);
         if !yours {
             self.fetch_in_common(user, cx);
         }
         cx.notify();
+    }
+
+    /// A focus for a card about to open, given the keys, and what to give them back to.
+    fn take_keys_for_card(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (FocusHandle, Option<FocusHandle>) {
+        self.status_menu.close();
+        let return_focus = match self.profile_card.open.take() {
+            // Opened from inside another card: the keys go back where that one found them.
+            Some(card) => card.return_focus,
+            None => window.focused(cx),
+        };
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        (focus, return_focus)
     }
 
     /// Close the card and give the keys back to what had them.
@@ -212,8 +242,36 @@ impl Shell {
     /// The open card, floating beside what opened it.
     pub(crate) fn render_profile_card(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = self.profile_card.open.as_ref()?;
-        let (user, opener, at, focus) =
-            (card.user.clone(), card.opener, card.at, card.focus.clone());
+        let (opener, at) = (card.opener, card.at);
+        let card = match card.app.clone() {
+            Some(app) => {
+                let focus = card.focus.clone();
+                self.app_card(*app, &focus, cx)
+            }
+            None => self.person_card(cx)?,
+        };
+        let card = card.occlude().on_mouse_down_out(cx.listener(
+            |this, press: &MouseDownEvent, window, cx| {
+                let Some(card) = this.profile_card.open.take() else {
+                    return;
+                };
+                (this.profile_card.reopen).closed_by_press(press.position, card.user.id);
+                // The keys go to the composer now, before the press reaches what it's on
+                // (this runs first, as the press is captured): that takes them if it can.
+                if card.focus.is_focused(window) {
+                    this.focus_composer(window, cx);
+                }
+                cx.notify();
+            },
+        ));
+        let (anchor, offset) = opener.placement();
+        Some(menu::floating(card, anchor, offset, Some(at)).into_any_element())
+    }
+
+    /// The open person's card, with what's been fetched for it.
+    fn person_card(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let card = self.profile_card.open.as_ref()?;
+        let (user, focus) = (card.user.clone(), card.focus.clone());
         let (bio, banner_id, latest) = match &card.profile {
             Fetched::Ready(p) => (Fetched::Ready(p.bio.clone()), p.banner, p.user.clone()),
             Fetched::Loading => (Fetched::Loading, None, user.clone()),
@@ -249,22 +307,7 @@ impl Shell {
         let on = Rc::new(move |action, window: &mut Window, cx: &mut gpui::App| {
             let _ = shell.update(cx, |this, cx| this.card_action(action, window, cx));
         });
-        let card = super::card(content, &focus, on, &self.theme)
-            .occlude()
-            .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
-                let Some(card) = this.profile_card.open.take() else {
-                    return;
-                };
-                (this.profile_card.reopen).closed_by_press(press.position, card.user.id);
-                // The keys go to the composer now, before the press reaches what it's on
-                // (this runs first, as the press is captured): that takes them if it can.
-                if card.focus.is_focused(window) {
-                    this.focus_composer(window, cx);
-                }
-                cx.notify();
-            }));
-        let (anchor, offset) = opener.placement();
-        Some(menu::floating(card, anchor, offset, Some(at)).into_any_element())
+        Some(super::card(content, &focus, on, &self.theme))
     }
 
     fn card_action(&mut self, action: CardAction, window: &mut Window, cx: &mut Context<Self>) {

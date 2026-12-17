@@ -9,8 +9,10 @@
 
 #[cfg(test)]
 mod a11y_tree;
+mod app_card;
 mod app_commands;
 mod app_components;
+mod app_scopes;
 mod app_widgets;
 mod appearance;
 mod attachments;
@@ -113,6 +115,7 @@ mod views;
 mod voice;
 mod watching;
 mod welcome;
+mod workspace_apps;
 
 use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, size};
 
