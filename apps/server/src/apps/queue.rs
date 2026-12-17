@@ -184,12 +184,29 @@ pub async fn expire_interactions(pool: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `event` reached its bot, or is to go unsent.
+/// Event `id` reached its bot: it goes, and its installation's last delivery is now.
 pub async fn delivered(pool: &PgPool, id: Uuid) -> anyhow::Result<()> {
-    sqlx::query("DELETE FROM app_events WHERE id = $1")
-        .bind(id)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "WITH gone AS (DELETE FROM app_events WHERE id = $1 RETURNING installation_id) \
+         UPDATE app_installations SET last_delivery_at = now(), last_delivery_error = NULL \
+         WHERE id IN (SELECT installation_id FROM gone)",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Remember that a try at sending `installation`'s bot an event just failed, and `why`.
+async fn record_failure(pool: &PgPool, installation: Uuid, why: &str) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE app_installations SET last_delivery_at = now(), last_delivery_error = $2 \
+         WHERE id = $1",
+    )
+    .bind(installation)
+    .bind(why)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -202,9 +219,14 @@ pub async fn failed(
     why: &str,
     config: &DeliveryConfig,
 ) -> anyhow::Result<()> {
+    record_failure(pool, event.installation_id, why).await?;
     if event.kind == INTERACTION {
         tracing::debug!(id = %event.id, why, "interaction not delivered");
-        return delivered(pool, event.id).await;
+        sqlx::query("DELETE FROM app_events WHERE id = $1")
+            .bind(event.id)
+            .execute(pool)
+            .await?;
+        return Ok(());
     }
     let failures = u32::try_from(event.attempts).unwrap_or(0).saturating_add(1);
     let wait = retry_delay(&config.retry_after, failures, jitter());

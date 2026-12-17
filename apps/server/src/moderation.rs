@@ -266,16 +266,18 @@ pub async fn bans(
         String,
         String,
         Option<Uuid>,
+        bool,
         Option<Uuid>,
         Option<String>,
         Option<String>,
         Option<Uuid>,
+        Option<bool>,
         String,
         OffsetDateTime,
     );
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT u.id, u.username, u.display_name, u.avatar_id, \
-         m.id, m.username, m.display_name, m.avatar_id, b.reason, b.created_at \
+        "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot', \
+         m.id, m.username, m.display_name, m.avatar_id, m.kind = 'bot', b.reason, b.created_at \
          FROM workspace_bans b JOIN users u ON u.id = b.user_id \
          LEFT JOIN users m ON m.id = b.banned_by \
          WHERE b.workspace_id = $1 ORDER BY b.created_at DESC",
@@ -285,12 +287,14 @@ pub async fn bans(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, un, dn, av, mid, mun, mdn, mav, reason, at)| BanDto {
-            user: user_dto(id, un, dn, av),
-            banned_by: maybe_user(mid, mun, mdn, mav),
-            reason,
-            at,
-        })
+        .map(
+            |(id, un, dn, av, bot, mid, mun, mdn, mav, mbot, reason, at)| BanDto {
+                user: user_dto(id, un, dn, av, bot),
+                banned_by: maybe_user(mid, mun, mdn, mav, mbot),
+                reason,
+                at,
+            },
+        )
         .collect())
 }
 
@@ -313,16 +317,19 @@ pub async fn audit_log(
         Option<String>,
         Option<String>,
         Option<Uuid>,
+        Option<bool>,
         Option<Uuid>,
         Option<String>,
         Option<String>,
         Option<Uuid>,
+        Option<bool>,
         String,
         OffsetDateTime,
     );
     let mut rows: Vec<Row> = sqlx::query_as(
         "SELECT l.id, l.action, a.id, a.username, a.display_name, a.avatar_id, \
-         t.id, t.username, t.display_name, t.avatar_id, l.detail, l.created_at \
+         a.kind = 'bot', t.id, t.username, t.display_name, t.avatar_id, t.kind = 'bot', \
+         l.detail, l.created_at \
          FROM audit_log l LEFT JOIN users a ON a.id = l.actor_id \
          LEFT JOIN users t ON t.id = l.target_user_id \
          WHERE l.workspace_id = $1 AND ($2::bigint IS NULL OR l.id < $2) \
@@ -338,26 +345,30 @@ pub async fn audit_log(
     let entries = rows
         .into_iter()
         .map(
-            |(id, action, aid, aun, adn, aav, tid, tun, tdn, tav, detail, at)| AuditEntryDto {
-                id,
-                action: parse_action(&action),
-                actor: maybe_user(aid, aun, adn, aav),
-                target: maybe_user(tid, tun, tdn, tav),
-                detail,
-                at,
+            |(id, action, aid, aun, adn, aav, abot, tid, tun, tdn, tav, tbot, detail, at)| {
+                AuditEntryDto {
+                    id,
+                    action: parse_action(&action),
+                    actor: maybe_user(aid, aun, adn, aav, abot),
+                    target: maybe_user(tid, tun, tdn, tav, tbot),
+                    detail,
+                    at,
+                }
             },
         )
         .collect();
     Ok((entries, has_more))
 }
 
+/// A user from a `LEFT JOIN`: none when there was no one to join.
 fn maybe_user(
     id: Option<Uuid>,
     username: Option<String>,
     display_name: Option<String>,
     avatar: Option<Uuid>,
+    bot: Option<bool>,
 ) -> Option<UserDto> {
-    Some(user_dto(id?, username?, display_name?, avatar))
+    Some(user_dto(id?, username?, display_name?, avatar, bot?))
 }
 
 /// `NotFound` to outsiders, `Forbidden` to members.

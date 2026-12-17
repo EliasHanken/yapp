@@ -45,6 +45,8 @@ pub struct GifMessage {
     pub attachments: Vec<AttachmentDto>,
     /// The message in the same channel this one answers.
     pub reply_to: Option<MessageId>,
+    /// Sent without notifying (#165).
+    pub silent: bool,
 }
 
 impl GifMessage {
@@ -57,6 +59,7 @@ impl GifMessage {
             text: String::new(),
             attachments: Vec::new(),
             reply_to: None,
+            silent: false,
         }
     }
 
@@ -80,6 +83,8 @@ impl GifMessage {
             }),
             // GIFs in threads come with the thread composer's files (a later slice).
             thread_root: None,
+            poll: None,
+            silent: self.silent,
         })
     }
 }

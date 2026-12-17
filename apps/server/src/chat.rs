@@ -52,8 +52,17 @@ pub async fn post(
         PostOutcome::Created(posted) => (true, posted),
         PostOutcome::Replayed(posted) => (false, posted),
     };
+    publish_post(state, channel, &posted);
+    Ok(Sent {
+        created,
+        message: posted.message,
+    })
+}
+
+/// Publish a committed post to everyone reading `channel`. Only after commit: the
+/// transaction must already be durable.
+pub(crate) fn publish_post(state: &AppState, channel: ChannelId, posted: &messaging::Posted) {
     let messaging::Posted { message, thread } = posted;
-    // Post-commit only: the transaction is already durable.
     match message.thread_root {
         // A reply only in a thread: never as `message.created`, and only to apps that
         // speak threads, with the thread's new summary (ADR-0015).
@@ -63,7 +72,9 @@ pub async fn post(
             };
             state.hub.publish_to(channel, &reply, Audience::Threads);
             if let Some(thread) = thread {
-                let summary = ServerFrame::ThreadUpdated { thread };
+                let summary = ServerFrame::ThreadUpdated {
+                    thread: thread.clone(),
+                };
                 state.hub.publish_to(channel, &summary, Audience::Threads);
             }
         }
@@ -76,7 +87,6 @@ pub async fn post(
             );
         }
     }
-    Ok(Sent { created, message })
 }
 
 /// Edit `editor`'s own `message` and publish the new text. The answer leaves reactions

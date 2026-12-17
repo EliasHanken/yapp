@@ -91,7 +91,7 @@ pub(crate) fn code_name(code: ErrorCode) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-fn transport(e: reqwest::Error) -> ApiError {
+pub(crate) fn transport(e: reqwest::Error) -> ApiError {
     // reqwest errors carry the URL but never headers, so the token cannot appear here;
     // the causes below are connection and protocol errors, which carry neither.
     let e = e.without_url();
@@ -429,7 +429,7 @@ impl Api {
     }
 
     /// A request with no body whose answer has none either.
-    async fn send(&self, method: reqwest::Method, path: &str) -> Result<(), ApiError> {
+    pub(crate) async fn send(&self, method: reqwest::Method, path: &str) -> Result<(), ApiError> {
         let resp = self
             .http
             .request(method, join(&self.base, path))
@@ -441,7 +441,7 @@ impl Api {
     }
 
     /// Authenticated GET of `path`, decoding the JSON reply.
-    async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
+    pub(crate) async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
         let resp = self
             .http
             .get(join(&self.base, path))
@@ -453,7 +453,7 @@ impl Api {
     }
 
     /// Authenticated request with a JSON body.
-    async fn send_json(
+    pub(crate) async fn send_json(
         &self,
         method: reqwest::Method,
         path: &str,

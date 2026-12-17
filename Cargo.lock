@@ -9816,6 +9816,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-bot"
+version = "0.0.1"
+dependencies = [
+ "fastrand",
+ "futures-util",
+ "hmac",
+ "reqwest 0.13.5",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "yapp-domain",
+ "yapp-protocol",
+]
+
+[[package]]
 name = "yapp-cli"
 version = "0.0.1"
 dependencies = [
@@ -9828,6 +9853,8 @@ dependencies = [
  "tokio",
  "tracing-subscriber",
  "url",
+ "yapp-app-manifest",
+ "yapp-bot",
  "yapp-client-core",
  "yapp-domain",
  "yapp-fixtures",
@@ -9868,6 +9895,28 @@ dependencies = [
  "yapp-protocol",
  "yapp-server",
  "zbus-secret-service-keyring-store",
+]
+
+[[package]]
+name = "yapp-demo-bot"
+version = "0.1.0"
+dependencies = [
+ "fastrand",
+ "reqwest 0.13.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "yapp-app-manifest",
+ "yapp-bot",
+ "yapp-domain",
+ "yapp-protocol",
+ "yapp-server",
 ]
 
 [[package]]
@@ -9921,6 +9970,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "uuid",
+ "yapp-app-manifest",
  "yapp-client-core",
  "yapp-domain",
  "yapp-marks",
@@ -10020,6 +10070,7 @@ dependencies = [
  "hmac",
  "imagesize 0.14.0",
  "ipnet",
+ "proptest",
  "rcgen",
  "reqwest 0.13.5",
  "rustls",
@@ -10041,6 +10092,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "yapp-app-manifest",
+ "yapp-bot",
  "yapp-domain",
  "yapp-protocol",
  "yapp-server",

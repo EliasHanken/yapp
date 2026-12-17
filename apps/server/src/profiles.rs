@@ -32,13 +32,20 @@ pub enum ProfileImage {
     Banner,
 }
 
-/// A user as everyone sees them.
-pub fn user_dto(id: Uuid, username: String, display_name: String, avatar: Option<Uuid>) -> UserDto {
+/// A user as everyone sees them; `bot` when they're an app's (`users.kind = 'bot'`).
+pub fn user_dto(
+    id: Uuid,
+    username: String,
+    display_name: String,
+    avatar: Option<Uuid>,
+    bot: bool,
+) -> UserDto {
     UserDto {
         id: UserId::from_uuid(id),
         username,
         display_name,
         avatar: avatar.map(ProfileImageId::from_uuid),
+        bot,
     }
 }
 
@@ -48,15 +55,16 @@ pub async fn users_by_id(
     ids: &[UserId],
 ) -> Result<std::collections::HashMap<UserId, UserDto>, AppError> {
     let ids: Vec<Uuid> = ids.iter().map(|u| u.as_uuid()).collect();
-    let rows: Vec<(Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
-        "SELECT id, username, display_name, avatar_id FROM users WHERE id = ANY($1)",
+    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
+        "SELECT id, username, display_name, avatar_id, kind = 'bot' FROM users \
+         WHERE id = ANY($1)",
     )
     .bind(&ids)
     .fetch_all(pool)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, un, dn, av)| (UserId::from_uuid(id), user_dto(id, un, dn, av)))
+        .map(|(id, un, dn, av, bot)| (UserId::from_uuid(id), user_dto(id, un, dn, av, bot)))
         .collect())
 }
 
@@ -246,22 +254,24 @@ pub async fn download_image(
 }
 
 async fn load(conn: &mut PgConnection, user: UserId) -> Result<ProfileDto, AppError> {
-    let (id, username, display_name, avatar, bio, banner): (
+    let (id, username, display_name, avatar, bio, banner, bot): (
         Uuid,
         String,
         String,
         Option<Uuid>,
         String,
         Option<Uuid>,
+        bool,
     ) = sqlx::query_as(
-        "SELECT id, username, display_name, avatar_id, bio, banner_id FROM users WHERE id = $1",
+        "SELECT id, username, display_name, avatar_id, bio, banner_id, kind = 'bot' \
+         FROM users WHERE id = $1",
     )
     .bind(user.as_uuid())
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(AppError::NotFound)?;
     Ok(ProfileDto {
-        user: user_dto(id, username, display_name, avatar),
+        user: user_dto(id, username, display_name, avatar, bot),
         bio,
         banner: banner.map(ProfileImageId::from_uuid),
     })

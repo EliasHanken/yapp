@@ -704,6 +704,7 @@ fn person_row(
                     .font_weight(FontWeight::MEDIUM)
                     .child(user.display_name.clone()),
             )
+            .when(user.bot, |d| d.child(crate::ui::pill::bot_tag(t)))
             .child(
                 div()
                     .text_color(c.muted)
@@ -799,6 +800,7 @@ mod tests {
                 username: "x".into(),
                 display_name: "X".into(),
                 avatar: None,
+                bot: false,
             },
             role,
         }

@@ -351,11 +351,23 @@ impl Sender {
         match sent {
             Ok(r) if r.status().is_success() => Ok(()),
             Ok(r) => Err(Failure::quick(format!("HTTP {}", r.status().as_u16()))),
-            Err(e) if e.is_timeout() => Err(Failure::slow("timed out")),
-            Err(e) if e.is_connect() => Err(Failure::slow("couldn't connect")),
-            Err(_) => Err(Failure::quick("failed".to_owned())),
+            Err(e) => Err(Failure::of(&e)),
         }
     }
+}
+
+/// The guard's refusal, if that's why `e` happened: a name that resolved to a private or
+/// local address ([`guard::GuardedResolver`]), told to admins as such rather than as a
+/// connection that failed.
+fn refused_by_guard(e: &reqwest::Error) -> Option<&guard::Refused> {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(c) = cause {
+        if let Some(r) = c.downcast_ref::<guard::Refused>() {
+            return Some(r);
+        }
+        cause = c.source();
+    }
+    None
 }
 
 /// Why an attempt failed, in a few words, and whether the webhook never answered (a
@@ -366,6 +378,20 @@ struct Failure {
 }
 
 impl Failure {
+    /// Why sending failed, in a few words: the guard's refusal, a timeout, a connection
+    /// that failed, or none of those.
+    fn of(e: &reqwest::Error) -> Self {
+        if let Some(refused) = refused_by_guard(e) {
+            Failure::quick(format!("refused: {refused}"))
+        } else if e.is_timeout() {
+            Failure::slow("timed out")
+        } else if e.is_connect() {
+            Failure::slow("couldn't connect")
+        } else {
+            Failure::quick("failed".to_owned())
+        }
+    }
+
     fn quick(why: String) -> Self {
         Failure { why, slow: false }
     }

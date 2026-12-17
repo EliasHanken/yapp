@@ -1,0 +1,15 @@
+# What your bot is and what it asks for (docs/adr/0016-extensions.md, section 2).
+# The id must be unique on the server: change `local.` to a name of your own
+# (`com.yourname.{{name}}`) before you share it.
+manifest = 1
+id = "local.{{name}}"
+name = "{{title}}"
+version = "0.1.0"
+description = "My first YAPP bot."
+host_api = "^1"
+scopes = ["commands", "messages:write"]
+events = []
+
+[[commands]]
+name = "hello"
+description = "Say hello"

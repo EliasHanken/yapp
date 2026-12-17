@@ -169,6 +169,7 @@ mod tests {
             trailing: None,
             visual: Visual::None,
             spoken: name.into(),
+            keys: None,
             terms: vec![name.into()],
             effect: Effect::Run,
         }
@@ -368,6 +369,7 @@ mod tests {
             (action.key.source() == "fake-ai").then(|| Preview {
                 title: action.label.clone(),
                 body: "A short summary, only for you.".into(),
+                facts: Vec::new(),
                 hint: None::<Hint>,
             })
         }
