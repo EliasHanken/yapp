@@ -474,6 +474,7 @@ impl ClientHandle {
             upload_limit: Default::default(),
             server_threads: Default::default(),
             public_origin: Default::default(),
+            server_version: Default::default(),
             thread_catch_up: Default::default(),
             typists: Default::default(),
             interactions: Default::default(),
@@ -678,6 +679,21 @@ impl ClientHandle {
             silent: options.silent,
         };
         self.enqueue(channel, draft).await
+    }
+
+    /// The server this client talks to, as an origin (`https://chat.example.org`).
+    pub fn server_address(&self) -> String {
+        self.origin()
+    }
+
+    /// The server's version, such as `0.0.1 (abc1234)`, as it said on connecting; kept
+    /// after a disconnect. `None` before the first connection and from older servers.
+    pub fn server_version(&self) -> Option<String> {
+        self.shared
+            .server_version
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// The largest file the server takes with a message, in bytes; known once it has

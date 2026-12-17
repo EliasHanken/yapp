@@ -174,6 +174,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
             presence: chosen,
             max_attachment_bytes: Some(state.config.max_attachment_bytes),
             public_origin: state.config.public_origin.clone(),
+            server_version: Some(crate::version::text()),
         });
         send_frame(socket, &ready, state.config.send_timeout)
             .await

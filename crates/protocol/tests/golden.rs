@@ -236,6 +236,7 @@ fn golden_gateway_frames() {
             presence: Presence::Online,
             max_attachment_bytes: None,
             public_origin: None,
+            server_version: None,
         }),
     );
     check(
@@ -248,6 +249,7 @@ fn golden_gateway_frames() {
             presence: Presence::Online,
             max_attachment_bytes: Some(25 * 1024 * 1024),
             public_origin: None,
+            server_version: None,
         }),
     );
     check(
@@ -260,6 +262,20 @@ fn golden_gateway_frames() {
             presence: Presence::Online,
             max_attachment_bytes: Some(25 * 1024 * 1024),
             public_origin: Some("https://chat.example.org".into()),
+            server_version: None,
+        }),
+    );
+    check(
+        "frame_ready_with_server_version",
+        &ServerFrame::Ready(Ready {
+            protocol: 1,
+            features: vec!["resume.v1".into()],
+            user: user(),
+            session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
+            presence: Presence::Online,
+            max_attachment_bytes: None,
+            public_origin: None,
+            server_version: Some("0.0.1".into()),
         }),
     );
     check(
@@ -738,6 +754,7 @@ fn presence_types() {
             presence: Presence::Invisible,
             max_attachment_bytes: None,
             public_origin: None,
+            server_version: None,
         }),
     );
     check(
@@ -1699,4 +1716,16 @@ fn golden_send_later_and_silently() {
             ..message()
         },
     );
+}
+
+#[test]
+fn an_older_servers_ready_has_no_version() {
+    let text = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/frame_ready.json"),
+    )
+    .unwrap();
+    let Some(ServerFrame::Ready(ready)) = ServerFrame::decode(&text).unwrap() else {
+        panic!("expected ready");
+    };
+    assert_eq!(ready.server_version, None);
 }

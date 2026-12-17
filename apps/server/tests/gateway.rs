@@ -1018,3 +1018,35 @@ fn a_grant_older_than_a_loss_of_access_resyncs_instead_of_subscribing() {
     );
     assert!(rx.try_recv().is_err());
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn ready_says_the_servers_version_and_nothing_about_its_build_host(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let mut ws = c.connect_raw().await;
+    let hello = ClientFrame::Hello(Hello {
+        protocol: 1,
+        token: c.token(c.s.alice).await,
+        features: vec![],
+        resume: BTreeMap::new(),
+        revisions: BTreeMap::new(),
+    });
+    ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
+        .await
+        .unwrap();
+    let Some(ServerFrame::Ready(ready)) = next_frame(&mut ws, Duration::from_secs(10)).await else {
+        panic!("expected ready");
+    };
+    let version = ready.server_version.expect("the server says its version");
+    assert!(
+        version.starts_with(env!("CARGO_PKG_VERSION")),
+        "the package version first: {version}"
+    );
+    // At most a short commit after it: no paths, host names or build machine details.
+    assert!(version.len() <= 32, "short: {version}");
+    assert!(
+        version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || " .-+()".contains(c)),
+        "plain characters only: {version}"
+    );
+}

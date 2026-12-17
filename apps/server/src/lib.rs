@@ -50,5 +50,6 @@ pub mod testing;
 pub mod threads;
 pub mod tls;
 pub mod typing;
+pub mod version;
 pub mod voice;
 pub mod workspaces;
