@@ -255,7 +255,9 @@ beta plan's.
    manifest's `size`, then the SHA-256 check.
    - Tests: `a_changed_byte_in_the_download_is_refused`,
      `an_interrupted_download_starts_clean`, `a_download_bigger_than_announced_is_cut_off`.
-5. **The swap, per platform**, behind a `Swap` trait with a fake for tests.
+5. **The swap, per platform**, behind a `System` trait with a fake for tests
+   (`crates/client-core/src/updater/swap.rs`, built 2026-12-17; the real commands run
+   only on screen in step 8).
    - **macOS:** unpack beside the app, then `codesign --verify --strict` the new bundle,
      then `rename` the old one aside, `rename` the new one in, and remove the old one on
      next start.

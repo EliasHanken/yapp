@@ -1,0 +1,405 @@
+//! Swapping in an update (beta slice 3, step 5; ADR-0018 decision 5), against a fake
+//! system: no app on this computer is touched. Every failure leaves the old app where it
+//! was and working, and nothing half-made behind; an app that can't be updated in place
+//! (translocated, read-only, not run from an AppImage) gets a download link instead,
+//! never a password prompt.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use yapp_client_core::updater::swap::{
+    Install, InstallKind, ManualReason, SwapError, System, finish_previous, swap,
+};
+
+/// A file system in memory: each path holds a label ("old", "new"); a directory's
+/// contents are the paths under it. Failures are injected per operation.
+#[derive(Default)]
+struct Fake {
+    files: RefCell<BTreeMap<PathBuf, &'static str>>,
+    log: RefCell<Vec<String>>,
+    read_only: bool,
+    translocated: bool,
+    signature: Option<String>,
+    unpack_fails: bool,
+    /// Renames that fail: (from, to).
+    failing_renames: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Fake {
+    fn with(files: &[(&str, &'static str)]) -> Fake {
+        let f = Fake::default();
+        for (p, label) in files {
+            f.files.borrow_mut().insert(PathBuf::from(p), label);
+        }
+        f
+    }
+
+    fn at(&self, p: &str) -> Option<&'static str> {
+        self.files.borrow().get(Path::new(p)).copied()
+    }
+
+    fn paths(&self) -> Vec<String> {
+        self.files
+            .borrow()
+            .keys()
+            .map(|p| p.display().to_string())
+            .collect()
+    }
+
+    fn fail_rename(mut self, from: &str, to: &str) -> Fake {
+        self.failing_renames
+            .push((PathBuf::from(from), PathBuf::from(to)));
+        self
+    }
+}
+
+impl System for Fake {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.log
+            .borrow_mut()
+            .push(format!("rename {} {}", from.display(), to.display()));
+        if self
+            .failing_renames
+            .iter()
+            .any(|(f, t)| f == from && t == to)
+        {
+            return Err(io::Error::other("injected"));
+        }
+        let mut files = self.files.borrow_mut();
+        let label = files
+            .remove(from)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        files.insert(to.to_owned(), label);
+        Ok(())
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        self.log
+            .borrow_mut()
+            .push(format!("remove {}", path.display()));
+        self.files.borrow_mut().remove(path);
+        Ok(())
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.files.borrow().contains_key(path)
+    }
+
+    fn can_write(&self, _dir: &Path) -> bool {
+        !self.read_only
+    }
+
+    fn is_translocated(&self, _app: &Path) -> bool {
+        self.translocated
+    }
+
+    fn unpack(&self, download: &Path, kind: InstallKind, into: &Path) -> Result<(), String> {
+        self.log.borrow_mut().push(format!(
+            "unpack {} {kind:?} {}",
+            download.display(),
+            into.display()
+        ));
+        if self.unpack_fails {
+            return Err("not a disk image".into());
+        }
+        self.files.borrow_mut().insert(into.to_owned(), "new");
+        Ok(())
+    }
+
+    fn verify_signature(&self, bundle: &Path) -> Result<(), String> {
+        self.log
+            .borrow_mut()
+            .push(format!("codesign {}", bundle.display()));
+        self.signature.clone().map_or(Ok(()), Err)
+    }
+
+    fn make_executable(&self, path: &Path) -> io::Result<()> {
+        self.log
+            .borrow_mut()
+            .push(format!("chmod {}", path.display()));
+        Ok(())
+    }
+}
+
+const APP: &str = "/Applications/YAPP.app";
+const DMG: &str = "/Applications/update-1.4.0.download";
+
+fn mac() -> Install {
+    Install::new(InstallKind::MacBundle, PathBuf::from(APP))
+}
+
+fn mac_fake() -> Fake {
+    Fake::with(&[(APP, "old"), (DMG, "dmg")])
+}
+
+#[test]
+fn a_good_bundle_is_swapped_in_and_the_old_one_removed_on_next_start() {
+    let f = mac_fake();
+    swap(&f, &mac(), Path::new(DMG)).unwrap();
+    assert_eq!(f.at(APP), Some("new"));
+    assert_eq!(
+        f.at("/Applications/.YAPP.app.old"),
+        Some("old"),
+        "kept until restart"
+    );
+    assert_eq!(f.at(DMG), None, "the download is cleaned up");
+    let log = f.log.borrow().clone();
+    let signed = log.iter().position(|l| l.starts_with("codesign")).unwrap();
+    let moved = log
+        .iter()
+        .position(|l| l.starts_with("rename /Applications/YAPP.app"))
+        .unwrap();
+    assert!(signed < moved, "codesign before anything is moved: {log:?}");
+
+    finish_previous(&f, &mac());
+    assert_eq!(f.paths(), [APP], "only the new app is left");
+}
+
+#[test]
+fn a_translocated_app_asks_to_be_moved() {
+    let f = Fake {
+        translocated: true,
+        ..mac_fake()
+    };
+    assert_eq!(
+        swap(&f, &mac(), Path::new(DMG)),
+        Err(SwapError::Manual(ManualReason::Translocated))
+    );
+    assert_eq!(f.at(APP), Some("old"));
+    assert!(f.log.borrow().iter().all(|l| !l.starts_with("rename")));
+}
+
+#[test]
+fn an_unwritable_install_offers_a_download_link() {
+    for install in [
+        mac(),
+        Install::new(InstallKind::WindowsExe, PathBuf::from("C:/YAPP/YAPP.exe")),
+        Install::new(
+            InstallKind::LinuxAppImage,
+            PathBuf::from("/opt/YAPP.AppImage"),
+        ),
+    ] {
+        let f = Fake {
+            read_only: true,
+            ..mac_fake()
+        };
+        assert_eq!(
+            swap(&f, &install, Path::new(DMG)),
+            Err(SwapError::Manual(ManualReason::ReadOnly)),
+            "{install:?}"
+        );
+        assert!(
+            f.log.borrow().is_empty(),
+            "nothing tried: {:?}",
+            f.log.borrow()
+        );
+    }
+}
+
+#[test]
+fn a_bundle_that_fails_codesign_is_not_swapped() {
+    let f = Fake {
+        signature: Some("a sealed resource is missing or invalid".into()),
+        ..mac_fake()
+    };
+    let r = swap(&f, &mac(), Path::new(DMG));
+    assert!(matches!(r, Err(SwapError::BadSignature(_))), "{r:?}");
+    assert_eq!(f.paths(), [APP], "the old app, and nothing half-made");
+    assert_eq!(f.at(APP), Some("old"));
+}
+
+#[test]
+fn a_download_that_wont_unpack_is_not_swapped() {
+    let f = Fake {
+        unpack_fails: true,
+        ..mac_fake()
+    };
+    assert!(matches!(
+        swap(&f, &mac(), Path::new(DMG)),
+        Err(SwapError::Unpack(_))
+    ));
+    assert_eq!(f.paths(), [APP]);
+}
+
+#[test]
+fn a_failed_swap_leaves_the_old_app_working() {
+    // Moving the old app aside fails: nothing changed.
+    let f = mac_fake().fail_rename(APP, "/Applications/.YAPP.app.old");
+    assert!(matches!(
+        swap(&f, &mac(), Path::new(DMG)),
+        Err(SwapError::Io(_))
+    ));
+    assert_eq!(f.paths(), [APP]);
+    assert_eq!(f.at(APP), Some("old"));
+
+    // Moving the new one in fails: the old one goes back.
+    let f = mac_fake().fail_rename("/Applications/.YAPP.app.new", APP);
+    assert!(matches!(
+        swap(&f, &mac(), Path::new(DMG)),
+        Err(SwapError::Io(_))
+    ));
+    assert_eq!(f.paths(), [APP]);
+    assert_eq!(f.at(APP), Some("old"), "put back");
+}
+
+#[test]
+fn if_even_putting_it_back_fails_the_app_says_where_the_old_one_is() {
+    let f = mac_fake()
+        .fail_rename("/Applications/.YAPP.app.new", APP)
+        .fail_rename("/Applications/.YAPP.app.old", APP);
+    assert_eq!(
+        swap(&f, &mac(), Path::new(DMG)),
+        Err(SwapError::Stranded {
+            old_app: PathBuf::from("/Applications/.YAPP.app.old")
+        })
+    );
+    assert_eq!(
+        f.at("/Applications/.YAPP.app.old"),
+        Some("old"),
+        "not deleted"
+    );
+}
+
+#[test]
+fn a_leftover_from_an_earlier_try_is_cleared_first() {
+    let f = Fake::with(&[
+        (APP, "old"),
+        (DMG, "dmg"),
+        ("/Applications/.YAPP.app.new", "stale"),
+        ("/Applications/.YAPP.app.old", "older"),
+    ]);
+    swap(&f, &mac(), Path::new(DMG)).unwrap();
+    assert_eq!(f.at(APP), Some("new"));
+    assert_eq!(f.at("/Applications/.YAPP.app.old"), Some("old"));
+}
+
+const EXE: &str = "C:/YAPP/YAPP.exe";
+const ZIP: &str = "C:/YAPP/update-1.4.0.download";
+
+fn windows() -> Install {
+    Install::new(InstallKind::WindowsExe, PathBuf::from(EXE))
+}
+
+#[test]
+fn on_windows_the_running_exe_is_renamed_aside_then_replaced() {
+    let f = Fake::with(&[(EXE, "old"), (ZIP, "zip")]);
+    swap(&f, &windows(), Path::new(ZIP)).unwrap();
+    assert_eq!(f.at(EXE), Some("new"));
+    assert_eq!(
+        f.at("C:/YAPP/.YAPP.exe.old"),
+        Some("old"),
+        "still running: kept"
+    );
+    assert!(f.log.borrow().iter().all(|l| !l.starts_with("codesign")));
+    finish_previous(&f, &windows());
+    assert_eq!(f.paths(), [EXE]);
+
+    let f = Fake::with(&[(EXE, "old"), (ZIP, "zip")]).fail_rename("C:/YAPP/.YAPP.exe.new", EXE);
+    assert!(swap(&f, &windows(), Path::new(ZIP)).is_err());
+    assert_eq!(f.paths(), [EXE]);
+    assert_eq!(f.at(EXE), Some("old"));
+}
+
+const APPIMAGE: &str = "/home/ada/Apps/YAPP.AppImage";
+const DOWNLOAD: &str = "/home/ada/Apps/update-1.4.0.download";
+
+fn linux() -> Install {
+    Install::new(InstallKind::LinuxAppImage, PathBuf::from(APPIMAGE))
+}
+
+#[test]
+fn on_linux_an_appimage_is_replaced_in_one_rename() {
+    let f = Fake::with(&[(APPIMAGE, "old"), (DOWNLOAD, "new")]);
+    swap(&f, &linux(), Path::new(DOWNLOAD)).unwrap();
+    assert_eq!(f.paths(), [APPIMAGE]);
+    assert_eq!(f.at(APPIMAGE), Some("new"));
+    let log = f.log.borrow().clone();
+    assert_eq!(
+        log,
+        [
+            format!("chmod {DOWNLOAD}"),
+            format!("rename {DOWNLOAD} {APPIMAGE}")
+        ]
+    );
+
+    let f = Fake::with(&[(APPIMAGE, "old"), (DOWNLOAD, "new")]).fail_rename(DOWNLOAD, APPIMAGE);
+    assert!(swap(&f, &linux(), Path::new(DOWNLOAD)).is_err());
+    assert_eq!(f.at(APPIMAGE), Some("old"));
+    assert_eq!(f.paths(), [APPIMAGE], "the download is removed");
+}
+
+#[test]
+fn an_app_not_where_it_says_offers_a_download_link() {
+    // Run from somewhere other than an installed app (a Linux binary from the tar.gz,
+    // say): nothing to swap.
+    let f = Fake::with(&[(DOWNLOAD, "new")]);
+    assert_eq!(
+        swap(&f, &linux(), Path::new(DOWNLOAD)),
+        Err(SwapError::Manual(ManualReason::NotInstalled))
+    );
+}
+
+// The real system, only on files in a temporary folder made here: never an installed app.
+
+use yapp_client_core::updater::swap::RealSystem;
+
+#[test]
+fn the_real_system_renames_and_removes_in_a_temp_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let sys = RealSystem::default();
+    let bundle = dir.path().join(".YAPP.app.old");
+    std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+    std::fs::write(bundle.join("Contents/MacOS/yapp"), b"old").unwrap();
+    assert!(sys.exists(&bundle));
+    sys.remove(&bundle).unwrap();
+    assert!(!sys.exists(&bundle), "a bundle goes with everything in it");
+    sys.remove(&bundle).unwrap();
+    assert!(sys.can_write(dir.path()));
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "no probe left"
+    );
+}
+
+#[test]
+fn translocation_is_recognised_by_its_path() {
+    let sys = RealSystem::default();
+    assert!(sys.is_translocated(Path::new(
+        "/private/var/folders/xy/abc/T/AppTranslocation/0A1B/d/YAPP.app"
+    )));
+    assert!(!sys.is_translocated(Path::new("/Applications/YAPP.app")));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_real_system_sees_a_folder_it_cant_write() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let writable = RealSystem::default().can_write(&locked);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!writable);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_appimage_in_a_temp_folder_is_swapped_for_real() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("YAPP.AppImage");
+    let download = dir.path().join("update-1.4.0.download");
+    std::fs::write(&app, b"old").unwrap();
+    std::fs::write(&download, b"new").unwrap();
+    let install = Install::new(InstallKind::LinuxAppImage, app.clone());
+    swap(&RealSystem::default(), &install, &download).unwrap();
+    assert_eq!(std::fs::read(&app).unwrap(), b"new");
+    let mode = std::fs::metadata(&app).unwrap().permissions().mode();
+    assert_eq!(mode & 0o111, 0o111, "executable");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}

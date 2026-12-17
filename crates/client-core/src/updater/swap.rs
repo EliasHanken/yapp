@@ -1,0 +1,312 @@
+//! Swapping an update in (beta slice 3, step 5; ADR-0018 decision 5). The steps are
+//! here; what they do to the disk and which tools they run are a [`System`], so tests
+//! run every failure against a fake and never touch an installed app.
+//!
+//! - **macOS:** the download (a disk image) is unpacked beside the app as
+//!   `.YAPP.app.new`, and `codesign --verify --strict` must pass on it before anything
+//!   moves. Then the old bundle is renamed aside (`.YAPP.app.old`) and the new one
+//!   renamed in: renames in one directory, so each is atomic. A translocated app (run
+//!   from where Gatekeeper put a copy) or one in a folder this user can't write gets a
+//!   download link instead: never a password prompt.
+//! - **Windows:** the zip is unpacked beside the exe as `.YAPP.exe.new`; the running
+//!   `YAPP.exe` is renamed aside (Windows allows that for a running exe) and the new
+//!   one renamed in.
+//! - **Linux:** the download is the new AppImage: made executable, then renamed over
+//!   the old one in one step (the running process keeps the old file open).
+//!
+//! If the new app can't be moved in, the old one is moved back. What's set aside is
+//! removed on the next start ([`finish_previous`]), once the old app no longer runs.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// What kind of install the running app is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallKind {
+    /// `YAPP.app`, updated from a disk image.
+    MacBundle,
+    /// `YAPP.exe`, updated from a zip.
+    WindowsExe,
+    /// An AppImage (`$APPIMAGE`), updated by the new AppImage itself.
+    LinuxAppImage,
+}
+
+/// The running app: its kind and where it is (the bundle, the exe, or the AppImage).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Install {
+    kind: InstallKind,
+    app: PathBuf,
+}
+
+impl Install {
+    pub fn new(kind: InstallKind, app: PathBuf) -> Install {
+        Install { kind, app }
+    }
+
+    fn dir(&self) -> &Path {
+        self.app.parent().unwrap_or(Path::new("."))
+    }
+
+    /// `.<name>.<suffix>` beside the app: in the same directory, so renames between
+    /// them are atomic.
+    fn beside(&self, suffix: &str) -> PathBuf {
+        let name = self
+            .app
+            .file_name()
+            .map_or_else(|| "YAPP".into(), |n| n.to_string_lossy());
+        self.dir().join(format!(".{name}.{suffix}"))
+    }
+
+    fn staged(&self) -> PathBuf {
+        self.beside("new")
+    }
+
+    fn aside(&self) -> PathBuf {
+        self.beside("old")
+    }
+}
+
+/// Why the app can't update itself in place: it offers the download page instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManualReason {
+    /// macOS runs a translocated copy (the app wasn't moved out of Downloads): move it
+    /// to Applications, or download it again.
+    Translocated,
+    /// The folder the app is in can't be written by this user.
+    ReadOnly,
+    /// The app isn't where it says (not run from an AppImage, say).
+    NotInstalled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SwapError {
+    #[error("this app can't update itself here")]
+    Manual(ManualReason),
+    #[error("the update couldn't be unpacked: {0}")]
+    Unpack(String),
+    #[error("the update's code signature didn't check out: {0}")]
+    BadSignature(String),
+    /// The old app is where it was, and works.
+    #[error("the update couldn't be moved in: {0}")]
+    Io(String),
+    /// The new app couldn't be moved in, and the old one couldn't be put back: it is at
+    /// `old_app`. Never deleted; the app says where it is.
+    #[error("the update failed, and the old app is at {}", old_app.display())]
+    Stranded { old_app: PathBuf },
+}
+
+/// What a swap does to the disk, and the tools it runs.
+pub trait System {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    /// Remove a file or a directory with everything in it; nothing there is fine.
+    fn remove(&self, path: &Path) -> io::Result<()>;
+    fn exists(&self, path: &Path) -> bool;
+    /// Whether this user can create files in `dir`, without asking for a password.
+    fn can_write(&self, dir: &Path) -> bool;
+    /// macOS: whether `app` runs from a translocated copy.
+    fn is_translocated(&self, app: &Path) -> bool;
+    /// Put the new app from `download` at `into` (a bundle or an exe).
+    fn unpack(&self, download: &Path, kind: InstallKind, into: &Path) -> Result<(), String>;
+    /// macOS: `codesign --verify --strict` on `bundle`.
+    fn verify_signature(&self, bundle: &Path) -> Result<(), String>;
+    fn make_executable(&self, path: &Path) -> io::Result<()>;
+}
+
+/// Swap the update at `download` in for `install`. On success the new app is in place
+/// and starts on the next launch ("Restart to update"); on any failure the old app is
+/// where it was (or, if even that failed, [`SwapError::Stranded`] says where), and
+/// nothing half-made is left.
+pub fn swap(sys: &dyn System, install: &Install, download: &Path) -> Result<(), SwapError> {
+    if install.kind == InstallKind::MacBundle && sys.is_translocated(&install.app) {
+        return Err(SwapError::Manual(ManualReason::Translocated));
+    }
+    if !sys.can_write(install.dir()) {
+        return Err(SwapError::Manual(ManualReason::ReadOnly));
+    }
+    if !sys.exists(&install.app) {
+        return Err(SwapError::Manual(ManualReason::NotInstalled));
+    }
+    let result = match install.kind {
+        InstallKind::LinuxAppImage => swap_appimage(sys, install, download),
+        InstallKind::MacBundle | InstallKind::WindowsExe => swap_aside(sys, install, download),
+    };
+    // A fresh download is fetched for the next try; this one is done with, unless it
+    // became the app (an AppImage).
+    let became_the_app = install.kind == InstallKind::LinuxAppImage && result.is_ok();
+    if !became_the_app {
+        let _ = sys.remove(download);
+    }
+    result
+}
+
+/// The AppImage is the download: one rename over the old one.
+fn swap_appimage(sys: &dyn System, install: &Install, download: &Path) -> Result<(), SwapError> {
+    let io = |e: io::Error| SwapError::Io(e.to_string());
+    sys.make_executable(download).map_err(io)?;
+    sys.rename(download, &install.app).map_err(io)
+}
+
+/// Unpack beside the app, check it, move the old one aside, move the new one in.
+fn swap_aside(sys: &dyn System, install: &Install, download: &Path) -> Result<(), SwapError> {
+    let (staged, aside) = (install.staged(), install.aside());
+    // Leftovers from an earlier try that didn't finish.
+    let _ = sys.remove(&staged);
+    let _ = sys.remove(&aside);
+    if let Err(e) = sys.unpack(download, install.kind, &staged) {
+        let _ = sys.remove(&staged);
+        return Err(SwapError::Unpack(e));
+    }
+    if install.kind == InstallKind::MacBundle
+        && let Err(e) = sys.verify_signature(&staged)
+    {
+        let _ = sys.remove(&staged);
+        return Err(SwapError::BadSignature(e));
+    }
+    if let Err(e) = sys.rename(&install.app, &aside) {
+        let _ = sys.remove(&staged);
+        return Err(SwapError::Io(e.to_string()));
+    }
+    if let Err(e) = sys.rename(&staged, &install.app) {
+        let _ = sys.remove(&staged);
+        return match sys.rename(&aside, &install.app) {
+            Ok(()) => Err(SwapError::Io(e.to_string())),
+            Err(_) => Err(SwapError::Stranded { old_app: aside }),
+        };
+    }
+    Ok(())
+}
+
+/// On start: remove what the last swap set aside, now that the old app isn't running.
+pub fn finish_previous(sys: &dyn System, install: &Install) {
+    if install.kind != InstallKind::LinuxAppImage && sys.exists(&install.app) {
+        let _ = sys.remove(&install.aside());
+        let _ = sys.remove(&install.staged());
+    }
+}
+
+/// The real disk and tools. Run only by the app itself, on its own install.
+#[derive(Debug, Default)]
+pub struct RealSystem {
+    /// macOS: the Apple team the new bundle must be signed by (`codesign -R`), once the
+    /// founder's Developer ID is in use; until then, any valid signature.
+    pub team_id: Option<String>,
+}
+
+impl System for RealSystem {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        std::fs::rename(from, to)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        let result = match std::fs::symlink_metadata(path) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
+            Ok(_) => std::fs::remove_file(path),
+            Err(e) => Err(e),
+        };
+        match result {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok()
+    }
+
+    fn can_write(&self, dir: &Path) -> bool {
+        let probe = dir.join(format!(".yapp-write-probe-{}", std::process::id()));
+        let ok = std::fs::File::create(&probe).is_ok();
+        let _ = std::fs::remove_file(&probe);
+        ok
+    }
+
+    fn is_translocated(&self, app: &Path) -> bool {
+        // App Translocation runs a quarantined app from a randomized read-only path
+        // under `/private/var/folders/.../AppTranslocation/` (*to verify on macOS 26;
+        // `SecTranslocateIsTranslocatedURL` is the API, not public*).
+        app.components()
+            .any(|c| c.as_os_str() == "AppTranslocation")
+    }
+
+    fn unpack(&self, download: &Path, kind: InstallKind, into: &Path) -> Result<(), String> {
+        match kind {
+            InstallKind::MacBundle => unpack_dmg(download, into),
+            InstallKind::WindowsExe => unpack_zip(download, into),
+            InstallKind::LinuxAppImage => Err("an AppImage isn't unpacked".into()),
+        }
+    }
+
+    fn verify_signature(&self, bundle: &Path) -> Result<(), String> {
+        let mut cmd = std::process::Command::new("/usr/bin/codesign");
+        cmd.args(["--verify", "--strict", "--deep"]);
+        if let Some(team) = &self.team_id {
+            // Signed by our Developer ID, not just by someone.
+            cmd.arg(format!(
+                "-R=anchor apple generic and certificate leaf[subject.OU] = \"{team}\""
+            ));
+        }
+        run(cmd.arg(bundle))
+    }
+
+    #[cfg(unix)]
+    fn make_executable(&self, path: &Path) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+    }
+
+    #[cfg(not(unix))]
+    fn make_executable(&self, _path: &Path) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Run `cmd`; its stderr is the error.
+fn run(cmd: &mut std::process::Command) -> Result<(), String> {
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
+}
+
+/// Mount the disk image read-only and out of sight, copy `YAPP.app` out of it with
+/// `ditto` (which keeps the signature and extended attributes), and detach it.
+fn unpack_dmg(dmg: &Path, into: &Path) -> Result<(), String> {
+    let mount = into.with_extension("mount");
+    std::fs::create_dir_all(&mount).map_err(|e| e.to_string())?;
+    run(std::process::Command::new("/usr/bin/hdiutil")
+        .args([
+            "attach",
+            "-nobrowse",
+            "-readonly",
+            "-noautoopen",
+            "-mountpoint",
+        ])
+        .arg(&mount)
+        .arg(dmg))?;
+    let copied = run(std::process::Command::new("/usr/bin/ditto")
+        .arg(mount.join("YAPP.app"))
+        .arg(into));
+    let _ = run(std::process::Command::new("/usr/bin/hdiutil")
+        .args(["detach", "-quiet"])
+        .arg(&mount));
+    let _ = std::fs::remove_dir(&mount);
+    copied
+}
+
+/// Extract `YAPP.exe` from the zip with Windows' own `tar` (bsdtar, in Windows 10 1803
+/// and later; *to verify on the beta's Windows versions*).
+fn unpack_zip(zip: &Path, into: &Path) -> Result<(), String> {
+    let dir = into.with_extension("unzip");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let result = run(std::process::Command::new("tar")
+        .arg("-xf")
+        .arg(zip)
+        .arg("-C")
+        .arg(&dir)
+        .arg("YAPP.exe"))
+    .and_then(|()| std::fs::rename(dir.join("YAPP.exe"), into).map_err(|e| e.to_string()));
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
