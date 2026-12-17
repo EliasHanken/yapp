@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::proxy::FaultProxy;
-use support::{Env, PW, eventually};
+use support::{BACK_ONLINE, Env, PW, eventually};
 use tokio::sync::Notify;
 use url::Url;
 use yapp_client_core::call::{
@@ -1103,6 +1103,36 @@ impl Trail {
     fn dump(&self) -> String {
         self.lines.lock().unwrap().join("\n")
     }
+}
+
+/// A mute made while disconnected is kept (not an error: nothing is sent), and
+/// reaches the server once the connection is back, without trying again by hand.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mute_made_offline_reaches_the_server_once_back(pool: PgPool) {
+    let (env, proxy, _engine, alice, bob) = held_back(pool).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    let seated = || async { seen_by(&bob, &alice, lounge) == Some((false, false)) };
+    assert!(eventually(T, seated).await);
+
+    proxy.set_accepting(false);
+    proxy.cut_all().await;
+    let offline = || async { alice.connection() != ConnectionState::Online };
+    assert!(eventually(T, offline).await);
+    alice.set_self_mute(true).await.expect("kept, not an error");
+    assert!(alice.voice_choice().self_mute, "acts at once");
+    proxy.set_accepting(true);
+
+    let told = || async {
+        seen_by(&bob, &alice, lounge) == Some((true, false)) && !alice.voice_out_of_step()
+    };
+    assert!(
+        eventually(BACK_ONLINE, told).await,
+        "told once back: bob sees {:?}; alice {}",
+        seen_by(&bob, &alice, lounge),
+        alice.voice_debug()
+    );
+    assert!(!alice.mic_open(), "the microphone stays shut");
 }
 
 /// Whether no call `engine` placed ever sent from the microphone.

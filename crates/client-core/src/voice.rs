@@ -360,6 +360,23 @@ impl Drop for OnItsWay<'_> {
     }
 }
 
+/// Tell the server a change kept while it couldn't be told (offline, or it failed), now
+/// that the connection is back with the seats known: in the background, after any join,
+/// leave or change before it. Fail closed means your choice gets there without trying
+/// again by hand.
+pub(crate) fn tell_kept(sh: &Arc<Shared>) {
+    if !sh.voice.to_tell() {
+        return;
+    }
+    let sh = sh.clone();
+    tokio::spawn(async move {
+        let _turn = sh.voice.turn().lock().await;
+        if let Err(e) = tell(&sh, false).await {
+            tracing::debug!(error = %e, "telling the server a kept voice change failed");
+        }
+    });
+}
+
 /// Stop waiting for the echoes of changes sent now, once [`ECHO_WITHIN`] has passed.
 fn expire_echoes_later(sh: &Arc<Shared>) {
     let sh = sh.clone();
@@ -530,6 +547,9 @@ struct State {
     here: Option<ChannelId>,
     /// Counts the gateway's `ready`s, naming the connection now up (or last up).
     connections: u64,
+    /// The gateway is up, from its `ready` until it drops. Offline a change is kept,
+    /// not sent (it would only fail), and told once it's back ([`tell_kept`]).
+    online: bool,
     /// That connection's seat snapshot hasn't come yet. The server takes it after
     /// `ready`, and every seat change after `ready` follows it as a seat word of its own.
     snapshot_due: bool,
@@ -718,13 +738,14 @@ impl Mine {
         let Some(seat) = seat else {
             self.words += 1;
             self.server = None;
-            self.failed = false;
             if joining.is_some() {
+                // What's still to tell stays, and so does saying it wasn't told.
                 self.unechoed.retain(|u| u.channel == joining);
             } else {
                 self.unechoed.clear();
                 self.floor = VoiceChoice::default();
                 self.unsent = false;
+                self.failed = false;
             }
             return;
         };
@@ -844,6 +865,7 @@ impl Voices {
     pub(crate) fn connected(&self) {
         let mut state = self.lock();
         state.connections += 1;
+        state.online = true;
         state.snapshot_due = true;
         state.joined_before_snapshot = false;
     }
@@ -1059,7 +1081,7 @@ impl Voices {
         let joining = state.joining.is_some();
         let seated = state.seated();
         state.mine.unsent = seated || joining;
-        seated && !joining
+        seated && !joining && state.online
     }
 
     /// Your choice to send now, if the server doesn't have it yet (or `again`, even if
@@ -1071,12 +1093,20 @@ impl Voices {
             state.mine.unsent = false;
             return None;
         }
-        if !state.mine.unsent && !again {
+        // Kept for when the connection is back.
+        if !state.online || !state.mine.unsent && !again {
             return None;
         }
         let channel = (state.mine.server.map(|s| s.channel_id)).or(state.here);
         let wanted = state.mine.wanted;
         Some(state.mine.send(wanted, channel, false))
+    }
+
+    /// Whether a change is still to tell and can be now: connected, holding a seat, no
+    /// join on its way (which tells it itself). After a reconnect, call [`tell_kept`].
+    pub(crate) fn to_tell(&self) -> bool {
+        let state = self.lock();
+        state.online && state.mine.unsent && state.seated() && state.joining.is_none()
     }
 
     /// The server took `telling`.
@@ -1214,6 +1244,7 @@ impl Voices {
         let had = !state.seats.is_empty();
         state.seats.clear();
         state.seats_known = false;
+        state.online = false;
         // Your seat with them: until the next snapshot, a change is kept, not sent.
         state.mine.server = None;
         had
@@ -1320,6 +1351,7 @@ mod tests {
     fn your_seat_from_another_device_sets_the_choice_here() {
         let (me, other, room) = (UserId::new(), UserId::new(), ChannelId::new());
         let voices = Voices::default();
+        voices.connected();
         voices.joined(me, seat(other, room, true, false));
         assert_eq!(voices.choice(), OPEN, "others' seats don't");
 
@@ -1336,12 +1368,48 @@ mod tests {
         assert_eq!(voices.choice(), deaf_only);
     }
 
-    /// You, in a room, unmuted as far as the server knows.
+    /// You, in a room on this device, unmuted as far as the server knows: connected,
+    /// with the connection's snapshot and seat word in.
     fn seated() -> (Voices, UserId, ChannelId) {
         let (me, room) = (UserId::new(), ChannelId::new());
         let voices = Voices::default();
-        voices.joined(me, seat(me, room, false, false));
+        voices.connected();
+        voices.replace(me, vec![seat(me, room, false, false)]);
+        voices.set_here(Some(room));
         (voices, me, room)
+    }
+
+    /// A change made while disconnected is kept, and acts at once if quieter, but
+    /// isn't sent (it would only fail); once connected again, with the seats known,
+    /// it's to tell, and a snapshot from before it doesn't undo it.
+    #[test]
+    fn a_change_made_offline_is_kept_and_told_once_back() {
+        let (voices, me, room) = seated();
+        voices.forget();
+        assert!(!voices.choose(me, |_| MUTED), "not sent while offline");
+        assert_eq!(voices.choice(), MUTED, "acts at once");
+        assert!(!voices.to_tell());
+        voices.connected();
+        voices.replace(me, vec![seat(me, room, false, false)]);
+        voices.set_here(Some(room));
+        assert_eq!(voices.choice(), MUTED, "the snapshot is from before it");
+        assert!(voices.to_tell(), "told once back");
+        assert_eq!(voices.next_tell(false).map(|t| t.sent), Some(MUTED));
+    }
+
+    /// A change that couldn't be told stays said ("others may hear you") through a word
+    /// that you have no seat, while this device still holds one.
+    #[test]
+    fn a_change_not_told_stays_said_through_a_word_without_your_seat() {
+        let (voices, me, _room) = seated();
+        let muting = tell(&voices, me, MUTED);
+        voices.not_told(&muting);
+        assert!(voices.out_of_step());
+        voices.forget();
+        voices.connected();
+        voices.replace(me, Vec::new());
+        assert!(voices.lock().mine.failed, "still not told");
+        assert!(voices.to_tell());
     }
 
     /// `voices`' choice now `choice`, sent: returns what's on its way.
@@ -1637,6 +1705,7 @@ mod tests {
     fn the_joins_answer_is_the_servers_word_on_your_seat() {
         let (me, room) = (UserId::new(), ChannelId::new());
         let voices = Voices::default();
+        voices.connected();
         let ticket = voices.begin_join(room);
         assert_eq!(ticket.telling.sent, OPEN, "the join carries the choice");
         assert!(
