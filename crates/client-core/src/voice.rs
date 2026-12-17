@@ -227,6 +227,8 @@ impl ClientHandle {
             self_mute: before.self_mute || choice.self_mute,
             self_deaf: before.self_deaf || choice.self_deaf,
         };
+        // Until the server answers, its word on the seat may be older than this change.
+        let hold = (quieter != before).then(|| self.shared.voice.hold_quiet());
         if quieter != before {
             self.shared.voice.set_choice(me, quieter);
             self.voice_changed();
@@ -238,6 +240,7 @@ impl ClientHandle {
             };
             self.shared.api.update_voice(&req).await?;
         }
+        drop(hold);
         if choice != quieter {
             self.shared.voice.set_choice(me, choice);
             self.voice_changed();
@@ -437,6 +440,9 @@ struct State {
     /// `seats` came from a snapshot and has been kept up to date since; off while
     /// disconnected and until the next connection's snapshot.
     seats_known: bool,
+    /// Quieter choices from this device still waiting for the server's answer
+    /// ([`Voices::hold_quiet`]).
+    quiet_holds: u32,
 }
 
 impl Voices {
@@ -627,6 +633,14 @@ impl Voices {
             .extend(states.into_iter().map(|s| (s.user_id, s)));
     }
 
+    /// A quieter choice from this device is on its way to the server: until the
+    /// returned hold is dropped (answered, failed or given up), the server's word on
+    /// your seat may make you quieter here but never louder.
+    pub(crate) fn hold_quiet(&self) -> QuietHold<'_> {
+        self.lock().quiet_holds += 1;
+        QuietHold { voices: self }
+    }
+
     pub(crate) fn set_choice(&self, me: UserId, choice: VoiceChoice) {
         let mut state = self.lock();
         state.choice = choice;
@@ -692,18 +706,41 @@ impl Voices {
 impl State {
     /// The server's word on your seat wins over what this device last chose (you may
     /// have changed it on another device). Mute shown while deafened isn't a choice.
+    /// While a quieter choice from here is unanswered, that word may be from before it:
+    /// it can make you quieter, never louder (a mute pressed right after joining stays).
     fn adopt_mine(&mut self, me: UserId) {
-        if let Some(seat) = self.seats.get(&me) {
-            let self_mute = if seat.self_deaf {
-                self.choice.self_mute
-            } else {
-                seat.self_mute
-            };
-            self.choice = VoiceChoice {
-                self_mute,
-                self_deaf: seat.self_deaf,
-            };
+        let held = self.quiet_holds > 0;
+        let Some(seat) = self.seats.get_mut(&me) else {
+            return;
+        };
+        let self_mute = if seat.self_deaf {
+            self.choice.self_mute
+        } else {
+            seat.self_mute
+        };
+        let mut choice = VoiceChoice {
+            self_mute,
+            self_deaf: seat.self_deaf,
+        };
+        if held {
+            choice.self_mute |= self.choice.self_mute;
+            choice.self_deaf |= self.choice.self_deaf;
+            seat.self_mute = choice.self_mute || choice.self_deaf;
+            seat.self_deaf = choice.self_deaf;
         }
+        self.choice = choice;
+    }
+}
+
+/// See [`Voices::hold_quiet`].
+pub(crate) struct QuietHold<'a> {
+    voices: &'a Voices,
+}
+
+impl Drop for QuietHold<'_> {
+    fn drop(&mut self) {
+        let mut state = self.voices.lock();
+        state.quiet_holds = state.quiet_holds.saturating_sub(1);
     }
 }
 
@@ -776,6 +813,41 @@ mod tests {
                 self_mute: false,
                 self_deaf: true
             }
+        );
+    }
+
+    /// Muting right after joining: the join's own seat word (unmuted) can arrive after
+    /// the mute. While the mute is unanswered it can't unmute you; it may still make you
+    /// quieter. Once answered, the server's word on your seat is yours again.
+    #[test]
+    fn an_unanswered_mute_holds_against_an_older_seat() {
+        let (me, room) = (UserId::new(), ChannelId::new());
+        let voices = Voices::default();
+        let muted = VoiceChoice {
+            self_mute: true,
+            self_deaf: false,
+        };
+        voices.set_choice(me, muted);
+        let hold = voices.hold_quiet();
+        voices.joined(me, seat(me, room, false, false));
+        assert_eq!(voices.choice(), muted, "not unmuted by the older word");
+        assert!(voices.of(me).unwrap().self_mute, "nor shown unmuted");
+        voices.replace(me, vec![seat(me, room, false, false)]);
+        assert_eq!(voices.choice(), muted, "nor by a snapshot");
+
+        voices.joined(me, seat(me, room, true, true));
+        let deaf = VoiceChoice {
+            self_mute: true,
+            self_deaf: true,
+        };
+        assert_eq!(voices.choice(), deaf, "quieter still counts");
+
+        drop(hold);
+        voices.joined(me, seat(me, room, false, false));
+        assert_eq!(
+            voices.choice(),
+            VoiceChoice::default(),
+            "answered: the server's word"
         );
     }
 
