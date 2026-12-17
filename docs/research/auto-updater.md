@@ -271,7 +271,15 @@ beta plan's.
    - Settings → About: the channel picker, "Check now", and the state (up to date,
      downloading, "Restart to update", "update information expired").
    - The quiet dot.
-   - Tests: `no_restart_while_in_a_call`, `the_draft_survives_the_restart` (on screen).
+   - A refusal is never shown as "up to date". In particular, a manifest refused as
+     `FromTheFuture` (issued more than a day ahead of this computer's clock, see
+     `yapp_updater::CLOCK_SKEW`) shows: "Updates are paused: your computer's clock looks
+     wrong. Fix the date and time to get updates." (decided 2026-12-17 with the clock
+     rule: an app whose clock runs more than a day behind refuses fresh manifests, and
+     must say why.)
+   - Tests: `no_restart_while_in_a_call`, `the_draft_survives_the_restart` (on screen),
+     `a_clock_far_behind_says_updates_are_paused` (the About state for `FromTheFuture`;
+     never "up to date").
 7. **The release side.**
    - `scripts/sign-update-manifest.sh` runs on the founder's Mac, with the key offline
      or in the keychain. It writes the manifest from the release's assets and their
