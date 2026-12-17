@@ -33,6 +33,10 @@ fn update(port: u16, size: u64) -> Update {
 }
 
 fn check(port: u16, ca: &[u8]) -> UpdateCheck {
+    check_with(port, ca, Duration::from_secs(5))
+}
+
+fn check_with(port: u16, ca: &[u8], timeout: Duration) -> UpdateCheck {
     UpdateCheck::new(UpdateCheckConfig {
         source: UpdateSource::new(&format!("https://localhost:{port}/desktop/")).unwrap(),
         // Not used for downloads: the manifest was checked before.
@@ -41,7 +45,7 @@ fn check(port: u16, ca: &[u8]) -> UpdateCheck {
             None,
         ),
         app_version: "1.3.0".parse().unwrap(),
-        timeout: Duration::from_secs(5),
+        timeout,
         extra_root_certs: vec![ca.to_vec()],
     })
     .unwrap()
@@ -134,7 +138,7 @@ async fn an_interrupted_download_starts_clean() {
     assert!(r.is_err(), "{r:?}");
     assert!(files(dir.path()).is_empty(), "no partial file kept");
 
-    // A partial file left by a crash is overwritten, not continued.
+    // A partial file left by a crash is removed, never continued.
     std::fs::write(dir.path().join(".update-1.4.0.part"), b"te").unwrap();
     let h = serving(Reply::ok(FILE));
     let path = check(h.addr.port(), &h.ca)
@@ -185,4 +189,85 @@ fn a_damaged_serial_file_is_an_error_not_a_fresh_start() {
         SerialStore::new(path).load(),
         Err(StoreError::Damaged(_))
     ));
+}
+
+#[tokio::test]
+async fn a_stalled_download_gives_up_at_the_read_timeout() {
+    let h = serving(Reply::stalled(&FILE[..2], 4));
+    let dir = tempfile::tempdir().unwrap();
+    let started = std::time::Instant::now();
+    let r = check_with(h.addr.port(), &h.ca, Duration::from_millis(500))
+        .download(&update(h.addr.port(), 4), dir.path())
+        .await;
+    assert!(matches!(r, Err(DownloadFailure::Unreachable(_))), "{r:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(files(dir.path()).is_empty(), "{:?}", files(dir.path()));
+}
+
+#[tokio::test]
+async fn a_cancelled_download_leaves_no_partial_file() {
+    let h = serving(Reply::stalled(&FILE[..2], 4));
+    let dir = tempfile::tempdir().unwrap();
+    let c = check(h.addr.port(), &h.ca);
+    let u = update(h.addr.port(), 4);
+    // Dropped while it waits for the rest (the person quit, say).
+    let r = tokio::time::timeout(Duration::from_millis(500), c.download(&u, dir.path())).await;
+    assert!(r.is_err(), "still waiting when dropped");
+    assert!(files(dir.path()).is_empty(), "{:?}", files(dir.path()));
+}
+
+#[tokio::test]
+async fn two_downloads_of_one_version_never_mix() {
+    let h = serving(Reply::ok(FILE));
+    let dir = tempfile::tempdir().unwrap();
+    let c = check(h.addr.port(), &h.ca);
+    let u = update(h.addr.port(), 4);
+    let (a, b) = tokio::join!(c.download(&u, dir.path()), c.download(&u, dir.path()));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a, b);
+    assert_eq!(std::fs::read(&a).unwrap(), FILE);
+    assert_eq!(files(dir.path()), ["update-1.4.0.download"]);
+}
+
+#[tokio::test]
+async fn a_download_off_the_update_source_is_never_requested() {
+    let h = serving(Reply::ok(FILE));
+    let dir = tempfile::tempdir().unwrap();
+    let mut u = update(h.addr.port(), 4);
+    u.url = format!("https://localhost:{}/elsewhere/YAPP.dmg", h.addr.port())
+        .parse()
+        .unwrap();
+    let r = check(h.addr.port(), &h.ca).download(&u, dir.path()).await;
+    assert_eq!(r, Err(DownloadFailure::OffSource));
+    assert!(h.requests.lock().unwrap().is_empty(), "no request made");
+}
+
+#[test]
+fn saves_from_two_places_at_once_leave_one_whole_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("update-serials.json");
+    let threads: Vec<_> = (1..=8u64)
+        .map(|n| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let serials: Serials =
+                    serde_json::from_str(&format!(r#"{{"beta/macos-aarch64": {n}}}"#)).unwrap();
+                SerialStore::new(path).save(&serials)
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap().unwrap();
+    }
+    let read = SerialStore::new(path).load().unwrap();
+    assert!((1..=8).contains(&read.highest(Channel::Beta, Platform::MacosAarch64)));
+    assert_eq!(
+        files(dir.path()),
+        ["update-serials.json"],
+        "no temp file left"
+    );
 }

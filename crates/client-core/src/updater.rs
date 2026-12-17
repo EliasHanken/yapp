@@ -85,6 +85,8 @@ pub struct UpdateCheck {
     client: reqwest::Client,
     source: UpdateSource,
     keys: TrustedKeys,
+    /// One download at a time, so two can't race over the same target.
+    downloading: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl UpdateCheck {
@@ -98,6 +100,9 @@ impl UpdateCheck {
             .user_agent(format!("YAPP/{}", config.app_version))
             .timeout(config.timeout)
             .connect_timeout(config.timeout)
+            // A download's whole-request limit is long (TRANSFER_TIMEOUT); a host that
+            // goes silent mid-transfer is dropped after this, between any two reads.
+            .read_timeout(config.timeout)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -106,6 +111,7 @@ impl UpdateCheck {
             client,
             source: config.source,
             keys: config.keys,
+            downloading: Default::default(),
         })
     }
 
@@ -181,6 +187,10 @@ impl UpdateCheck {
 /// Why a download failed. Its partial file is gone either way.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DownloadFailure {
+    /// The update's URL isn't under the update source (checked again here, besides in
+    /// `decide`): never requested.
+    #[error("the download isn't on the update host")]
+    OffSource,
     #[error("the update host can't be reached: {0}")]
     Unreachable(String),
     #[error("the update host answered {0}")]
@@ -193,23 +203,29 @@ pub enum DownloadFailure {
 
 impl UpdateCheck {
     /// Download `update` into `dir` (beside where it will be swapped in), as
-    /// `update-<version>.download`, and return its path. The bytes go to
-    /// `.update-<version>.part` first, created afresh (a partial file from an earlier try
-    /// is overwritten, never continued); only a whole file with the signed size and
-    /// SHA-256 is renamed to the final name. On any failure the partial file is removed.
+    /// `update-<version>.download`, and return its path.
+    ///
+    /// The bytes go to a temporary file with a name of its own (`.update-*.part`), which
+    /// is removed if the download fails or is dropped; only a whole file with the signed
+    /// size and SHA-256, synced to disk, is renamed to the final name. Downloads run one
+    /// at a time. A URL outside the update source is never requested.
     pub async fn download(&self, update: &Update, dir: &Path) -> Result<PathBuf, DownloadFailure> {
+        if !self.source.contains(&update.url) {
+            return Err(DownloadFailure::OffSource);
+        }
+        let _one_at_a_time = self.downloading.lock().await;
+        let disk = |e: std::io::Error| DownloadFailure::Disk(e.to_string());
+        remove_stale_parts(dir).await;
+        // Removed on drop: a failed or cancelled download leaves nothing.
+        let part = tempfile::Builder::new()
+            .prefix(".update-")
+            .suffix(".part")
+            .tempfile_in(dir)
+            .map_err(disk)?;
+        self.download_to(update, part.path()).await?;
         // A version is digits, letters, dots, `-` and `+`: never a path.
-        let part = dir.join(format!(".update-{}.part", update.version));
         let done = dir.join(format!("update-{}.download", update.version));
-        let result = self.download_to(update, &part).await;
-        if let Err(e) = result {
-            let _ = tokio::fs::remove_file(&part).await;
-            return Err(e);
-        }
-        if let Err(e) = tokio::fs::rename(&part, &done).await {
-            let _ = tokio::fs::remove_file(&part).await;
-            return Err(DownloadFailure::Disk(e.to_string()));
-        }
+        part.persist(&done).map_err(|e| disk(e.error))?;
         Ok(done)
     }
 
@@ -234,7 +250,6 @@ impl UpdateCheck {
         }
         let mut file = tokio::fs::OpenOptions::new()
             .write(true)
-            .create(true)
             .truncate(true)
             .open(part)
             .await
@@ -248,6 +263,21 @@ impl UpdateCheck {
         file.flush().await.map_err(disk)?;
         file.sync_all().await.map_err(disk)?;
         Ok(())
+    }
+}
+
+/// Remove partial downloads an earlier run left behind (it crashed, or was killed
+/// mid-download). Called with the download lock held, so none of them is in use.
+async fn remove_stale_parts(dir: &Path) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(".update-") && name.ends_with(".part") {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
     }
 }
 
@@ -285,21 +315,29 @@ impl SerialStore {
         }
     }
 
+    /// Write `serials` whole: to a temporary file of its own beside the store, synced,
+    /// renamed over the old one, and (on Unix) the directory synced too, so a power cut
+    /// can't roll the serials back and let a replayed manifest in.
     pub fn save(&self, serials: &Serials) -> Result<(), StoreError> {
         let disk = |e: std::io::Error| StoreError::Disk(e.to_string());
         let json = serde_json::to_vec(serials).map_err(|e| StoreError::Disk(e.to_string()))?;
-        let mut temp = self.path.clone().into_os_string();
-        temp.push(".tmp");
-        let temp = PathBuf::from(temp);
-        let written = (|| {
-            let mut file = std::fs::File::create(&temp)?;
-            file.write_all(&json)?;
-            file.sync_all()?;
-            std::fs::rename(&temp, &self.path)
-        })();
-        if written.is_err() {
-            let _ = std::fs::remove_file(&temp);
-        }
-        written.map_err(disk)
+        let dir = self
+            .path
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut temp = tempfile::Builder::new()
+            .prefix(".update-serials-")
+            .suffix(".tmp")
+            .tempfile_in(dir)
+            .map_err(disk)?;
+        temp.write_all(&json).map_err(disk)?;
+        temp.as_file().sync_all().map_err(disk)?;
+        temp.persist(&self.path).map_err(|e| disk(e.error))?;
+        #[cfg(unix)]
+        std::fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(disk)?;
+        Ok(())
     }
 }

@@ -24,6 +24,8 @@ pub struct Reply {
     pub status: u16,
     pub body: Vec<u8>,
     pub claims: Option<usize>,
+    /// After the body, stay connected and say nothing (a stalled transfer).
+    pub stall: bool,
 }
 
 impl Reply {
@@ -33,6 +35,7 @@ impl Reply {
             status: 200,
             claims: Some(body.len()),
             body,
+            stall: false,
         }
     }
 
@@ -41,6 +44,7 @@ impl Reply {
             status,
             body: Vec::new(),
             claims: Some(0),
+            stall: false,
         }
     }
 
@@ -50,6 +54,15 @@ impl Reply {
             status: 200,
             body: body.into(),
             claims: Some(claims),
+            stall: false,
+        }
+    }
+
+    /// `body`, said to be `claims` bytes long, then silence with the connection open.
+    pub fn stalled(body: impl Into<Vec<u8>>, claims: usize) -> Reply {
+        Reply {
+            stall: true,
+            ..Reply::cut(body, claims)
         }
     }
 
@@ -59,6 +72,7 @@ impl Reply {
             status: 200,
             body: body.into(),
             claims: None,
+            stall: false,
         }
     }
 }
@@ -151,6 +165,7 @@ pub fn host_script(script: Script, silent: bool) -> Host {
                     status,
                     body,
                     claims,
+                    stall,
                 } = {
                     let mut script = script.lock().unwrap();
                     match script.get_mut(&path) {
@@ -168,6 +183,10 @@ pub fn host_script(script: Script, silent: bool) -> Host {
                 let _ = tls.write_all(head.as_bytes());
                 let _ = tls.write_all(&body);
                 let _ = tls.flush();
+                if stall {
+                    std::thread::sleep(Duration::from_secs(30));
+                    return;
+                }
                 tls.conn.send_close_notify();
                 let _ = tls.flush();
             });
