@@ -85,6 +85,7 @@ mod tests {
                 username: "u".into(),
                 display_name: "U".into(),
                 avatar: None,
+                bot: false,
             },
             body: body.into(),
             created_at_ms: 0,
@@ -98,6 +99,8 @@ mod tests {
             thread_root: None,
             thread_seq: None,
             thread: None,
+            poll: None,
+            silent: false,
         }
     }
 

@@ -2,6 +2,7 @@
   "commands": [
     {
       "bot": {
+        "bot": true,
         "display_name": "Poll",
         "id": "01900000-0000-7000-8000-00000000001e",
         "username": "poll-bot"

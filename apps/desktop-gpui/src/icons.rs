@@ -44,8 +44,11 @@ icons! {
     Account => "key-round",
     Add => "plus",
     AtSign => "at-sign",
+    Actions => "sparkles",
+    Info => "info",
     Attach => "paperclip",
     Appearance => "sun-moon",
+    Apps => "blocks",
     Ban => "ban",
     Block => "user-x",
     Unblock => "user-check",
@@ -107,6 +110,13 @@ icons! {
     Window => "app-window",
     Screen => "monitor",
     Offline => "wifi-off",
+    Poll => "chart-no-axes-column",
+    More => "ellipsis",
+    Bold => "bold",
+    Italic => "italic",
+    Code => "code",
+    Link => "link",
+    Copy => "copy",
 }
 
 /// Serves the bundled icons to GPUI (`Application::with_assets`).

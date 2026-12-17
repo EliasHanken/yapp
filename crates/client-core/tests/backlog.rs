@@ -37,7 +37,13 @@ async fn the_backlog_is_up_to_the_mark_and_live_messages_are_past_it(pool: PgPoo
     let bob = ClientHandle::login(env.config(via_proxy, "bob"), "bob", PW)
         .await
         .unwrap();
-    let online = || async { bob.connection() == ConnectionState::Online };
+    // Both online, so each has its channel list: alice sending before hers has synced
+    // fails with UnknownChannel (a Windows run on #195).
+    let online = || async {
+        [&alice, &bob]
+            .iter()
+            .all(|c| c.connection() == ConnectionState::Online)
+    };
     assert!(eventually(T, online).await);
     let ch = env.s.a_general;
 

@@ -42,8 +42,8 @@ pub async fn set(pool: &PgPool, me: UserId, target: UserId, on: bool) -> Result<
 
 /// The people `me` blocked, most recent first.
 pub async fn list(pool: &PgPool, me: UserId) -> Result<Vec<UserDto>, AppError> {
-    let rows: Vec<(Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
-        "SELECT u.id, u.username, u.display_name, u.avatar_id FROM user_blocks b \
+    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
+        "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' FROM user_blocks b \
          JOIN users u ON u.id = b.blocked_id WHERE b.blocker_id = $1 ORDER BY b.created_at DESC",
     )
     .bind(me.as_uuid())
@@ -51,7 +51,7 @@ pub async fn list(pool: &PgPool, me: UserId) -> Result<Vec<UserDto>, AppError> {
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, un, dn, av)| user_dto(id, un, dn, av))
+        .map(|(id, un, dn, av, bot)| user_dto(id, un, dn, av, bot))
         .collect())
 }
 

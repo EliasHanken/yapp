@@ -10,6 +10,7 @@ use yapp_domain::{
 
 use crate::http::{MessageDto, ReactionDto, ThreadDto, UserDto, VoiceStateDto};
 use crate::interactions::EphemeralMessage;
+use crate::polls::PollChange;
 
 /// Maximum size of one gateway frame in bytes.
 pub const MAX_FRAME_BYTES: usize = 65536;
@@ -134,6 +135,14 @@ pub enum ServerFrame {
     /// message's: the newest revision wins.
     #[serde(rename = "reaction.changed")]
     ReactionChanged(ReactionChange),
+    /// Someone voted in a poll, took a vote back, or its author closed it (#161). Apply
+    /// it only if `rev` is newer than the poll you hold; see [`PollChange`].
+    #[serde(rename = "poll.changed")]
+    PollChanged(PollChange),
+    /// Your scheduled messages changed (#165): one was added, changed, removed, sent or
+    /// couldn't be sent. The whole list, soonest first. Sent only to your own devices.
+    #[serde(rename = "scheduled.changed")]
+    ScheduledChanged(crate::scheduled::ScheduledListResponse),
     /// A workspace you're in gained or lost a custom emoji (M1.5): fetch its list again.
     #[serde(rename = "emoji.changed")]
     EmojiChanged { workspace_id: WorkspaceId },
@@ -292,6 +301,8 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "typing.started",
     "directory.changed",
     "reaction.changed",
+    "poll.changed",
+    "scheduled.changed",
     "emoji.changed",
     "stickers.changed",
     "call.rings",

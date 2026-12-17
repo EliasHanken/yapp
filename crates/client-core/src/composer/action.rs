@@ -41,7 +41,7 @@ impl fmt::Display for ActionKey {
 pub enum Section {
     /// What you picked lately, shown first while nothing is typed yet.
     Recent,
-    /// The app's own commands (send later, send silently).
+    /// The app's own commands and actions (`/poll`, attach, send later), "Built in".
     Commands,
     /// Apps' slash commands.
     Apps,
@@ -66,7 +66,7 @@ impl Section {
     pub fn title(self) -> &'static str {
         match self {
             Section::Recent => "Recent",
-            Section::Commands => "Commands",
+            Section::Commands => "Built in",
             Section::Apps => "Apps",
             Section::People => "People",
             Section::Emoji => "Emoji",
@@ -85,6 +85,25 @@ pub enum Visual {
     CustomEmoji(String),
     /// This person's avatar.
     Person(UserId),
+    /// The app's own picture for one of its built-in actions.
+    Symbol(Symbol),
+    /// An app's tile: the initial of its bot's name.
+    App(String),
+}
+
+/// The pictures of the app's built-in actions, named so any view can draw them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Symbol {
+    Attach,
+    Emoji,
+    Gif,
+    Sticker,
+    Mention,
+    Edit,
+    Reply,
+    Clock,
+    Silent,
+    Poll,
 }
 
 /// What picking an action does to the draft.
@@ -113,6 +132,8 @@ pub struct Action {
     pub visual: Visual,
     /// What assistive technology reads for it.
     pub spoken: String,
+    /// The shortcut that does the same, as GPUI writes key bindings (`"mod-u"`).
+    pub keys: Option<&'static str>,
     /// What a query is matched against, best first (a username, then a display name).
     pub terms: Vec<String>,
     pub effect: Effect,
