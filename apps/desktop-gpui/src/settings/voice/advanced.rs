@@ -40,9 +40,9 @@ impl SettingsPanel {
             .py(px(4.0))
             .rounded(px(t.radius.sm))
             .cursor_pointer()
-            .text_color(c.ink_muted)
-            .hover(|s| s.text_color(c.ink))
-            .focus_visible(|s| s.text_color(c.ink).underline())
+            .text_color(c.muted)
+            .hover(|s| s.text_color(c.text))
+            .focus_visible(|s| s.text_color(c.text).underline())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.voice.advanced_open = !this.voice.advanced_open;
                 cx.notify();
@@ -50,9 +50,9 @@ impl SettingsPanel {
             .child(icon(
                 if open { Icon::Unfold } else { Icon::Disclose },
                 14.0,
-                c.ink_muted,
+                c.muted,
             ))
-            .child(crate::form::section_heading("Advanced", &t));
+            .child(crate::ui::section_label::section_label("Advanced", &t));
         div()
             .flex()
             .flex_col()

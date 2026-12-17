@@ -57,6 +57,8 @@ pub(crate) struct Shared {
     pub(crate) presence: Presences,
     /// The people you've blocked.
     pub(crate) blocks: crate::moderation::Blocks,
+    /// Your scheduled messages, as the server last said.
+    pub(crate) scheduled: crate::scheduled::Scheduled,
     /// Who is in which voice channel, and your mute/deafen choice.
     pub(crate) voice: crate::voice::Voices,
     /// The calls ringing you.
@@ -78,6 +80,10 @@ pub(crate) struct Shared {
     pub(crate) thread_catch_up: std::sync::Mutex<crate::threads::CatchUp>,
     /// Who is typing where, and when you last said you were.
     pub(crate) typists: crate::typing::Typists,
+    /// Interactions waiting for bots' answers, and answers only you see.
+    pub(crate) interactions: crate::interactions::Interactions,
+    /// Your votes on their way (#161), shown before the server answers.
+    pub(crate) polls: crate::polls::Pending,
     /// Keeps an older workspace list from replacing a newer one.
     pub(crate) directory_order: crate::directory::FetchOrder,
     pub(crate) backlog: crate::backlog::Backlog,
@@ -378,6 +384,13 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                     }
                 });
             }
+            // Scheduled messages changed meanwhile weren't heard: fetch them.
+            let scheduled_sh = sh.clone();
+            tokio::spawn(async move {
+                if let Err(e) = scheduled_sh.refresh_scheduled().await {
+                    tracing::debug!(error = %e, "fetching scheduled messages after connecting failed");
+                }
+            });
             // Blocks aren't pushed (another device may have changed them): fetch them.
             let blocks_sh = sh.clone();
             tokio::spawn(async move {
@@ -497,6 +510,18 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 return Some(Outcome::Retry);
             }
         },
+        ServerFrame::InteractionAnswered { interaction_id } => {
+            if let Some(channel) = sh.interactions.answered(interaction_id) {
+                crate::interactions::changed(&sh.events, channel);
+            }
+        }
+        ServerFrame::WidgetsChanged { channel_id } => {
+            let _ = sh.events.send(ClientEvent::WidgetsChanged { channel_id });
+        }
+        ServerFrame::EphemeralMessage(answer) => {
+            let channel = sh.interactions.ephemeral(answer, std::time::Instant::now());
+            crate::interactions::changed(&sh.events, channel);
+        }
         ServerFrame::TypingStarted {
             channel_id,
             user_id,
@@ -522,6 +547,18 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 }
             }
         }
+        ServerFrame::PollChanged(change) => {
+            let channel = change.channel_id;
+            match sh.cache.apply_poll_change(change, sh.user.id).await {
+                Ok(Some(changed)) => crate::polls::announce(&sh.events, channel, changed),
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "storing a poll change failed");
+                    return Some(Outcome::Retry);
+                }
+            }
+        }
+        ServerFrame::ScheduledChanged(list) => sh.scheduled_now(list.messages),
         ServerFrame::VoiceSnapshot { states } => {
             crate::voice::learn_unknown(sh, states.iter().map(|s| s.user_id));
             sh.voice.replace(sh.user.id, states);
@@ -653,6 +690,8 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
                 // GIFs aren't queued: they're sent at once (see `gifs.rs`).
                 gif: None,
                 thread_root: it.thread_root,
+                poll: None,
+                silent: it.silent,
             },
         )
         .await;

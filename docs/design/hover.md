@@ -13,8 +13,8 @@ pointer never chases a control that runs away.
    pointer is on this one.
 3. **Its owner stays lit while the pointer is on it,** so it's always clear what the
    surface acts on.
-4. **A pending action holds it open:** a delete waiting for its second click, or an open
-   menu that came from it.
+4. **A pending action holds it open:** an open menu that came from it. (A delete asks in
+   the confirm dialog, which sits over everything.)
 5. **Where it can, it lives inside its owner's bounds.** Overlapping a neighbour is
    allowed (it keeps rows compact) only together with rules 1 to 3.
 6. **The hit area is at least the size of what you see,** and small handles get a band

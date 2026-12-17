@@ -8,6 +8,7 @@ use time::OffsetDateTime;
 use yapp_domain::{AppId, ChannelId, DeliveryId, InstallationId, MessageId, WorkspaceId};
 
 use crate::bot::{BotAuthorDto, BotMemberDto, BotMessageDto};
+use crate::interactions::InteractionData;
 
 /// The version of every event's `data` in M3.
 pub const EVENT_VERSION: u32 = 1;
@@ -47,6 +48,9 @@ pub enum Event {
     AppInstalled(AppInstalledData),
     #[serde(rename = "app.uninstalled")]
     AppUninstalled(AppUninstalledData),
+    /// Someone used one of its commands or clicked one of its buttons (M3 slice 5).
+    #[serde(rename = "interaction")]
+    Interaction(InteractionData),
 }
 
 impl Event {
@@ -60,6 +64,7 @@ impl Event {
             Event::WorkspaceMemberJoined(_) => "workspace.member.joined",
             Event::AppInstalled(_) => "app.installed",
             Event::AppUninstalled(_) => "app.uninstalled",
+            Event::Interaction(_) => "interaction",
         }
     }
 }

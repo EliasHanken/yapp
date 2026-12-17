@@ -7,7 +7,7 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
-use yapp_domain::{AppId, ChannelId, InstallationId, MessageId, WorkspaceId};
+use yapp_domain::{AppId, ChannelId, InstallationId, InteractionId, MessageId, WorkspaceId};
 use yapp_protocol::apps::{
     AppDto, Approval, BotSelfDto, BotTokenResponse, InstallAppRequest, InstallAppResponse,
     InstallationDto, ListAppsResponse, ListInstallationsResponse, ManifestUpload,
@@ -16,10 +16,15 @@ use yapp_protocol::apps::{
 use yapp_protocol::bot::{
     BotEditRequest, BotHistoryResponse, BotMembersResponse, BotMessageDto, BotPostRequest,
 };
+use yapp_protocol::interactions::{
+    BotAnswerRequest, BotAnswerResponse, CommandsResponse, InteractRequest, InteractResponse,
+};
+
+use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetsResponse};
 
 use crate::app::AppState;
 use crate::apps::bot::{self, BotPrincipal};
-use crate::apps::{api, installs, registry};
+use crate::apps::{api, installs, interactions, registry, widgets};
 use crate::auth::AuthedSession;
 use crate::error::AppError;
 use crate::http::{HistoryQuery, json_error, parse_id, require_instance_admin};
@@ -28,12 +33,7 @@ impl FromRequestParts<AppState> for BotPrincipal {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
-        let token = parts
-            .headers
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or(AppError::Unauthorized)?;
+        let token = bot::bearer(&parts.headers).ok_or(AppError::Unauthorized)?;
         bot::authenticate(&state.pool, token).await
     }
 }
@@ -43,6 +43,9 @@ pub async fn register(
     session: AuthedSession,
     body: Result<Json<ManifestUpload>, JsonRejection>,
 ) -> Result<Json<RegisterAppResponse>, AppError> {
+    // Only instance admins register apps for now (ADR-0016 §1, the founder's call of
+    // 2026-12-16); installing stays with workspace owners and admins.
+    require_instance_admin(&state, &session).await?;
     let Json(req) = body.map_err(json_error)?;
     let (app, webhook_secret) =
         registry::register(&state.pool, session.user.id, &req.manifest).await?;
@@ -60,13 +63,28 @@ pub async fn mine(
     Ok(Json(ListAppsResponse { apps }))
 }
 
+/// `GET /v1/apps/{app}`: for its developer and those who may install it; `404` to
+/// anyone else.
 pub async fn get_app(
     State(state): State<AppState>,
-    _session: AuthedSession,
+    session: AuthedSession,
     Path(app): Path<String>,
 ) -> Result<Json<AppDto>, AppError> {
     let app = parse_id::<AppId>(&app)?;
-    Ok(Json(registry::get(&state.pool, app).await?))
+    Ok(Json(
+        registry::get(&state.pool, app, session.user.id).await?,
+    ))
+}
+
+/// `GET /v1/apps/lookup/{manifest_id}`: an app by its manifest's id, for the same people
+/// as [`get_app`].
+pub async fn lookup_app(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(manifest_id): Path<String>,
+) -> Result<Json<AppDto>, AppError> {
+    let app = registry::by_manifest_id(&state.pool, &manifest_id, session.user.id).await?;
+    Ok(Json(app))
 }
 
 pub async fn upload(
@@ -305,4 +323,79 @@ async fn bot_reaction(
     let message = parse_id::<MessageId>(&message)?;
     api::react(&state, &bot, channel, message, &emoji, on).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /v1/channels/{id}/commands`: the slash commands you may use there.
+pub async fn channel_commands(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+) -> Result<Json<CommandsResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    interactions::commands(&state, session.user.id, channel)
+        .await
+        .map(Json)
+}
+
+/// `POST /v1/channels/{id}/interactions`: use a command, or a bot message's button or
+/// select.
+pub async fn interact(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+    body: Result<Json<InteractRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<InteractResponse>), AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    let started = interactions::interact(&state, &session.user, channel, req).await?;
+    Ok((StatusCode::ACCEPTED, Json(started)))
+}
+
+/// `POST /v1/bot/interactions/{id}/answer`.
+pub async fn bot_answer(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path(id): Path<String>,
+    body: Result<Json<BotAnswerRequest>, JsonRejection>,
+) -> Result<Json<BotAnswerResponse>, AppError> {
+    let id = parse_id::<InteractionId>(&id)?;
+    let Json(req) = body.map_err(json_error)?;
+    interactions::answer(&state, &bot, id, req).await.map(Json)
+}
+
+/// `PUT /v1/bot/channels/{id}/widgets/{widget_id}`: what the bot's widget shows there.
+pub async fn bot_set_widget(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path((channel, widget)): Path<(String, String)>,
+    body: Result<Json<SetWidgetRequest>, JsonRejection>,
+) -> Result<Json<WidgetDto>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    widgets::set(&state, &bot, channel, &widget, req)
+        .await
+        .map(Json)
+}
+
+/// `DELETE /v1/bot/channels/{id}/widgets/{widget_id}`.
+pub async fn bot_clear_widget(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path((channel, widget)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    widgets::clear(&state, &bot, channel, &widget).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /v1/channels/{id}/widgets`: the apps' widgets you see there.
+pub async fn channel_widgets(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+) -> Result<Json<WidgetsResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    widgets::list(&state, session.user.id, channel)
+        .await
+        .map(Json)
 }

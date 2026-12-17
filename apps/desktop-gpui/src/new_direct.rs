@@ -20,6 +20,7 @@ use crate::remote::Remote;
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
+use crate::ui::button;
 
 pub enum NewDirectEvent {
     Dismiss,
@@ -177,8 +178,8 @@ impl NewDirectDialog {
             .py(px(6.0))
             .rounded(px(t.radius.sm))
             .border_1()
-            .border_color(c.surface_base)
-            .hover(|s| s.bg(c.surface_hover))
+            .border_color(c.bg)
+            .hover(|s| s.bg(c.hover))
             .focus_visible(|s| s.border_color(c.focus_ring))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(id, cx)))
@@ -198,7 +199,7 @@ impl NewDirectDialog {
             )
             .child(
                 div()
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child(format!("@{}", person.username)),
             )
     }
@@ -215,15 +216,15 @@ impl Render for NewDirectDialog {
         let t = self.theme;
         let c = t.colors;
         let body = match &self.people {
-            Remote::Loading => div().text_color(c.ink_muted).child("Loading people…"),
+            Remote::Loading => div().text_color(c.muted).child("Loading people…"),
             Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
             Remote::Loaded(all) if all.is_empty() => div()
-                .text_color(c.ink_muted)
+                .text_color(c.muted)
                 .child("No one to message yet: invite people to one of your workspaces."),
             Remote::Loaded(_) => {
                 let visible = self.visible(cx);
                 if visible.is_empty() {
-                    div().text_color(c.ink_muted).child("No one matches.")
+                    div().text_color(c.muted).child("No one matches.")
                 } else {
                     let rows: Vec<_> = visible
                         .iter()
@@ -252,8 +253,8 @@ impl Render for NewDirectDialog {
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
-            .bg(c.surface_base)
-            .text_color(c.ink)
+            .bg(c.bg)
+            .text_color(c.text)
             .text_size(px(t.size.small))
             .child(
                 div()
@@ -287,11 +288,11 @@ impl Render for NewDirectDialog {
                     .justify_end()
                     .gap(Theme::space(2))
                     .child(
-                        form::secondary_button("new-direct-cancel", "Cancel", &t)
+                        button::secondary_button("new-direct-cancel", "Cancel", &t)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(NewDirectEvent::Dismiss))),
                     )
                     .child(
-                        form::primary_button(
+                        button::primary_button(
                             "new-direct-start",
                             label,
                             !self.busy && !self.chosen.is_empty(),

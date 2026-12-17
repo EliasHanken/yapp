@@ -1,0 +1,234 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! Golden fixtures for commands, buttons and a select (M3 slice 5, ADR-0016 section 7).
+//! Regenerate with `UPDATE_GOLDEN=1 cargo test -p yapp-protocol`, then review the diff.
+
+use std::path::PathBuf;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use time::macros::datetime;
+use uuid::Uuid;
+use yapp_domain::{ChannelId, ClientMessageId, InstallationId, InteractionId, MessageId, UserId};
+use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::http::{MessageDto, UserDto};
+use yapp_protocol::interactions::*;
+
+fn uid(n: u128) -> Uuid {
+    Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000 | n)
+}
+
+/// Compare with the golden file, and check it reads back as the same value.
+fn check<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(name: &str, value: &T) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/{name}.json"));
+    let actual = serde_json::to_value(value).unwrap();
+    let back: T = serde_json::from_value(actual.clone()).unwrap();
+    assert_eq!(&back, value, "{name} round-trips");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        let mut text = serde_json::to_string_pretty(&actual).unwrap();
+        text.push('\n');
+        std::fs::write(&path, text).unwrap();
+        return;
+    }
+    let expected: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing golden {name}")),
+    )
+    .unwrap();
+    assert_eq!(actual, expected, "golden mismatch for {name}");
+}
+
+fn bot() -> UserDto {
+    UserDto {
+        id: UserId::from_uuid(uid(30)),
+        username: "poll-bot".into(),
+        display_name: "Poll".into(),
+        avatar: None,
+        bot: true,
+    }
+}
+
+fn components() -> Vec<ComponentDto> {
+    vec![
+        ComponentDto::Button(ButtonDto {
+            custom_id: "vote:pizza".into(),
+            label: "Pizza".into(),
+            style: ButtonStyle::Primary,
+        }),
+        ComponentDto::Button(ButtonDto {
+            custom_id: "vote:sushi".into(),
+            label: "Sushi".into(),
+            style: ButtonStyle::Secondary,
+        }),
+        ComponentDto::Select(SelectDto {
+            custom_id: "size".into(),
+            placeholder: Some("How hungry?".into()),
+            options: vec![
+                SelectOptionDto {
+                    value: "small".into(),
+                    label: "A bit".into(),
+                },
+                SelectOptionDto {
+                    value: "large".into(),
+                    label: "Very".into(),
+                },
+            ],
+        }),
+    ]
+}
+
+fn bot_message() -> MessageDto {
+    MessageDto {
+        id: MessageId::from_uuid(uid(40)),
+        channel_id: ChannelId::from_uuid(uid(10)),
+        seq: None,
+        author: bot(),
+        client_message_id: ClientMessageId::from_uuid(uid(70)),
+        body: "Only you can see this".into(),
+        created_at: datetime!(2026-12-16 10:15:31 UTC),
+        edited_at: None,
+        deleted: false,
+        rev: 0,
+        attachments: Vec::new(),
+        reply_to: None,
+        reactions: None,
+        gif: None,
+        call: None,
+        thread_root: None,
+        thread_seq: None,
+        thread: None,
+        components: Vec::new(),
+        poll: None,
+        silent: false,
+    }
+}
+
+#[test]
+fn golden_interactions() {
+    check("message_components", &components());
+    check(
+        "commands_response",
+        &CommandsResponse {
+            commands: vec![CommandDto {
+                installation_id: InstallationId::from_uuid(uid(21)),
+                name: "poll".into(),
+                description: "Start a poll".into(),
+                usage: Some("<question> | <option> | <option>".into()),
+                bot: bot(),
+            }],
+        },
+    );
+    check(
+        "interact_command_request",
+        &InteractRequest::Command {
+            installation_id: InstallationId::from_uuid(uid(21)),
+            name: "poll".into(),
+            text: "Lunch? | Pizza | Sushi".into(),
+        },
+    );
+    check(
+        "interact_button_request",
+        &InteractRequest::Button {
+            message_id: MessageId::from_uuid(uid(40)),
+            custom_id: "vote:pizza".into(),
+        },
+    );
+    check(
+        "interact_select_request",
+        &InteractRequest::Select {
+            message_id: MessageId::from_uuid(uid(40)),
+            custom_id: "size".into(),
+            value: "large".into(),
+        },
+    );
+    check(
+        "interact_response",
+        &InteractResponse {
+            interaction_id: InteractionId::from_uuid(uid(70)),
+            expires_at: datetime!(2026-12-16 10:15:33 UTC),
+        },
+    );
+    check(
+        "bot_answer_request",
+        &BotAnswerRequest {
+            body: Some("Pizza wins".into()),
+            components: components(),
+            ephemeral: false,
+        },
+    );
+    check(
+        "bot_answer_ephemeral_request",
+        &BotAnswerRequest {
+            body: Some("You voted for pizza".into()),
+            components: Vec::new(),
+            ephemeral: true,
+        },
+    );
+    check("bot_answer_response", &BotAnswerResponse { message: None });
+    check(
+        "interaction_answered_frame",
+        &ServerFrame::InteractionAnswered {
+            interaction_id: InteractionId::from_uuid(uid(70)),
+        },
+    );
+    check(
+        "ephemeral_message_frame",
+        &ServerFrame::EphemeralMessage(EphemeralMessage {
+            interaction_id: InteractionId::from_uuid(uid(70)),
+            message: bot_message(),
+        }),
+    );
+}
+
+#[test]
+fn the_new_frames_are_known() {
+    for frame in [
+        ServerFrame::InteractionAnswered {
+            interaction_id: InteractionId::from_uuid(uid(70)),
+        },
+        ServerFrame::EphemeralMessage(EphemeralMessage {
+            interaction_id: InteractionId::from_uuid(uid(70)),
+            message: bot_message(),
+        }),
+    ] {
+        let text = serde_json::to_string(&frame).unwrap();
+        assert_eq!(ServerFrame::decode(&text).unwrap(), Some(frame));
+    }
+}
+
+#[test]
+fn a_client_skips_component_kinds_and_styles_it_doesnt_know() {
+    let read: Vec<ComponentDto> = serde_json::from_str(
+        r#"[{"type":"slider","custom_id":"x","min":1},
+            {"type":"button","custom_id":"a","label":"A","style":"glowing","glow":3}]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        read,
+        vec![
+            ComponentDto::Unknown,
+            ComponentDto::Button(ButtonDto {
+                custom_id: "a".into(),
+                label: "A".into(),
+                style: ButtonStyle::Unknown,
+            }),
+        ]
+    );
+}
+
+#[test]
+fn a_person_can_only_send_the_interactions_there_are() {
+    for bad in [
+        r#"{"type":"button","message_id":"0190a000-0000-7000-8000-000000000001","custom_id":"a","extra":1}"#,
+        r#"{"type":"widget","custom_id":"a"}"#,
+        r#"{"type":"command","name":"poll"}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<InteractRequest>(bad).is_err(),
+            "{bad} refused"
+        );
+    }
+    assert!(
+        serde_json::from_str::<BotAnswerRequest>(r#"{"body":"hi","public":true}"#).is_err(),
+        "an answer has no fields but its own"
+    );
+}

@@ -391,7 +391,7 @@ impl Render for SearchOverlay {
                             (
                                 r,
                                 HighlightStyle {
-                                    color: Some(c.accent),
+                                    color: Some(c.accent_text),
                                     font_weight: Some(FontWeight::SEMIBOLD),
                                     ..Default::default()
                                 },
@@ -408,7 +408,7 @@ impl Render for SearchOverlay {
                 .px(Theme::space(3))
                 .py(Theme::space(2))
                 .rounded(px(t.radius.sm))
-                .when(selected, |d| d.bg(c.surface_hover))
+                .when(selected, |d| d.bg(c.hover))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)))
                 .child(
@@ -421,7 +421,7 @@ impl Render for SearchOverlay {
                     d.child(
                         div()
                             .text_size(px(t.size.small))
-                            .text_color(c.ink_muted)
+                            .text_color(c.muted)
                             .overflow_hidden()
                             .max_h(px(t.size.small * 2.9))
                             .child(text),
@@ -439,7 +439,7 @@ impl Render for SearchOverlay {
             .max_h(px(480.0))
             .flex()
             .flex_col()
-            .bg(c.surface_base)
+            .bg(c.panel)
             .border_1()
             .border_color(c.line)
             .rounded(px(t.radius.md))
@@ -470,7 +470,7 @@ impl Render for SearchOverlay {
                                 .px(Theme::space(3))
                                 .py(Theme::space(2))
                                 .text_size(px(t.size.small))
-                                .text_color(c.ink_muted)
+                                .text_color(c.muted)
                                 .child(h),
                         )
                     }),

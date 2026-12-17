@@ -7,20 +7,23 @@
 
 #[path = "support/apps.rs"]
 mod app_support;
+#[path = "support/bot_gateway.rs"]
+mod bot_ws;
 mod support;
 
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use bot_ws::{ack, closed_with, connect, event, gateway, next};
+use futures_util::SinkExt;
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
-use support::{Ctx, Ws};
+use support::Ctx;
 use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 use yapp_domain::{DeliveryId, MessageId};
 use yapp_protocol::apps::InstallAppResponse;
-use yapp_protocol::bot_gateway::{BotClientFrame, BotServerFrame, close};
+use yapp_protocol::bot_gateway::close;
 use yapp_protocol::events::{Event, EventEnvelope};
 use yapp_protocol::http::MessageDto;
 use yapp_server::app::Config;
@@ -38,71 +41,6 @@ fn quick() -> Config {
             ..DeliveryConfig::default()
         },
         ..Config::default()
-    }
-}
-
-async fn connect(c: &Ctx) -> Ws {
-    let url = format!("ws://{}/v1/bot/gateway", c.srv.addr);
-    tokio_tungstenite::connect_async(url).await.unwrap().0
-}
-
-async fn send(ws: &mut Ws, frame: &BotClientFrame) {
-    ws.send(Message::text(serde_json::to_string(frame).unwrap()))
-        .await
-        .unwrap();
-}
-
-/// A connection for `token`, once `ready` came.
-async fn gateway(c: &Ctx, token: &str) -> Ws {
-    let mut ws = connect(c).await;
-    send(
-        &mut ws,
-        &BotClientFrame::Hello {
-            token: token.into(),
-        },
-    )
-    .await;
-    match next(&mut ws, Duration::from_secs(2)).await {
-        Some(BotServerFrame::Ready { .. }) => ws,
-        other => panic!("expected ready, got {other:?}"),
-    }
-}
-
-/// The next frame within `within`, or `None`.
-async fn next(ws: &mut Ws, within: Duration) -> Option<BotServerFrame> {
-    loop {
-        let msg = tokio::time::timeout(within, ws.next()).await.ok()??.ok()?;
-        match msg {
-            Message::Text(text) => return Some(serde_json::from_str(&text).unwrap()),
-            Message::Close(frame) => panic!("closed: {frame:?}"),
-            _ => {}
-        }
-    }
-}
-
-/// The next event within two seconds.
-async fn event(ws: &mut Ws) -> EventEnvelope {
-    match next(ws, Duration::from_secs(2)).await {
-        Some(BotServerFrame::Event { event }) => *event,
-        other => panic!("expected an event, got {other:?}"),
-    }
-}
-
-async fn ack(ws: &mut Ws, delivery_id: DeliveryId) {
-    send(ws, &BotClientFrame::Ack { delivery_id }).await;
-}
-
-/// The code the server closed with, within two seconds.
-async fn closed_with(ws: &mut Ws) -> u16 {
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
-            .await
-            .expect("closed in time");
-        match msg {
-            Some(Ok(Message::Close(Some(frame)))) => return u16::from(frame.code),
-            Some(Ok(Message::Close(None))) | None | Some(Err(_)) => panic!("closed without a code"),
-            Some(Ok(_)) => {}
-        }
     }
 }
 
@@ -244,58 +182,42 @@ async fn a_new_connection_replaces_the_old_one(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn only_a_working_token_in_a_hello_gets_in(pool: PgPool) {
-    let mut config = quick();
-    config.hello_timeout = Duration::from_millis(300);
-    let c = Ctx::with_config(pool, config).await;
+async fn only_a_working_token_in_the_header_gets_in(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
     let alice = c.login("alice").await;
     let installed = c.gateway_app(&alice, "com.example.gw").await;
 
-    let mut ws = connect(&c).await;
-    send(
-        &mut ws,
-        &BotClientFrame::Hello {
-            token: "yapp_bot_made-up".into(),
-        },
-    )
-    .await;
-    assert_eq!(closed_with(&mut ws).await, close::AUTH_FAILED);
+    // Refused before there's a WebSocket at all.
+    assert_eq!(connect(&c, None).await.err(), Some(401), "no token");
+    assert_eq!(
+        connect(&c, Some("yapp_b_made-up")).await.err(),
+        Some(401),
+        "an unknown token"
+    );
+    assert_eq!(
+        connect(&c, Some(&alice)).await.err(),
+        Some(401),
+        "a person's session token isn't a bot's"
+    );
 
-    // A person's session token isn't a bot's.
-    let mut ws = connect(&c).await;
-    send(
-        &mut ws,
-        &BotClientFrame::Hello {
-            token: alice.clone(),
-        },
-    )
-    .await;
-    assert_eq!(closed_with(&mut ws).await, close::AUTH_FAILED);
-
-    let mut ws = connect(&c).await;
-    send(
-        &mut ws,
-        &BotClientFrame::Ack {
-            delivery_id: DeliveryId::from_uuid(Uuid::now_v7()),
-        },
-    )
-    .await;
+    // Let in, the server speaks first; the old `hello` frame is just a bad frame now.
+    let mut ws = gateway(&c, &installed.token).await;
+    // An ack for nothing waiting changes nothing.
+    ack(&mut ws, DeliveryId::from_uuid(Uuid::now_v7())).await;
+    ws.send(Message::text(
+        json!({"type": "hello", "token": installed.token}).to_string(),
+    ))
+    .await
+    .unwrap();
     assert_eq!(closed_with(&mut ws).await, close::BAD_FRAME);
-
-    let mut ws = connect(&c).await;
-    assert_eq!(closed_with(&mut ws).await, close::HELLO_TIMEOUT);
 
     let r = c.act(&alice, installed.installation.id, "disable").await;
     assert!(r.status().is_success());
-    let mut ws = connect(&c).await;
-    send(
-        &mut ws,
-        &BotClientFrame::Hello {
-            token: installed.token.clone(),
-        },
-    )
-    .await;
-    assert_eq!(closed_with(&mut ws).await, close::REVOKED);
+    assert_eq!(
+        connect(&c, Some(&installed.token)).await.err(),
+        Some(403),
+        "disabled"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

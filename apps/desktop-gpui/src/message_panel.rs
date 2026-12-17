@@ -12,12 +12,13 @@ use yapp_client_core::cache::Mention;
 use yapp_domain::{ChannelId, MessageId};
 use yapp_protocol::http::MessageDto;
 
-use crate::icons::{Icon, icon_button};
+use crate::icons::Icon;
 use crate::message_list::moment_label;
 use crate::replies::preview;
 use crate::search::{ChannelEntry, Target};
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
 
 /// How many mentions are listed at most.
 pub const MENTIONS_LIMIT: usize = 50;
@@ -164,7 +165,7 @@ impl Render for MessagePanel {
                 .px(Theme::space(3))
                 .py(Theme::space(2))
                 .text_size(px(t.size.small))
-                .text_color(c.ink_muted)
+                .text_color(c.muted)
                 .child(text)
         };
         let body = match &self.rows {
@@ -185,7 +186,7 @@ impl Render for MessagePanel {
                         .py(Theme::space(2))
                         .rounded(px(t.radius.sm))
                         .cursor_pointer()
-                        .hover(|s| s.bg(c.surface_hover))
+                        .hover(|s| s.bg(c.hover))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(PanelEvent::Open { channel, target })
                         }))
@@ -203,7 +204,7 @@ impl Render for MessagePanel {
                                 .child(
                                     div()
                                         .text_size(px(t.size.caption))
-                                        .text_color(c.ink_muted)
+                                        .text_color(c.muted)
                                         .flex_1()
                                         .child(row.when.clone()),
                                 )
@@ -229,7 +230,7 @@ impl Render for MessagePanel {
                         .child(
                             div()
                                 .text_size(px(t.size.small))
-                                .text_color(c.ink_muted)
+                                .text_color(c.muted)
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
@@ -247,7 +248,7 @@ impl Render for MessagePanel {
             .max_h(px(520.0))
             .flex()
             .flex_col()
-            .bg(c.surface_base)
+            .bg(c.panel)
             .border_1()
             .border_color(c.line)
             .rounded(px(t.radius.md))
@@ -331,6 +332,7 @@ mod tests {
         Mention {
             channel_id: ChannelId::new(),
             message: MessageView {
+                components: Vec::new(),
                 local_id: 7,
                 id: None,
                 seq: None,
@@ -339,6 +341,7 @@ mod tests {
                     username: "alice".into(),
                     display_name: "Alice".into(),
                     avatar: None,
+                    bot: false,
                 },
                 body: body.into(),
                 created_at_ms: 0,
@@ -352,6 +355,8 @@ mod tests {
                 thread_root: None,
                 thread_seq: None,
                 thread: None,
+                poll: None,
+                silent: false,
             },
         }
     }
@@ -375,6 +380,7 @@ mod tests {
     #[test]
     fn a_saved_message_opens_from_the_server() {
         let m = MessageDto {
+            components: Vec::new(),
             id: MessageId::new(),
             channel_id: ChannelId::new(),
             seq: Some(yapp_domain::Seq::try_from(4).unwrap()),
@@ -400,6 +406,8 @@ mod tests {
             thread_root: None,
             thread_seq: None,
             thread: None,
+            poll: None,
+            silent: false,
         };
         let row = server_row(&m, None, &TimeZone::UTC).unwrap();
         assert_eq!(
@@ -413,6 +421,7 @@ mod tests {
         assert_eq!(row.when, "1 Jan 1970, 00:00");
         // A reply only in a thread isn't listed: it can't be opened in place yet.
         let in_thread = MessageDto {
+            components: Vec::new(),
             seq: None,
             thread_root: Some(MessageId::new()),
             thread_seq: Some(yapp_domain::Seq::try_from(1).unwrap()),

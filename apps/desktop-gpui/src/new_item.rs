@@ -12,10 +12,12 @@ use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, ChannelName, WorkspaceI
 
 use crate::errors;
 use crate::form;
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
+use crate::ui::button;
+use crate::ui::icon_button::icon_button;
 
 /// What the dialog creates.
 #[derive(Clone)]
@@ -220,7 +222,7 @@ impl Render for NewItemDialog {
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .text_color(c.ink_muted)
+                .text_color(c.muted)
                 .child(icon(
                     match (voice, private) {
                         (true, _) => Icon::Voice,
@@ -228,7 +230,7 @@ impl Render for NewItemDialog {
                         (false, false) => Icon::Channel,
                     },
                     12.0,
-                    c.ink_muted,
+                    c.muted,
                 ))
                 .child(name.trim_start_matches('#').to_owned()),
             Err(why) => div().text_color(c.danger).child(why),
@@ -246,8 +248,8 @@ impl Render for NewItemDialog {
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
-            .bg(c.surface_base)
-            .text_color(c.ink)
+            .bg(c.bg)
+            .text_color(c.text)
             .text_size(px(t.size.small))
             .child(form::dialog_header(
                 title,
@@ -355,7 +357,7 @@ impl Render for NewItemDialog {
                                 .role(Role::Button)
                                 .tab_stop(true)
                                 .flex_1()
-                                .text_color(c.accent)
+                                .text_color(c.accent_text)
                                 .cursor_pointer()
                                 .hover(|s| s.underline())
                                 .focus_visible(|s| s.underline())
@@ -366,11 +368,11 @@ impl Render for NewItemDialog {
                         )
                     })
                     .child(
-                        form::secondary_button("new-item-cancel", "Cancel", &t)
+                        button::secondary_button("new-item-cancel", "Cancel", &t)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(NewItemEvent::Dismiss))),
                     )
                     .child(
-                        form::primary_button("new-item-create", button, !self.busy, &t)
+                        button::primary_button("new-item-create", button, !self.busy, &t)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )

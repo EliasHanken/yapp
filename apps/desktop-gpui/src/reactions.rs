@@ -12,9 +12,11 @@ use yapp_domain::{ChannelId, MessageId, ReactionEmoji};
 use yapp_protocol::http::ReactionDto;
 
 use crate::emoji_picker::EmojiTarget;
-use crate::icons::{Icon, icon_button};
+use crate::flags;
+use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
 
 /// The quick set offered by React.
 pub(crate) const QUICK: [&str; 8] = ["👍", "❤️", "😂", "🎉", "😮", "😢", "🙏", "👀"];
@@ -67,10 +69,10 @@ impl Shell {
                 .rounded(px(t.radius.md))
                 .border_1()
                 .border_color(if me { c.accent } else { c.line })
-                .when(me, |d| d.bg(c.surface_hover))
+                .when(me, |d| d.bg(c.hover))
                 .text_size(px(t.size.small))
                 .cursor_pointer()
-                .hover(|s| s.bg(c.surface_hover))
+                .hover(|s| s.bg(c.hover))
                 .focus_visible(|s| s.border_color(c.focus_ring))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.react(channel, message, emoji.clone(), !me, cx)
@@ -81,12 +83,12 @@ impl Shell {
                             .id("reaction-img")
                             .size(px(16.0))
                             .into_any_element(),
-                        None => div().child(r.emoji.to_string()).into_any_element(),
+                        None => flags::word(&r.emoji.to_string()).into_any_element(),
                     },
                 )
                 .child(
                     div()
-                        .text_color(if me { c.accent } else { c.ink_muted })
+                        .text_color(if me { c.accent_text } else { c.muted })
                         .child(r.count.to_string()),
                 )
         });
@@ -132,7 +134,7 @@ impl Shell {
                     .rounded(px(t.radius.sm))
                     .text_size(px(t.size.title))
                     .cursor_pointer()
-                    .hover(|s| s.bg(c.surface_hover))
+                    .hover(|s| s.bg(c.hover))
                     .focus_visible(|s| s.border_1().border_color(c.focus_ring))
                     .child(emoji.to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -153,7 +155,7 @@ impl Shell {
                 .rounded(px(t.radius.md))
                 .border_1()
                 .border_color(c.line)
-                .bg(c.surface_base)
+                .bg(c.bg)
                 .children(choices)
                 .child(
                     icon_button(

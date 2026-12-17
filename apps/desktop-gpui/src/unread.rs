@@ -206,6 +206,7 @@ mod tests {
 
     fn row(author: UserId, seq: Option<i64>) -> MessageView {
         MessageView {
+            components: Vec::new(),
             local_id: seq.unwrap_or(-1),
             id: None,
             seq: seq.map(|s| Seq::try_from(s).unwrap()),
@@ -214,6 +215,7 @@ mod tests {
                 username: "u".into(),
                 display_name: "U".into(),
                 avatar: None,
+                bot: false,
             },
             body: "b".into(),
             created_at_ms: 0,
@@ -227,6 +229,8 @@ mod tests {
             thread_root: None,
             thread_seq: None,
             thread: None,
+            poll: None,
+            silent: false,
         }
     }
 

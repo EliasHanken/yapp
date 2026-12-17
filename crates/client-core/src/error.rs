@@ -84,7 +84,7 @@ impl From<crate::api::ApiError> for ClientError {
                 ..
             } => ClientError::NameTaken,
             ApiError::Status {
-                code: ErrorCode::InvalidRequest,
+                code: ErrorCode::InvalidRequest | ErrorCode::PollClosed | ErrorCode::PollLocked,
                 message,
                 ..
             } => ClientError::Refused(message),

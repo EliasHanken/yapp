@@ -15,6 +15,7 @@ use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::shell::input_colors;
 use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
+use crate::ui::button;
 
 /// Emitted with the new client once signing in (or creating the account) succeeds.
 pub struct SignedIn(pub ClientHandle);
@@ -57,7 +58,7 @@ impl SignIn {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let theme = Theme::for_appearance(window.appearance());
+        let theme = crate::appearance::theme(window, cx);
         let colors = input_colors(&theme);
         let server_text = config
             .server_origin
@@ -77,7 +78,7 @@ impl SignIn {
         let confirm = cx.new(|cx| TextInput::new("Repeat the password", colors, cx).masked());
         let mut subs = vec![
             cx.observe_window_appearance(window, |this, window, cx| {
-                this.theme = Theme::for_appearance(window.appearance());
+                this.theme = crate::appearance::theme(window, cx);
                 let colors = input_colors(&this.theme);
                 for input in this.all_inputs() {
                     input.update(cx, |i, cx| i.set_colors(colors, cx));
@@ -300,8 +301,8 @@ impl Render for SignIn {
             .flex()
             .items_center()
             .justify_center()
-            .bg(c.surface_base)
-            .text_color(c.ink)
+            .bg(c.bg)
+            .text_color(c.text)
             .text_size(px(t.size.body))
             .child(
                 div()
@@ -319,7 +320,7 @@ impl Render for SignIn {
                             .child(title),
                     )
                     .when_some(self.notice.clone(), |d, notice| {
-                        d.child(div().text_color(c.ink_muted).child(notice))
+                        d.child(div().text_color(c.muted).child(notice))
                     })
                     .when(register, |d| {
                         d.child(form::field("Invite link", &self.invite, &t, window, cx))
@@ -356,7 +357,7 @@ impl Render for SignIn {
                         )
                     })
                     .child(
-                        form::primary_button("sign-in-button", button, !self.busy, &t)
+                        button::primary_button("sign-in-button", button, !self.busy, &t)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     )
                     .child(
@@ -365,7 +366,7 @@ impl Render for SignIn {
                             .role(Role::Button)
                             .tab_stop(true)
                             .text_size(px(t.size.small))
-                            .text_color(c.accent)
+                            .text_color(c.accent_text)
                             .cursor_pointer()
                             .flex()
                             .justify_center()

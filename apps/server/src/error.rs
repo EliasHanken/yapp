@@ -51,12 +51,21 @@ pub enum AppError {
     /// A bot asked for something its approved scopes don't allow.
     #[error("this needs the {0} scope")]
     MissingScope(yapp_app_manifest::Scope),
+    /// An interaction was answered already, or its time ran out.
+    #[error("this interaction was answered already, or its time to answer ran out")]
+    InteractionExpired,
     /// A bot went over one of its installation's limits.
     #[error("over this app's limit of {}", .0.limit)]
     BotLimited(crate::apps::limits::Refused),
     /// A service we rely on failed; the message says which, in plain words.
     #[error("{0}")]
     Unavailable(&'static str),
+    /// The poll has ended (#161).
+    #[error("this poll has ended")]
+    PollClosed,
+    /// Someone voted, so the poll's options are fixed (#161).
+    #[error("someone has voted, so the options can't change; the question can")]
+    PollLocked,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -91,6 +100,9 @@ impl AppError {
             AppError::AppInstalled(_) => ErrorCode::AppInstalled,
             AppError::MissingScope(_) => ErrorCode::MissingScope,
             AppError::BotLimited(_) => ErrorCode::RateLimited,
+            AppError::InteractionExpired => ErrorCode::InteractionExpired,
+            AppError::PollClosed => ErrorCode::PollClosed,
+            AppError::PollLocked => ErrorCode::PollLocked,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -116,6 +128,8 @@ impl AppError {
                 StatusCode::FORBIDDEN
             }
             AppError::BotLimited(_) => StatusCode::TOO_MANY_REQUESTS,
+            AppError::InteractionExpired => StatusCode::GONE,
+            AppError::PollClosed | AppError::PollLocked => StatusCode::CONFLICT,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

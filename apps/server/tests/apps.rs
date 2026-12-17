@@ -53,6 +53,25 @@ async fn a_person_registers_an_app_and_sees_its_secret_once(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn only_instance_admins_register_apps(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let bob = c.login("bob").await;
+    let r = c
+        .post_json(
+            &bob,
+            "/v1/apps",
+            &json!({ "manifest": manifest("1.0.0", &SCOPES) }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let mine: ListAppsResponse = c.get(&bob, "/v1/apps").await.json().await.unwrap();
+    assert!(mine.apps.is_empty(), "nothing was registered");
+
+    c.make_developer(&bob).await;
+    c.registered(&bob).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn an_invalid_manifest_is_refused_field_by_field(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let bob = c.login("bob").await;
@@ -76,6 +95,65 @@ async fn a_manifest_id_belongs_to_whoever_registered_it_first(pool: PgPool) {
         .await;
     assert_eq!(r.status(), StatusCode::CONFLICT);
     assert_eq!(error_code(r).await, "app_id_taken");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_those_who_may_install_find_an_app_by_its_manifest_id(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let carol = c.login("carol").await;
+    let registered = c.registered(&carol).await.app;
+    // carol registered it as an instance admin. Now she's neither that nor any
+    // workspace's owner, but it's still hers.
+    c.set_instance_admin("carol", false).await;
+    sqlx::query("UPDATE memberships SET role = 'member' WHERE user_id = $1")
+        .bind(c.s.carol.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+
+    // bob is only a member: to him there's no such app, by either address.
+    for path in [
+        "/v1/apps/lookup/com.example.poll".to_owned(),
+        format!("/v1/apps/{}", registered.id),
+    ] {
+        let r = c.get(&bob, &path).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            error_code(r).await,
+            error_code(c.get(&bob, "/v1/apps/lookup/com.example.nothing").await).await,
+            "the same as for no app at all"
+        );
+        assert_eq!(
+            c.get(&carol, &path).await.status(),
+            StatusCode::OK,
+            "its developer"
+        );
+    }
+    // Made a workspace admin, he may install, so he finds it.
+    sqlx::query("UPDATE memberships SET role = 'admin' WHERE user_id = $1")
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let r = c.get(&bob, "/v1/apps/lookup/com.example.poll").await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let r = c.get(&alice, "/v1/apps/lookup/com.example.poll").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let found: AppDto = r.json().await.unwrap();
+    assert_eq!(found, registered, "its latest manifest, never its secret");
+
+    let r = c.get(&alice, "/v1/apps/lookup/com.example.nothing").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = c
+        .http
+        .get(c.url("/v1/apps/lookup/com.example.poll"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -155,7 +233,9 @@ async fn an_admin_installs_an_app_and_its_bot_joins_as_a_member(pool: PgPool) {
     assert!(token.starts_with("yapp_b_"));
     assert_eq!(installation.bot.username, "poll-bot");
     assert_eq!(installation.bot.display_name, "Poll");
+    assert!(installation.bot.bot);
     assert_eq!(installation.version, "1.0.0");
+    assert_eq!(installation.last_delivery, None, "nothing sent yet");
     assert_eq!(installation.scopes, SCOPES);
     assert!(installation.enabled);
     assert_eq!(installation.pending_upgrade, None);
@@ -180,6 +260,15 @@ async fn an_admin_installs_an_app_and_its_bot_joins_as_a_member(pool: PgPool) {
         .find(|m| m.user.id == installation.bot.id)
         .expect("the bot is a member");
     assert_eq!(member.role, yapp_domain::Role::Member);
+    assert!(member.user.bot, "shown as a bot");
+    assert!(
+        members
+            .members
+            .iter()
+            .filter(|m| m.user.id != installation.bot.id)
+            .all(|m| !m.user.bot),
+        "people aren't"
+    );
 
     // Its token says who it is and what it may do.
     let me: BotSelfDto = c.bot_me(&token).await.json().await.unwrap();
@@ -555,11 +644,12 @@ async fn the_kill_switch_stops_every_installation_and_only_instance_admins_hold_
     let app = c.registered(&bob).await.app.id;
     let in_a = c.installed(&alice, c.s.ws_a, app).await;
     let in_b = c.installed(&carol, c.s.ws_b, app).await;
+    c.set_instance_admin("bob", false).await;
 
     assert_eq!(
         c.set_killed(&bob, app, true).await.status(),
         StatusCode::FORBIDDEN,
-        "not even its developer"
+        "not even its developer, once no longer an instance admin"
     );
     assert_eq!(
         c.set_killed(&alice, app, true).await.status(),

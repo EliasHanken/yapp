@@ -20,12 +20,13 @@ use yapp_client_core::call::{CallState, NoiseSuppression};
 
 use super::meter::{METER_HEIGHT, MicMeter};
 use super::sensitivity::Sensitivity;
-use crate::form;
+use crate::mic_test::Levels;
 use crate::mic_test::level::{self, FLOOR_DB};
 use crate::mic_test::session::Event;
 use crate::mic_test::through::Through;
 use crate::mic_test::{MicTest, Status};
 use crate::theme::Theme;
+use crate::ui::button;
 
 /// How often the microphone's level is looked at.
 const FRAME: Duration = Duration::from_millis(33);
@@ -47,8 +48,8 @@ pub(in crate::settings) struct MicCheck {
     test: MicTest,
     meter: Entity<MicMeter>,
     sensitivity: Entity<Sensitivity>,
-    /// The level the meter is falling from, in dBFS, and when it was last looked at.
-    level_db: f32,
+    /// The levels the meter is falling from, and when they were last looked at.
+    levels: Levels,
     looked_at: Instant,
     opened_at: Instant,
     /// The preset the running test was last given.
@@ -84,10 +85,13 @@ impl MicCheck {
         let mut check = MicCheck {
             theme,
             client,
-            test: MicTest::start(input, output),
+            test: MicTest::start(input, output, preset),
             meter,
             sensitivity,
-            level_db: FLOOR_DB,
+            levels: Levels {
+                heard: FLOOR_DB,
+                raw: FLOOR_DB,
+            },
             looked_at: now,
             opened_at: now,
             preset,
@@ -108,11 +112,16 @@ impl MicCheck {
 
     fn frame(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let heard = self.test.take_peak_db();
-        self.level_db = level::falling(self.level_db, heard, now - self.looked_at);
+        let now_heard = self.test.take_levels();
+        let elapsed = now - self.looked_at;
+        let shown = self.levels;
+        self.levels = Levels {
+            heard: level::falling(shown.heard, now_heard.heard, elapsed),
+            raw: level::falling(shown.raw, now_heard.raw, elapsed),
+        };
         self.looked_at = now;
-        let db = self.level_db;
-        self.meter.update(cx, |m, cx| m.show(db, cx));
+        let levels = self.levels;
+        self.meter.update(cx, |m, cx| m.show(levels, cx));
         let status = self.test.status();
         if stop_for_call(&status, self.in_call()) {
             self.test.send(Event::CallStarted);
@@ -178,7 +187,7 @@ impl Render for MicCheck {
         let caption = |text: SharedString| {
             div()
                 .text_size(px(t.size.caption))
-                .text_color(c.ink_muted)
+                .text_color(c.muted)
                 .child(text)
         };
         let warning = |text: SharedString| {
@@ -200,7 +209,7 @@ impl Render for MicCheck {
                     .items_center()
                     .gap(Theme::space(3))
                     .child(
-                        form::secondary_button("mic-check", shown.label, &t)
+                        button::secondary_button("mic-check", shown.label, &t)
                             .flex_none()
                             .py(px(5.0))
                             .when(!shown.can_press, |b| b.opacity(0.6).cursor_default())

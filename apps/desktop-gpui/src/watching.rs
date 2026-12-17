@@ -22,10 +22,11 @@ use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
 
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::share_video::{Drawable, Shown};
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
 
 /// A share tile's width on the stage; it keeps a 16:9 shape.
 pub(crate) const SHARE_TILE_WIDTH: f32 = 256.0;
@@ -388,7 +389,7 @@ impl Shell {
             .p(Theme::space(3))
             .text_center()
             .text_size(px(t.size.small))
-            .text_color(c.ink_muted)
+            .text_color(c.muted)
             .child(waiting)
             .into_any_element()
     }
@@ -418,7 +419,7 @@ impl Shell {
             .flex_none()
             .overflow_hidden()
             .rounded(px(t.radius.md))
-            .bg(c.surface_rail)
+            .bg(c.rail)
             .border_1()
             .border_color(c.line)
             .hover(|s| s.border_color(c.accent))
@@ -436,12 +437,12 @@ impl Shell {
                         .items_center()
                         .justify_center()
                         .gap(Theme::space(2))
-                        .child(icon(Icon::Share, 28.0, c.ink_muted))
+                        .child(icon(Icon::Share, 28.0, c.muted))
                         .child(
                             div()
                                 .text_size(px(t.size.small))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c.ink)
+                                .text_color(c.text)
                                 .child("Watch"),
                         ),
                 ),
@@ -457,7 +458,7 @@ impl Shell {
                         .flex()
                         .gap(px(2.0))
                         .rounded(px(t.radius.sm))
-                        .bg(c.surface_base.opacity(0.85))
+                        .bg(c.bg.opacity(0.85))
                         .child(
                             icon_button(
                                 SharedString::from(format!("share-enlarge-{user}")),
@@ -498,10 +499,10 @@ impl Shell {
                     .px(Theme::space(2))
                     .py(px(2.0))
                     .rounded(px(t.radius.sm))
-                    .bg(c.surface_base.opacity(0.85))
+                    .bg(c.bg.opacity(0.85))
                     .text_size(px(t.size.caption))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.ink)
+                    .text_color(c.text)
                     .truncate()
                     .child(title),
             )
@@ -527,7 +528,7 @@ impl Shell {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(c.surface_side)
+            .bg(c.sidebar)
             .child(
                 div()
                     .flex_none()
@@ -538,7 +539,7 @@ impl Shell {
                     .py(Theme::space(2))
                     .border_b_1()
                     .border_color(c.line)
-                    .child(icon(Icon::Share, 16.0, c.ink_muted))
+                    .child(icon(Icon::Share, 16.0, c.muted))
                     .child(
                         div()
                             .flex_1()
@@ -558,7 +559,7 @@ impl Shell {
                                 div()
                                     .flex_none()
                                     .text_size(px(t.size.caption))
-                                    .text_color(c.ink_muted)
+                                    .text_color(c.muted)
                                     .child(format!("{} × {}", shown.width, shown.height))
                             }),
                     )
@@ -577,7 +578,7 @@ impl Shell {
                         .size_full()
                         .rounded(px(t.radius.md))
                         .overflow_hidden()
-                        .bg(c.surface_rail)
+                        .bg(c.rail)
                         .child(self.render_share_video(tile, &title)),
                 ),
             )

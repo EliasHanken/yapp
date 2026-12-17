@@ -5,7 +5,8 @@ CREATE TABLE users (
     id           BLOB PRIMARY KEY,
     username     TEXT NOT NULL,
     display_name TEXT NOT NULL,
-    avatar_id    BLOB
+    avatar_id    BLOB,
+    bot          INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE workspaces (
@@ -78,11 +79,19 @@ CREATE TABLE messages (
     gif               TEXT,
     -- The record of a conversation's call, as JSON (CallRecordDto); NULL otherwise.
     call              TEXT,
+    -- A bot's buttons and select, as JSON (a list of ComponentDto); NULL for none.
+    components        TEXT,
     -- A thread reply (ADR-0015): its root's server id, and its place in the thread once
     -- sent. One only in the thread has no seq, so "no seq" doesn't mean "not sent": a
     -- row is local (pending or failed) when state <> 'sent'.
     thread_root       BLOB,
     thread_seq        INTEGER,
+    -- A poll (#161) as you see it (JSON, the protocol's PollDto with your picks), and
+    -- the revision it's from: versioned apart from the text, as reactions are.
+    poll              TEXT,
+    poll_rev          INTEGER NOT NULL DEFAULT 0,
+    -- Sent without notifying (#165): no ping and no mention badge, still unread.
+    silent            INTEGER NOT NULL DEFAULT 0,
     UNIQUE (channel_id, seq),
     -- Idempotency keys are unique per author on the server, so only per author here:
     -- another member may reuse a key they saw on one of our messages.

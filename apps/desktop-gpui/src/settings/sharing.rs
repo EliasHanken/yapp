@@ -11,6 +11,7 @@ use yapp_client_core::call::{SharePicking, ShareSupport};
 use super::SettingsPanel;
 use crate::form;
 use crate::theme::Theme;
+use crate::ui::section_label::section_label;
 
 /// The page's lines: a heading and what it says, for `support` on `os`
 /// (`std::env::consts::OS`).
@@ -70,8 +71,8 @@ impl SettingsPanel {
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .child(form::section_heading(heading, &t))
-                    .child(div().text_color(c.ink).child(text))
+                    .child(section_label(heading, &t))
+                    .child(div().text_color(c.text).child(text))
                     .into_any_element()
             })
             .collect();

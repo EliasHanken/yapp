@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, ClientMessageId, MessageId, ProfileImageId, Seq, UserId};
 
+use crate::interactions::ComponentDto;
+
 /// Who wrote a message: enough to tell people from bots. Names come from the member list
 /// (`members:read`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +44,9 @@ pub struct BotMessageDto {
     pub edited_at: Option<OffsetDateTime>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
+    /// Its buttons and select, if a bot's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<ComponentDto>,
 }
 
 /// `GET /v1/bot/channels/{id}/messages?before_seq=&after_seq=&limit=`: a page of a
@@ -63,6 +68,10 @@ pub struct BotPostRequest {
     pub reply_to: Option<MessageId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_root: Option<MessageId>,
+    /// Up to 5 buttons and a select (M3 slice 5); clicks come as `interaction` events
+    /// with the `commands` scope.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<ComponentDto>,
 }
 
 /// `PATCH /v1/bot/channels/{id}/messages/{message}`: new text for one of its own
@@ -71,6 +80,9 @@ pub struct BotPostRequest {
 #[serde(deny_unknown_fields)]
 pub struct BotEditRequest {
     pub body: String,
+    /// New components; left out keeps them, an empty list removes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub components: Option<Vec<ComponentDto>>,
 }
 
 /// Someone in the bot's workspace (`members:read`).

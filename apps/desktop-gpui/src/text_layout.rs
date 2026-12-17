@@ -8,6 +8,7 @@ use gpui::{
     WrappedLine, fill, point, px,
 };
 
+use crate::flags;
 use crate::text_model::{line_for_offset, line_starts};
 
 /// One hard line as laid out in the last frame.
@@ -125,6 +126,7 @@ impl TextMetrics {
 }
 
 /// Shapes `text` wrapped to `width` (no wrapping when single-line) and stacks the lines.
+/// Flags get the bundled flags font where the system has none (`flags.rs`).
 pub fn lay_out(
     text: SharedString,
     runs: &[TextRun],
@@ -137,6 +139,8 @@ pub fn lay_out(
         line_height,
     } = metrics;
     let starts = line_starts(&text);
+    let flagged = flags::flag_font().and_then(|font| flags::with_flag_font(&text, runs, font));
+    let runs = flagged.as_deref().unwrap_or(runs);
     let shaped = window
         .text_system()
         .shape_text(text, font_size, runs, width, None)
@@ -149,6 +153,40 @@ pub fn lay_out(
         y += height;
     }
     (lines, y.max(line_height))
+}
+
+/// Text runs for `len` bytes in `color`, but each of `spans` (in order, not
+/// overlapping; others are left out) in its own color.
+pub fn colored_runs(
+    len: usize,
+    font: Font,
+    color: Hsla,
+    spans: &[(Range<usize>, Hsla)],
+) -> Vec<TextRun> {
+    let run = |len: usize, color: Hsla| TextRun {
+        len,
+        font: font.clone(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let mut runs = Vec::with_capacity(spans.len() * 2 + 1);
+    let mut at = 0;
+    for (span, span_color) in spans {
+        if span.start < at || span.end > len || span.is_empty() {
+            continue;
+        }
+        if span.start > at {
+            runs.push(run(span.start - at, color));
+        }
+        runs.push(run(span.len(), *span_color));
+        at = span.end;
+    }
+    if at < len || runs.is_empty() {
+        runs.push(run(len - at, color));
+    }
+    runs
 }
 
 /// Highlight quads for `range`, one per visual row, with the layout drawn at `origin`
@@ -208,5 +246,43 @@ impl MeasureKey {
     /// The metrics in force when the key was made, for the measure closure to use.
     pub fn metrics(&self) -> TextMetrics {
         self.metrics
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{font, hsla};
+
+    use super::*;
+
+    #[test]
+    fn colored_spans_get_their_color_and_the_rest_keeps_the_text_color() {
+        let (ink, accent) = (hsla(0., 0., 0., 1.), hsla(0.5, 0.5, 0.5, 1.));
+        let runs = colored_runs(20, font("Inter"), ink, &[(0..4, accent), (10..15, accent)]);
+        let got: Vec<_> = runs.iter().map(|r| (r.len, r.color)).collect();
+        assert_eq!(
+            got,
+            [(4, accent), (6, ink), (5, accent), (5, ink)],
+            "every byte once, in order"
+        );
+        let plain = colored_runs(7, font("Inter"), ink, &[]);
+        assert_eq!(
+            plain.iter().map(|r| (r.len, r.color)).collect::<Vec<_>>(),
+            [(7, ink)]
+        );
+    }
+
+    #[test]
+    fn spans_out_of_order_or_past_the_end_are_left_out() {
+        let (ink, accent) = (hsla(0., 0., 0., 1.), hsla(0.5, 0.5, 0.5, 1.));
+        let runs = colored_runs(
+            10,
+            font("Inter"),
+            ink,
+            &[(6..8, accent), (2..4, accent), (9..12, accent)],
+        );
+        let got: Vec<_> = runs.iter().map(|r| (r.len, r.color)).collect();
+        assert_eq!(got, [(6, ink), (2, accent), (2, ink)]);
+        assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), 10);
     }
 }

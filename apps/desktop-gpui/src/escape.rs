@@ -1,6 +1,6 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (a panel, a menu, an enlarged share, an edit, quick reactions, a pending delete,
-//! suggestions, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
+//! press (a question, a panel, the actions palette, a profile card, a menu (status, Send ▾), an enlarged share, an edit, quick reactions,
+//! suggestions, a command's form, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
 
@@ -11,36 +11,49 @@ use crate::shell::Shell;
 /// What can be open, topmost first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Layer {
+    Confirm,
     Panel,
+    Actions,
+    ProfileCard,
     StatusMenu,
+    /// The Send ▾ menu (#165).
+    SendMenu,
     CallDetails,
     EnlargedShare,
     Edit,
     QuickReactions,
-    PendingDelete,
     Suggestions,
+    /// A command's form (`/poll`): back to plain text.
+    CommandForm,
     DraftGif,
     Reply,
     Thread,
     Selection,
     Highlight,
+    /// An answer only you see, above an empty composer: the newest goes.
+    AnswerCard,
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 13] = [
+    const TOP_FIRST: [Layer; 18] = [
+        Layer::Confirm,
         Layer::Panel,
+        Layer::Actions,
+        Layer::ProfileCard,
         Layer::StatusMenu,
+        Layer::SendMenu,
         Layer::CallDetails,
         Layer::EnlargedShare,
         Layer::Edit,
         Layer::QuickReactions,
-        Layer::PendingDelete,
         Layer::Suggestions,
+        Layer::CommandForm,
         Layer::DraftGif,
         Layer::Reply,
         Layer::Thread,
         Layer::Selection,
         Layer::Highlight,
+        Layer::AnswerCard,
     ];
 }
 
@@ -52,23 +65,27 @@ pub(crate) fn topmost(open: impl Fn(Layer) -> bool) -> Option<Layer> {
 impl Shell {
     /// Close the topmost open thing. Returns whether there was one.
     pub(crate) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(layer) = topmost(|l| self.is_open(l)) else {
+        let Some(layer) = topmost(|l| self.is_open(l, cx)) else {
             return false;
         };
         match layer {
             Layer::Panel => self.close_modal(window, cx),
+            Layer::Actions => self.close_actions(window, cx),
+            Layer::ProfileCard => self.close_profile_card(window, cx),
             Layer::StatusMenu => self.status_menu.close(),
+            Layer::SendMenu => self.close_send_menu(window, cx),
             Layer::CallDetails => self.call_details.close(),
             Layer::EnlargedShare => self.enlarged_share = None,
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.reacting = None,
-            Layer::PendingDelete => self.confirm_delete = None,
+            Layer::Confirm => self.answered(crate::confirm::Answer::No, window, cx),
             Layer::Suggestions => {
                 let writing_in = self.writing_in();
                 if let Some(composer) = self.composer_mut(writing_in) {
-                    composer.stop_suggesting();
+                    composer.stop_suggesting(cx);
                 }
             }
+            Layer::CommandForm => self.close_form(self.writing_in(), cx),
             Layer::DraftGif => self.remove_draft_gif(cx),
             Layer::Reply => {
                 self.cancel_reply(self.writing_in(), cx);
@@ -76,6 +93,9 @@ impl Shell {
             Layer::Thread => self.close_thread(window, cx),
             Layer::Selection => self.clear_text_selection(),
             Layer::Highlight => self.clear_highlight(),
+            Layer::AnswerCard => {
+                self.dismiss_newest_card();
+            }
         }
         cx.notify();
         true
@@ -89,7 +109,13 @@ mod tests {
     #[test]
     fn the_topmost_open_layer_goes_first() {
         assert_eq!(topmost(|_| false), None);
-        assert_eq!(topmost(|_| true), Some(Layer::Panel));
+        assert_eq!(topmost(|_| true), Some(Layer::Confirm));
+        let open = [Layer::Panel, Layer::Confirm];
+        assert_eq!(
+            topmost(|l| open.contains(&l)),
+            Some(Layer::Confirm),
+            "a question over a dialog goes first"
+        );
         let open = [Layer::Highlight, Layer::Selection, Layer::Edit];
         assert_eq!(topmost(|l| open.contains(&l)), Some(Layer::Edit));
         let open = [Layer::Highlight, Layer::Reply, Layer::Suggestions];
@@ -105,6 +131,12 @@ mod tests {
             "the GIF above the reply it answers with"
         );
         assert_eq!(topmost(|l| l == Layer::Highlight), Some(Layer::Highlight));
+        let open = [Layer::Thread, Layer::Selection, Layer::ProfileCard];
+        assert_eq!(
+            topmost(|l| open.contains(&l)),
+            Some(Layer::ProfileCard),
+            "a profile card over the messages it was opened from"
+        );
         let open = [Layer::EnlargedShare, Layer::Edit, Layer::Selection];
         assert_eq!(
             topmost(|l| open.contains(&l)),
