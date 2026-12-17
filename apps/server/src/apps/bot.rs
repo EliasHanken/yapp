@@ -65,6 +65,14 @@ struct TokenRow {
     avatar_id: Option<Uuid>,
 }
 
+/// The token in `headers`' `Authorization: Bearer …`, if there is one.
+pub fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+}
+
 /// The bot `token` belongs to. `Unauthorized` for an unknown token (a rotated one, an
 /// uninstalled app's, a session's); `AppDisabled` while its installation is disabled or
 /// its app switched off.

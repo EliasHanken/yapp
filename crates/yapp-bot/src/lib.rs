@@ -17,10 +17,11 @@
 //! **Secrets are never printed.** [`BotToken`] and [`WebhookSecret`] have a redacting
 //! `Debug` and no `Display`; errors never carry them. Read the token from an
 //! environment variable or a `0600` file ([`BotToken::from_env`],
-//! [`BotToken::from_file`]), never from a command-line flag. One caution about logs:
-//! the WebSocket library logs frames' bytes at `trace`, and the gateway's first frame
-//! holds the token, so keep `tungstenite` at `info` or quieter (the demo bot and
-//! `yapp-cli app new`'s template do).
+//! [`BotToken::from_file`]), never from a command-line flag. The gateway sends the token
+//! in its opening request's header, never in a frame. One caution about logs: the
+//! WebSocket library logs that request, headers included, at `trace`, so keep
+//! `tungstenite` at `info` or quieter (the demo bot and `yapp-cli app new`'s template
+//! do).
 
 pub mod api;
 pub mod bot;

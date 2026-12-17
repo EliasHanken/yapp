@@ -1,5 +1,6 @@
-//! The gateway client against a scripted server: it says hello with its token, handles
-//! each event once and acks it, reconnects with backoff after a drop, resumes (an event
+//! The gateway client against a scripted server: it opens the gateway with its token in
+//! the `Authorization` header and never puts it in a frame, stops for good when the
+//! server refuses the token, handles each event once and acks it, reconnects with backoff after a drop, resumes (an event
 //! re-sent after a lost ack is acked again but not handled twice), and stops for good
 //! when its token is revoked or another connection takes over.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -11,6 +12,8 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use yapp_bot::gateway::{Options, run};
 use yapp_bot::types::{DeliveryId, EventEnvelope};
@@ -37,9 +40,28 @@ fn ready() -> BotServerFrame {
     }
 }
 
+/// Accept a connection, checking it opened with the token as its bearer.
 async fn accept(listener: &TcpListener) -> Ws {
     let (tcp, _) = listener.accept().await.unwrap();
-    tokio_tungstenite::accept_async(tcp).await.unwrap()
+    tokio_tungstenite::accept_hdr_async(tcp, |request: &Request, response: Response| {
+        let bearer = request.headers().get("authorization").unwrap();
+        assert_eq!(bearer, &format!("Bearer {TOKEN}"));
+        Ok(response)
+    })
+    .await
+    .unwrap()
+}
+
+/// Refuse the next connection with `status`, as the server does a bad token.
+async fn refuse(listener: &TcpListener, status: u16) {
+    let (tcp, _) = listener.accept().await.unwrap();
+    let refused = tokio_tungstenite::accept_hdr_async(tcp, move |_: &Request, _: Response| {
+        let mut answer = ErrorResponse::new(None);
+        *answer.status_mut() = StatusCode::from_u16(status).unwrap();
+        Err(answer)
+    })
+    .await;
+    assert!(refused.is_err());
 }
 
 async fn recv(ws: &mut Ws) -> BotClientFrame {
@@ -50,6 +72,10 @@ async fn recv(ws: &mut Ws) -> BotClientFrame {
             .expect("open")
             .unwrap();
         if let Message::Text(text) = msg {
+            assert!(
+                !text.contains(TOKEN),
+                "the token is never in a frame: {text}"
+            );
             return BotClientFrame::decode(&text).unwrap();
         }
     }
@@ -61,19 +87,14 @@ async fn send(ws: &mut Ws, frame: &BotServerFrame) {
         .unwrap();
 }
 
-async fn hello(ws: &mut Ws) {
-    match recv(ws).await {
-        BotClientFrame::Hello { token } => assert_eq!(token, TOKEN),
-        other => panic!("expected hello, got {other:?}"),
-    }
+/// The server's first frame: `ready`.
+async fn say_ready(ws: &mut Ws) {
     send(ws, &ready()).await;
 }
 
 async fn acked(ws: &mut Ws) -> DeliveryId {
-    match recv(ws).await {
-        BotClientFrame::Ack { delivery_id } => delivery_id,
-        other => panic!("expected an ack, got {other:?}"),
-    }
+    let BotClientFrame::Ack { delivery_id } = recv(ws).await;
+    delivery_id
 }
 
 async fn close_with(ws: &mut Ws, code: u16) {
@@ -109,14 +130,13 @@ async fn it_resumes_after_a_drop_without_handling_an_event_twice_and_stops_when_
 
     // 1. The server restarts before saying ready: the bot comes back.
     let mut ws = accept(&listener).await;
-    assert!(matches!(recv(&mut ws).await, BotClientFrame::Hello { .. }));
     close_with(&mut ws, close::SERVER_RESTART).await;
     drop(ws);
 
     // 2. One event, handled and acked; then the connection drops (the ack never counted).
     let first = event();
     let mut ws = accept(&listener).await;
-    hello(&mut ws).await;
+    say_ready(&mut ws).await;
     send(
         &mut ws,
         &BotServerFrame::Event {
@@ -130,7 +150,7 @@ async fn it_resumes_after_a_drop_without_handling_an_event_twice_and_stops_when_
     // 3. Resume: the server sends what it hadn't had acked, then what's new.
     let second = event();
     let mut ws = accept(&listener).await;
-    hello(&mut ws).await;
+    say_ready(&mut ws).await;
     for e in [&first, &second] {
         send(
             &mut ws,
@@ -185,7 +205,7 @@ async fn a_handler_that_fails_is_not_acked_and_runs_again_when_resent() {
 
     let e = event();
     let mut ws = accept(&listener).await;
-    hello(&mut ws).await;
+    say_ready(&mut ws).await;
     let frame = BotServerFrame::Event {
         event: Box::new(e.clone()),
     };
@@ -203,4 +223,23 @@ async fn a_handler_that_fails_is_not_acked_and_runs_again_when_resent() {
         .unwrap()
         .unwrap();
     assert!(matches!(ended, Err(Error::Replaced)), "{ended:?}");
+}
+
+#[tokio::test]
+async fn a_token_the_server_refuses_stops_the_bot() {
+    for status in [401, 403] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let bot = Bot::new(Client::new(&server, BotToken::new(TOKEN).unwrap()).unwrap());
+        let running = tokio::spawn(run(Arc::new(bot), Options::default()));
+        refuse(&listener, status).await;
+        let ended = tokio::time::timeout(Duration::from_secs(5), running)
+            .await
+            .expect("stops, no retry")
+            .unwrap();
+        assert!(
+            matches!(ended, Err(Error::TokenRefused(_))),
+            "{status}: {ended:?}"
+        );
+    }
 }

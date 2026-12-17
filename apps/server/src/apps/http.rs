@@ -33,12 +33,7 @@ impl FromRequestParts<AppState> for BotPrincipal {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
-        let token = parts
-            .headers
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or(AppError::Unauthorized)?;
+        let token = bot::bearer(&parts.headers).ok_or(AppError::Unauthorized)?;
         bot::authenticate(&state.pool, token).await
     }
 }
