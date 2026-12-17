@@ -1,0 +1,63 @@
+# Caddy in front of the YAPP server and LiveKit's signalling (ADR-0017 §2, threat model
+# T46 and T54). Installed to /etc/caddy/Caddyfile by box/setup.sh; the names come from
+# /etc/caddy/site.env (YAPP_DOMAIN, MEDIA_DOMAIN, ACME_EMAIL), read through systemd.
+#
+# Caddy docs relied on:
+# - certificates and the HTTP→HTTPS redirect are automatic: https://caddyserver.com/docs/automatic-https
+# - request_body max_size: https://caddyserver.com/docs/caddyfile/directives/request_body
+# - access logs show Authorization, Proxy-Authorization, Cookie and Set-Cookie as
+#   REDACTED unless `log_credentials` is set (it isn't):
+#   https://caddyserver.com/docs/caddyfile/directives/log
+# - log_skip: https://caddyserver.com/docs/caddyfile/directives/log_skip
+
+{
+	email {$ACME_EMAIL}
+	# No admin API on a TCP port; reloads go through systemd (`caddy reload` uses the
+	# socket below).
+	admin unix//run/caddy/admin.sock
+}
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+		-Server
+	}
+}
+
+(access_log) {
+	log {
+		output file /var/log/caddy/{args[0]}.log {
+			mode 0640
+			roll_size 50MiB
+			roll_keep 10
+			# 14 days, like journald (T54).
+			roll_keep_for 336h
+		}
+	}
+}
+
+{$YAPP_DOMAIN} {
+	import security_headers
+	import access_log yapp
+	# Invite pages carry their code in the path (beta slice 4): never log them (T52).
+	log_skip /i/*
+	# The server takes files up to 25 MiB (Config::max_attachment_bytes); a little more
+	# here, so the server itself answers "too large" with its own message.
+	request_body {
+		max_size 26MiB
+	}
+	reverse_proxy 127.0.0.1:7171
+}
+
+{$MEDIA_DOMAIN} {
+	import security_headers
+	import access_log media
+	# Signalling only: no uploads go to LiveKit.
+	request_body {
+		max_size 1MiB
+	}
+	reverse_proxy 127.0.0.1:7880
+}

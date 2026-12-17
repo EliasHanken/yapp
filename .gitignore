@@ -21,3 +21,4 @@ __pycache__/
 /.claude/settings.local.json
 # Bot projects keep their token and webhook secret here (yapp-cli app install)
 .yapp/
+deployment/hetzner/out/

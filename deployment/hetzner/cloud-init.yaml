@@ -1,0 +1,130 @@
+#cloud-config
+# First boot of the public YAPP server (beta slice 1, ADR-0017). A TEMPLATE: never pass
+# it to Hetzner as is. `render-user-data.sh` fills the @@…@@ fields into
+# out/user-data.yaml (mode 0600, git-ignored), which `hcloud server create
+# --user-data-from-file` sends once and which is then deleted.
+#
+# What this does, and nothing more: an `ops` user with the operator's SSH public key,
+# SSH keys-only and no root login, a host firewall (nftables), unattended security
+# updates, journald kept 14 days, and Tailscale joined with a one-off auth key. The
+# application (Postgres, Caddy, LiveKit, the YAPP server, backups) is set up afterwards
+# over Tailscale by box/setup.sh, so it can be reviewed and run again.
+#
+# Vendor facts here, each "to verify" unless a link is given:
+# - Tailscale's apt repository for Ubuntu 24.04: https://pkgs.tailscale.com/stable/#ubuntu-noble
+# - `tailscale up --auth-key=file:<path>`: https://tailscale.com/kb/1241/tailscale-up
+# - That user-data stays readable from inside the server through the metadata service
+#   (to verify). So the Tailscale key must be ONE-OFF and short-lived: once used, it is
+#   worth nothing (threat model T50).
+
+hostname: @@HOSTNAME@@
+preserve_hostname: false
+
+users:
+  - name: ops
+    gecos: YAPP operator
+    groups: [sudo]
+    shell: /bin/bash
+    # No password at all: sudo without one, sign-in only with the key below.
+    lock_passwd: true
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - @@OPS_SSH_PUBLIC_KEY@@
+
+disable_root: true
+ssh_pwauth: false
+
+package_update: true
+package_upgrade: true
+packages:
+  - nftables
+  - unattended-upgrades
+  - curl
+  - ca-certificates
+  - gnupg
+
+write_files:
+  # SSH: keys only, no root, and the port is closed to the internet twice over (the
+  # Hetzner firewall has no rule for 22; nftables below accepts it only on tailscale0).
+  - path: /etc/ssh/sshd_config.d/10-yapp.conf
+    permissions: "0644"
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PubkeyAuthentication yes
+      AllowUsers ops
+      X11Forwarding no
+      AllowAgentForwarding no
+      MaxAuthTries 3
+
+  # The host firewall, in its own table, so reloading it never touches the rules
+  # Tailscale adds for itself. The Hetzner Cloud firewall (firewall-rules.json) is the
+  # first wall; this is the second, and the one that still holds if the first is
+  # detached by mistake.
+  - path: /etc/nftables.conf
+    permissions: "0644"
+    content: |
+      #!/usr/sbin/nft -f
+      table inet yapp_filter
+      delete table inet yapp_filter
+      table inet yapp_filter {
+        chain input {
+          type filter hook input priority 0; policy drop;
+          ct state established,related accept
+          ct state invalid drop
+          iif "lo" accept
+          # Operators, over Tailscale only (SSH included).
+          iifname "tailscale0" accept
+          meta l4proto { icmp, ipv6-icmp } accept
+          # 80 only for ACME challenges and the redirect to 443 (Caddy).
+          tcp dport { 80, 443 } accept
+          # LiveKit: ICE over TCP, and its documented ICE/UDP range
+          # (https://docs.livekit.io/home/self-hosting/ports-firewall/).
+          tcp dport 7881 accept
+          udp dport 50000-60000 accept
+        }
+        chain forward {
+          type filter hook forward priority 0; policy drop;
+        }
+      }
+
+  # Security updates by themselves; reboots stay with a person (ADR-0017 §6).
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    permissions: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+  - path: /etc/apt/apt.conf.d/52yapp-unattended
+    permissions: "0644"
+    content: |
+      Unattended-Upgrade::Automatic-Reboot "false";
+      Unattended-Upgrade::Remove-Unused-Dependencies "true";
+
+  # Logs hold IP addresses, which are personal data: 14 days (threat model T54).
+  - path: /etc/systemd/journald.conf.d/10-yapp.conf
+    permissions: "0644"
+    content: |
+      [Journal]
+      MaxRetentionSec=14day
+      SystemMaxUse=1G
+
+  # The one-off Tailscale key. Deleted as soon as `tailscale up` has used it.
+  - path: /root/tailscale-authkey
+    permissions: "0600"
+    owner: root:root
+    content: |
+      @@TAILSCALE_AUTHKEY@@
+
+runcmd:
+  - [systemctl, enable, --now, nftables]
+  - [nft, -f, /etc/nftables.conf]
+  - [systemctl, restart, ssh]
+  - [systemctl, restart, systemd-journald]
+  - [sh, -c, "install -d -m 0755 /usr/share/keyrings"]
+  - [sh, -c, "curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg"]
+  - [sh, -c, "curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list -o /etc/apt/sources.list.d/tailscale.list"]
+  - [sh, -c, "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y tailscale"]
+  - [systemctl, enable, --now, tailscaled]
+  - [sh, -c, "tailscale up --auth-key=file:/root/tailscale-authkey --hostname=@@HOSTNAME@@ --advertise-tags=tag:yapp-server"]
+  - [shred, -u, /root/tailscale-authkey]

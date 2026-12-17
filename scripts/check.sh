@@ -10,6 +10,7 @@ cd "$(dirname "$0")/.."
 export DATABASE_URL="${DATABASE_URL:-postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp}"
 
 echo "==> libwebrtc"; scripts/libwebrtc.sh >/dev/null   # fetched once, SHA-256 checked
+echo "==> deployment"; deployment/hetzner/check.sh
 echo "==> fmt";    cargo fmt --all --check
 echo "==> clippy"; cargo clippy --workspace --all-targets -- -D warnings
 echo "==> deny";   cargo deny check

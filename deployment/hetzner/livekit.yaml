@@ -1,0 +1,29 @@
+# LiveKit on the public server (ADR-0017 §2). Installed to /etc/livekit/livekit.yaml by
+# box/setup.sh. No secrets here: the API key and secret come from LIVEKIT_KEYS in
+# /etc/livekit/keys.env.
+#
+# Ports, from https://docs.livekit.io/home/self-hosting/ports-firewall/ and LiveKit's
+# config-sample.yaml:
+# - 7880: the API and signalling WebSocket. Reached only through Caddy on 443 (the
+#   firewalls don't open it).
+# - 7881/tcp: ICE over TCP, when a network blocks UDP.
+# - 50000-60000/udp: ICE over UDP; each participant uses two ports.
+# TURN stays off (it would want 443 too, which Caddy holds). People on networks that
+# allow only TCP 443 can't join calls yet: a known gap, to revisit with TURN/TLS.
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 60000
+  # Hetzner Cloud servers carry their public address on the interface (to verify), so no
+  # STUN lookup to a third party is needed to learn it.
+  use_external_ip: false
+logging:
+  level: info
+# As docs/self-hosting.md requires: removal voids the tokens a person holds, and the
+# speaking indicator follows the voice.
+token_revocation:
+  enabled: true
+audio:
+  update_interval: 100
+  smooth_intervals: 1

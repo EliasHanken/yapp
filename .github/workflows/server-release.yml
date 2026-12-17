@@ -1,0 +1,83 @@
+# Builds the YAPP server for the public server (beta slice 1, ADR-0017 §6) and publishes
+# it as a GitHub release `server-v<version>`, with its SHA-256 in the run's summary.
+# deployment/hetzner/box/deploy.sh checks that SHA-256, copied by a person from this
+# summary, so a file swapped on the release page later doesn't deploy.
+#
+# Started by hand only (Actions → server-release → Run workflow). Untested until its
+# first run: check the summary and the asset's name against box/deploy.sh then.
+name: server-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, such as 0.0.2 (the release is tagged server-v0.0.2)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and publish the server
+    # The same Ubuntu as the server (ADR-0017), so the binary links the same glibc.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
+            || { echo "a version looks like 0.0.2" >&2; exit 1; }
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Build
+        env:
+          # Read by the server at compile time for Settings → About (#214).
+          YAPP_BUILD_COMMIT: ${{ github.sha }}
+        run: cargo build --release --locked -p yapp-server
+      - name: Package
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          asset="yapp-server-$VERSION-$(uname -m)-linux.tar.gz"
+          stage=$(mktemp -d)
+          install -m 0755 target/release/yapp-server "$stage/yapp-server"
+          mkdir -p "$stage/scripts/lib" "$stage/deployment"
+          install -m 0755 scripts/backup.sh scripts/restore.sh "$stage/scripts/"
+          install -m 0644 scripts/lib/pg.sh "$stage/scripts/lib/"
+          cp -R deployment/hetzner "$stage/deployment/"
+          rm -rf "$stage/deployment/hetzner/out"
+          tar -C "$stage" -czf "$asset" .
+          sha=$(sha256sum "$asset" | cut -d' ' -f1)
+          echo "ASSET=$asset" >> "$GITHUB_ENV"
+          echo "SHA=$sha" >> "$GITHUB_ENV"
+          {
+            echo "### server-v$VERSION"
+            echo
+            echo "| Asset | SHA-256 |"
+            echo "|---|---|"
+            echo "| \`$asset\` | \`$sha\` |"
+            echo
+            echo "Deploy: \`sudo deployment/hetzner/box/deploy.sh server-v$VERSION $sha\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh release create "server-v$VERSION" "$ASSET" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Server $VERSION" \
+            --notes "The YAPP server for deployment/hetzner. SHA-256 of $ASSET: $SHA (also in the workflow run's summary)."
