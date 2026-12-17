@@ -1002,10 +1002,12 @@ async fn muting_while_the_join_is_on_its_way_stays_muted(pool: PgPool) {
 async fn the_last_of_quick_changes_wins(pool: PgPool) {
     let (env, proxy, _engine, alice, bob) = held_back(pool).await;
     let lounge = voice_channel(&env, &alice).await;
+    let trail = Trail::of(&alice, lounge);
     alice.join_voice(lounge).await.unwrap();
     assert!(state_becomes(&alice, CallState::Connected).await);
 
     proxy.set_holding_downstream(true);
+    trail.mark("holding");
     let muting = tokio::spawn({
         let alice = alice.clone();
         async move { alice.set_self_mute(true).await }
@@ -1015,6 +1017,7 @@ async fn the_last_of_quick_changes_wins(pool: PgPool) {
         eventually(T, muted).await,
         "the server has the mute, unanswered"
     );
+    trail.mark("bob sees muted; unmuting");
     let unmuting = tokio::spawn({
         let alice = alice.clone();
         async move { alice.set_self_mute(false).await }
@@ -1025,22 +1028,81 @@ async fn the_last_of_quick_changes_wins(pool: PgPool) {
         Some((true, false)),
         "the unmute waits for the mute's answer"
     );
+    trail.mark("releasing");
     proxy.set_holding_downstream(false);
     muting.await.unwrap().unwrap();
+    trail.mark("muting done");
     unmuting.await.unwrap().unwrap();
+    trail.mark("unmuting done");
     let unmuted = || async {
         seen_by(&bob, &alice, lounge) == Some((false, false))
             && alice.voice_choice() == VoiceChoice::default()
     };
     assert!(
         eventually(T, unmuted).await,
-        "where you ended: bob sees {:?} (bob {:?}, seats known {}); alice {:?}: {}",
+        "where you ended: bob sees {:?} (bob {:?}, seats known {}); alice {:?}: {}\n{}",
         seen_by(&bob, &alice, lounge),
         bob.connection(),
         bob.voice_known(),
         alice.connection(),
-        alice.voice_debug()
+        alice.voice_debug(),
+        trail.dump()
     );
+}
+
+/// What a device held of its voice after each of its events, and when, for a failing
+/// test to print.
+struct Trail {
+    start: tokio::time::Instant,
+    lines: Arc<Mutex<Vec<String>>>,
+}
+
+impl Trail {
+    fn of(c: &ClientHandle, room: ChannelId) -> Trail {
+        let start = tokio::time::Instant::now();
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let mut events = c.events();
+        let (c, held) = (c.clone(), lines.clone());
+        let names = [(c.user().id.to_string(), "me"), (room.to_string(), "room")];
+        tokio::spawn(async move {
+            let mut last = String::new();
+            loop {
+                let event = match events.recv().await {
+                    Ok(e) => format!("{e:?}"),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        format!("lagged {n}")
+                    }
+                    Err(_) => return,
+                };
+                let mut now = format!("{:?} {}", c.connection(), c.voice_debug());
+                for (id, name) in &names {
+                    now = now.replace(id.as_str(), name);
+                }
+                for (long, short) in [("VoiceChoice ", ""), ("VoiceStateDto ", "")] {
+                    now = now.replace(long, short);
+                }
+                if now != last {
+                    let ms = start.elapsed().as_millis();
+                    let event: String = event.chars().take(40).collect();
+                    held.lock().unwrap().push(format!("{ms:>6} {event}: {now}"));
+                    last = now;
+                }
+            }
+        });
+        Trail { start, lines }
+    }
+
+    fn mark(&self, what: &str) {
+        let ms = self.start.elapsed().as_millis();
+        self.lines
+            .lock()
+            .unwrap()
+            .push(format!("{ms:>6} -- {what}"));
+    }
+
+    fn dump(&self) -> String {
+        self.lines.lock().unwrap().join("\n")
+    }
 }
 
 /// Whether no call `engine` placed ever sent from the microphone.
