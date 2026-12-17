@@ -6,7 +6,7 @@
 //! out offline too, and what's typed and not sent is kept as the thread's draft.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, ExternalPaths, Focusable as _, FontWeight,
+    AnyElement, AppContext as _, Context, ExternalPaths, FocusHandle, Focusable as _, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, list,
     prelude::FluentBuilder as _, px,
@@ -37,6 +37,48 @@ const PANEL_WIDTH: f32 = 400.0;
 
 /// Under the thread's composer, while "Also send" isn't offered.
 const HINT: &str = "Replies stay in the thread";
+
+/// Where focus goes back to when a thread closes: the summary button under its root,
+/// in the channel, so a keyboard user carries on from where they opened it.
+pub(crate) struct ThreadReturn {
+    /// The root's row (its local id), set when its thread opens.
+    root: Option<i64>,
+    /// Tracked by that row's summary button.
+    pub(crate) focus: FocusHandle,
+}
+
+impl ThreadReturn {
+    pub(crate) fn new(focus: FocusHandle) -> Self {
+        Self { root: None, focus }
+    }
+
+    pub(crate) fn opened(&mut self, root: i64) {
+        self.root = Some(root);
+    }
+
+    /// Whether the summary under row `local_id` is the one to come back to.
+    pub(crate) fn is(&self, local_id: i64) -> bool {
+        self.root == Some(local_id)
+    }
+
+    /// Where focus goes as the thread closes, given where the channel shows each row.
+    pub(crate) fn on_close(&self, position_of: impl FnOnce(i64) -> Option<usize>) -> AfterClose {
+        match self.root.and_then(position_of) {
+            Some(ix) => AfterClose::Summary(ix),
+            None => AfterClose::Composer,
+        }
+    }
+}
+
+/// Where focus lands when a thread closes.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AfterClose {
+    /// The summary under the root, at this row of the channel (scrolled into view).
+    Summary(usize),
+    /// The channel's composer: the root's summary isn't shown in the channel (it's
+    /// scrolled out of what's held, or has no replies left).
+    Composer,
+}
 
 pub(crate) struct ThreadPanel {
     pub(crate) channel: ChannelId,
@@ -90,6 +132,7 @@ impl Shell {
             return;
         }
         self.leave_thread(cx);
+        self.thread_return.opened(root.local_id);
         let view = match self.client.open_thread(channel, root_id) {
             Ok(view) => view,
             Err(e) => {
@@ -268,7 +311,24 @@ impl Shell {
     pub(crate) fn close_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_thread(cx);
         self.writing_in = ComposeTarget::Channel;
-        self.focus_composer(window, cx);
+        let mut list = self.list.as_mut();
+        // Only where its summary is drawn: a thread whose replies were all deleted
+        // meanwhile has none to focus.
+        let after = self.thread_return.on_close(|root| {
+            let l = list.as_deref_mut()?;
+            let ix = l.view.position_of(root).ok().flatten()?;
+            l.row(ix)
+                .and_then(|r| r.thread)
+                .is_some_and(|t| t.reply_count > 0)
+                .then_some(ix)
+        });
+        match (after, list) {
+            (AfterClose::Summary(ix), Some(list)) => {
+                crate::list_scroll::reveal(&list.state, ix);
+                window.focus(&self.thread_return.focus, cx);
+            }
+            _ => self.focus_composer(window, cx),
+        }
         cx.notify();
     }
 
@@ -376,6 +436,7 @@ impl Shell {
         let state = panel.list.state.clone();
         let replies = panel.list.len();
         let root = panel.root_row.clone();
+        let name = SharedString::from(crate::thread_summary::panel_name(root.as_ref()));
         let header = div()
             .flex_none()
             .flex()
@@ -431,8 +492,8 @@ impl Shell {
         Some(
             div()
                 .id("thread-panel")
-                .role(Role::Complementary)
-                .aria_label("Thread")
+                .role(Role::Region)
+                .aria_label(name)
                 // Files dropped here go with the next reply.
                 .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                     this.add_files(ComposeTarget::Thread, paths.paths().iter().cloned(), cx)
@@ -593,5 +654,29 @@ impl Shell {
                 None => div().text_color(c.muted).child(HINT).into_any_element(),
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Slice 8: closing a thread takes focus back to the summary under its root when
+    /// the channel shows that row, else to the channel's composer.
+    #[gpui::test]
+    fn closing_a_thread_returns_to_its_summary(cx: &mut gpui::TestAppContext) {
+        let mut back = cx.update(|cx| ThreadReturn::new(cx.focus_handle()));
+        assert_eq!(
+            back.on_close(|_| Some(3)),
+            AfterClose::Composer,
+            "none opened"
+        );
+        back.opened(42);
+        assert!(back.is(42) && !back.is(7));
+        assert_eq!(
+            back.on_close(|id| (id == 42).then_some(5)),
+            AfterClose::Summary(5)
+        );
+        assert_eq!(back.on_close(|_| None), AfterClose::Composer, "not shown");
     }
 }

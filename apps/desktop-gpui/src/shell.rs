@@ -293,6 +293,9 @@ pub struct Shell {
     inspector: bool,
     focus: FocusHandle,
     pub(crate) list_focus: FocusHandle,
+    /// The summary under the message whose thread was opened last, which takes focus
+    /// back when the thread closes.
+    pub(crate) thread_return: crate::thread_panel::ThreadReturn,
     pub(crate) tz: TimeZone,
     loading_older: bool,
     history_complete: HashSet<ChannelId>,
@@ -488,6 +491,7 @@ impl Shell {
             inspector: true,
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle(),
+            thread_return: crate::thread_panel::ThreadReturn::new(cx.focus_handle()),
             tz: TimeZone::system(),
             loading_older: false,
             history_complete: HashSet::new(),

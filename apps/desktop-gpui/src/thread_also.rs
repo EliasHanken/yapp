@@ -4,18 +4,12 @@
 //! server that takes it (`threads.also.v1`), and not while the reply quotes one only in
 //! the thread, which the channel can't show.
 
-use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Toggled, div,
-    prelude::FluentBuilder as _, px,
-};
+use gpui::{AnyElement, Context, IntoElement as _, StatefulInteractiveElement as _};
 use yapp_client_core::cache::{MessageView, Timeline};
 
 use crate::composer::ComposeTarget;
 use crate::shell::Shell;
-use crate::theme::Theme;
-use crate::ui::check_box::check_box;
-use crate::ui::focus::reachable;
+use crate::ui::check_box::check_row;
 
 /// The checkbox's state for the open thread.
 #[derive(Debug, Default)]
@@ -87,38 +81,15 @@ impl Shell {
         {
             return None;
         }
-        let t = self.theme;
-        let c = t.colors;
-        let checked = panel.also.checked();
         let label = format!("Also send to {}", self.place_name(panel.channel));
         Some(
-            div()
-                .id("also-send")
-                .role(Role::CheckBox)
-                .aria_label(SharedString::from(label.clone()))
-                .aria_toggled(if checked {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                })
-                .map(reachable)
-                .flex()
-                .items_center()
-                .gap(Theme::space(2))
-                .px(px(2.0))
-                .rounded(px(t.radius.sm))
-                .cursor_pointer()
-                .text_color(if checked { c.text } else { c.muted })
-                .hover(|s| s.text_color(c.text))
-                .focus_visible(|s| s.bg(c.hover))
+            check_row("also-send", label, panel.also.checked(), &self.theme)
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(panel) = this.thread.as_mut() {
                         panel.also.toggle();
                         cx.notify();
                     }
                 }))
-                .child(check_box(&t, checked))
-                .child(label)
                 .into_any_element(),
         )
     }
