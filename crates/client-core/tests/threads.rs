@@ -1466,11 +1466,122 @@ async fn the_followed_list_replaces_what_was_held_and_counts_unread() {
         root: with(&b, summary(&b, 2, &[&f.bob], 1)),
         read_seq: seq(1),
     };
-    f.cache.replace_followed(vec![listed]).await.unwrap();
+    f.cache
+        .replace_followed(vec![listed], &Default::default())
+        .await
+        .unwrap();
     let list = f.cache.followed_threads(f.me.id).unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!((list[0].root_id, list[0].unread), (b.id, 1));
     assert!(!f.cache.thread_follow(a.id).unwrap().unwrap().following);
+}
+
+/// Review of #230: on a server without follows, reading a thread here mustn't take
+/// you out of a thread you're in (its catch-up), nor badge anything.
+#[tokio::test]
+async fn a_local_read_mark_keeps_you_in_a_thread() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    let with = MessageDto {
+        thread: Some(summary(&root, 3, &[&f.bob], 1)),
+        ..root.clone()
+    };
+    f.cache
+        .apply_messages(vec![with, reply(&root, 1, &f.me, "mine")])
+        .await
+        .unwrap();
+    assert_eq!(f.cache.threads_behind(f.me.id).unwrap(), [(f.x, root.id)]);
+    assert_eq!(
+        f.cache.mark_thread_read_to_newest(root.id).await.unwrap(),
+        Some(seq(1))
+    );
+    assert_eq!(
+        f.cache.threads_behind(f.me.id).unwrap(),
+        [(f.x, root.id)],
+        "still yours to catch up"
+    );
+    let held = f.cache.thread_follow(root.id).unwrap().unwrap();
+    assert!(!held.following, "not followed by reading");
+    assert_eq!(f.cache.thread_unread(root.id, f.me.id).unwrap(), 0);
+}
+
+/// Review of #230: the server lists only the newest threads you follow; a full list
+/// leaves older follows alone, and threads whose state changed during the fetch keep it.
+#[tokio::test]
+async fn a_full_followed_list_or_a_change_meanwhile_keeps_what_it_cant_see() {
+    let f = fixture().await;
+    let old = msg(f.x, 1, &f.bob, "old");
+    let raced = msg(f.x, 2, &f.bob, "raced");
+    f.cache
+        .apply_messages(vec![
+            MessageDto {
+                thread: Some(summary(&old, 1, &[&f.bob], 1)),
+                ..old.clone()
+            },
+            MessageDto {
+                thread: Some(summary(&raced, 1, &[&f.bob], 1)),
+                ..raced.clone()
+            },
+        ])
+        .await
+        .unwrap();
+    for m in [&old, &raced] {
+        f.cache.apply_thread_state(state(m, true, 0)).await.unwrap();
+    }
+    // A full page of newer threads.
+    let listed: Vec<FollowedThreadDto> = (0..yapp_protocol::http::MAX_FOLLOWED_LISTED)
+        .map(|i| {
+            let m = msg(f.y, i as i64 + 1, &f.bob, "newer");
+            let mut t = summary(&m, 1, &[&f.bob], 1);
+            t.last_reply_at = old.created_at + time::Duration::days(1);
+            FollowedThreadDto {
+                root: MessageDto {
+                    thread: Some(t),
+                    ..m
+                },
+                read_seq: seq(0),
+            }
+        })
+        .collect();
+    f.cache
+        .replace_followed(listed, &Default::default())
+        .await
+        .unwrap();
+    assert!(
+        f.cache.thread_follow(old.id).unwrap().unwrap().following,
+        "older than the oldest listed: unknown, kept"
+    );
+    // A short list is the whole truth, except for what changed while it was fetched.
+    let meanwhile = [raced.id].into_iter().collect();
+    f.cache
+        .replace_followed(Vec::new(), &meanwhile)
+        .await
+        .unwrap();
+    assert!(!f.cache.thread_follow(old.id).unwrap().unwrap().following);
+    assert!(f.cache.thread_follow(raced.id).unwrap().unwrap().following);
+}
+
+/// Review of #230: a thread followed before its summary is held is listed too, last.
+#[tokio::test]
+async fn a_followed_thread_without_a_summary_is_listed_last() {
+    let f = fixture().await;
+    let known = msg(f.x, 1, &f.bob, "known");
+    f.cache
+        .apply_messages(vec![MessageDto {
+            thread: Some(summary(&known, 1, &[&f.bob], 1)),
+            ..known.clone()
+        }])
+        .await
+        .unwrap();
+    let unknown = msg(f.x, 2, &f.bob, "unknown");
+    for m in [&unknown, &known] {
+        f.cache.apply_thread_state(state(m, true, 0)).await.unwrap();
+    }
+    let listed: Vec<MessageId> = (f.cache.followed_threads(f.me.id).unwrap())
+        .iter()
+        .map(|t| t.root_id)
+        .collect();
+    assert_eq!(listed, [known.id, unknown.id]);
 }
 
 /// Slice 6b: a thread you follow counts others' replies after your read mark, on every
@@ -1534,8 +1645,11 @@ async fn a_followed_thread_counts_new_replies_until_read_on_every_device(pool: P
         })
         .await
     );
-    phone.refresh_thread(ch, root).await.unwrap();
-    assert_eq!(phone.thread_unread(root).unwrap(), 1);
+    // Review of #230: a thread followed meanwhile is caught up by itself.
+    assert!(
+        eventually(T, || async { phone.thread_unread(root).unwrap() == 1 }).await,
+        "the phone fetched the reply without opening the thread"
+    );
 
     // Reading it on the desktop clears it on the phone too.
     alice.read_thread(ch, root).await.unwrap();

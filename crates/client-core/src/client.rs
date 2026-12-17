@@ -481,6 +481,7 @@ impl ClientHandle {
             server_threads: Default::default(),
             server_threads_also: Default::default(),
             server_thread_follows: Default::default(),
+            follow_fetch: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),
             thread_catch_up: Default::default(),

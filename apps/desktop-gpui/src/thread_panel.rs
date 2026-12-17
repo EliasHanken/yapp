@@ -165,6 +165,21 @@ impl Shell {
             also: AlsoSend::default(),
             _subs: subs,
         });
+        // Scrolling down to the newest replies of a followed thread with some unread
+        // reads them, as a channel's do.
+        if let Some(panel) = &self.thread {
+            panel
+                .list
+                .state
+                .set_scroll_handler(crate::list_scroll::after_scroll(
+                    cx.entity().downgrade(),
+                    move |s: &mut Self, _, cx| {
+                        if s.followed.of(root_id) > 0 {
+                            s.read_thread_if_watching(cx);
+                        }
+                    },
+                ));
+        }
         self.restore_thread_draft(cx);
         self.client.show_thread(Some((channel, root_id)));
         self.fetch_thread(channel, root_id, cx);

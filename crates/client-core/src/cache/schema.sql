@@ -148,7 +148,8 @@ CREATE INDEX messages_thread_author ON messages (thread_root, author_id)
 CREATE TABLE thread_follows (
     root_id    BLOB PRIMARY KEY,
     channel_id BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
-    following  INTEGER NOT NULL DEFAULT 0,
+    -- NULL until the server says (a read mark kept only here).
+    following  INTEGER,
     read_seq   INTEGER NOT NULL DEFAULT 0
 );
 

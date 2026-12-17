@@ -3,6 +3,8 @@
 //! copy, kept by `thread.state` frames and the list fetched on connecting, and counts a
 //! followed thread's unread replies from the replies it holds.
 
+use std::collections::HashSet;
+use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
 use yapp_domain::{ChannelId, MessageId};
@@ -13,27 +15,86 @@ use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::Result;
 
+/// The threads whose state a `thread.state` changed while the followed list was on its
+/// way: the list, older than that, mustn't undo it.
+#[derive(Default)]
+pub(crate) struct Meanwhile(Mutex<Option<HashSet<MessageId>>>);
+
+impl Meanwhile {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<HashSet<MessageId>>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn start(&self) {
+        self.lock().get_or_insert_with(HashSet::new);
+    }
+
+    fn note(&self, root: MessageId) {
+        if let Some(changed) = self.lock().as_mut() {
+            changed.insert(root);
+        }
+    }
+
+    fn finish(&self) -> HashSet<MessageId> {
+        self.lock().take().unwrap_or_default()
+    }
+}
+
 impl Shared {
     fn follows_changed(&self) {
         let _ = self.events.send(ClientEvent::ThreadFollowsChanged);
     }
 
-    /// Your state in a thread changed (here or on another device).
+    /// Your state in a thread changed (here or on another device). A thread you now
+    /// follow is caught up, as one you're in is.
     pub(crate) async fn thread_state(&self, state: ThreadStateDto) -> Result<()> {
+        self.follow_fetch.note(state.root_id);
+        let (channel, root, following) = (state.channel_id, state.root_id, state.following);
         if self.cache.apply_thread_state(state).await? {
             self.follows_changed();
+            if following {
+                self.catch_up_followed(channel, root)?;
+            }
         }
         Ok(())
     }
 
     /// Fetch the threads you follow (on connecting: changes made meanwhile weren't
-    /// heard), with their roots and summaries.
+    /// heard), with their roots and summaries, and catch those behind up.
     pub(crate) async fn refresh_followed(&self) -> Result<()> {
-        let listed = self.api.followed_threads().await?;
+        self.follow_fetch.start();
+        let listed = match self.api.followed_threads().await {
+            Ok(listed) => listed,
+            Err(e) => {
+                self.follow_fetch.finish();
+                return Err(e.into());
+            }
+        };
+        let threads: Vec<(ChannelId, MessageId)> = listed
+            .iter()
+            .map(|t| (t.root.channel_id, t.root.id))
+            .collect();
         let roots = listed.iter().map(|t| t.root.clone()).collect();
         self.cache.apply_messages(roots).await?;
-        self.cache.replace_followed(listed).await?;
+        let meanwhile = self.follow_fetch.finish();
+        self.cache.replace_followed(listed, &meanwhile).await?;
         self.follows_changed();
+        for (channel, root) in threads {
+            crate::threads::summary_arrived(self, channel, root);
+        }
+        Ok(())
+    }
+
+    /// Queue the thread under `root` to be caught up if it's behind, or if not even
+    /// its summary is held.
+    fn catch_up_followed(&self, channel: ChannelId, root: MessageId) -> Result<()> {
+        if self.cache.thread_cursor(root)?.is_none() {
+            self.lock_catch_up().want((channel, root));
+        } else {
+            crate::threads::summary_arrived(self, channel, root);
+        }
         Ok(())
     }
 }

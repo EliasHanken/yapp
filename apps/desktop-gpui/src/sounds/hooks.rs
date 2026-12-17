@@ -110,8 +110,9 @@ impl Shell {
         let Some(mention) = self.newest_mention() else {
             return false;
         };
+        // Noted only here, so another thread's or channel's check doesn't use it up.
         let here = mention.message.thread_root == Some(root);
-        self.sounds.note_mention(Some(mention.message.local_id)) && here
+        here && self.sounds.note_mention(Some(mention.message.local_id))
     }
 
     /// Whether `channel` is a direct or group conversation, and whether you muted it.
@@ -143,7 +144,8 @@ impl Shell {
         };
         let read_to = self.client.read_up_to(channel).unwrap_or_default();
         let unread = mention.channel_id == channel && mention.message.seq > Some(read_to);
-        self.sounds.note_mention(Some(mention.message.local_id)) && unread
+        // Noted only when it's this one, so a thread's check doesn't use it up.
+        unread && self.sounds.note_mention(Some(mention.message.local_id))
     }
 
     /// Leaving the window: mentions so far were seen (or could have been), so only

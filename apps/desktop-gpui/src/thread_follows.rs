@@ -38,15 +38,23 @@ impl ThreadUnread {
     pub fn held(client: &ClientHandle) -> Self {
         let mut held = Self::default();
         match client.followed_threads() {
-            Ok(list) => held.set(&list),
+            Ok(list) => {
+                held.set(&list);
+            }
             Err(e) => log::warn!("reading followed threads: {e}"),
         }
         held
     }
 
-    /// Take the followed threads as listed now.
-    pub fn set(&mut self, followed: &[FollowedThread]) {
+    /// Take the followed threads as listed now. Returns those whose unread rose (a new
+    /// reply, or a thread just followed with replies waiting), with what they had.
+    pub fn set(&mut self, followed: &[FollowedThread]) -> Vec<(ChannelId, MessageId, u32)> {
+        let rose = (followed.iter())
+            .filter(|t| t.unread > self.of(t.root_id))
+            .map(|t| (t.channel_id, t.root_id, self.of(t.root_id)))
+            .collect();
         self.by_root = followed.iter().map(|t| (t.root_id, t.unread)).collect();
+        rose
     }
 
     /// Whether the thread under `root` is followed.
@@ -105,31 +113,30 @@ impl Shell {
         !self.fixture && self.client.server_has_thread_follows()
     }
 
-    /// Re-read the followed threads and their unread replies.
-    pub(crate) fn follows_changed(&mut self) {
-        self.followed = ThreadUnread::held(&self.client);
-    }
-
-    /// A thread's replies changed: count them again, read it if it's open before you,
-    /// and sound if a followed thread has a new reply for you.
-    pub(crate) fn thread_replies_changed(
-        &mut self,
-        channel: ChannelId,
-        root: MessageId,
-        cx: &mut Context<Self>,
-    ) {
-        let before = self.followed.of(root);
-        self.follows_changed();
+    /// Re-read the followed threads and their unread replies: a thread's replies or
+    /// your follows changed. Sounds for a followed thread with a new reply for you,
+    /// whichever came first, the reply or the follow (a mention's).
+    pub(crate) fn follows_changed(&mut self, cx: &mut Context<Self>) {
+        let rose = match self.client.followed_threads() {
+            Ok(list) => self.followed.set(&list),
+            Err(e) => {
+                log::warn!("reading followed threads: {e}");
+                Vec::new()
+            }
+        };
         self.read_thread_if_watching(cx);
-        self.thread_sound(channel, root, before);
+        for (channel, root, before) in rose {
+            self.thread_sound(channel, root, before);
+        }
     }
 
-    /// Read the open thread up to its newest reply while you're looking at it.
+    /// Read the open thread up to its newest reply while you're looking at it: the
+    /// window in front and its replies scrolled to the bottom.
     pub(crate) fn read_thread_if_watching(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.thread.as_ref() else {
             return;
         };
-        if !self.window_active || self.fixture {
+        if !self.window_active || self.fixture || !panel.list.state.is_following_tail() {
             return;
         }
         let (client, channel, root) = (self.client.clone(), panel.channel, panel.root);
@@ -177,7 +184,7 @@ impl Shell {
                     "Couldn't unfollow the thread"
                 };
                 match result {
-                    Ok(Ok(())) => this.follows_changed(),
+                    Ok(Ok(())) => this.follows_changed(cx),
                     Ok(Err(e)) => this.show_failure(Some(what), &e, cx),
                     Err(e) => this.show_problem(format!("{what}: {e}")),
                 }
@@ -298,6 +305,35 @@ mod tests {
         held.set(&[read]);
         assert_eq!(held.of(unread.root_id), 0, "unfollowed since");
         assert_eq!(held.threads_with_unread(), 0);
+    }
+
+    /// Review of #230: a reply that arrives before you follow its thread (a mention's
+    /// follow comes after it) is still news once the follow lands: its unread rose.
+    #[test]
+    fn the_threads_whose_unread_rose_are_news() {
+        let (quiet, busy) = (followed(1), followed(2));
+        let mut held = ThreadUnread::default();
+        assert_eq!(
+            held.set(std::slice::from_ref(&quiet)),
+            [(quiet.channel_id, quiet.root_id, 0)]
+        );
+        let more = FollowedThread {
+            unread: 3,
+            ..busy.clone()
+        };
+        let rose = held.set(&[quiet.clone(), more]);
+        assert_eq!(
+            rose,
+            [(busy.channel_id, busy.root_id, 0)],
+            "newly followed, unread"
+        );
+        assert_eq!(
+            held.set(std::slice::from_ref(&quiet)),
+            [],
+            "fewer is no news"
+        );
+        let read = FollowedThread { unread: 0, ..quiet };
+        assert_eq!(held.set(&[read]), []);
     }
 
     #[test]

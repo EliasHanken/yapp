@@ -77,6 +77,8 @@ pub(crate) struct Shared {
     pub(crate) server_threads_also: std::sync::atomic::AtomicBool,
     /// Whether it keeps thread follows and read marks (`threads.follow.v1`).
     pub(crate) server_thread_follows: std::sync::atomic::AtomicBool,
+    /// Thread states that came while the followed list was being fetched.
+    pub(crate) follow_fetch: crate::follows::Meanwhile,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
     /// until known, or when the server wasn't told.
     pub(crate) public_origin: std::sync::Mutex<Option<String>>,

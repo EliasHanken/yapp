@@ -340,7 +340,7 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
                  CREATE TABLE thread_follows (
                      root_id   BLOB PRIMARY KEY,
                      channel_id BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
-                     following INTEGER NOT NULL DEFAULT 0,
+                     following INTEGER,
                      read_seq  INTEGER NOT NULL DEFAULT 0
                  );
                  PRAGMA user_version = 25;

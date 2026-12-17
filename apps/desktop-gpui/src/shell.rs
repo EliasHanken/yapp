@@ -619,10 +619,11 @@ impl Shell {
                 {
                     self.refresh_thread_list();
                 }
-                self.thread_replies_changed(channel_id, root, cx);
+                // Its unread, your read mark, and a sound if it's news for you.
+                self.follows_changed(cx);
             }
             // Summary lines' dots and the Threads count are read while rendering.
-            Some(ClientEvent::ThreadFollowsChanged) => self.follows_changed(),
+            Some(ClientEvent::ThreadFollowsChanged) => self.follows_changed(cx),
             // Names and pictures on messages come from the cache: re-read what's shown.
             Some(ClientEvent::UserChanged { .. }) => {
                 self.channel_members.forget();
@@ -711,7 +712,7 @@ impl Shell {
             }
             Some(ClientEvent::ChannelsChanged) | None => {
                 if ev.is_none() {
-                    self.follows_changed();
+                    self.follows_changed(cx);
                 }
                 // Who can read a channel may have changed with it.
                 self.channel_members.forget();
