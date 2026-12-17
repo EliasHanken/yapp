@@ -9,7 +9,7 @@ mod model;
 mod toolbar;
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
+    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px, relative,
 };
@@ -321,11 +321,13 @@ impl Shell {
         }
     }
 
-    /// The author's picture at the head of a group: it opens their profile card.
+    /// The author's picture at the head of a group: it opens their profile card, and a
+    /// right-click their menu (#144).
     fn render_author_picture(&mut self, row: &MessageView, cx: &mut Context<Self>) -> AnyElement {
         let size = self.theme.layout.avatar_size;
         let picture = self.render_avatar(&row.author, size, cx);
         let author = row.author.clone();
+        let menu_for = row.author.clone();
         div()
             .id(("msg-author-picture", row.local_id as u64 as usize))
             .role(Role::Button)
@@ -340,11 +342,19 @@ impl Shell {
                 cx.stop_propagation();
                 this.toggle_profile_card(author.clone(), Opener::Author, click, window, cx)
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, press, window, cx| {
+                    cx.stop_propagation();
+                    this.open_person_menu(menu_for.clone(), press, window, cx)
+                }),
+            )
             .child(picture)
             .into_any_element()
     }
 
-    /// The group's head: the author's name (it opens their profile card), a Bot badge
+    /// The group's head: the author's name (it opens their profile card, and a
+    /// right-click their menu), a Bot badge
     /// for an app's bot, and the time, quiet.
     fn render_row_header(
         &self,
@@ -356,6 +366,7 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let author = row.author.clone();
+        let menu_for = row.author.clone();
         div()
             .flex()
             .items_baseline()
@@ -375,6 +386,13 @@ impl Shell {
                         cx.stop_propagation();
                         this.toggle_profile_card(author.clone(), Opener::Author, click, window, cx)
                     }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, press, window, cx| {
+                            cx.stop_propagation();
+                            this.open_person_menu(menu_for.clone(), press, window, cx)
+                        }),
+                    )
                     .child(name),
             )
             .when(row.author.bot, |head| {

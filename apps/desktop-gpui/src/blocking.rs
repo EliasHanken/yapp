@@ -52,7 +52,12 @@ impl Shell {
     }
 
     /// Block `user` once you've said yes.
-    fn ask_to_block(&mut self, user: &UserDto, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ask_to_block(
+        &mut self,
+        user: &UserDto,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = user.id;
         let ask = asks::block(shown_name(user));
         let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
@@ -87,7 +92,7 @@ impl Shell {
         )
     }
 
-    fn toggle_block(&mut self, user: UserId, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_block(&mut self, user: UserId, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = self.rt.spawn(async move {
             match client.is_blocked(user) {

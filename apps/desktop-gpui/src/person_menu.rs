@@ -2,6 +2,14 @@
 //! row, or from its ⋯ button. Everyone gets Message, Copy username and Block (or
 //! Unblock); the owner and admins also get the role, remove and ban actions their role
 //! allows. The menu only offers what the server would allow: the server still checks.
+//!
+//! Elsewhere (a message's author, a conversation in the sidebar, a tile in a call) the
+//! same menu offers the everyday actions, [`everyday_actions`], plus View profile and
+//! Mention; `opening` is the shell's side of it.
+
+mod opening;
+
+pub(crate) use opening::OpenPersonMenu;
 
 use yapp_domain::{Role, UserId};
 use yapp_protocol::http::{MemberDto, UserDto};
@@ -13,8 +21,12 @@ use crate::ui::menu::{Menu, MenuItem};
 /// Something to do with a person, chosen from their menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PersonAction {
+    /// Open their profile card.
+    ViewProfile,
     /// Open (or start) a one-to-one conversation with them.
     Message,
+    /// Put `@username` in the composer you're writing in.
+    Mention,
     /// Put their username on the clipboard.
     CopyUsername,
     Block,
@@ -56,6 +68,42 @@ pub fn person_actions(
     actions
 }
 
+/// What `viewer` may do with `user` from their name or picture outside the members
+/// panel, in menu order: View profile, Message, Mention (where there's a composer to
+/// put it in, `can_mention`), Copy username, then Block or Unblock (`blocked` says
+/// which). Your own name offers View profile and Copy username. The moderation actions
+/// stay in the members panel, which knows each person's role.
+pub fn everyday_actions(
+    viewer: UserId,
+    user: &UserDto,
+    blocked: bool,
+    can_mention: bool,
+) -> Vec<PersonAction> {
+    if user.id == viewer {
+        return vec![PersonAction::ViewProfile, PersonAction::CopyUsername];
+    }
+    let mut actions = vec![PersonAction::ViewProfile, PersonAction::Message];
+    if can_mention {
+        actions.push(PersonAction::Mention);
+    }
+    actions.push(PersonAction::CopyUsername);
+    actions.push(match blocked {
+        true => PersonAction::Unblock,
+        false => PersonAction::Block,
+    });
+    actions
+}
+
+/// What to type into a composer to mention `username` with the caret after `before`:
+/// `@username` and a space, with a space in front unless the caret is at the start or
+/// after a space already.
+pub fn mention_text(before: &str, username: &str) -> String {
+    match before.chars().next_back() {
+        Some(c) if !c.is_whitespace() => format!(" @{username} "),
+        _ => format!("@{username} "),
+    }
+}
+
 /// The menu for `user` with `actions`: everyday actions first, then a separator before
 /// the moderation ones. Blocking, removing and banning are in the danger colour, and
 /// each asks first when chosen.
@@ -79,7 +127,9 @@ pub fn person_menu(user: &UserDto, actions: &[PersonAction]) -> Menu<PersonActio
 
 fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
     let (glyph, label) = match action {
+        PersonAction::ViewProfile => (Icon::Profile, "View profile"),
         PersonAction::Message => (Icon::Message, "Message"),
+        PersonAction::Mention => (Icon::AtSign, "Mention"),
         PersonAction::CopyUsername => (Icon::Copy, "Copy username"),
         PersonAction::Block => (Icon::Block, "Block"),
         PersonAction::Unblock => (Icon::Unblock, "Unblock"),
@@ -167,6 +217,47 @@ mod tests {
                 3
             );
         }
+    }
+
+    #[test]
+    fn a_name_in_a_message_offers_the_everyday_actions_and_no_moderation() {
+        let markus = member(Role::Member).user;
+        assert_eq!(
+            everyday_actions(UserId::new(), &markus, false, true),
+            [
+                PersonAction::ViewProfile,
+                PersonAction::Message,
+                PersonAction::Mention,
+                PersonAction::CopyUsername,
+                PersonAction::Block,
+            ]
+        );
+    }
+
+    #[test]
+    fn mention_is_left_out_where_there_is_no_composer_and_unblock_replaces_block() {
+        let markus = member(Role::Member).user;
+        let actions = everyday_actions(UserId::new(), &markus, true, false);
+        assert!(!actions.contains(&PersonAction::Mention));
+        assert!(actions.contains(&PersonAction::Unblock));
+        assert!(!actions.contains(&PersonAction::Block));
+    }
+
+    #[test]
+    fn your_own_name_offers_your_profile_and_copy_username() {
+        let me = member(Role::Member).user;
+        assert_eq!(
+            everyday_actions(me.id, &me, false, true),
+            [PersonAction::ViewProfile, PersonAction::CopyUsername]
+        );
+    }
+
+    #[test]
+    fn a_mention_is_spaced_from_the_word_before_it() {
+        assert_eq!(mention_text("", "markus"), "@markus ");
+        assert_eq!(mention_text("thanks ", "markus"), "@markus ");
+        assert_eq!(mention_text("thanks", "markus"), " @markus ");
+        assert_eq!(mention_text("line\n", "markus"), "@markus ");
     }
 
     #[test]

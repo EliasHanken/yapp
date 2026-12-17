@@ -123,7 +123,7 @@ impl Shell {
         }
     }
 
-    fn open_profile_card(
+    pub(crate) fn open_profile_card(
         &mut self,
         user: UserDto,
         opener: Opener,
