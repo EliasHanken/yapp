@@ -484,6 +484,7 @@ impl ClientHandle {
             username: "offline".into(),
             display_name: "Offline".into(),
             avatar: None,
+            bot: false,
         });
         let nowhere = Url::parse("http://offline.invalid")
             .map_err(|e| ClientError::Corrupt(e.to_string()))?;

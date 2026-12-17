@@ -492,6 +492,7 @@ mod tests {
                     username: "poll-bot".into(),
                     display_name: "Poll".into(),
                     avatar: None,
+                    bot: true,
                 },
                 client_message_id: ClientMessageId::new(),
                 body: body.into(),

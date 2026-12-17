@@ -35,6 +35,7 @@ fn user(name: &str) -> UserDto {
         username: name.into(),
         display_name: name.into(),
         avatar: None,
+        bot: false,
     }
 }
 
@@ -482,6 +483,7 @@ async fn migration_17_to_18_keeps_unsent_messages() {
              ALTER TABLE messages DROP COLUMN poll;
              ALTER TABLE messages DROP COLUMN poll_rev;
              ALTER TABLE messages DROP COLUMN silent;
+             ALTER TABLE users DROP COLUMN bot;
              PRAGMA user_version = 17;",
         )
         .unwrap();
@@ -759,6 +761,7 @@ async fn migration_18_to_19_keeps_queued_replies_and_summaries() {
              ALTER TABLE messages DROP COLUMN poll;
              ALTER TABLE messages DROP COLUMN poll_rev;
              ALTER TABLE messages DROP COLUMN silent;
+             ALTER TABLE users DROP COLUMN bot;
              PRAGMA user_version = 18;",
         )
         .unwrap();

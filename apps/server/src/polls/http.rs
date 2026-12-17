@@ -167,8 +167,8 @@ pub async fn poll_voters(
     if options.is_empty() {
         return Err(AppError::NotFound);
     }
-    let votes: Vec<(Uuid, Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
-        "SELECT v.option_id, u.id, u.username, u.display_name, u.avatar_id \
+    let votes: Vec<(Uuid, Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
+        "SELECT v.option_id, u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' \
          FROM poll_votes v JOIN users u ON u.id = v.user_id \
          WHERE v.message_id = $1 ORDER BY v.created_at, u.username",
     )
@@ -182,11 +182,11 @@ pub async fn poll_voters(
             voters: Vec::new(),
         })
         .collect();
-    for (option, id, username, display_name, avatar) in votes {
+    for (option, id, username, display_name, avatar, bot) in votes {
         if let Some(entry) = out.iter_mut().find(|o| o.option_id.as_uuid() == option) {
             entry
                 .voters
-                .push(user_dto(id, username, display_name, avatar));
+                .push(user_dto(id, username, display_name, avatar, bot));
         }
     }
     Ok(Json(PollVotersResponse { options: out }))

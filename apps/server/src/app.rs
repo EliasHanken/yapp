@@ -427,6 +427,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/workspaces/{id}/members", get(http::list_members))
         .route("/v1/apps", get(apps::mine).post(apps::register))
         .route("/v1/apps/{id}", get(apps::get_app).delete(apps::delete_app))
+        .route("/v1/apps/lookup/{manifest_id}", get(apps::lookup_app))
         .route("/v1/apps/{id}/versions", post(apps::upload))
         .route(
             "/v1/apps/{id}/webhook",

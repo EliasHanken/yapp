@@ -1,7 +1,8 @@
 //! Apps from the client (M3, ADR-0016): registering an app from its manifest and
 //! uploading new versions (instance admins, its developer), and installing it into a
-//! workspace, approving an upgrade or rotating its bot's token (the workspace's owner
-//! and admins). `yapp-cli app install` uses these; the admin page (slice 8) will too.
+//! workspace, approving an upgrade, disabling, enabling or uninstalling it, or rotating
+//! its bot's token (the workspace's owner and admins). `yapp-cli app install` and the
+//! desktop's Apps settings page use these.
 //!
 //! The webhook secret and the bot token come back once, in responses whose `Debug` is
 //! redacted; what to do with them is the caller's to decide.
@@ -29,6 +30,13 @@ impl ClientHandle {
             .send_json(reqwest::Method::POST, "/v1/apps", &body)
             .await?;
         decode(resp).await
+    }
+
+    /// The app registered under the manifest id `manifest_id` (`com.example.poll`), to
+    /// review before installing it. Any signed-in person may look.
+    pub async fn app_by_manifest_id(&self, manifest_id: &str) -> Result<AppDto> {
+        let path = format!("/v1/apps/lookup/{}", path_segment(manifest_id));
+        Ok(self.shared.api.get_json(&path).await?)
     }
 
     /// The apps you registered.
@@ -94,6 +102,38 @@ impl ClientHandle {
         decode(resp).await
     }
 
+    /// Stop `installation`'s bot until it's enabled again: its token is refused and it
+    /// gets no events.
+    pub async fn disable_app(&self, installation: InstallationId) -> Result<InstallationDto> {
+        self.installation_action(installation, "disable").await
+    }
+
+    /// Let a disabled installation's bot work again.
+    pub async fn enable_app(&self, installation: InstallationId) -> Result<InstallationDto> {
+        self.installation_action(installation, "enable").await
+    }
+
+    /// Remove `installation` from its workspace. Its bot leaves, its token stops working,
+    /// and its messages stay, still its.
+    pub async fn uninstall_app(&self, installation: InstallationId) -> Result<()> {
+        let path = format!("/v1/installations/{installation}");
+        Ok(self.shared.api.send(reqwest::Method::DELETE, &path).await?)
+    }
+
+    async fn installation_action(
+        &self,
+        installation: InstallationId,
+        action: &str,
+    ) -> Result<InstallationDto> {
+        let path = format!("/v1/installations/{installation}/{action}");
+        let resp = self
+            .shared
+            .api
+            .send_json(reqwest::Method::POST, &path, &serde_json::json!({}))
+            .await?;
+        decode(resp).await
+    }
+
     /// A new token for an installation's bot; the old one stops working at once.
     pub async fn rotate_bot_token(&self, installation: InstallationId) -> Result<BotTokenResponse> {
         let path = format!("/v1/installations/{installation}/token");
@@ -104,6 +144,17 @@ impl ClientHandle {
             .await?;
         decode(resp).await
     }
+}
+
+/// `s` as one path segment: anything but letters, digits, `.`, `-` and `_` escaped, so
+/// it can't reach another route.
+fn path_segment(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 async fn decode<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> Result<T> {

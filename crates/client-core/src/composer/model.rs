@@ -302,6 +302,7 @@ mod tests {
                 username: name.into(),
                 display_name: name.into(),
                 avatar: None,
+                bot: false,
             })
             .collect()
     }

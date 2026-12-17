@@ -238,6 +238,7 @@ mod tests {
                 username: "u".into(),
                 display_name: "U".into(),
                 avatar: None,
+                bot: false,
             },
             body: "b".into(),
             created_at_ms: ms,

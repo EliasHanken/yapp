@@ -39,6 +39,7 @@ pub(crate) mod testing {
                 username: format!("{bot}-bot").to_lowercase(),
                 display_name: bot.into(),
                 avatar: None,
+                bot: true,
             },
         }
     }

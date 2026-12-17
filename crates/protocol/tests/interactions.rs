@@ -43,6 +43,7 @@ fn bot() -> UserDto {
         username: "poll-bot".into(),
         display_name: "Poll".into(),
         avatar: None,
+        bot: true,
     }
 }
 

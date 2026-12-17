@@ -372,8 +372,9 @@ impl Shell {
             (true, n, _) => format!("{n} files"),
         };
         let label = SharedString::from(format!(
-            "{}, {time}: {}",
+            "{}{}, {time}: {}",
             row.author.display_name,
+            if row.author.bot { " (bot)" } else { "" },
             body.chars().take(280).collect::<String>()
         ));
         // What the message holds, as in the channel: its text (custom emoji as images),
@@ -430,6 +431,7 @@ impl Shell {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(row.author.display_name.clone()),
                             )
+                            .when(row.author.bot, |d| d.child(crate::ui::pill::bot_tag(&t)))
                             .child(
                                 div()
                                     .text_size(px(t.size.caption))

@@ -172,7 +172,7 @@ fn picture(content: &CardContent, t: &Theme) -> Div {
     )
 }
 
-/// Name, then @username and their status in words.
+/// Name (with a Bot badge for an app's bot), then @username and their status in words.
 fn identity(content: &CardContent, t: &Theme) -> Div {
     let c = t.colors;
     div()
@@ -181,10 +181,20 @@ fn identity(content: &CardContent, t: &Theme) -> Div {
         .gap(px(2.0))
         .child(
             div()
-                .text_size(px(t.size.title))
-                .font_weight(FontWeight::SEMIBOLD)
-                .truncate()
-                .child(shown_name(&content.user)),
+                .flex()
+                .items_center()
+                .gap(Theme::space(2))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_size(px(t.size.title))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(shown_name(&content.user)),
+                )
+                .when(content.user.bot, |row| {
+                    row.child(crate::ui::pill::bot_tag(t))
+                }),
         )
         .child(
             div()
@@ -302,6 +312,7 @@ mod tests {
             username: "alice".into(),
             display_name: "Alice".into(),
             avatar: None,
+            bot: false,
         }
     }
 

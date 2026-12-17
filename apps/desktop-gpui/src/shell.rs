@@ -1024,8 +1024,10 @@ impl Shell {
             return self.close_modal(window, cx);
         }
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let workspace = (self.workspaces.get(self.ws_ix)).map(|w| (w.id, w.name.clone()));
-        let panel = cx.new(|cx| SettingsPanel::new(rt, client, theme, workspace, window, cx));
+        let open = self.workspaces.get(self.ws_ix);
+        let workspace = open.map(|w| (w.id, w.name.clone()));
+        let role = open.map(|w| w.role);
+        let panel = cx.new(|cx| SettingsPanel::new(rt, client, theme, workspace, role, window, cx));
         let sub = cx.subscribe_in(
             &panel,
             window,

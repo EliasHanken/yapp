@@ -36,7 +36,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 22;
+const SCHEMA_VERSION: i64 = 23;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -293,6 +293,16 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        22 => {
+            // v23: which users are bots, for their badge (M3 slice 8).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE users ADD COLUMN bot INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 23;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         21 => {
@@ -857,7 +867,7 @@ impl Cache {
         self.inner.reads.with(|conn| {
             Ok(conn
                 .query_row(
-                    "SELECT username, display_name, avatar_id FROM users WHERE id = ?1",
+                    "SELECT username, display_name, avatar_id, bot FROM users WHERE id = ?1",
                     [blob(id.as_uuid())],
                     |r| {
                         Ok(UserDto {
@@ -865,6 +875,7 @@ impl Cache {
                             username: r.get(0)?,
                             display_name: r.get(1)?,
                             avatar: opt_uuid_at(r, 2)?.map(ProfileImageId::from_uuid),
+                            bot: r.get(3)?,
                         })
                     },
                 )
@@ -1194,7 +1205,8 @@ impl Cache {
                 })
                 .collect::<Result<_>>()?;
             let mut members = conn.prepare_cached(
-                "SELECT d.channel_id, u.id, u.username, u.display_name, u.avatar_id FROM direct_members d
+                "SELECT d.channel_id, u.id, u.username, u.display_name, u.avatar_id, u.bot
+                 FROM direct_members d
                  JOIN users u ON u.id = d.user_id ORDER BY d.position",
             )?;
             let rows = members.query_map([], |r| {
@@ -1205,6 +1217,7 @@ impl Cache {
                         username: r.get(2)?,
                         display_name: r.get(3)?,
                         avatar: opt_uuid_at(r, 4)?.map(ProfileImageId::from_uuid),
+                        bot: r.get(5)?,
                     },
                 ))
             })?;
@@ -1741,14 +1754,17 @@ fn channel_exists(tx: &Connection, channel: ChannelId) -> Result<bool> {
 
 fn upsert_user(conn: &Connection, u: &UserDto) -> Result<()> {
     conn.execute(
-        "INSERT INTO users (id, username, display_name, avatar_id) VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO users (id, username, display_name, avatar_id, bot)
+         VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (id) DO UPDATE SET username = excluded.username,
-             display_name = excluded.display_name, avatar_id = excluded.avatar_id",
+             display_name = excluded.display_name, avatar_id = excluded.avatar_id,
+             bot = excluded.bot",
         params![
             blob(u.id.as_uuid()),
             u.username,
             u.display_name,
-            u.avatar.map(|a| blob(a.as_uuid()))
+            u.avatar.map(|a| blob(a.as_uuid())),
+            u.bot
         ],
     )?;
     Ok(())

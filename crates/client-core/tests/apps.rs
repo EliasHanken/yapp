@@ -80,3 +80,39 @@ async fn an_admin_registers_installs_upgrades_and_rotates_from_the_client(pool: 
     assert_ne!(rotated.token, installed.token);
     alice.shutdown().await;
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_admin_finds_disables_enables_and_uninstalls_an_app(pool: PgPool) {
+    let env = Env::new(pool).await;
+    sqlx::query("UPDATE users SET instance_admin = true WHERE username = 'alice'")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let alice = env.client("alice").await;
+    let registered = alice
+        .register_app(&manifest("1.0.0", &["messages:write"]))
+        .await
+        .unwrap();
+
+    let found = alice.app_by_manifest_id("com.example.cli").await.unwrap();
+    assert_eq!(found, registered.app);
+    assert!(alice.app_by_manifest_id("com.example.none").await.is_err());
+    assert!(
+        alice.app_by_manifest_id("../../v1/account").await.is_err(),
+        "stays one path segment"
+    );
+
+    let installed = alice
+        .install_app(env.s.ws_a, found.id, approval("1.0.0", &["messages:write"]))
+        .await
+        .unwrap()
+        .installation;
+    assert!(installed.bot.bot);
+    let off = alice.disable_app(installed.id).await.unwrap();
+    assert!(!off.enabled);
+    let on = alice.enable_app(installed.id).await.unwrap();
+    assert!(on.enabled);
+    alice.uninstall_app(installed.id).await.unwrap();
+    assert!(alice.installations(env.s.ws_a).await.unwrap().is_empty());
+    alice.shutdown().await;
+}

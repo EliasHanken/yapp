@@ -98,6 +98,28 @@ pub fn revoke_invite(place: Option<&str>, uses: u32, max_uses: u32) -> Ask {
     }
 }
 
+/// Uninstalling the app whose bot is `name` from `workspace`.
+pub fn uninstall_app(name: &str, workspace: &str) -> Ask {
+    Ask {
+        title: format!("Uninstall {name} from {workspace}?"),
+        detail: "Its bot leaves at once and its token stops working. Its messages stay. \
+                 Installing it again makes a new bot, approved again."
+            .into(),
+        action: "Uninstall",
+    }
+}
+
+/// Replacing the token of the bot `name`.
+pub fn new_bot_token(name: &str) -> Ask {
+    Ask {
+        title: format!("Make a new token for {name}?"),
+        detail: "The current token stops working at once, so the bot is offline until \
+                 whoever runs it has the new one."
+            .into(),
+        action: "Make new token",
+    }
+}
+
 pub fn sign_out() -> Ask {
     Ask {
         title: "Sign out of this device?".into(),

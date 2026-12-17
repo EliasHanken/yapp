@@ -540,6 +540,7 @@ mod tests {
                     username: n.to_lowercase(),
                     display_name: (*n).to_owned(),
                     avatar: None,
+                    bot: false,
                 })
                 .collect(),
         }

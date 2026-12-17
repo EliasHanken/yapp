@@ -271,6 +271,7 @@ impl Shell {
             username: String::new(),
             display_name: crate::calls::person_name(None),
             avatar: None,
+            bot: false,
         })
     }
 
@@ -372,6 +373,7 @@ impl Shell {
             username: String::new(),
             display_name: crate::calls::person_name(None),
             avatar: None,
+            bot: false,
         })
     }
 

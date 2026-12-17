@@ -75,6 +75,7 @@ pub(crate) struct MessageRow {
     username: String,
     display_name: String,
     avatar_id: Option<Uuid>,
+    author_bot: bool,
     attachments: sqlx::types::Json<Vec<AttachmentDto>>,
     reply_to: Option<Uuid>,
     reply_to_seq: Option<i64>,
@@ -99,6 +100,7 @@ impl MessageRow {
                 self.username,
                 self.display_name,
                 self.avatar_id,
+                self.author_bot,
             ),
             client_message_id: ClientMessageId::from_uuid(self.client_message_id),
             body: self.body,
@@ -142,6 +144,7 @@ macro_rules! select_messages {
     () => {
         concat!("SELECT m.id, m.channel_id, m.seq, m.client_message_id, m.body, m.created_at, \
          m.edited_at, m.deleted_at, m.rev, m.author_id, u.username, u.display_name, u.avatar_id, \
+         u.kind = 'bot' AS author_bot, \
          coalesce((SELECT json_agg(json_build_object('id', a.id, 'name', a.name, \
              'size', a.size, 'content_type', a.content_type, 'image', CASE WHEN a.width IS NULL \
              THEN NULL ELSE json_build_object('width', a.width, 'height', a.height) END, \
