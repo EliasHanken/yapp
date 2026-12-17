@@ -662,11 +662,9 @@ async fn an_edit_before_delivery_means_the_old_text_is_never_sent(pool: PgPool) 
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_dead_letter_keeps_no_message_text(pool: PgPool) {
-    let mut config = quick();
-    config.delivery.dead_after = Duration::from_millis(200);
-    let c = Ctx::with_config(pool, config).await;
+    let c = Ctx::with_config(pool, quick()).await;
     let alice = c.login("alice").await;
-    let (_, addr) = Hook::start(0).await;
+    let (hook, addr) = Hook::start(0).await;
     c.hooked_app(
         &alice,
         "com.example.dead-text",
@@ -676,6 +674,21 @@ async fn a_dead_letter_keeps_no_message_text(pool: PgPool) {
     )
     .await;
     let m = c.says(&alice, c.s.a_general, "poison and a secret").await;
+    // Tried and refused (the webhook answers "poison" with an error), then a day of
+    // failing without the wait, as in `an_event_failing_too_long_is_a_dead_letter...`:
+    // the next attempt or the sender's next look makes it a dead letter. Not a 200 ms
+    // `dead_after` in real time: that timed out on a slow Windows runner, and an attempt
+    // still in flight when it ran out can bring the event back for a moment. If this
+    // fails, the message says where the event stands.
+    hook.until("tried", |got| !got.is_empty()).await;
+    sqlx::query(
+        "UPDATE app_events SET first_attempt_at = now() - interval '25 hours' \
+         WHERE message_id = $1",
+    )
+    .bind(m.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
     let deadline = Instant::now() + PATIENCE;
     loop {
         let dead: i64 =
@@ -686,7 +699,15 @@ async fn a_dead_letter_keeps_no_message_text(pool: PgPool) {
         if dead > 0 {
             break;
         }
-        assert!(Instant::now() < deadline, "dead-lettered");
+        let waiting: Vec<(i32, Option<String>)> =
+            sqlx::query_as("SELECT attempts, last_error FROM app_events")
+                .fetch_all(&c.pool)
+                .await
+                .unwrap();
+        assert!(
+            Instant::now() < deadline,
+            "dead-lettered: still waiting {waiting:?}"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(c.holding("secret").await, 0, "a dead letter keeps no text");
