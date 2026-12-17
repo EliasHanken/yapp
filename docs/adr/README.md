@@ -23,5 +23,6 @@ evidence), **deferred** (direction recorded, decided at a later milestone),
 | [0014](0014-gifs-in-composed-messages.md) | GIFs in composed messages | proposed |
 | [0015](0015-threads.md) | Threads | accepted (founder, 2026-12-15) |
 | [0016](0016-extensions.md) | The extension model | accepted (founder, 2026-12-16) |
+| [0017](0017-public-server-operations.md) | Operating the public server | proposed (host approved by the founder, 2026-12-17) |
 
 Template: [0000-template.md](0000-template.md).
