@@ -101,6 +101,7 @@ mod tests {
             thread: None,
             poll: None,
             silent: false,
+            deleted: false,
         }
     }
 

@@ -26,7 +26,7 @@ macro_rules! select_rows {
          coalesce(qu.username, ''), coalesce(qu.display_name, ''), qu.avatar_id, q.body, q.deleted, \
          q.attachments, m.channel_id, m.gif, q.gif IS NOT NULL, m.call, \
          m.thread_root, m.thread_seq, t.reply_count, t.last_reply_at_ms, t.repliers, \
-         m.components, m.poll, m.silent, coalesce(u.bot, 0), coalesce(qu.bot, 0) \
+         m.components, m.poll, m.silent, coalesce(u.bot, 0), coalesce(qu.bot, 0), m.deleted \
          FROM messages m \
          LEFT JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages q ON q.id = m.reply_to \
@@ -78,6 +78,8 @@ pub struct MessageView {
     pub poll: Option<yapp_protocol::polls::PollDto>,
     /// Sent without notifying (#165): don't ping or count it as a mention.
     pub silent: bool,
+    /// Deleted: shown only as a root with replies (ADR-0015), as "Message deleted".
+    pub deleted: bool,
 }
 
 /// A thread under a message, as its summary line shows it.
@@ -131,14 +133,30 @@ struct Queries {
     key_of: &'static str,
 }
 
+/// Whether a channel's row (of `messages`, unaliased) shows: not deleted, or a deleted
+/// root whose thread still has replies (ADR-0015), kept for its summary line.
+macro_rules! shown_in_channel {
+    () => {
+        "(NOT deleted OR id IN (SELECT root_id FROM threads WHERE reply_count > 0))"
+    };
+}
+
 const CHANNEL: Queries = Queries {
-    sent_after: "SELECT seq FROM messages WHERE channel_id = ?1 AND seq > ?2 AND NOT deleted ORDER BY seq",
+    sent_after: concat!(
+        "SELECT seq FROM messages WHERE channel_id = ?1 AND seq > ?2 AND ",
+        shown_in_channel!(),
+        " ORDER BY seq"
+    ),
     locals: "SELECT local_id FROM messages WHERE channel_id = ?1 \
              AND (thread_root IS NULL OR also_in_channel) AND state <> 'sent' ORDER BY local_id",
-    sent_count: "SELECT count(*) FROM messages WHERE channel_id = ?1 AND seq IS NOT NULL AND NOT deleted",
+    sent_count: concat!(
+        "SELECT count(*) FROM messages WHERE channel_id = ?1 AND seq IS NOT NULL AND ",
+        shown_in_channel!()
+    ),
     rows_between: concat!(
         select_rows!(),
-        "WHERE m.channel_id = ?1 AND m.seq BETWEEN ?2 AND ?3 AND NOT m.deleted ORDER BY m.seq"
+        "WHERE m.channel_id = ?1 AND m.seq BETWEEN ?2 AND ?3 \
+         AND (NOT m.deleted OR t.reply_count > 0) ORDER BY m.seq"
     ),
     key_of: "SELECT seq FROM messages WHERE local_id = ?2 AND channel_id = ?1 \
              AND (thread_root IS NULL OR seq IS NOT NULL OR also_in_channel)",
@@ -255,6 +273,7 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
         components: super::components_from(r.get(33)?),
         poll: super::polls::poll_from(r.get(34)?),
         silent: r.get(35)?,
+        deleted: r.get(38)?,
     })
 }
 

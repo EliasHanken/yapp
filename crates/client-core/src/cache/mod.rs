@@ -189,6 +189,9 @@ pub struct SearchHit {
     /// Matching excerpt with the match wrapped in `[` and `]` (for a word search), or
     /// the message's start.
     pub snippet: String,
+    /// For a reply only in a thread: the thread's root and the reply's id, to open it
+    /// there (ADR-0015).
+    pub in_thread: Option<(MessageId, MessageId)>,
 }
 
 /// What [`Cache::search_filtered`] looks for.
@@ -1568,10 +1571,9 @@ impl Cache {
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
         // Calls' records are the server's summaries, not anyone's words. Replies only in
-        // threads come with the search slice of threads (ADR-0015); the app can't show
-        // them in place yet. Those also sent to the channel are found there.
-        const FILTERS: &str =
-            "m.call IS NULL AND (m.thread_root IS NULL OR m.seq IS NOT NULL) AND (?3 IS NULL OR m.author_id IN
+        // threads are found with their thread (ADR-0015); those also sent to the channel
+        // are found once, there.
+        const FILTERS: &str = "m.call IS NULL AND (?3 IS NULL OR m.author_id IN
                  (SELECT id FROM users WHERE lower(username) = ?3))
              AND (?4 IS NULL OR m.channel_id IN (SELECT id FROM channels WHERE name = ?4))";
         let filtered = query.from.is_some() || query.channel.is_some();
@@ -1582,14 +1584,16 @@ impl Cache {
         let (matching, sql) = if indexed {
             let phrase = format!("\"{}\"", query.text.replace('"', "\"\""));
             let sql = format!(
-                "SELECT m.channel_id, m.local_id, snippet(messages_fts, 0, '[', ']', '…', 12)
+                "SELECT m.channel_id, m.local_id, snippet(messages_fts, 0, '[', ']', '…', 12),
+                     m.thread_root, m.id, m.seq
                  FROM messages_fts JOIN messages m ON m.local_id = messages_fts.rowid
                  WHERE messages_fts MATCH ?1 AND {FILTERS} ORDER BY rank LIMIT ?2"
             );
             (phrase, sql)
         } else {
             let sql = format!(
-                "SELECT m.channel_id, m.local_id, m.body FROM messages m
+                "SELECT m.channel_id, m.local_id, m.body, m.thread_root, m.id, m.seq
+                 FROM messages m
                  WHERE m.deleted = 0 AND instr(lower(m.body), lower(?1)) > 0 AND {FILTERS}
                  ORDER BY m.created_at_ms DESC, m.id DESC, m.local_id DESC LIMIT ?2"
             );
@@ -1600,10 +1604,18 @@ impl Cache {
             let args = params![matching, limit as i64, query.from, query.channel];
             let rows = stmt.query_map(args, |r| {
                 let text: String = r.get(2)?;
+                let in_channel = r.get::<_, Option<i64>>(5)?.is_some();
+                let in_thread = match (opt_uuid_at(r, 3)?, opt_uuid_at(r, 4)?) {
+                    (Some(root), Some(id)) if !in_channel => {
+                        Some((MessageId::from_uuid(root), MessageId::from_uuid(id)))
+                    }
+                    _ => None,
+                };
                 Ok(SearchHit {
                     channel_id: ChannelId::from_uuid(uuid_at(r, 0)?),
                     local_id: r.get(1)?,
                     snippet: if indexed { text } else { plain_snippet(&text) },
+                    in_thread,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

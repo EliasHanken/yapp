@@ -17,6 +17,22 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 
+/// What's left of a deleted message that still has a thread.
+pub const DELETED: &str = "Message deleted";
+
+/// "Message deleted", quiet, as a deleted root shows in the channel and atop its thread.
+pub fn deleted_line(t: &Theme) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(Theme::space(2))
+        .text_size(px(t.size.small))
+        .text_color(t.colors.muted)
+        .italic()
+        .child(icon(Icon::Delete, 14.0, t.colors.muted))
+        .child(DELETED)
+}
+
 /// How many repliers the line names.
 const NAMED: usize = 2;
 /// The pictures shown before the line.
@@ -190,6 +206,28 @@ impl Shell {
         )
     }
 
+    /// A deleted message whose thread has replies, where it was: "Message deleted" and
+    /// its summary line, which still opens the thread.
+    pub(crate) fn render_deleted_root(
+        &mut self,
+        row: &MessageView,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let summary = self.render_thread_summary(row, cx);
+        div()
+            .id(("deleted-root", row.local_id as u64 as usize))
+            .role(Role::Article)
+            .aria_label(DELETED)
+            .px(Theme::space(4))
+            .py(Theme::space(1))
+            .flex()
+            .flex_col()
+            .child(deleted_line(&t))
+            .children(summary)
+            .into_any_element()
+    }
+
     /// Under a reply also sent to the channel: "Replied in a thread", which opens the
     /// thread at it.
     pub(crate) fn render_replied_in_thread(
@@ -319,6 +357,7 @@ mod tests {
             components: Vec::new(),
             poll: None,
             silent: false,
+            deleted: false,
         }
     }
 

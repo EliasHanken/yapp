@@ -66,14 +66,7 @@ pub fn mention_row(mention: &Mention, place: Option<&ChannelEntry>, tz: &TimeZon
 /// thread says so, and opens in its thread (ADR-0015); `None` for a message that has
 /// neither a seq nor a thread.
 pub fn server_row(m: &MessageDto, place: Option<&ChannelEntry>, tz: &TimeZone) -> Option<PanelRow> {
-    let target = match (m.seq, m.thread_root) {
-        (Some(seq), _) => Target::Remote { message: m.id, seq },
-        (None, Some(root)) => Target::InThread {
-            root,
-            message: m.id,
-        },
-        (None, None) => return None,
-    };
+    let target = Target::of_server(m)?;
     Some(PanelRow {
         channel: m.channel_id,
         target,
@@ -372,6 +365,7 @@ mod tests {
                 thread: None,
                 poll: None,
                 silent: false,
+                deleted: false,
             },
         }
     }

@@ -63,6 +63,10 @@ impl Shell {
             let time = time_label(row.created_at_ms, &self.tz);
             return self.render_call_record(&row, &call, time.into());
         }
+        // Only a root with replies is shown deleted (ADR-0015): its thread still opens.
+        if row.deleted {
+            return self.render_deleted_root(&row, cx);
+        }
         let prev = row_before(ix, head.as_ref(), |p| list.row(p));
         let layout = layout_for(prev.as_ref(), &row, &self.tz);
         let me = self.client.user_id();

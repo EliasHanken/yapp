@@ -13,7 +13,8 @@ use support::{Ctx, Ws, error_code, next_matching};
 use yapp_domain::{ChannelId, ClientMessageId, MessageId, Seq};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
-    HistoryResponse, MessageDto, PinsResponse, SavedResponse, SearchResponse, ThreadPageResponse,
+    AuditAction, AuditLogResponse, HistoryResponse, MessageDto, PinsResponse, SavedResponse,
+    SearchResponse, ThreadPageResponse,
 };
 use yapp_protocol::version::{FEATURES_HEADER, THREADS};
 use yapp_server::app::Config;
@@ -472,6 +473,71 @@ async fn deleting_a_reply_lowers_the_count_not_last_seq(pool: PgPool) {
         summaries[2].1 > summaries[1].1,
         "a newer revision: {summaries:?}"
     );
+}
+
+/// Slice 7: a deleted root stays a tombstone carrying its summary, its thread still
+/// opens, and replies still go in (one queued offline before the delete, say).
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_a_root_keeps_its_thread_open(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let root = c.say(&alice, ch, "root").await;
+    c.replied(&bob, ch, root.id, "one").await;
+    let r = c
+        .http
+        .delete(c.url(&format!("/v1/channels/{ch}/messages/{}", root.id)))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let tombstone: MessageDto = r.json().await.unwrap();
+    assert!(tombstone.deleted && tombstone.body.is_empty());
+    assert_eq!(
+        tombstone.thread.map(|t| t.reply_count),
+        Some(1),
+        "its summary stays"
+    );
+
+    let page: ThreadPageResponse = c.thread_page(&bob, ch, root.id).await.json().await.unwrap();
+    assert!(page.root.deleted);
+    assert_eq!(bodies(&page.messages), ["one"]);
+    let two = c.replied(&bob, ch, root.id, "two").await;
+    assert_eq!(two.thread_seq.map(Seq::get), Some(2));
+    let history = c.history_page(&bob, ch, "").await;
+    let kept = history.messages.iter().find(|m| m.id == root.id).unwrap();
+    assert_eq!(kept.thread.as_ref().map(|t| t.reply_count), Some(2));
+}
+
+/// Slice 7: an owner or admin deleting someone's reply in a thread is in the audit log,
+/// saying it was in a thread; the text is never kept.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_moderators_delete_in_a_thread_is_audited(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let root = c.say(&alice, ch, "root").await;
+    let rude = c.replied(&bob, ch, root.id, "something rude").await;
+    let r = c
+        .http
+        .delete(c.url(&format!("/v1/channels/{ch}/messages/{}", rude.id)))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let log: AuditLogResponse = c
+        .get(&alice, &format!("/v1/workspaces/{}/audit", c.s.ws_a))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let entry = &log.entries[0];
+    assert_eq!(entry.action, AuditAction::MessageDeleted);
+    assert_eq!(entry.target.as_ref().map(|u| u.id), Some(c.s.bob));
+    assert_eq!(entry.detail, "#general, in a thread");
+    assert!(!serde_json::to_string(&log).unwrap().contains("rude"));
 }
 
 #[sqlx::test(migrations = "./migrations")]

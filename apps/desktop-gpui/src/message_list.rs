@@ -262,6 +262,7 @@ mod tests {
             thread_seq: None,
             thread: None,
             silent: false,
+            deleted: false,
         }
     }
 

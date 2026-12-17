@@ -467,6 +467,17 @@ impl Shell {
     fn render_thread_root(&mut self, row: &MessageView, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
+        if row.deleted {
+            return div()
+                .id("thread-root")
+                .role(Role::Article)
+                .aria_label(crate::thread_summary::DELETED)
+                .flex_none()
+                .px(Theme::space(4))
+                .py(Theme::space(3))
+                .child(crate::thread_summary::deleted_line(&t))
+                .into_any_element();
+        }
         let picture = self.render_avatar(&row.author, t.layout.avatar_size, cx);
         let time = time_label(row.created_at_ms, &self.tz);
         let body = match (

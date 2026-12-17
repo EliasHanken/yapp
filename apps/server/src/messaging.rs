@@ -732,7 +732,9 @@ async fn finish_change(
         .bind(message.as_uuid())
         .fetch_one(&mut *tx)
         .await?;
-    let changed = row.into_dto()?;
+    let mut changed = row.into_dto()?;
+    // A root keeps its thread's summary through an edit or a delete, as history shows it.
+    threads::attach(&mut tx, std::slice::from_mut(&mut changed)).await?;
     match change {
         Change::Edited => outbox::message_updated(&mut tx, &changed).await?,
         Change::DeletedBy(actor) => {
@@ -919,7 +921,7 @@ pub async fn delete_message(
                 actor,
                 AuditAction::MessageDeleted,
                 Some(found.author),
-                &format!("#{name}"),
+                &moderated_where(&name, found.thread_only),
             )
             .await?;
         }
@@ -970,6 +972,15 @@ pub async fn delete_message(
         files: files.into_iter().map(AttachmentId::from_uuid).collect(),
         thread,
     })
+}
+
+/// Where a moderator deleted a message, for the audit log: the channel, and whether it
+/// was a reply only in a thread (never its text).
+fn moderated_where(channel_name: &str, thread_only: bool) -> String {
+    match thread_only {
+        true => format!("#{channel_name}, in a thread"),
+        false => format!("#{channel_name}"),
+    }
 }
 
 /// What [`delete_message`] did.
