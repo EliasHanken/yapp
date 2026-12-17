@@ -1,6 +1,7 @@
 # Screen shares under heavy loss: why they froze, and the fix
 
-Status: built (FlexFEC repairs for watchers, plus a keyframe backstop). Evidence:
+Status: built (FlexFEC repairs for watchers while they lose packets, plus a keyframe
+backstop). Evidence:
 `tests/share_impaired.rs` in CI, with the per-second diagnostics from #217, and the runs
 below.
 
@@ -49,7 +50,7 @@ chosen so that text stays sharp. The loss that hurts is usually on one watcher's
 
 | Fix | Helps how | Cost | Chosen |
 |---|---|---|---|
-| **Downstream FlexFEC** (SFU → watcher): `rtc.flexfec.downstream_enabled` in LiveKit 1.14, and the watcher asks per track (`RemoteTrackPublication::set_fec_protection`, minimum Medium) | Repairs lost packets without a round trip, keyframes included | More of the watcher's downlink while watching (measured below). Some SFU CPU (XOR) | **Yes** |
+| **Downstream FlexFEC** (SFU → watcher): `rtc.flexfec.downstream_enabled` in LiveKit 1.14, and the watcher asks per track (`RemoteTrackPublication::set_fec_protection`, minimum Medium), only while it loses packets | Repairs lost packets without a round trip, keyframes included | A quarter to a half more of the watcher's downlink while it loses packets, nothing on a clean network (measured below). Some SFU CPU (XOR) | **Yes** |
 | **Ask for a keyframe as soon as the picture stalls** (watcher): pause and resume the subscription, so the SFU asks the sharer for one (since LiveKit 1.8.4) | Recovery about 1 s into a stall instead of about 3 s | One more keyframe per stall, at most one every 2 s | **Yes, as the backstop** |
 | Upstream FlexFEC (sharer → SFU) | The same, for loss on the sharer's own uplink | More upload | Later: not what the tests or reports show |
 | Periodic keyframes (every 1 to 2 s) | A recovery point without a request | Large for screens: a still slide costs almost nothing, keyframes a lot | No |
@@ -58,10 +59,15 @@ chosen so that text stays sharp. The loss that hurts is usually on one watcher's
 
 ## What was built
 
-- **Repairs**: while watching a share, the app asks LiveKit for FlexFEC with it at
-  `FecProtection::minimum(Medium)`: a repair packet per four packets at least, more
-  when loss is high (`crates/media-livekit/src/share/watch.rs`). LiveKit sends them only
-  with `rtc.flexfec.downstream_enabled: true` in its config (the tests' config,
+- **Repairs, only while needed**: a watched share starts without them. The app asks
+  LiveKit for FlexFEC at `FecProtection::minimum(Medium)` (a repair packet per four
+  packets at least, more when loss is high) once more than 2% of the share's packets
+  were lost over the last 3 s, measured over at least 50 packets, or at once when the
+  picture stalls. It stops asking after 30 s with loss under 0.5%. The gap between the
+  two thresholds and the 30 s wait keep it from turning on and off around a threshold
+  (`crates/media-livekit/src/share/repairs.rs`, a pure function with unit tests; wired
+  in `share/watch.rs`). LiveKit sends repairs only with
+  `rtc.flexfec.downstream_enabled: true` in its config (the tests' config,
   `deployment/hetzner/livekit.yaml`, and docs/self-hosting.md). The SDK's libwebrtc
   advertises `flexfec-03` (its field trials), so the subscription negotiates it.
 - **Backstop**: every 250 ms a watched share's totals are read (frames decoded, bytes
@@ -79,27 +85,32 @@ chosen so that text stays sharp. The loss that hurts is usually on one watcher's
 Mac (Docker Desktop, netem on LiveKit's side), the same 720p30 test pattern. Mean over
 the 6 s sampled after 4 s of settling:
 
-| | Before | Backstop only | Repairs and backstop |
-|---|---|---|---|
-| 35% loss, fps (runs) | 0.2 (8 s without a frame) | 5.3, 6.1, 8.5, 15.3, 19.6 | 11.8, 12.1, 19.8, 29.9 |
-| 35% loss, seconds without a frame, of 10 | 8 | 2 to 5 | 1 to 3 |
-| 20% loss, fps | 30.6 (didn't stall on the Mac) | | 22.8, at most 1 s without a frame |
-| 20% loss, NACKs a second | 7 to 25 | | 4 to 12 (outside a stall) |
+| | Before | Backstop only | Repairs always, and backstop | Repairs under loss, and backstop |
+|---|---|---|---|---|
+| 35% loss, fps (runs) | 0.2 (8 s without a frame) | 5.3, 6.1, 8.5, 15.3, 19.6 | 11.8, 12.1, 19.8, 29.9 | 11.8, 15.3, 21.6 |
+| 35% loss, seconds without a frame, of 10 | 8 | 2 to 5 | 1 to 3 | 0 to 4 (never more than 2 in a row) |
+| 20% loss, fps | 30.6 (didn't stall on the Mac) | | 22.8, 28.6 | 31.0 |
+| 20% loss, NACKs a second | 7 to 25 | | 4 to 12 (outside a stall) | 5 to 14 |
+
+The "under loss" 35% runs started with repairs off (the scenario alone), so they include
+the switch reacting: repairs began within the first second of loss (1 to 8 repair
+packets in it) and were at full rate in the second.
 
 What the repairs cost (bob's downlink for the share, the repair packets included):
 
-| Network | Without | With | Repairs |
+| Network | Without | Repairs always | Repairs under loss |
 |---|---|---|---|
-| loopback | 376 kbit/s | 566 kbit/s | 193 kbit/s, +52% |
-| 5% loss | 375 kbit/s | 552 kbit/s | 183 kbit/s, +50% |
-| 150 ± 30 ms delay | 516 kbit/s | 695 kbit/s | 195 kbit/s, +39% |
-| 20% loss | 375 kbit/s | 494 kbit/s | 159 kbit/s, +47% |
+| loopback | 376 kbit/s | 566 kbit/s, +52% | 376 kbit/s, none |
+| 5% loss | 375 kbit/s | 552 kbit/s, +50% | 536 kbit/s, +52% |
+| 150 ± 30 ms delay | 516 kbit/s | 695 kbit/s, +39% | 695 kbit/s, +40% (still on: 30 s after the 5% loss) |
+| 20% loss | 375 kbit/s | 494 kbit/s, +47% | 479 kbit/s, +53% |
 
-Why more than the 25% asked for: repairs are rounded up to whole packets per frame. This
-test pattern is about two packets a frame at 30 fps, so it gets one repair a frame, about
-50%. A share that sends more per frame (a busy 1080p screen, 1 to 3 Mbit/s) gets close to
-the 25% floor; a still one sends few frames, and so few repairs. Only watchers pay, only
-while watching, and only on their own downlink. The sharer's upload doesn't change.
+So on a clean network they cost nothing. When loss starts they cost what they always did:
+more than the 25% asked for, because repairs are rounded up to whole packets per frame.
+This test pattern is about two packets a frame at 30 fps, so it gets one repair a frame,
+about 50%. A share that sends more per frame (a busy 1080p screen, 1 to 3 Mbit/s) gets
+close to the 25% floor. Only the watcher losing packets pays, only on their own downlink,
+and for 30 s after the loss ends. The sharer's upload doesn't change.
 
 Adaptive protection (`FecProtection::adaptive()`, no floor) was tried too. It sent no
 repairs at 5% loss, almost none at 35% (3%), yet 28% with only delay. It is not usable
@@ -109,8 +120,7 @@ as LiveKit 1.14 does it.
 
 - CI's Linux runs are where the stall showed. The Mac's decoder didn't stall at 20%, so
   the budget there is checked by CI; the 35% runs above stand in for it on a Mac.
-- A watcher on a metered or very slow link pays for repairs even with no loss. If that
-  matters, a later step is to ask for repairs only once loss is seen (the stats are
-  already read every 250 ms).
+- On a link that loses around 1% all the time, repairs that went on stay on (loss never
+  drops under 0.5% for 30 s). That's deliberate: such a link is the one they help.
 - The pause before resuming is 100 ms. If frames arrive during it, libwebrtc turns them
   black. During a stall nothing decodes, so none have been seen.

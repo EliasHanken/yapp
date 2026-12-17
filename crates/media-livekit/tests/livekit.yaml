@@ -9,9 +9,9 @@ rtc:
   udp_port: 17892
   use_external_ip: false
   # Repair packets for a watched screen share, sent only to watchers whose app asks
-  # for them: lost packets are rebuilt without a round trip, so a share doesn't freeze
-  # on a lossy downlink (docs/research/share-loss.md). Costs those watchers a quarter
-  # more of the share's bandwidth, or more under heavy loss.
+  # for them, which it does while their downlink loses packets: lost packets are rebuilt
+  # without a round trip, so a share doesn't freeze (docs/research/share-loss.md). Costs
+  # those watchers a quarter to a half more of the share's bandwidth meanwhile.
   flexfec:
     downstream_enabled: true
 logging:

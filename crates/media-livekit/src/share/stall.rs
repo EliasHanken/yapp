@@ -16,11 +16,13 @@ pub(crate) const STALLED_AFTER: Duration = Duration::from_secs(1);
 /// lossy network it takes a while to arrive whole.
 pub(crate) const ASK_GAP: Duration = Duration::from_secs(2);
 
-/// A share's totals at a check, as libwebrtc counts them.
+/// A watched share's totals at a check, as libwebrtc counts them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Totals {
     pub(crate) frames_decoded: u64,
     pub(crate) bytes_received: u64,
+    pub(crate) packets_received: u64,
+    pub(crate) packets_lost: u64,
 }
 
 /// Whether a watched share is stalled, from its totals at each check.
@@ -68,6 +70,8 @@ mod tests {
         Totals {
             frames_decoded,
             bytes_received,
+            packets_received: 0,
+            packets_lost: 0,
         }
     }
 

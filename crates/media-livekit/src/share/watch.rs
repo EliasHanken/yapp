@@ -13,9 +13,10 @@
 //! share is converted only while watched.)
 //!
 //! On a lossy network a lost packet freezes the picture until the next keyframe, so a
-//! watched share comes with repair packets (FlexFEC, [`REPAIRS`]) that rebuild lost
-//! packets without asking again, and a picture that stalls anyway asks for a keyframe
-//! within about a second ([`super::stall`]). See docs/research/share-loss.md.
+//! watched share that loses packets gets repair packets (FlexFEC, [`REPAIRS`]) that
+//! rebuild lost packets without asking again ([`super::repairs`]), and a picture that
+//! stalls anyway asks for a keyframe within about a second ([`super::stall`]). See
+//! docs/research/share-loss.md.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -29,11 +30,12 @@ use livekit::webrtc::video_stream::native::NativeVideoStream;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{Picture, ShareFrame, ShareFrames};
 
+use super::repairs::Repairs;
 use super::stall::{self, Stall, Totals};
 
-/// The repair packets asked of the media server with each watched share: a quarter of
-/// its packets at least, more when loss is high. Only a watcher's own downlink carries
-/// them, and only while watching; the server sends them only if it has downstream
+/// The repair packets asked of the media server with a watched share while it loses
+/// packets: a quarter of its packets at least, more when loss is high. Only that
+/// watcher's own downlink carries them; the server sends them only if it has downstream
 /// FlexFEC on (`rtc.flexfec.downstream_enabled`).
 const REPAIRS: FecProtection = FecProtection::minimum(FecProtectionLevel::Medium);
 
@@ -70,7 +72,7 @@ impl Watchers {
         };
         self.lock().insert(identity.to_owned(), watch);
         for share in shares_of(room, identity) {
-            subscribe(&share);
+            share.set_subscribed(true);
         }
     }
 
@@ -84,12 +86,11 @@ impl Watchers {
 
     /// Someone published a track: audio is always heard, a share only when watched.
     pub(crate) fn published(&self, publication: &RemoteTrackPublication, by: &RemoteParticipant) {
-        if publication.kind() == TrackKind::Audio {
-            publication.set_subscribed(true);
-        } else if publication.source() == TrackSource::Screenshare
-            && self.lock().contains_key(by.identity().as_str())
+        if publication.kind() == TrackKind::Audio
+            || (publication.source() == TrackSource::Screenshare
+                && self.lock().contains_key(by.identity().as_str()))
         {
-            subscribe(publication);
+            publication.set_subscribed(true);
         }
     }
 
@@ -154,12 +155,6 @@ pub(crate) fn hear_everyone(room: &Room) {
     }
 }
 
-/// Receive `share`, with its repairs.
-fn subscribe(share: &RemoteTrackPublication) {
-    share.set_fec_protection(REPAIRS);
-    share.set_subscribed(true);
-}
-
 /// `identity`'s screen shares in `room`.
 fn shares_of(room: &Room, identity: &str) -> Vec<RemoteTrackPublication> {
     room.remote_participants()
@@ -170,9 +165,10 @@ fn shares_of(room: &Room, identity: &str) -> Vec<RemoteTrackPublication> {
         .collect()
 }
 
-/// Hand each decoded frame of `track` to `frames`, until the track ends, and ask for a
-/// keyframe when its picture stalls. The stream keeps only the newest frame while this
-/// is busy, so a slow reader drops frames instead of falling behind.
+/// Hand each decoded frame of `track` to `frames`, until the track ends; ask for repairs
+/// while it loses packets, and for a keyframe when its picture stalls. The stream keeps
+/// only the newest frame while this is busy, so a slow reader drops frames instead of
+/// falling behind.
 fn read(
     track: &RemoteVideoTrack,
     publication: &RemoteTrackPublication,
@@ -182,6 +178,9 @@ fn read(
     let (track, publication) = (track.clone(), publication.clone());
     tokio::spawn(async move {
         let mut stall = Stall::default();
+        // None to start with (a setting kept from an earlier subscription included).
+        let mut repairs = Repairs::default();
+        publication.set_fec_protection(FecProtection::DISABLED);
         let mut check = tokio::time::interval(stall::CHECK_EVERY);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -192,7 +191,19 @@ fn read(
                 },
                 _ = check.tick() => {
                     let Some(totals) = totals(&track).await else { continue };
-                    if stall.check(std::time::Instant::now(), totals) {
+                    let now = std::time::Instant::now();
+                    let stalled = stall.check(now, totals);
+                    let mut change =
+                        repairs.check(now, totals.packets_received, totals.packets_lost);
+                    if stalled {
+                        change = repairs.stalled().or(change);
+                    }
+                    if let Some(on) = change {
+                        tracing::debug!(on, "repairs for a watched share");
+                        let fec = if on { REPAIRS } else { FecProtection::DISABLED };
+                        publication.set_fec_protection(fec);
+                    }
+                    if stalled {
                         tracing::debug!("a watched share stalled: asking for a keyframe");
                         ask_keyframe(&publication).await;
                     }
@@ -209,6 +220,8 @@ async fn totals(track: &RemoteVideoTrack) -> Option<Totals> {
         RtcStats::InboundRtp(seen) if seen.stream.kind == "video" => Some(Totals {
             frames_decoded: u64::from(seen.inbound.frames_decoded),
             bytes_received: seen.inbound.bytes_received,
+            packets_received: seen.received.packets_received,
+            packets_lost: u64::try_from(seen.received.packets_lost).unwrap_or(0),
         }),
         _ => None,
     })

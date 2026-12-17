@@ -188,8 +188,8 @@ audio:
 And let LiveKit send repair packets (FlexFEC) with a screen share to the people watching
 it: a watcher on a lossy network (bad Wi-Fi) then rebuilds lost packets instead of
 freezing until the next keyframe. It's sent only to watchers whose app asks, which the
-desktop app does while you watch a share. It costs them about a quarter more of the
-share's bandwidth, more for a share that changes little and under heavy loss
+desktop app does only while the share it watches loses packets. Meanwhile it costs them
+a quarter to a half more of the share's bandwidth; on a clean network, nothing
 ([research/share-loss.md](research/share-loss.md)):
 
 ```yaml
