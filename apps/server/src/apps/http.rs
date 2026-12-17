@@ -11,7 +11,7 @@ use yapp_domain::{AppId, ChannelId, InstallationId, InteractionId, MessageId, Wo
 use yapp_protocol::apps::{
     AppDto, Approval, BotSelfDto, BotTokenResponse, InstallAppRequest, InstallAppResponse,
     InstallationDto, ListAppsResponse, ListInstallationsResponse, ManifestUpload,
-    RegisterAppResponse, SetKilledRequest, WebhookDto,
+    RegisterAppResponse, SetKilledRequest, WebhookDto, WorkspaceAppsResponse,
 };
 use yapp_protocol::bot::{
     BotEditRequest, BotHistoryResponse, BotMembersResponse, BotMessageDto, BotPostRequest,
@@ -24,7 +24,7 @@ use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetsResponse};
 
 use crate::app::AppState;
 use crate::apps::bot::{self, BotPrincipal};
-use crate::apps::{api, installs, interactions, registry, widgets};
+use crate::apps::{api, directory, installs, interactions, registry, widgets};
 use crate::auth::AuthedSession;
 use crate::error::AppError;
 use crate::http::{HistoryQuery, json_error, parse_id, require_instance_admin};
@@ -147,6 +147,17 @@ pub async fn list_installations(
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let installations = installs::list(&state.pool, session.user.id, workspace).await?;
     Ok(Json(ListInstallationsResponse { installations }))
+}
+
+/// `GET /v1/workspaces/{id}/apps/summary`: the apps at work there, for any member.
+pub async fn workspace_apps(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(workspace): Path<String>,
+) -> Result<Json<WorkspaceAppsResponse>, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let apps = directory::for_members(&state.pool, session.user.id, workspace).await?;
+    Ok(Json(WorkspaceAppsResponse { apps }))
 }
 
 pub async fn approve(
