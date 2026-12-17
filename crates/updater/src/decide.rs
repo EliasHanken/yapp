@@ -69,7 +69,7 @@ impl UpdateSource {
     /// and a path under the base path. `url` parses paths the way browsers do, so `..`
     /// and `%2e%2e` segments are already resolved before the prefix is compared, and the
     /// base path ends in `/`, so `/desktopx/` isn't under `/desktop/`.
-    fn hosts(&self, url: &Url) -> bool {
+    pub fn contains(&self, url: &Url) -> bool {
         url.scheme() == self.base.scheme()
             && url.host_str() == self.base.host_str()
             && url.port_or_known_default() == self.base.port_or_known_default()
@@ -176,7 +176,7 @@ pub fn decide(
     if manifest.issued - now > CLOCK_SKEW || manifest.expires - now > MAX_LIFETIME + CLOCK_SKEW {
         return Err(Refusal::FromTheFuture);
     }
-    if !source.hosts(&manifest.url) {
+    if !source.contains(&manifest.url) {
         return Err(Refusal::OffHost);
     }
     serials.raise(manifest.channel, manifest.platform, manifest.serial);
