@@ -260,6 +260,12 @@ impl Shell {
                     cx.notify();
                     return;
                 }
+                // A file the server is known to refuse: said before any upload starts.
+                if let Some(why) = self.draft_too_large() {
+                    self.show_problem(format!("Not sent: {why}"));
+                    cx.notify();
+                    return;
+                }
                 self.send_now(channel, text, gif, silent, window, cx);
             }
         }
@@ -437,8 +443,8 @@ impl Shell {
         }
     }
 
-    /// The channel's composer (C2): at rest one slim line (⌘J, the placeholder, a quiet
-    /// hint); while you write, a frame with a focus ring holding the reply line, the text,
+    /// The channel's composer (C2): at rest one slim line (⌘J, the placeholder,
+    /// "Scheduled (n)" while you have some, a quiet hint); while you write, a frame with a focus ring holding the reply line, the text,
     /// the files and a footer of keys that work here, "Draft saved" and Send. The ⌘J
     /// palette opens above it.
     pub(crate) fn render_composer(
@@ -450,12 +456,16 @@ impl Shell {
         let c = t.colors;
         let focused = self.composer.input.focus_handle(cx).is_focused(window);
         let model = self.composer.model();
-        let writing = focused
-            || self.actions.is_some()
-            || !self.composer.input.read(cx).text().is_empty()
-            || model.chip().is_some()
-            || model.form().is_some()
-            || !model.attachments().is_empty();
+        let writing = Open {
+            focused,
+            palette: self.actions.is_some(),
+            send_menu: self.send_menu.is_open(),
+            text: !self.composer.input.read(cx).text().is_empty(),
+            extras: model.chip().is_some()
+                || model.form().is_some()
+                || !model.attachments().is_empty(),
+        }
+        .opened();
         let status = match (self.render_composer_notice(cx), self.typing_line()) {
             (Some(notice), _) => Some(notice),
             (None, typing) => match (self.render_command_state(), typing) {
@@ -504,6 +514,8 @@ impl Shell {
                         .line_height(px(MESSAGE_ROW))
                         .child(self.composer.input.clone()),
                 )
+                // Your scheduled messages stay one click away while the box rests.
+                .children(self.render_scheduled_pill(cx))
                 .child(
                     div()
                         .flex_none()
@@ -597,6 +609,27 @@ impl Shell {
     }
 }
 
+/// What keeps the channel's composer open rather than resting as one slim line.
+#[derive(Debug, Default, Clone, Copy)]
+struct Open {
+    /// The caret is in it.
+    focused: bool,
+    /// The ⌘J palette is open over it.
+    palette: bool,
+    /// Its Send menu is open: the menu hangs off the footer, so the footer must show.
+    send_menu: bool,
+    /// There's text in it.
+    text: bool,
+    /// A reply line, a command form or files.
+    extras: bool,
+}
+
+impl Open {
+    fn opened(self) -> bool {
+        self.focused || self.palette || self.send_menu || self.text || self.extras
+    }
+}
+
 /// The composer's frame: the panel, a hairline, and while focused the accent ring with
 /// its glow.
 pub(crate) fn frame(t: &Theme, focused: bool) -> gpui::Div {
@@ -686,5 +719,51 @@ mod tests {
         assert_eq!(sending("", 0, true), Sending::Now, "a GIF on its own");
         assert_eq!(sending("look", 0, true), Sending::Now, "a GIF with text");
         assert_eq!(sending("look", 2, true), Sending::Now);
+    }
+
+    fn resting() -> Open {
+        Open::default()
+    }
+
+    #[test]
+    fn an_empty_unfocused_composer_rests_as_one_line() {
+        assert!(!resting().opened());
+    }
+
+    #[test]
+    fn focus_text_files_or_a_palette_open_it() {
+        for open in [
+            Open {
+                focused: true,
+                ..resting()
+            },
+            Open {
+                palette: true,
+                ..resting()
+            },
+            Open {
+                text: true,
+                ..resting()
+            },
+            Open {
+                extras: true,
+                ..resting()
+            },
+        ] {
+            assert!(open.opened(), "{open:?}");
+        }
+    }
+
+    /// ⌘J → Send later on an empty draft: the Send menu takes the keys, so the box isn't
+    /// focused, yet the menu hangs off its footer. Resting would hide it (seen 2026-12-17).
+    #[test]
+    fn an_open_send_menu_keeps_it_open_so_the_menu_shows() {
+        assert!(
+            Open {
+                send_menu: true,
+                ..resting()
+            }
+            .opened()
+        );
     }
 }

@@ -144,7 +144,6 @@ impl<A> MenuItem<A> {
     }
 
     /// Something that removes or ends: in the danger colour.
-    #[allow(dead_code)] // First used by the right-click menus (#144).
     pub fn danger(mut self) -> Self {
         self.danger = true;
         self

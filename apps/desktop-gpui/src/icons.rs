@@ -109,6 +109,9 @@ icons! {
     ShowYourShare => "eye",
     Window => "app-window",
     Screen => "monitor",
+    Previous => "chevron-left",
+    OpenExternally => "external-link",
+    ShowInFolder => "folder-open",
     Poll => "chart-no-axes-column",
     More => "ellipsis",
     Bold => "bold",
@@ -116,6 +119,7 @@ icons! {
     Code => "code",
     Link => "link",
     Copy => "copy",
+    Message => "message-circle",
 }
 
 /// Serves the bundled icons to GPUI (`Application::with_assets`).

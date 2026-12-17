@@ -55,6 +55,8 @@ pub(crate) struct ActionsPalette {
     target: ComposeTarget,
     /// The app's own actions that work here, decided when it opened.
     offered: Vec<Builtin>,
+    /// The list's scroll, so the highlighted action stays in view.
+    scroll: gpui::ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -109,6 +111,7 @@ impl Shell {
             input,
             target,
             offered,
+            scroll: gpui::ScrollHandle::new(),
             _subs: subs,
         });
         cx.notify();
@@ -207,6 +210,9 @@ impl Shell {
             return;
         };
         let outcome = open.model.key(key, &mut self.suggestion_recents);
+        if outcome == PaletteOutcome::Moved {
+            reveal_highlighted(open);
+        }
         self.actions_outcome(outcome, window, cx);
     }
 
@@ -573,6 +579,7 @@ impl Shell {
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&open.scroll)
             .p(px(6.0))
             .flex()
             .flex_col()
@@ -782,6 +789,31 @@ fn render_actions_footer(t: &Theme) -> impl IntoElement + use<> {
         .child(hint(shortcut::label("escape"), "close"))
 }
 
+/// Scroll the palette's list so its highlighted action is in view.
+fn reveal_highlighted(open: &ActionsPalette) {
+    if let Some(i) = open.model.highlighted() {
+        let groups = open
+            .model
+            .suggestions()
+            .groups()
+            .iter()
+            .map(|g| g.actions.len());
+        open.scroll.scroll_to_item(row_of(groups, i));
+    }
+}
+
+/// The list row of action `i`, where each group's label comes before its actions.
+fn row_of(groups: impl IntoIterator<Item = usize>, i: usize) -> usize {
+    let mut before = 0;
+    for (labels, len) in (1..).zip(groups) {
+        if i < before + len {
+            return i + labels;
+        }
+        before += len;
+    }
+    i
+}
+
 /// The palette's keys, beside the text box's own.
 pub(crate) fn bindings() -> Vec<gpui::KeyBinding> {
     use gpui::KeyBinding;
@@ -868,5 +900,17 @@ mod tests {
         cx.update(|window, cx| window.focus(&view.read(cx).focus.clone(), cx));
         cx.simulate_keystrokes("cmd-2 cmd-4 up");
         assert_eq!(*heard.borrow(), ["scope 2", "workspace 3", "up"]);
+    }
+
+    /// The list's children are each group's label, then its actions: arrowing to an
+    /// action scrolls to its row, past the labels above it (seen 2026-12-17: the
+    /// highlight went off the bottom and the list didn't follow).
+    #[test]
+    fn the_highlighted_action_maps_to_its_row_past_the_labels() {
+        let groups = [7, 3];
+        assert_eq!(row_of(groups, 0), 1, "under the first label");
+        assert_eq!(row_of(groups, 6), 7, "the first group's last");
+        assert_eq!(row_of(groups, 7), 9, "under the second label");
+        assert_eq!(row_of(groups, 9), 11);
     }
 }

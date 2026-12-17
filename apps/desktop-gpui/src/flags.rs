@@ -11,6 +11,11 @@
 //! draws it in colour, because the font is COLR version 0, the colour format GPUI
 //! renders on Windows.
 //!
+//! England, Scotland and Wales are a black flag and tag characters (🏴 + `gbeng` + a
+//! cancel tag). DirectWrite doesn't join those into the font's flag (a black flag
+//! showed, #98), so those three are shaped with stand-ins from the Private Use Area that
+//! the bundled font maps to the same glyphs, which it does join ([`for_shaping`]).
+//!
 //! macOS (Apple Color Emoji) and Linux (Noto Color Emoji, through cosmic-text's emoji
 //! fallback) have flags, so there nothing changes and nothing is bundled.
 
@@ -18,10 +23,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use gpui::{
-    App, Div, Font, ParentElement as _, SharedString, Styled, TextRun, div,
-    prelude::FluentBuilder as _,
-};
+use gpui::{App, Div, Font, ParentElement as _, SharedString, Styled, TextRun, div};
 
 /// The bundled font's family name, from its `name` table.
 const FAMILY: &str = "Twemoji Mozilla";
@@ -144,6 +146,60 @@ pub fn with_flag_font(text: &str, runs: &[TextRun], flag_font: &Font) -> Option<
     Some(out)
 }
 
+/// The black flag's stand-in in the bundled font: a Private Use Area character mapped
+/// to the black flag's glyph. A tag's stand-in is the tag plus [`TAG_SHIFT`].
+const BLACK_FLAG_STAND_IN: char = '\u{F0000}';
+/// From a tag (U+E0020 to U+E007F) to its stand-in (U+F0020 to U+F007F).
+const TAG_SHIFT: u32 = 0x1_0000;
+
+/// The flags made of a black flag and tags that the bundled font has: England,
+/// Scotland and Wales, the only ones in Unicode's emoji list.
+const TAG_FLAGS: [&str; 3] = [
+    "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+    "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}",
+    "\u{1F3F4}\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}",
+];
+
+/// `text` as it is laid out in the bundled flags font: England, Scotland and Wales
+/// spelled with their stand-ins, which the font joins into the flag where DirectWrite
+/// won't join the tags. Every character keeps its length in bytes, so offsets into the
+/// laid-out text (the caret, a selection) are offsets into `text`. Borrowed when `text`
+/// has none of those flags.
+pub fn for_shaping(text: &str) -> Cow<'_, str> {
+    if !text.contains(BLACK_FLAG) || !TAG_FLAGS.iter().any(|flag| text.contains(flag)) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(BLACK_FLAG) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        match TAG_FLAGS.iter().find(|flag| rest.starts_with(**flag)) {
+            Some(flag) => {
+                out.extend(flag.chars().map(stand_in));
+                rest = &rest[flag.len()..];
+            }
+            None => {
+                out.push(BLACK_FLAG);
+                rest = &rest[BLACK_FLAG.len_utf8()..];
+            }
+        }
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// The stand-in for a black flag or tag; any other character as it is.
+fn stand_in(c: char) -> char {
+    if c == BLACK_FLAG {
+        BLACK_FLAG_STAND_IN
+    } else if is_tag(c) || c == CANCEL_TAG {
+        char::from_u32(u32::from(c) + TAG_SHIFT).unwrap_or(c)
+    } else {
+        c
+    }
+}
+
 /// The family to show `text` in when it is one flag this platform needs our font for.
 fn family_for(text: &str, flag_font: Option<&Font>) -> Option<SharedString> {
     let font = flag_font?;
@@ -155,9 +211,12 @@ fn family_for(text: &str, flag_font: Option<&Font>) -> Option<SharedString> {
 /// flag that needs it. For text drawn as a plain element rather than through
 /// `text_layout::lay_out`, which handles flags anywhere in a text.
 pub fn word(text: &str) -> Div {
-    div()
-        .when_some(family_for(text, flag_font()), Styled::font_family)
-        .child(text.to_owned())
+    match family_for(text, flag_font()) {
+        Some(family) => div()
+            .font_family(family)
+            .child(for_shaping(text).into_owned()),
+        None => div().child(text.to_owned()),
+    }
 }
 
 #[cfg(test)]
@@ -288,6 +347,92 @@ mod tests {
         assert_eq!(family_for(PIRATE, Some(&flags)), None);
         assert_eq!(family_for(&format!("{NORWAY}!"), Some(&flags)), None);
         assert_eq!(family_for(NORWAY, None), None);
+    }
+
+    /// Scotland and Wales, as in [`TAG_FLAGS`].
+    const SCOTLAND: &str = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}";
+    const WALES: &str = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}";
+
+    #[test]
+    fn england_scotland_and_wales_are_shaped_with_stand_ins() {
+        let text = format!("go {ENGLAND}!");
+        let shaped = for_shaping(&text);
+        assert_ne!(shaped, text);
+        assert!(shaped.starts_with("go \u{F0000}\u{F0067}\u{F0062}"));
+        assert!(shaped.ends_with("\u{F007F}!"));
+        for flag in [SCOTLAND, WALES] {
+            assert!(!for_shaping(flag).contains(BLACK_FLAG));
+        }
+    }
+
+    #[test]
+    fn stand_ins_keep_every_offset() {
+        // The caret and selections index the laid-out text with offsets into the real one.
+        let text = format!("a{ENGLAND}{NORWAY} {WALES}b{SCOTLAND}");
+        let shaped = for_shaping(&text);
+        assert_eq!(shaped.len(), text.len());
+        let starts = |s: &str| s.char_indices().map(|(i, _)| i).collect::<Vec<_>>();
+        assert_eq!(starts(&shaped), starts(&text));
+    }
+
+    #[test]
+    fn other_text_is_shaped_as_it_is() {
+        for text in [
+            "hello",
+            NORWAY,
+            PIRATE,
+            "🏴",
+            // A tag sequence that isn't one of the three, and England without its end.
+            "\u{1F3F4}\u{E0075}\u{E0073}\u{E0074}\u{E0078}\u{E007F}",
+            &ENGLAND[..ENGLAND.len() - 4],
+        ] {
+            assert!(
+                matches!(for_shaping(text), Cow::Borrowed(t) if t == text),
+                "{text:?}"
+            );
+        }
+        let text = format!("🏴 {ENGLAND}");
+        assert!(for_shaping(&text).starts_with("🏴 \u{F0000}"));
+    }
+
+    /// The bundled font, whatever the platform, to check it with a shaper.
+    const FONT: &[u8] = include_bytes!("../assets/fonts/TwemojiFlags.ttf");
+
+    /// The glyphs and advances HarfBuzz's port gives `text` in the bundled font.
+    fn shape(text: &str) -> Vec<(u32, i32)> {
+        let font = harfrust::FontRef::new(FONT).expect("the bundled font parses");
+        let data = harfrust::ShaperData::new(&font);
+        let shaper = data.shaper(&font).build();
+        let mut buffer = harfrust::UnicodeBuffer::new();
+        buffer.push_str(text);
+        buffer.guess_segment_properties();
+        let shaped = shaper.shape(buffer, harfrust::ShapeOptions::new());
+        shaped
+            .glyph_infos()
+            .iter()
+            .zip(shaped.glyph_positions())
+            .map(|(info, pos)| (info.glyph_id, pos.x_advance))
+            .collect()
+    }
+
+    #[test]
+    fn the_font_joins_the_stand_ins_into_the_same_flag() {
+        for flag in [ENGLAND, SCOTLAND, WALES] {
+            let real = shape(flag);
+            let stood_in = shape(&for_shaping(flag));
+            assert_eq!(stood_in.len(), 1, "{flag:?} is one glyph");
+            assert_eq!(stood_in, real, "{flag:?} is the same flag");
+            assert!(stood_in[0].1 > 0, "{flag:?} takes room");
+        }
+        // Not the plain black flag.
+        assert_ne!(shape(&for_shaping(ENGLAND)), shape("🏴"));
+    }
+
+    #[test]
+    fn the_fonts_tags_take_no_room_where_they_are_not_joined() {
+        let shaped = shape("\u{F0000}\u{F0067}\u{F0062}\u{F007F}");
+        assert_eq!(shaped.len(), 4);
+        assert!(shaped[1..].iter().all(|&(_, advance)| advance == 0));
     }
 
     #[test]
