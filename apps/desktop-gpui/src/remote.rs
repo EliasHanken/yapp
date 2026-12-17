@@ -19,4 +19,45 @@ impl<T> Remote<T> {
             Err(e) => Remote::Failed(e.to_string()),
         }
     }
+
+    /// A load that ended without an answer (`why`): `Loading` becomes `Failed`, so a
+    /// page doesn't wait forever. Loaded or failed values are left alone.
+    pub fn fail_if_loading(&mut self, why: &str) {
+        if matches!(self, Remote::Loading) {
+            *self = Remote::Failed(why.to_owned());
+        }
+    }
+
+    /// Start over after a failed load: back to `Loading`, and `true` so the caller
+    /// fetches again. A load that is running or done is left alone (`false`).
+    pub fn retry(&mut self) -> bool {
+        if matches!(self, Remote::Failed(_)) {
+            *self = Remote::Loading;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_load_goes_back_to_loading_when_retried() {
+        let mut r: Remote<u32> = Remote::Failed("Can't reach the server.".into());
+        assert!(r.retry());
+        assert!(matches!(r, Remote::Loading));
+    }
+
+    #[test]
+    fn a_load_that_is_running_or_done_is_not_retried() {
+        let mut loading: Remote<u32> = Remote::Loading;
+        assert!(!loading.retry());
+        assert!(matches!(loading, Remote::Loading));
+        let mut loaded = Remote::Loaded(7);
+        assert!(!loaded.retry());
+        assert!(matches!(loaded, Remote::Loaded(7)));
+    }
 }

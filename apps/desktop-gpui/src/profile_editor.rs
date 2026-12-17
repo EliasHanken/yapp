@@ -26,6 +26,7 @@ use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::load_failed::{load_failed, retry_button};
 
 /// Escape was pressed in a field: the settings window closes.
 pub struct Dismiss;
@@ -147,6 +148,14 @@ impl ProfileEditor {
         };
         editor.load(cx);
         editor
+    }
+
+    /// Load the profile again if the last load failed (#117).
+    pub fn retry_if_failed(&mut self, cx: &mut Context<Self>) {
+        if self.profile.retry() {
+            self.load(cx);
+            cx.notify();
+        }
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -451,7 +460,14 @@ impl Render for ProfileEditor {
         let c = t.colors;
         let profile = match &self.profile {
             Remote::Loading => return div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => return div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => {
+                let retry = retry_button("profile-retry", &t)
+                    .on_click(cx.listener(|this, _, _, cx| this.retry_if_failed(cx)));
+                return div()
+                    .flex()
+                    .flex_col()
+                    .child(load_failed(e.clone(), retry, &t));
+            }
             Remote::Loaded(p) => p.clone(),
         };
         let preview = self.render_preview(&profile, cx);

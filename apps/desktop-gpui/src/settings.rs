@@ -25,6 +25,7 @@ use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
+use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::section_label::section_label;
 
 mod appearance;
@@ -193,13 +194,13 @@ pub struct SettingsPanel {
 
 /// What asking the server about this account says about the admin-only lists.
 enum AdminLookup {
-    /// The account couldn't be fetched, so whether this is an instance admin is unknown.
-    Unknown,
+    /// The account couldn't be fetched (why), so whether this is an instance admin is
+    /// unknown.
+    Unknown(String),
     NotAdmin,
     Admin {
         invites: Remote<Vec<InviteDto>>,
-        /// `None` when the invites failed to load.
-        rate_limits: Option<Remote<Vec<RateLimitHitDto>>>,
+        rate_limits: Remote<Vec<RateLimitHitDto>>,
     },
 }
 
@@ -213,7 +214,15 @@ fn apply_admin_lookup(
     rate_limits: &mut Option<Remote<Vec<RateLimitHitDto>>>,
 ) {
     match lookup {
-        AdminLookup::Unknown => {}
+        // A list a retry left loading says why it still couldn't load (#117).
+        AdminLookup::Unknown(why) => {
+            if let Some(list) = invites {
+                list.fail_if_loading(&why);
+            }
+            if let Some(hits) = rate_limits {
+                hits.fail_if_loading(&why);
+            }
+        }
         AdminLookup::NotAdmin => {
             *invites = None;
             *rate_limits = None;
@@ -223,7 +232,7 @@ fn apply_admin_lookup(
             rate_limits: hits,
         } => {
             *invites = Some(list);
-            *rate_limits = hits;
+            *rate_limits = Some(hits);
         }
     }
 }
@@ -336,7 +345,7 @@ impl SettingsPanel {
             match client.account().await {
                 Err(e) => {
                     log::warn!("couldn't check whether this is an instance admin: {e}");
-                    AdminLookup::Unknown
+                    AdminLookup::Unknown(errors::user_message(&e, "the server"))
                 }
                 Ok(account) if !account.instance_admin => AdminLookup::NotAdmin,
                 Ok(_) => {
@@ -344,20 +353,32 @@ impl SettingsPanel {
                     match client.invites().await {
                         Ok(list) => AdminLookup::Admin {
                             invites: Remote::Loaded(list),
-                            rate_limits: Some(Remote::from_result(Ok(hits))),
+                            rate_limits: Remote::from_result(Ok(hits)),
                         },
-                        Err(e) => AdminLookup::Admin {
-                            invites: Remote::Failed(errors::user_message(&e, "the server")),
-                            rate_limits: None,
-                        },
+                        // Both admin pages show why, each with Try again (#117).
+                        Err(e) => {
+                            let why = errors::user_message(&e, "the server");
+                            AdminLookup::Admin {
+                                invites: Remote::Failed(why.clone()),
+                                rate_limits: Remote::Failed(why),
+                            }
+                        }
                     }
                 }
             }
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let lookup = job.await.unwrap_or(AdminLookup::Unknown);
+            let lookup = job
+                .await
+                .unwrap_or_else(|e| AdminLookup::Unknown(e.to_string()));
             let _ = this.update(cx, |this, cx| {
                 apply_admin_lookup(lookup, &mut this.invites, &mut this.rate_limits);
+                // A retry found out this isn't an admin: their pages are gone.
+                if this.invites.is_none()
+                    && matches!(this.tab, SettingsTab::Invites | SettingsTab::RateLimits)
+                {
+                    this.tab = SettingsTab::Profile;
+                }
                 cx.notify();
             });
         }));
@@ -523,7 +544,15 @@ impl SettingsPanel {
         let body =
             match &self.sessions {
                 Remote::Loading => div().text_color(c.muted).child("Loading…"),
-                Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+                Remote::Failed(e) => {
+                    div().child(load_failed(
+                        e.clone(),
+                        retry_button("devices-retry", &t).on_click(cx.listener(
+                            |this, _, _, cx| this.retry_if_failed(SettingsTab::Devices, cx),
+                        )),
+                        &t,
+                    ))
+                }
                 Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
                     list.iter().enumerate().map(|(i, s)| {
                         let session = s.clone();
@@ -596,7 +625,15 @@ impl SettingsPanel {
         let list =
             match invites {
                 Remote::Loading => div().text_color(c.muted).child("Loading…"),
-                Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+                Remote::Failed(e) => {
+                    div().child(load_failed(
+                        e.clone(),
+                        retry_button("invites-retry", &t).on_click(cx.listener(
+                            |this, _, _, cx| this.retry_if_failed(SettingsTab::Invites, cx),
+                        )),
+                        &t,
+                    ))
+                }
                 Remote::Loaded(list) if list.is_empty() => {
                     div().text_color(c.muted).child("No open invites.")
                 }
@@ -768,6 +805,42 @@ impl SettingsPanel {
         if let (SettingsTab::Apps, Some(apps)) = (tab, &self.apps) {
             apps.update(cx, |a, cx| a.reload(cx));
         }
+        // Coming back to a page that couldn't load tries again: the server may be back.
+        self.retry_if_failed(tab, cx);
+        cx.notify();
+    }
+
+    /// Load `tab`'s page again if its last load failed (#117), from its Try again or on
+    /// opening the tab. A page that is loading or loaded is left alone.
+    fn retry_if_failed(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        match tab {
+            SettingsTab::Profile => self.profile.update(cx, |p, cx| p.retry_if_failed(cx)),
+            SettingsTab::Devices => {
+                if self.sessions.retry() {
+                    self.load_sessions(cx);
+                }
+            }
+            SettingsTab::Blocked => {
+                if self.blocked.retry() {
+                    self.load_blocked(cx);
+                }
+            }
+            SettingsTab::Invites | SettingsTab::RateLimits => {
+                // One request loads both pages: retry both (`|`, not `||`).
+                let invites = self.invites.as_mut().is_some_and(Remote::retry);
+                let hits = self.rate_limits.as_mut().is_some_and(Remote::retry);
+                if invites | hits {
+                    self.load_invites_if_admin(cx);
+                }
+            }
+            SettingsTab::Account
+            | SettingsTab::Appearance
+            | SettingsTab::Voice
+            | SettingsTab::Sharing
+            | SettingsTab::Sounds
+            | SettingsTab::Notifications
+            | SettingsTab::Apps => {}
+        }
         cx.notify();
     }
 
@@ -892,7 +965,7 @@ impl Render for SettingsPanel {
             SettingsTab::Sharing => self.render_sharing().into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
             SettingsTab::Notifications => self.render_notifications(cx).into_any_element(),
-            SettingsTab::RateLimits => self.render_rate_limits().into_any_element(),
+            SettingsTab::RateLimits => self.render_rate_limits(cx).into_any_element(),
             SettingsTab::Apps => match &self.apps {
                 Some(apps) => apps.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -1008,7 +1081,11 @@ mod tests {
     #[test]
     fn a_failed_account_lookup_never_shows_the_server_tabs_to_a_non_admin() {
         let (mut invites, mut rate_limits) = (None, None);
-        apply_admin_lookup(AdminLookup::Unknown, &mut invites, &mut rate_limits);
+        apply_admin_lookup(
+            AdminLookup::Unknown("Can't reach the server.".into()),
+            &mut invites,
+            &mut rate_limits,
+        );
         assert_eq!(server_groups(&invites), 0, "unknown is not admin");
         assert!(rate_limits.is_none());
 
@@ -1022,14 +1099,18 @@ mod tests {
         apply_admin_lookup(
             AdminLookup::Admin {
                 invites: Remote::Loaded(Vec::new()),
-                rate_limits: Some(Remote::Loaded(Vec::new())),
+                rate_limits: Remote::Loaded(Vec::new()),
             },
             &mut invites,
             &mut rate_limits,
         );
         assert_eq!(server_groups(&invites), 1);
 
-        apply_admin_lookup(AdminLookup::Unknown, &mut invites, &mut rate_limits);
+        apply_admin_lookup(
+            AdminLookup::Unknown("Can't reach the server.".into()),
+            &mut invites,
+            &mut rate_limits,
+        );
         assert_eq!(server_groups(&invites), 1, "what was known stays");
         assert!(matches!(invites, Some(Remote::Loaded(_))));
         assert!(matches!(rate_limits, Some(Remote::Loaded(_))));
@@ -1045,12 +1126,35 @@ mod tests {
         apply_admin_lookup(
             AdminLookup::Admin {
                 invites: Remote::Failed("Couldn't reach the server.".into()),
-                rate_limits: None,
+                rate_limits: Remote::Failed("Couldn't reach the server.".into()),
             },
             &mut invites,
             &mut rate_limits,
         );
         assert_eq!(server_groups(&invites), 1, "the error shows on Invites");
         assert!(matches!(invites, Some(Remote::Failed(_))));
+        assert!(
+            matches!(rate_limits, Some(Remote::Failed(_))),
+            "and on Rate limits"
+        );
+    }
+
+    #[test]
+    fn a_retry_whose_account_lookup_fails_says_why_instead_of_loading_forever() {
+        let why = "Can't reach the server.";
+        let mut invites: Option<Remote<Vec<InviteDto>>> = Some(Remote::Failed(why.into()));
+        let mut rate_limits: Option<Remote<Vec<RateLimitHitDto>>> =
+            Some(Remote::Failed(why.into()));
+        // Try again puts both back to loading before asking.
+        assert!(invites.as_mut().is_some_and(Remote::retry));
+        assert!(rate_limits.as_mut().is_some_and(Remote::retry));
+        apply_admin_lookup(
+            AdminLookup::Unknown("Still can't reach the server.".into()),
+            &mut invites,
+            &mut rate_limits,
+        );
+        assert_eq!(server_groups(&invites), 1, "still an admin's pages");
+        assert!(matches!(&invites, Some(Remote::Failed(why)) if why.starts_with("Still")));
+        assert!(matches!(&rate_limits, Some(Remote::Failed(why)) if why.starts_with("Still")));
     }
 }
