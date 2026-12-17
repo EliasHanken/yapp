@@ -94,9 +94,10 @@ pub fn thread_row(
     };
     PanelRow {
         channel: thread.channel_id,
+        // Opened at its top: the root isn't one of the replies to show.
         target: Target::InThread {
             root: thread.root_id,
-            message: thread.root_id,
+            reply: crate::search::Reply::Server(thread.root_id),
         },
         message: Some(thread.root_id),
         title,
@@ -287,6 +288,7 @@ mod tests {
             components: Vec::new(),
             poll: None,
             silent: false,
+            deleted: false,
         }
     }
 
@@ -353,7 +355,7 @@ mod tests {
             row.target,
             Target::InThread {
                 root: t.root_id,
-                message: t.root_id
+                reply: crate::search::Reply::Server(t.root_id)
             }
         );
         assert_eq!(row.message, Some(t.root_id), "what Unfollow takes");

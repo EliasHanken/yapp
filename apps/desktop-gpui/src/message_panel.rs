@@ -47,9 +47,12 @@ fn title(who: &str, place: Option<&ChannelEntry>, in_thread: bool) -> String {
 /// The listed form of `mention`, `place` being its channel as the sidebar names it.
 pub fn mention_row(mention: &Mention, place: Option<&ChannelEntry>, tz: &TimeZone) -> PanelRow {
     let m = &mention.message;
-    // A reply only in a thread opens there (threads slice 6b).
-    let in_thread = match (m.seq, m.thread_root, m.id) {
-        (None, Some(root), Some(message)) => Some(Target::InThread { root, message }),
+    // A reply only in a thread opens there (threads slice 6b), at its row here.
+    let in_thread = match (m.seq, m.thread_root) {
+        (None, Some(root)) => Some(Target::InThread {
+            root,
+            reply: crate::search::Reply::Held(m.local_id),
+        }),
         _ => None,
     };
     PanelRow {
@@ -397,7 +400,13 @@ mod tests {
         m.message.thread_root = Some(root);
         m.message.thread_seq = Some(yapp_domain::Seq::try_from(1).unwrap());
         let row = mention_row(&m, None, &TimeZone::UTC);
-        assert_eq!(row.target, Target::InThread { root, message: id });
+        assert_eq!(
+            row.target,
+            Target::InThread {
+                root,
+                reply: crate::search::Reply::Held(m.message.local_id)
+            }
+        );
         assert_eq!(row.title, "Alice in a thread");
         m.message.seq = Some(yapp_domain::Seq::try_from(4).unwrap());
         assert_eq!(
