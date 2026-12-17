@@ -1216,6 +1216,8 @@ impl ClientHandle {
         let req = CreateWorkspaceInviteRequest {
             max_uses: Some(max_uses),
             expires_in_hours: Some(expires_in_hours),
+            creates_accounts: false,
+            landing_channel_id: None,
         };
         let created = self
             .shared

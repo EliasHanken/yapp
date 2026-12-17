@@ -41,6 +41,12 @@ pub const THREADS_ALSO: &str = "threads.also.v1";
 pub const THREADS_FOLLOW: &str = "threads.follow.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
+/// Onboarding (beta slice 4): workspace sign-up links, landing channels. An app that
+/// names it may send `creates_accounts` and `landing_channel_id` when making a workspace
+/// invite, and is sent `landing_channel_id` (in `LoginResponse`, `JoinWorkspaceResponse`
+/// and `InviteDto`) and `workspace_sign_up` in `ready`.
+pub const ONBOARDING: &str = "onboarding.v1";
+
 pub const FEATURES: &[&str] = &[
     "resume.v1",
     PRESENCE,
@@ -52,6 +58,7 @@ pub const FEATURES: &[&str] = &[
     THREADS,
     THREADS_ALSO,
     THREADS_FOLLOW,
+    ONBOARDING,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP

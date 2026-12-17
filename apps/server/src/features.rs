@@ -7,12 +7,14 @@ use std::convert::Infallible;
 use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
-use yapp_protocol::version::{FEATURES_HEADER, THREADS, header_names};
+use yapp_protocol::version::{FEATURES_HEADER, ONBOARDING, THREADS, header_names};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClientFeatures {
     /// `threads.v1`: it may be sent replies that are only in a thread.
     pub threads: bool,
+    /// `onboarding.v1`: it sends and is sent sign-up links and landing channels.
+    pub onboarding: bool,
 }
 
 impl ClientFeatures {
@@ -26,6 +28,7 @@ impl ClientFeatures {
         };
         ClientFeatures {
             threads: named(THREADS),
+            onboarding: named(ONBOARDING),
         }
     }
 }

@@ -39,6 +39,10 @@ pub struct LoginResponse {
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: OffsetDateTime,
     pub user: UserDto,
+    /// After signing up with an invite that names one: the channel to open first (a
+    /// public channel of the invite's workspace). Only to apps with `onboarding.v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing_channel_id: Option<ChannelId>,
 }
 
 impl std::fmt::Debug for LoginResponse {
@@ -47,6 +51,7 @@ impl std::fmt::Debug for LoginResponse {
             .field("token", &Redacted)
             .field("expires_at", &self.expires_at)
             .field("user", &self.user)
+            .field("landing_channel_id", &self.landing_channel_id)
             .finish()
     }
 }
@@ -126,6 +131,9 @@ pub struct InviteDto {
     /// Who made it; missing for the operator's (CLI) invites or a deleted account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<UserDto>,
+    /// The channel people who use it open first. Only to apps with `onboarding.v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing_channel_id: Option<ChannelId>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +165,14 @@ pub struct CreateWorkspaceInviteRequest {
     pub max_uses: Option<u32>,
     #[serde(default)]
     pub expires_in_hours: Option<u32>,
+    /// A sign-up link: it also creates accounts. The owner only, and only while the
+    /// instance allows it (`ready.workspace_sign_up`). Read only with `onboarding.v1`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub creates_accounts: bool,
+    /// The channel people who use it open first: a public channel of the workspace.
+    /// Read only with `onboarding.v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing_channel_id: Option<ChannelId>,
 }
 
 /// `POST /v1/invites/join`: join the invite's workspace with your account.
@@ -177,6 +193,10 @@ impl std::fmt::Debug for JoinWorkspaceRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinWorkspaceResponse {
     pub workspace_id: WorkspaceId,
+    /// The channel to open first, if the invite names one. Only to apps with
+    /// `onboarding.v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing_channel_id: Option<ChannelId>,
 }
 
 /// `GET /v1/invites` (instance admins: invites that create accounts) and
@@ -833,6 +853,8 @@ pub enum ErrorCode {
     Forbidden,
     /// The invite code is unknown, revoked, used up or expired (one answer for all).
     InvalidInvite,
+    /// This server doesn't let workspace owners make links that create accounts.
+    SignUpOff,
     UsernameTaken,
     /// A workspace already has a channel with that name.
     NameTaken,

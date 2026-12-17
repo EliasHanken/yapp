@@ -1,15 +1,22 @@
 //! Invites. Accounts are by invite (no open signup): instance admins create codes that
 //! create up to `max_uses` accounts before they expire, and can join them to a
 //! workspace. Workspace owners and admins create links that only let existing accounts
-//! join their workspace (`creates_accounts` false). Codes are random 256-bit tokens
-//! stored only as SHA-256 hashes, like session tokens (ADR-0006).
+//! join their workspace (`creates_accounts` false). A workspace owner may also make a
+//! sign-up link, which creates accounts, while the operator allows it
+//! (`--workspace-sign-up`, beta slice 4). Codes are random 256-bit tokens stored only as
+//! SHA-256 hashes, like session tokens (ADR-0006).
+//!
+//! An invite carries the instance's authority or a workspace's (`issued_as`). A
+//! workspace's is checked whenever the invite is used ([`authorized!`]): a sign-up link
+//! works only while its maker is still the owner and the operator still allows them, and
+//! a join link only while its maker is still owner or admin.
 
 use crate::apps::outbox;
 use anyhow::Context as _;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{DisplayName, InviteId, NewPassword, UserId, Username, WorkspaceId};
+use yapp_domain::{ChannelId, DisplayName, InviteId, NewPassword, UserId, Username, WorkspaceId};
 use yapp_protocol::http::{AuditAction, InviteDto, UserDto};
 
 use crate::auth::{self, SessionMeta, SessionRow};
@@ -31,11 +38,33 @@ macro_rules! usable {
     };
 }
 
+/// SQL predicate: the invite `i` still carries authority. `$2` is whether the operator
+/// allows workspace sign-up links now. The one place this rule lives: registering and
+/// joining both use it.
+macro_rules! authorized {
+    () => {
+        "(i.issued_as = 'instance' OR ((NOT i.creates_accounts OR $2) \
+           AND EXISTS (SELECT 1 FROM memberships m \
+           WHERE m.workspace_id = i.workspace_id AND m.user_id = i.created_by \
+           AND (m.role = 'owner' OR (m.role = 'admin' AND NOT i.creates_accounts)))))"
+    };
+}
+
+/// SQL: where someone who uses invite `i` lands now, if anywhere: its landing channel,
+/// while that's still a public channel of its workspace.
+macro_rules! landing_now {
+    () => {
+        "(SELECT c.id FROM channels c WHERE c.id = i.landing_channel_id \
+           AND c.workspace_id = i.workspace_id AND c.kind = 'public')"
+    };
+}
+
 /// The columns of an [`InviteRow`]; a macro so queries stay `&'static str` literals.
 macro_rules! select_invite {
     () => {
         "SELECT i.id, i.workspace_id, w.name, i.max_uses, i.uses, i.creates_accounts, \
-         i.created_at, i.expires_at, u.id, u.username, u.display_name, u.avatar_id \
+         i.created_at, i.expires_at, u.id, u.username, u.display_name, u.avatar_id, \
+         i.landing_channel_id \
          FROM invites i LEFT JOIN workspaces w ON w.id = i.workspace_id \
          LEFT JOIN users u ON u.id = i.created_by"
     };
@@ -53,6 +82,7 @@ type InviteRow = (
     Option<Uuid>,
     Option<String>,
     Option<String>,
+    Option<Uuid>,
     Option<Uuid>,
 );
 
@@ -73,6 +103,25 @@ fn dto(r: InviteRow) -> InviteDto {
             }
             _ => None,
         },
+        landing_channel_id: r.12.map(ChannelId::from_uuid),
+    }
+}
+
+/// Whose authority an invite carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssuedAs {
+    /// Instance admins' and the operator's invites.
+    Instance,
+    /// A workspace's owner's or admin's link: checked against their role at each use.
+    Workspace,
+}
+
+impl IssuedAs {
+    fn as_str(self) -> &'static str {
+        match self {
+            IssuedAs::Instance => "instance",
+            IssuedAs::Workspace => "workspace",
+        }
     }
 }
 
@@ -80,8 +129,12 @@ fn dto(r: InviteRow) -> InviteDto {
 pub struct NewInvite {
     /// The workspace people who use it join.
     pub workspace: Option<WorkspaceId>,
-    /// Instance admins' invites create accounts; workspace links only let accounts join.
+    /// Whether it creates accounts (instance invites, workspace sign-up links) or only
+    /// lets existing accounts join (workspace join links).
     pub creates_accounts: bool,
+    pub issued_as: IssuedAs,
+    /// The channel people who use it open first: a public channel of `workspace`.
+    pub landing: Option<ChannelId>,
     pub max_uses: Option<u32>,
     pub expires_in_hours: Option<u32>,
 }
@@ -92,9 +145,12 @@ pub async fn create(
     created_by: Option<UserId>,
     req: &NewInvite,
 ) -> Result<(String, InviteDto), AppError> {
-    if !req.creates_accounts && req.workspace.is_none() {
+    let workspace_issued = req.issued_as == IssuedAs::Workspace;
+    if (workspace_issued || req.landing.is_some()) && req.workspace.is_none()
+        || !req.creates_accounts && !workspace_issued
+    {
         return Err(AppError::Internal(anyhow::anyhow!(
-            "a join link needs a workspace"
+            "a workspace link or a landing channel needs a workspace; a join link is a workspace's"
         )));
     }
     let max_uses = req.max_uses.unwrap_or(DEFAULT_MAX_USES);
@@ -119,13 +175,29 @@ pub async fn create(
         if !exists {
             return Err(AppError::NotFound);
         }
+        if let Some(landing) = req.landing {
+            let public: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM channels \
+                 WHERE id = $1 AND workspace_id = $2 AND kind = 'public')",
+            )
+            .bind(landing.as_uuid())
+            .bind(ws.as_uuid())
+            .fetch_one(&mut *tx)
+            .await?;
+            if !public {
+                return Err(AppError::InvalidRequest(
+                    "the landing channel must be a public channel of the workspace".into(),
+                ));
+            }
+        }
     }
     let code = auth::random_token(CODE_PREFIX)?;
     let id = InviteId::new();
     sqlx::query(
         "INSERT INTO invites \
-         (id, token_hash, workspace_id, created_by, max_uses, expires_at, creates_accounts) \
-         VALUES ($1, $2, $3, $4, $5, now() + make_interval(hours => $6), $7)",
+         (id, token_hash, workspace_id, created_by, max_uses, expires_at, creates_accounts, \
+          issued_as, landing_channel_id) \
+         VALUES ($1, $2, $3, $4, $5, now() + make_interval(hours => $6), $7, $8, $9)",
     )
     .bind(id.as_uuid())
     .bind(auth::token_hash(&code))
@@ -134,6 +206,8 @@ pub async fn create(
     .bind(max_uses as i32)
     .bind(hours as i32)
     .bind(req.creates_accounts)
+    .bind(req.issued_as.as_str())
+    .bind(req.landing.map(|c| c.as_uuid()))
     .execute(&mut *tx)
     .await?;
     if let (Some(ws), Some(by)) = (req.workspace, created_by) {
@@ -214,24 +288,38 @@ pub struct Registration<'a> {
     pub password: NewPassword,
 }
 
+/// A new account, signed in.
+pub struct Registered {
+    pub token: String,
+    pub session: SessionRow,
+    pub user: UserDto,
+    /// Where to open first, if the invite names a channel that's still there and public.
+    pub landing: Option<ChannelId>,
+}
+
 /// Create an account with an invite and sign it in. The invite use, the account, its
 /// workspace membership and its session commit together: a taken username leaves the
-/// invite unused. Every unusable code gets the same `InvalidInvite`.
+/// invite unused. Every unusable code gets the same `InvalidInvite`, including a
+/// workspace sign-up link while `sign_up_allowed` is off or once its maker isn't owner.
 pub async fn register(
     pool: &PgPool,
     r: Registration<'_>,
     meta: SessionMeta<'_>,
-) -> Result<(String, SessionRow, UserDto), AppError> {
+    sign_up_allowed: bool,
+) -> Result<Registered, AppError> {
     let hash = auth::token_hash(r.invite);
     // Cheap check first, so a bad code costs no password hashing.
     const USABLE: &str = concat!(
         "SELECT EXISTS (SELECT 1 FROM invites i WHERE i.token_hash = $1 \
          AND i.creates_accounts AND ",
         usable!(),
+        " AND ",
+        authorized!(),
         ")"
     );
     let usable: bool = sqlx::query_scalar(USABLE)
         .bind(&hash)
+        .bind(sign_up_allowed)
         .fetch_one(pool)
         .await?;
     if !usable {
@@ -247,10 +335,14 @@ pub async fn register(
         "UPDATE invites i SET uses = i.uses + 1 WHERE i.token_hash = $1 \
          AND i.creates_accounts AND ",
         usable!(),
-        " RETURNING i.workspace_id"
+        " AND ",
+        authorized!(),
+        " RETURNING i.workspace_id, ",
+        landing_now!()
     );
-    let Some((workspace,)): Option<(Option<Uuid>,)> = sqlx::query_as(CLAIM)
+    let Some((workspace, landing)): Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(CLAIM)
         .bind(&hash)
+        .bind(sign_up_allowed)
         .fetch_optional(&mut *tx)
         .await?
     else {
@@ -290,30 +382,50 @@ pub async fn register(
         avatar: None,
         bot: false,
     };
-    Ok((token, session, user))
+    Ok(Registered {
+        token,
+        session,
+        user,
+        landing: landing.map(ChannelId::from_uuid),
+    })
+}
+
+/// A workspace joined with an invite.
+pub struct Joined {
+    pub workspace: WorkspaceId,
+    /// Where to open first, if the invite names a channel that's still there and public.
+    pub landing: Option<ChannelId>,
 }
 
 /// Join the workspace an invite leads to, with an existing account. Joining one you are
 /// already in uses nothing up. Every unusable code gets the same `InvalidInvite`.
-pub async fn join(pool: &PgPool, user: UserId, code: &str) -> Result<WorkspaceId, AppError> {
+pub async fn join(
+    pool: &PgPool,
+    user: UserId,
+    code: &str,
+    sign_up_allowed: bool,
+) -> Result<Joined, AppError> {
     let hash = auth::token_hash(code);
     let mut tx = pool.begin().await?;
     const FIND: &str = concat!(
-        "SELECT i.id, i.workspace_id FROM invites i WHERE i.token_hash = $1 \
+        "SELECT i.id, i.workspace_id, ",
+        landing_now!(),
+        " FROM invites i WHERE i.token_hash = $1 \
          AND i.workspace_id IS NOT NULL AND ",
         usable!(),
-        // A join link works only while its maker may still invite, checked here rather
-        // than trusting revocation on demotion (which a concurrent link creation could
-        // slip past). Instance admins' invites carry the instance's authority.
-        " AND (i.creates_accounts OR EXISTS (SELECT 1 FROM memberships m \
-           WHERE m.workspace_id = i.workspace_id AND m.user_id = i.created_by \
-           AND m.role IN ('owner', 'admin')))",
-        " FOR UPDATE"
+        // A workspace's link works only while its maker may still make it, checked here
+        // rather than trusting revocation on demotion (which a concurrent link creation
+        // could slip past). Instance admins' invites carry the instance's authority.
+        " AND ",
+        authorized!(),
+        " FOR UPDATE OF i"
     );
-    let Some((invite, workspace)): Option<(Uuid, Uuid)> = sqlx::query_as(FIND)
-        .bind(&hash)
-        .fetch_optional(&mut *tx)
-        .await?
+    let Some((invite, workspace, landing)): Option<(Uuid, Uuid, Option<Uuid>)> =
+        sqlx::query_as(FIND)
+            .bind(&hash)
+            .bind(sign_up_allowed)
+            .fetch_optional(&mut *tx)
+            .await?
     else {
         return Err(AppError::InvalidInvite);
     };
@@ -340,7 +452,10 @@ pub async fn join(pool: &PgPool, user: UserId, code: &str) -> Result<WorkspaceId
         outbox::member_joined(&mut tx, WorkspaceId::from_uuid(workspace), user).await?;
     }
     tx.commit().await?;
-    Ok(WorkspaceId::from_uuid(workspace))
+    Ok(Joined {
+        workspace: WorkspaceId::from_uuid(workspace),
+        landing: landing.map(ChannelId::from_uuid),
+    })
 }
 
 /// Grant or remove instance administration (operator CLI). False if no such user.

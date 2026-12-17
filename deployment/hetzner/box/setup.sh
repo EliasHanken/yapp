@@ -137,6 +137,9 @@ YAPP_MEDIA_URL=wss://$MEDIA_DOMAIN
 YAPP_MEDIA_API_URL=http://127.0.0.1:7880
 YAPP_MEDIA_API_KEY=$key
 YAPP_MEDIA_API_SECRET=$secret
+# Workspace owners may make sign-up links (beta slice 4, docs/plans/2026-12-17-beta-slice4.md).
+# Remove this line, or set it to 0, and restart to stop every such link at once.
+YAPP_WORKSPACE_SIGN_UP=1
 ENV
     )
 fi

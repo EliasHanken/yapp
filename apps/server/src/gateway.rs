@@ -168,6 +168,11 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         hub.announce_presence(user, &watchers);
         // Ready only after registering: from here on any access change resyncs this
         // connection, and anything changed before is in what the client fetches on Ready.
+        // Owners may make sign-up links: said only to apps that know what that is.
+        let workspace_sign_up = state.config.workspace_sign_up
+            && features
+                .iter()
+                .any(|f| f == yapp_protocol::version::ONBOARDING);
         let ready = ServerFrame::Ready(Ready {
             protocol,
             features,
@@ -177,6 +182,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
             max_attachment_bytes: Some(state.config.max_attachment_bytes),
             public_origin: state.config.public_origin.clone(),
             server_version: Some(crate::version::text()),
+            workspace_sign_up,
         });
         send_frame(socket, &ready, state.config.send_timeout)
             .await

@@ -14,7 +14,7 @@ use serde::Deserialize;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelName, CustomEmojiId, DisplayName, InviteId,
     MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, ProfileImageId,
-    ReactionEmoji, Seq, SessionId, StickerId, UserId, Username, WorkspaceId, WorkspaceName,
+    ReactionEmoji, Role, Seq, SessionId, StickerId, UserId, Username, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
@@ -22,15 +22,15 @@ use yapp_protocol::http::{
     CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
     CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse, CustomEmojiDto,
     CustomEmojiListResponse, EditMessageRequest, FollowedThreadsResponse, GifChange, GifChoice,
-    GifPageDto, HistoryResponse, JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest,
-    JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse, ListChannelMembersResponse,
-    ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
-    ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto,
-    MessageDto, OpenDirectRequest, OpenDirectResponse, PinsResponse, PostMessageRequest,
-    ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind, ReactionsResponse,
-    RegisterRequest, SavedResponse, SearchResponse, SendGifRequest, SetActivityRequest,
-    SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse, ThreadPageResponse,
-    UpdateProfileRequest, UpdateVoiceRequest,
+    GifPageDto, HistoryResponse, InviteDto, JoinVoiceRequest, JoinVoiceResponse,
+    JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse,
+    ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
+    ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
+    MediaGrantDto, MessageDto, OpenDirectRequest, OpenDirectResponse, PinsResponse,
+    PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind,
+    ReactionsResponse, RegisterRequest, SavedResponse, SearchResponse, SendGifRequest,
+    SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse,
+    ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest,
 };
 use yapp_protocol::share::StartShareRequest;
 
@@ -143,6 +143,7 @@ pub async fn login(
         token,
         expires_at: session.expires_at,
         user,
+        landing_channel_id: None,
     }))
 }
 
@@ -242,6 +243,8 @@ pub async fn create_invite(
     let new = invites::NewInvite {
         workspace: req.workspace_id,
         creates_accounts: true,
+        issued_as: invites::IssuedAs::Instance,
+        landing: None,
         max_uses: req.max_uses,
         expires_in_hours: req.expires_in_hours,
     };
@@ -249,12 +252,26 @@ pub async fn create_invite(
     Ok(Json(CreateInviteResponse { invite, code }))
 }
 
+/// `invite` as an app with `features` is sent it: the landing channel only to apps with
+/// `onboarding.v1`.
+fn invite_for(features: ClientFeatures, mut invite: InviteDto) -> InviteDto {
+    if !features.onboarding {
+        invite.landing_channel_id = None;
+    }
+    invite
+}
+
 pub async fn list_invites(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
 ) -> Result<Json<ListInvitesResponse>, AppError> {
     require_instance_admin(&state, &session).await?;
     let invites = invites::list_usable(&state.pool).await?;
+    let invites = invites
+        .into_iter()
+        .map(|i| invite_for(features, i))
+        .collect();
     Ok(Json(ListInvitesResponse { invites }))
 }
 
@@ -269,34 +286,59 @@ pub async fn revoke_invite(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// A link for existing accounts to join a workspace (owner and admins).
+/// A workspace's link (owner and admins): it lets existing accounts join, or, made by the
+/// owner while the operator allows it, also creates accounts (a sign-up link).
 pub async fn create_workspace_invite(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path(workspace): Path<String>,
     body: Result<Json<CreateWorkspaceInviteRequest>, JsonRejection>,
 ) -> Result<Json<CreateInviteResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
     workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
+    // The new fields are heard only from apps that name them.
+    let (creates_accounts, landing) = match features.onboarding {
+        true => (req.creates_accounts, req.landing_channel_id),
+        false => (false, None),
+    };
+    if creates_accounts {
+        if !state.config.workspace_sign_up {
+            return Err(AppError::SignUpOff);
+        }
+        let mut conn = state.pool.acquire().await?;
+        let role = workspaces::role_of(&mut conn, session.user.id, workspace).await?;
+        if role != Some(Role::Owner) {
+            return Err(AppError::Forbidden);
+        }
+    }
     let new = invites::NewInvite {
         workspace: Some(workspace),
-        creates_accounts: false,
+        creates_accounts,
+        issued_as: invites::IssuedAs::Workspace,
+        landing,
         max_uses: req.max_uses,
         expires_in_hours: req.expires_in_hours,
     };
     let (code, invite) = invites::create(&state.pool, Some(session.user.id), &new).await?;
+    let invite = invite_for(features, invite);
     Ok(Json(CreateInviteResponse { invite, code }))
 }
 
 pub async fn list_workspace_invites(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path(workspace): Path<String>,
 ) -> Result<Json<ListInvitesResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
     let invites = invites::list_for_workspace(&state.pool, workspace).await?;
+    let invites = invites
+        .into_iter()
+        .map(|i| invite_for(features, i))
+        .collect();
     Ok(Json(ListInvitesResponse { invites }))
 }
 
@@ -316,18 +358,29 @@ pub async fn revoke_workspace_invite(
 pub async fn join_workspace(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     body: Result<Json<JoinWorkspaceRequest>, JsonRejection>,
 ) -> Result<Json<JoinWorkspaceResponse>, AppError> {
     let Json(req) = body.map_err(json_error)?;
-    let workspace_id = invites::join(&state.pool, session.user.id, req.code.trim()).await?;
+    let joined = invites::join(
+        &state.pool,
+        session.user.id,
+        req.code.trim(),
+        state.config.workspace_sign_up,
+    )
+    .await?;
     state.access_changed(&[session.user.id]).await;
-    Ok(Json(JoinWorkspaceResponse { workspace_id }))
+    Ok(Json(JoinWorkspaceResponse {
+        workspace_id: joined.workspace,
+        landing_channel_id: joined.landing.filter(|_| features.onboarding),
+    }))
 }
 
 /// Create an account with an invite; the answer signs it in.
 pub async fn register(
     State(state): State<AppState>,
     client: Client,
+    features: ClientFeatures,
     headers: HeaderMap,
     body: Result<Json<RegisterRequest>, JsonRejection>,
 ) -> Result<Json<LoginResponse>, AppError> {
@@ -357,11 +410,28 @@ pub async fn register(
         label: label.as_deref(),
         client: Some(&network),
     };
-    let (token, session, user) = invites::register(&state.pool, registration, meta).await?;
+    // The instance's ceiling: a place is held now, and given back unless an account is
+    // made, so attempts with bad codes can't use up the hour.
+    let held = state
+        .sign_up_ceiling
+        .hold()
+        .map_err(|r| AppError::RateLimited {
+            retry_after_s: r.0,
+            limit: None,
+        })?;
+    let registered = invites::register(
+        &state.pool,
+        registration,
+        meta,
+        state.config.workspace_sign_up,
+    )
+    .await?;
+    held.keep();
     Ok(Json(LoginResponse {
-        token,
-        expires_at: session.expires_at,
-        user,
+        token: registered.token,
+        expires_at: registered.session.expires_at,
+        user: registered.user,
+        landing_channel_id: registered.landing.filter(|_| features.onboarding),
     }))
 }
 
