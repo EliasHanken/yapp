@@ -63,6 +63,9 @@ pub struct DeliveryConfig {
     /// Development webhooks: plain `http://` and private addresses allowed. Never on
     /// by default.
     pub development: bool,
+    /// How long a bot has to answer an interaction, from when the person acted; also
+    /// how long the event waits to be sent. Never retried.
+    pub interaction_timeout: Duration,
 }
 
 impl Default for DeliveryConfig {
@@ -90,6 +93,7 @@ impl Default for DeliveryConfig {
             in_flight: 64,
             poll: Duration::from_secs(1),
             development: false,
+            interaction_timeout: Duration::from_secs(3),
         }
     }
 }
@@ -137,7 +141,8 @@ fn webhook_client(config: &DeliveryConfig) -> anyhow::Result<reqwest::Client> {
         .build()?)
 }
 
-/// A lane: one installation's events in one channel, or without one.
+/// A lane: one installation's events in one channel, or without one, or one
+/// interaction.
 type Lane = (Uuid, Option<Uuid>);
 
 /// The lanes with an attempt under way, and whose app each is.
@@ -209,16 +214,26 @@ struct Head {
     id: Uuid,
     installation_id: Uuid,
     app_id: Uuid,
-    channel_id: Option<Uuid>,
+    /// Its lane: its channel, none, or an interaction's own.
+    lane: Option<Uuid>,
     due: bool,
+    /// An interaction: started before anything else.
+    urgent: bool,
 }
 
 /// Each lane's first waiting event, for apps with a webhook address.
-const HEADS: &str = "SELECT DISTINCT ON (e.installation_id, e.channel_id) e.id, e.installation_id, \
-     e.app_id, e.channel_id, e.next_attempt_at <= now() AS due \
+const HEADS: &str = concat!(
+    "SELECT DISTINCT ON (e.installation_id, ",
+    queue::lane!(),
+    ") e.id, e.installation_id, e.app_id, ",
+    queue::lane!(),
+    " AS lane, e.next_attempt_at <= now() AS due, e.type = 'interaction' AS urgent \
      FROM app_events e JOIN apps a ON a.id = e.app_id \
      WHERE e.dead_at IS NULL AND a.webhook_url IS NOT NULL \
-     ORDER BY e.installation_id, e.channel_id, e.ord";
+     ORDER BY e.installation_id, ",
+    queue::lane!(),
+    ", e.ord"
+);
 
 impl Sender {
     async fn run(self: Arc<Self>) {
@@ -255,7 +270,9 @@ impl Sender {
             .bind(config.keep_dead.as_secs_f64())
             .execute(&self.state.pool)
             .await?;
-        let heads: Vec<Head> = sqlx::query_as(HEADS).fetch_all(&self.state.pool).await?;
+        queue::expire_interactions(&self.state.pool).await?;
+        let mut heads: Vec<Head> = sqlx::query_as(HEADS).fetch_all(&self.state.pool).await?;
+        heads.sort_by_key(|h| !h.urgent);
         let now = Instant::now();
         let paused: HashSet<Uuid> = self
             .breakers
@@ -267,7 +284,7 @@ impl Sender {
             .collect();
         let mut in_flight = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
         for head in heads.into_iter().filter(|h| h.due) {
-            let lane = (head.installation_id, head.channel_id);
+            let lane = (head.installation_id, head.lane);
             if paused.contains(&head.app_id) || !in_flight.may_start(lane, head.app_id, config) {
                 continue;
             }
@@ -334,11 +351,23 @@ impl Sender {
         match sent {
             Ok(r) if r.status().is_success() => Ok(()),
             Ok(r) => Err(Failure::quick(format!("HTTP {}", r.status().as_u16()))),
-            Err(e) if e.is_timeout() => Err(Failure::slow("timed out")),
-            Err(e) if e.is_connect() => Err(Failure::slow("couldn't connect")),
-            Err(_) => Err(Failure::quick("failed".to_owned())),
+            Err(e) => Err(Failure::of(&e)),
         }
     }
+}
+
+/// The guard's refusal, if that's why `e` happened: a name that resolved to a private or
+/// local address ([`guard::GuardedResolver`]), told to admins as such rather than as a
+/// connection that failed.
+fn refused_by_guard(e: &reqwest::Error) -> Option<&guard::Refused> {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(c) = cause {
+        if let Some(r) = c.downcast_ref::<guard::Refused>() {
+            return Some(r);
+        }
+        cause = c.source();
+    }
+    None
 }
 
 /// Why an attempt failed, in a few words, and whether the webhook never answered (a
@@ -349,6 +378,20 @@ struct Failure {
 }
 
 impl Failure {
+    /// Why sending failed, in a few words: the guard's refusal, a timeout, a connection
+    /// that failed, or none of those.
+    fn of(e: &reqwest::Error) -> Self {
+        if let Some(refused) = refused_by_guard(e) {
+            Failure::quick(format!("refused: {refused}"))
+        } else if e.is_timeout() {
+            Failure::slow("timed out")
+        } else if e.is_connect() {
+            Failure::slow("couldn't connect")
+        } else {
+            Failure::quick("failed".to_owned())
+        }
+    }
+
     fn quick(why: String) -> Self {
         Failure { why, slow: false }
     }

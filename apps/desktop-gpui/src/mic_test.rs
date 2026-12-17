@@ -1,11 +1,13 @@
-//! The microphone test on the Voice settings page: a live level from the microphone
-//! while the page is open, and "Test my mic", which plays you yourself, live, as a call
-//! sends you: through the noise suppression you picked, switched as you pick another.
+//! The microphone test on the Voice settings page: a live level while the page is open,
+//! of what others would hear (through the noise suppression you picked), with what the
+//! microphone itself hears faintly behind it; and "Test my mic", which plays you
+//! yourself, live, as a call sends you. Both follow as you pick another preset.
 //!
-//! What you hear goes through the call's own processing chain
-//! ([`yapp_media_livekit::monitor`]): a call's device module can't be listened to
-//! outside a room, so the microphone is opened here, and its audio run through that
-//! chain on the way to the speakers.
+//! The level and what you hear go through the call's own processing chain
+//! ([`yapp_media_livekit::meter`], [`yapp_media_livekit::monitor`]): a call's device
+//! module can't be listened to outside a room, so the microphone is opened here, and
+//! its audio run through that chain. The chain runs only while the page is open, as
+//! much as it does in a call.
 //!
 //! A [`MicTest`] opens the microphone when it's made and closes it when it's dropped:
 //! the page makes one when it opens and drops it when it closes or the devices change,
@@ -58,8 +60,10 @@ pub enum Status {
 #[derive(Default)]
 struct Shared {
     /// The loudest sample since the page last looked, as `f32` bits (non-negative, so
-    /// their order is the numbers'): what you hear, while you hear yourself.
+    /// their order is the numbers'): of what others would hear.
     peak: AtomicU32,
+    /// The same, of what the microphone itself heard.
+    raw_peak: AtomicU32,
     /// Whether the microphone has given anything but silence. A microphone the system
     /// won't let us have gives silence, not an error.
     heard: AtomicBool,
@@ -70,6 +74,16 @@ struct Shared {
     status: Mutex<Option<Status>>,
 }
 
+impl Shared {
+    fn take_levels(&self) -> Levels {
+        let take = |peak: &AtomicU32| level::db(f32::from_bits(peak.swap(0, Ordering::Relaxed)));
+        Levels {
+            heard: take(&self.peak),
+            raw: take(&self.raw_peak),
+        }
+    }
+}
+
 /// The microphone, open for the test. Dropping it closes it at once.
 pub struct MicTest {
     shared: Arc<Shared>,
@@ -77,9 +91,13 @@ pub struct MicTest {
 }
 
 impl MicTest {
-    /// Opens the microphone `input` (by name; `None` is the system default), to play
-    /// you back on the speakers `output`.
-    pub fn start(input: Option<String>, output: Option<String>) -> MicTest {
+    /// Opens the microphone `input` (by name; `None` is the system default), its level
+    /// shown through `preset`, to play you back on the speakers `output`.
+    pub fn start(
+        input: Option<String>,
+        output: Option<String>,
+        preset: NoiseSuppression,
+    ) -> MicTest {
         let shared = Arc::new(Shared::default());
         shared.as_asked.store(true, Ordering::Relaxed);
         let (commands, rx) = mpsc::channel();
@@ -88,7 +106,7 @@ impl MicTest {
             let shared = shared.clone();
             std::thread::Builder::new()
                 .name("yapp-mic-test".into())
-                .spawn(move || run(&shared, input, output, &rx))
+                .spawn(move || run(&shared, input, output, preset, &rx))
         };
         if let Err(e) = thread {
             set_status(
@@ -99,11 +117,9 @@ impl MicTest {
         MicTest { shared, commands }
     }
 
-    /// The loudest the microphone was since this was last asked, in dBFS: what you
-    /// hear, while you hear yourself.
-    pub fn take_peak_db(&self) -> f32 {
-        let bits = self.shared.peak.swap(0, Ordering::Relaxed);
-        level::db(f32::from_bits(bits))
+    /// The loudest since this was last asked, in dBFS.
+    pub fn take_levels(&self) -> Levels {
+        self.shared.take_levels()
     }
 
     /// Whether the microphone has given any sound at all yet.
@@ -128,11 +144,23 @@ impl MicTest {
     }
 }
 
-/// What's open: the microphone, and while you hear yourself, the speakers and the
-/// monitor steering what plays.
+/// How loud, in dBFS.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Levels {
+    /// What others would hear: after the call's processing.
+    pub heard: f32,
+    /// What the microphone itself heard.
+    pub raw: f32,
+}
+
+/// What's open: the microphone, the chain its level (and what plays) goes through, and
+/// while you hear yourself, the speakers.
 struct Open {
     mic: Stream,
-    playing: Option<(Stream, Monitor, Through)>,
+    /// Steers the chain. None if it couldn't be had: the level is then the
+    /// microphone's own.
+    chain: Option<Monitor>,
+    playing: Option<(Stream, Through)>,
 }
 
 /// The test's thread: open the microphone, then follow commands until the test is
@@ -141,6 +169,7 @@ fn run(
     shared: &Arc<Shared>,
     input: Option<String>,
     output: Option<String>,
+    preset: NoiseSuppression,
     commands: &Receiver<Event>,
 ) {
     let mic = match streams::input(input.as_deref()) {
@@ -148,12 +177,12 @@ fn run(
         Err(e) => return failed(shared, &e),
     };
     shared.as_asked.store(mic.as_asked, Ordering::Relaxed);
-    let mut open = match listen(&mic, shared) {
+    let mut open = match listen(&mic, preset, shared) {
         Ok(open) => open,
         Err(e) => return failed(shared, &e),
     };
     set_status(shared, Status::Listening);
-    let mut session = Session::Listening;
+    let mut session = Session::Listening { preset };
     loop {
         let event = match commands.recv_timeout(TICK) {
             Ok(event) => Some(event),
@@ -174,9 +203,9 @@ fn run(
                     open = match monitored(&mic, output.as_deref(), preset, shared) {
                         Ok(monitored) => monitored,
                         Err(why) => {
-                            session = Session::Listening;
+                            session = Session::Listening { preset };
                             set_status(shared, Status::MonitorFailed(why.into()));
-                            match listen(&mic, shared) {
+                            match listen(&mic, preset, shared) {
                                 Ok(open) => open,
                                 Err(e) => return failed(shared, &e),
                             }
@@ -185,15 +214,15 @@ fn run(
                 }
                 Some(Action::Close) => {
                     drop(open);
-                    open = match listen(&mic, shared) {
+                    open = match listen(&mic, session.preset(), shared) {
                         Ok(open) => open,
                         Err(e) => return failed(shared, &e),
                     };
                     set_status(shared, Status::Listening);
                 }
                 Some(Action::Switch(preset)) => {
-                    if let Some((_, monitor, _)) = &open.playing {
-                        monitor.set_preset(preset);
+                    if let Some(chain) = &open.chain {
+                        chain.set_preset(preset);
                     }
                 }
                 None => {}
@@ -205,14 +234,16 @@ fn run(
         let stopped = open
             .playing
             .as_ref()
-            .is_some_and(|(speakers, _, _)| speakers.is_broken());
+            .is_some_and(|(speakers, _)| speakers.is_broken());
         if stopped {
-            session = Session::Listening;
+            session = Session::Listening {
+                preset: session.preset(),
+            };
             open.playing = None;
             set_status(shared, Status::MonitorFailed("the speakers stopped".into()));
         }
-        if let Some((_, monitor, through)) = &mut open.playing {
-            let hearing = monitor.tick();
+        let hearing = open.chain.as_mut().map(Monitor::tick);
+        if let (Some(hearing), Some((_, through))) = (hearing, &open.playing) {
             set_status(
                 shared,
                 Status::Monitoring {
@@ -224,14 +255,26 @@ fn run(
     }
 }
 
-/// The microphone open for its level alone.
-fn listen(mic: &Picked, shared: &Arc<Shared>) -> Result<Open, String> {
+/// The microphone open for its level alone, through `preset`.
+fn listen(mic: &Picked, preset: NoiseSuppression, shared: &Arc<Shared>) -> Result<Open, String> {
+    let (chain, mut feed) = match yapp_media_livekit::meter(preset, mic.rate) {
+        Ok((chain, feed)) => (Some(chain), Some(feed)),
+        Err(why) => {
+            log::warn!("mic test: the meter shows the microphone as it is: {why}");
+            (None, None)
+        }
+    };
     let shared = shared.clone();
-    let mic = mic.open_input(move |data, _| {
-        let peak = level::peak(data);
-        note_level(&shared, peak, peak);
+    let mic = mic.open_input(move |data, channels| {
+        let raw = level::peak(data);
+        let heard = feed.as_mut().map_or(raw, |feed| feed.hear(data, channels));
+        note_level(&shared, raw, heard);
     })?;
-    Ok(Open { mic, playing: None })
+    Ok(Open {
+        mic,
+        chain,
+        playing: None,
+    })
 }
 
 /// The microphone open with the monitor in its callback, playing on `output` through
@@ -257,14 +300,16 @@ fn monitored(
     set_status(shared, Status::Monitoring { hearing, through });
     Ok(Open {
         mic,
-        playing: Some((speakers, monitor, through)),
+        chain: Some(monitor),
+        playing: Some((speakers, through)),
     })
 }
 
-/// From the microphone's callback: `raw` is the loudest it heard, `shown` the loudest
-/// of what the meter shows (what you hear, while you hear yourself).
-fn note_level(shared: &Shared, raw: f32, shown: f32) {
-    shared.peak.fetch_max(shown.to_bits(), Ordering::Relaxed);
+/// From the microphone's callback: `raw` is the loudest it heard, `heard` the loudest
+/// of what came out of the chain (what others would hear).
+fn note_level(shared: &Shared, raw: f32, heard: f32) {
+    shared.peak.fetch_max(heard.to_bits(), Ordering::Relaxed);
+    shared.raw_peak.fetch_max(raw.to_bits(), Ordering::Relaxed);
     if raw > 0.0 {
         shared.heard.store(true, Ordering::Relaxed);
     }
@@ -282,4 +327,42 @@ fn set_status(shared: &Shared, status: Status) {
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     // Nothing here holds an invariant a panic midway could break.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_level_is_what_others_hear_with_the_microphones_own_behind_it() {
+        let shared = Shared::default();
+        // Two callbacks: noise the chain took most of out, then a little louder.
+        note_level(&shared, 0.5, 0.05);
+        note_level(&shared, 0.25, 0.1);
+        let levels = shared.take_levels();
+        assert!((levels.heard - level::db(0.1)).abs() < 0.01, "{levels:?}");
+        assert!((levels.raw - level::db(0.5)).abs() < 0.01, "{levels:?}");
+        assert!(shared.heard.load(Ordering::Relaxed));
+        let quiet = shared.take_levels();
+        assert_eq!(
+            (quiet.heard, quiet.raw),
+            (level::FLOOR_DB, level::FLOOR_DB),
+            "taken"
+        );
+    }
+
+    #[test]
+    fn silence_out_of_the_chain_still_counts_as_the_microphone_giving_sound() {
+        let shared = Shared::default();
+        note_level(&shared, 0.0, 0.0);
+        assert!(
+            !shared.heard.load(Ordering::Relaxed),
+            "a microphone we may not have"
+        );
+        note_level(&shared, 0.2, 0.0);
+        assert!(
+            shared.heard.load(Ordering::Relaxed),
+            "the chain took it all out"
+        );
+    }
 }

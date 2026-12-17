@@ -316,7 +316,7 @@ impl GifShelf {
             .h(px(height))
             .rounded(px(t.radius.sm))
             .overflow_hidden()
-            .bg(c.surface_hover)
+            .bg(c.hover)
             .border_1()
             .border_color(gpui::transparent_black())
             .cursor_pointer()
@@ -357,10 +357,10 @@ impl GifShelf {
                 .rounded(px(t.radius.sm))
                 .text_size(px(t.size.caption))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if active { c.ink } else { c.ink_muted })
-                .when(active, |d| d.bg(c.surface_hover))
+                .text_color(if active { c.text } else { c.muted })
+                .when(active, |d| d.bg(c.hover))
                 .cursor_pointer()
-                .hover(|s| s.bg(c.surface_hover))
+                .hover(|s| s.bg(c.hover))
                 .focus_visible(|s| s.border_1().border_color(c.focus_ring))
                 .child(name)
                 .on_click(cx.listener(move |this, _, _, cx| this.show(section, cx)))
@@ -391,7 +391,7 @@ pub(crate) fn gif_face(image: GifImage, id: impl Into<gpui::ElementId>, t: &Them
             .items_center()
             .justify_center()
             .text_size(px(t.size.caption))
-            .text_color(t.colors.ink_muted)
+            .text_color(t.colors.muted)
             .child("Couldn't load")
             .into_any_element(),
     }
@@ -438,7 +438,7 @@ fn star(
         .text_size(px(14.0))
         .text_color(if favorite { c.accent } else { gpui::white() })
         .cursor_pointer()
-        .tooltip(crate::icons::Tooltip::builder(label, *t))
+        .tooltip(crate::ui::tooltip::Tooltip::builder(label, *t))
         .when(!favorite, |d| match shown {
             StarShown::Always => d
                 .opacity(0.6)
@@ -520,7 +520,7 @@ impl Render for GifShelf {
                         div()
                             .px(Theme::space(1))
                             .text_size(px(t.size.caption))
-                            .text_color(c.ink_muted)
+                            .text_color(c.muted)
                             .child(text)
                     }))
                     .child(
@@ -540,7 +540,7 @@ impl Render for GifShelf {
                         };
                         d.child(
                             div().px(Theme::space(1)).child(
-                                crate::form::link("gif-more", label, c.accent, &t)
+                                crate::form::link("gif-more", label, c.accent_text, &t)
                                     .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
                             ),
                         )
@@ -553,7 +553,7 @@ impl Render for GifShelf {
                     .border_t_1()
                     .border_color(c.line)
                     .text_size(px(t.size.caption))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child(format!("Powered by {p}"))
             }))
     }
@@ -596,7 +596,7 @@ impl Shell {
                     .h(px(h))
                     .rounded(px(t.radius.md))
                     .overflow_hidden()
-                    .bg(c.surface_hover)
+                    .bg(c.hover)
                     .child(gif_face(
                         image,
                         SharedString::from(format!("gif-msg-img-{local_id}")),

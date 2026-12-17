@@ -1,89 +1,127 @@
-//! Design tokens from `docs/design/tokens.json` (the single source of truth), resolved
-//! for the window's light or dark appearance.
+//! Design tokens (#140, direction "Workbench"): every colour a view uses comes from the
+//! semantic set below, in a light and a dark palette ([`palette`]); spacing, radii, type
+//! sizes and the shell's measurements are named scales ([`scale`]). Which palette a
+//! window gets is `appearance::theme`. The values and why they are what they are:
+//! `docs/design/README.md`.
 
-use gpui::{Hsla, Pixels, Rgba, WindowAppearance, px};
-use serde::Deserialize;
+use gpui::{Hsla, Pixels, px, rgba};
 
-const TOKENS: &str = include_str!("../../../docs/design/tokens.json");
+mod palette;
+mod scale;
 
-#[derive(Deserialize)]
-struct Tokens {
-    radius: Radius,
-    font: Font,
-    layout: Layout,
-    color: Colors,
+#[cfg(test)]
+mod contrast;
+
+pub use scale::{FontSize, LAYOUT, Layout, RADIUS, Radius, SIZE};
+
+/// Lists every colour token once, with what it's for: the palette type (hex values),
+/// the theme's colours, and (in tests) a [`Token`] to look each one up by.
+macro_rules! tokens {
+    ($($(#[doc = $doc:literal])* $name:ident => $token:ident,)*) => {
+        /// One palette as `0xRRGGBBAA` values.
+        #[derive(Clone, Copy)]
+        pub struct Hexes {
+            $($(#[doc = $doc])* pub $name: u32,)*
+        }
+
+        /// One palette, ready to paint with.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct ThemeColors {
+            $($(#[doc = $doc])* pub $name: Hsla,)*
+        }
+
+        impl ThemeColors {
+            fn from_hexes(h: &Hexes) -> ThemeColors {
+                ThemeColors { $($name: rgba(h.$name).into(),)* }
+            }
+        }
+
+        /// A colour token by name, to look it up in either palette.
+        #[cfg(test)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Token {
+            $($token,)*
+        }
+
+        #[cfg(test)]
+        impl Token {
+            pub const ALL: &[Token] = &[$(Token::$token,)*];
+        }
+
+        #[cfg(test)]
+        impl ThemeColors {
+            /// The colour of `token` in this palette.
+            pub fn get(&self, token: Token) -> Hsla {
+                match token {
+                    $(Token::$token => self.$name,)*
+                }
+            }
+        }
+    };
 }
 
-#[derive(Deserialize, Clone, Copy)]
-pub struct Radius {
-    pub sm: f32,
-    pub md: f32,
+tokens! {
+    /// The main page: messages, settings pages, dialogs' fields.
+    bg => Bg,
+    /// The channel list and the details panel beside the page.
+    sidebar => Sidebar,
+    /// The workspace rail at the far left, a step quieter than the sidebar.
+    rail => Rail,
+    /// Raised surfaces: menus, dialogs, the composer, cards.
+    panel => Panel,
+    /// Hairlines between areas and around fields and cards.
+    line => Line,
+    /// Under the pointer.
+    hover => Hover,
+    /// The chosen row: the open channel, the current tab.
+    selected => Selected,
+    /// Body text and headings.
+    text => Text,
+    /// Secondary text: rows that aren't chosen, quiet icon buttons.
+    soft => Soft,
+    /// Labels, hints, timestamps, placeholders.
+    muted => Muted,
+    /// YAPP's one accent, for marks without words on them: unread dots, ticks, rings.
+    accent => Accent,
+    /// The accent under words: primary buttons, count badges, a mention of you.
+    accent_strong => AccentStrong,
+    /// The accent as words on the page: links, mentions of others.
+    accent_text => AccentText,
+    /// Words on a strong fill (`accent_strong`, `danger_strong`).
+    on_strong => OnStrong,
+    /// Behind a mention of someone else.
+    accent_pill => AccentPill,
+    /// Behind a message that mentions you.
+    mention_me => MentionMe,
+    /// Selected text.
+    selection => Selection,
+    /// The keyboard focus ring.
+    focus_ring => FocusRing,
+    /// A soft halo outside a focused field's ring (the composer).
+    focus_glow => FocusGlow,
+    /// Errors and what can't be undone, as words and icons.
+    danger => Danger,
+    /// Under the words of a button that can't be undone, and of a mention count.
+    danger_strong => DangerStrong,
+    /// Done, connected, online.
+    success => Success,
+    /// Needs attention soon: idle, reconnecting.
+    warning => Warning,
+    /// The undo toast and tooltips: an inverted chip over the page.
+    toast => Toast,
+    /// Words on a toast or tooltip.
+    toast_text => ToastText,
+    /// A shortcut hint on a toast or tooltip.
+    toast_muted => ToastMuted,
+    /// The frame of a shortcut hint on a toast or tooltip.
+    toast_line => ToastLine,
+    /// A toast's action (Undo).
+    toast_action => ToastAction,
+    /// Behind a dialog: dims the app.
+    scrim => Scrim,
 }
 
-#[derive(Deserialize)]
-struct Font {
-    size: FontSize,
-}
-
-#[derive(Deserialize, Clone, Copy)]
-pub struct FontSize {
-    pub caption: f32,
-    pub small: f32,
-    pub body: f32,
-    pub title: f32,
-}
-
-#[derive(Deserialize, Clone, Copy)]
-pub struct Layout {
-    pub rail_width: f32,
-    pub sidebar_width: f32,
-    pub inspector_width: f32,
-    pub header_height: f32,
-    pub avatar_size: f32,
-    pub message_group_gap: f32,
-}
-
-#[derive(Deserialize)]
-struct Colors {
-    light: Palette,
-    dark: Palette,
-}
-
-#[derive(Deserialize)]
-struct Palette {
-    surface_base: String,
-    surface_side: String,
-    surface_rail: String,
-    surface_hover: String,
-    ink: String,
-    ink_muted: String,
-    line: String,
-    accent: String,
-    focus_ring: String,
-    state_danger: String,
-    state_warning: String,
-    pending: String,
-    /// Behind a dialog: dims the app, in both appearances.
-    scrim: String,
-}
-
-#[derive(Clone, Copy)]
-pub struct ThemeColors {
-    pub surface_base: Hsla,
-    pub surface_side: Hsla,
-    pub surface_rail: Hsla,
-    pub surface_hover: Hsla,
-    pub ink: Hsla,
-    pub ink_muted: Hsla,
-    pub line: Hsla,
-    pub accent: Hsla,
-    pub focus_ring: Hsla,
-    pub danger: Hsla,
-    pub warning: Hsla,
-    pub scrim: Hsla,
-    pub pending: Hsla,
-}
-
+/// The tokens a window paints with: one palette and the shared scales.
 #[derive(Clone, Copy)]
 pub struct Theme {
     pub colors: ThemeColors,
@@ -93,92 +131,66 @@ pub struct Theme {
 }
 
 impl Theme {
-    pub fn for_appearance(appearance: WindowAppearance) -> Theme {
-        let dark = matches!(
-            appearance,
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
-        Self::load(dark)
-    }
-
-    #[allow(clippy::expect_used)] // the tokens are compiled in; the unit test parses them
+    /// The dark or the light theme.
     pub fn load(dark: bool) -> Theme {
-        let t: Tokens = serde_json::from_str(TOKENS).expect("tokens.json parses");
-        let p = if dark { &t.color.dark } else { &t.color.light };
-        let c = |hex: &str| -> Hsla {
-            parse_hex(hex)
-                .expect("tokens.json colors are #rrggbb or #rrggbbaa")
-                .into()
+        let hexes = if dark {
+            &palette::DARK
+        } else {
+            &palette::LIGHT
         };
         Theme {
-            colors: ThemeColors {
-                surface_base: c(&p.surface_base),
-                surface_side: c(&p.surface_side),
-                surface_rail: c(&p.surface_rail),
-                surface_hover: c(&p.surface_hover),
-                ink: c(&p.ink),
-                ink_muted: c(&p.ink_muted),
-                line: c(&p.line),
-                accent: c(&p.accent),
-                focus_ring: c(&p.focus_ring),
-                danger: c(&p.state_danger),
-                warning: c(&p.state_warning),
-                scrim: c(&p.scrim),
-                pending: c(&p.pending),
-            },
-            radius: t.radius,
-            size: t.font.size,
-            layout: t.layout,
+            colors: ThemeColors::from_hexes(hexes),
+            radius: RADIUS,
+            size: SIZE,
+            layout: LAYOUT,
         }
     }
 
-    /// Spacing scale from tokens.json: 4 / 8 / 12 / 16 / 24.
+    /// The spacing scale: 1 → 4, 2 → 8, 3 → 12, 4 → 16, 5 and up → 24 px.
     pub fn space(step: u8) -> Pixels {
-        px(match step {
-            1 => 4.0,
-            2 => 8.0,
-            3 => 12.0,
-            4 => 16.0,
-            _ => 24.0,
-        })
+        px(scale::space(step))
     }
-}
-
-fn parse_hex(hex: &str) -> Option<Rgba> {
-    let h = hex.strip_prefix('#')?;
-    // #rrggbb, or #rrggbbaa with an alpha.
-    let v = match h.len() {
-        6 => u32::from_str_radix(h, 16).ok()? << 8 | 0xff,
-        8 => u32::from_str_radix(h, 16).ok()?,
-        _ => return None,
-    };
-    let ch = |shift: u32| ((v >> shift) & 0xff) as f32 / 255.0;
-    Some(Rgba {
-        r: ch(24),
-        g: ch(16),
-        b: ch(8),
-        a: ch(0),
-    })
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui::Rgba;
+
     use super::*;
 
-    #[test]
-    fn tokens_parse_for_both_appearances() {
-        let light = Theme::load(false);
-        let dark = Theme::load(true);
-        assert!(light.colors.surface_base.l > dark.colors.surface_base.l);
-        assert_eq!(light.layout.rail_width, 64.0);
-        assert_eq!(light.size.body, 14.0);
+    fn hex(c: Hsla) -> u32 {
+        let c = Rgba::from(c);
+        let ch = |v: f32| (v * 255.0).round() as u32;
+        ch(c.r) << 24 | ch(c.g) << 16 | ch(c.b) << 8 | ch(c.a)
     }
 
     #[test]
-    fn an_eight_digit_hex_keeps_its_alpha() {
-        let c = parse_hex("#0000008c").expect("parses");
-        assert!((c.a - 140.0 / 255.0).abs() < 1e-6);
-        assert_eq!(parse_hex("#416d65").map(|c| c.a), Some(1.0));
+    fn each_theme_looks_its_tokens_up_in_its_own_palette() {
+        for (dark, hexes) in [(false, &palette::LIGHT), (true, &palette::DARK)] {
+            let colors = Theme::load(dark).colors;
+            assert_eq!(hex(colors.get(Token::Bg)), hexes.bg, "dark: {dark}");
+            assert_eq!(hex(colors.get(Token::Accent)), hexes.accent, "dark: {dark}");
+            assert_eq!(hex(colors.get(Token::Toast)), hexes.toast, "dark: {dark}");
+        }
+        assert_eq!(hex(Theme::load(false).colors.bg), 0xffffffff);
+        assert_eq!(hex(Theme::load(true).colors.bg), 0x111214ff);
+    }
+
+    #[test]
+    fn both_themes_share_the_accent() {
+        let (light, dark) = (Theme::load(false).colors, Theme::load(true).colors);
+        assert_eq!(hex(light.accent), 0x6d83f2ff);
+        assert_eq!(light.accent, dark.accent);
+    }
+
+    #[test]
+    fn light_is_light_and_dark_is_dark() {
+        let (light, dark) = (Theme::load(false).colors, Theme::load(true).colors);
+        for token in [Token::Bg, Token::Sidebar, Token::Panel, Token::Hover] {
+            assert!(light.get(token).l > 0.85, "{token:?}");
+            assert!(dark.get(token).l < 0.15, "{token:?}");
+        }
+        assert!(light.text.l < dark.text.l);
     }
 
     #[test]
@@ -195,10 +207,20 @@ mod tests {
     }
 
     #[test]
-    fn hex_parsing_rejects_malformed_values() {
-        assert!(parse_hex("#416d65").is_some());
-        assert!(parse_hex("416d65").is_none());
-        assert!(parse_hex("#41").is_none());
-        assert!(parse_hex("#zzzzzz").is_none());
+    fn only_tints_and_overlays_are_see_through() {
+        let see_through = [
+            Token::AccentPill,
+            Token::MentionMe,
+            Token::Selection,
+            Token::FocusGlow,
+            Token::Scrim,
+        ];
+        for dark in [false, true] {
+            let colors = Theme::load(dark).colors;
+            for &token in Token::ALL {
+                let opaque = colors.get(token).a == 1.0;
+                assert_eq!(opaque, !see_through.contains(&token), "{token:?}");
+            }
+        }
     }
 }

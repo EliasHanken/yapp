@@ -14,19 +14,23 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle, Stickers};
-use yapp_domain::{StickerId, WorkspaceId};
+use yapp_domain::WorkspaceId;
 use yapp_protocol::http::StickerDto;
 
+use crate::confirm::{Confirmation, asks};
 use crate::errors;
-use crate::icons::{Icon, icon_button};
+use crate::icons::Icon;
 use crate::remote::Remote;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::icon_button::danger_icon_button;
 
 const CELL: f32 = 76.0;
 
 pub enum StickerEvent {
     Picked(StickerDto),
+    /// Ask this before doing it (the shell shows the question).
+    Confirm(Confirmation),
 }
 
 /// `name` matches what's typed in the search box (`query`, already trimmed and
@@ -213,12 +217,19 @@ impl StickerShelves {
         }));
     }
 
-    fn remove(&mut self, collection: Stickers, id: StickerId, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        self.change(
-            async move { client.remove_sticker(collection, id).await },
-            cx,
-        );
+    /// Delete `sticker` from `collection`, once you've said yes.
+    fn remove(&mut self, collection: Stickers, sticker: &StickerDto, cx: &mut Context<Self>) {
+        let shared = matches!(collection, Stickers::Workspace(_));
+        let ask = asks::delete_sticker(&sticker.name.to_string(), shared);
+        let id = sticker.id;
+        let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
+            let client = this.client.clone();
+            this.change(
+                async move { client.remove_sticker(collection, id).await },
+                cx,
+            );
+        });
+        cx.emit(StickerEvent::Confirm(confirmation));
     }
 
     /// You may remove stickers from `collection`.
@@ -241,24 +252,23 @@ impl StickerShelves {
         let removable = self.editing && self.keeps(collection);
         let body = match stickers {
             Remote::Loading => div()
-                .text_color(c.ink_muted)
+                .text_color(c.muted)
                 .child("Loading…")
                 .into_any_element(),
             Remote::Failed(e) => div()
                 .text_color(c.danger)
                 .child(e.clone())
                 .into_any_element(),
-            Remote::Loaded(list) if list.is_empty() => div()
-                .text_color(c.ink_muted)
-                .child(empty)
-                .into_any_element(),
+            Remote::Loaded(list) if list.is_empty() => {
+                div().text_color(c.muted).child(empty).into_any_element()
+            }
             Remote::Loaded(list)
                 if !list
                     .iter()
                     .any(|(st, _)| matches(st.name.as_str(), &self.query)) =>
             {
                 div()
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child("No matching stickers.")
                     .into_any_element()
             }
@@ -280,6 +290,7 @@ impl StickerShelves {
                     };
                     let picked = sticker.clone();
                     let id = sticker.id;
+                    let doomed = sticker.clone();
                     div()
                         .id(SharedString::from(format!("sticker-{i}-{j}")))
                         .role(Role::Button)
@@ -292,7 +303,7 @@ impl StickerShelves {
                         .justify_center()
                         .rounded(px(t.radius.sm))
                         .cursor_pointer()
-                        .hover(|s| s.bg(c.surface_hover))
+                        .hover(|s| s.bg(c.hover))
                         .focus_visible(|s| s.border_1().border_color(c.focus_ring))
                         .child(face)
                         .when(!removable, |d| {
@@ -303,14 +314,14 @@ impl StickerShelves {
                         .when(removable, |d| {
                             d.child(
                                 div().absolute().top(px(2.0)).right(px(2.0)).child(
-                                    icon_button(
+                                    danger_icon_button(
                                         SharedString::from(format!("sticker-remove-{id}")),
                                         Icon::Delete,
-                                        "Remove",
+                                        "Delete",
                                         &t,
                                     )
                                     .on_click(cx.listener(
-                                        move |this, _, _, cx| this.remove(collection, id, cx),
+                                        move |this, _, _, cx| this.remove(collection, &doomed, cx),
                                     )),
                                 ),
                             )
@@ -332,7 +343,7 @@ impl StickerShelves {
                 div()
                     .text_size(px(t.size.caption))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child(title),
             )
             .child(body)
@@ -363,15 +374,15 @@ impl Render for StickerShelves {
                             .flex_1()
                             .text_size(px(t.size.caption))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c.ink_muted)
+                            .text_color(c.muted)
                             .child("Stickers"),
                     )
                     .child(
-                        crate::form::link("sticker-add", "Add", c.accent, &t)
+                        crate::form::link("sticker-add", "Add", c.accent_text, &t)
                             .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
                     )
                     .child(
-                        crate::form::link("sticker-edit", edit_label, c.accent, &t).on_click(
+                        crate::form::link("sticker-edit", edit_label, c.accent_text, &t).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.editing = !this.editing;
                                 cx.notify();

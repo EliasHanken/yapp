@@ -6,12 +6,11 @@
 //! the server's GIF provider, and its results are never mixed with anything else.
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    div, img, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, img,
+    prelude::FluentBuilder as _, px,
 };
-use std::ops::Range;
 use std::path::PathBuf;
 
 use yapp_client_core::ClientHandle;
@@ -44,6 +43,8 @@ pub enum EmojiEvent {
         query: Option<String>,
     },
     Dismiss,
+    /// Ask this before doing it (the shell shows the question).
+    Confirm(crate::confirm::Confirmation),
 }
 
 /// What the picker shows, when it has stickers: everything, or one kind.
@@ -179,8 +180,12 @@ impl EmojiPicker {
         ];
         if let Some(stickers) = &stickers {
             subs.push(cx.subscribe(stickers, |_, _, ev: &StickerEvent, cx| {
-                let StickerEvent::Picked(sticker) = ev;
-                cx.emit(EmojiEvent::Sticker(sticker.clone()));
+                cx.emit(match ev {
+                    StickerEvent::Picked(sticker) => EmojiEvent::Sticker(sticker.clone()),
+                    StickerEvent::Confirm(confirmation) => {
+                        EmojiEvent::Confirm(confirmation.clone())
+                    }
+                });
             }));
         }
         if let Some(gifs) = &gifs {
@@ -308,8 +313,8 @@ impl EmojiPicker {
                     .rounded(px(t.radius.sm))
                     .text_size(px(t.size.body))
                     .cursor_pointer()
-                    .when(active, |d| d.bg(c.surface_hover))
-                    .hover(|s| s.bg(c.surface_hover))
+                    .when(active, |d| d.bg(c.hover))
+                    .hover(|s| s.bg(c.hover))
                     .focus_visible(|s| s.border_1().border_color(c.focus_ring))
                     .child(face)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -357,10 +362,10 @@ impl EmojiPicker {
                 .rounded(px(t.radius.sm))
                 .text_size(px(t.size.caption))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if active { c.ink } else { c.ink_muted })
-                .when(active, |d| d.bg(c.surface_hover))
+                .text_color(if active { c.text } else { c.muted })
+                .when(active, |d| d.bg(c.hover))
                 .cursor_pointer()
-                .hover(|s| s.bg(c.surface_hover))
+                .hover(|s| s.bg(c.hover))
                 .focus_visible(|s| s.border_1().border_color(c.focus_ring))
                 .child(name)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -407,7 +412,7 @@ impl EmojiPicker {
                     gpui::transparent_black()
                 })
                 .cursor_pointer()
-                .hover(|s| s.bg(c.surface_hover))
+                .hover(|s| s.bg(c.hover))
                 .focus_visible(|s| s.border_color(c.focus_ring))
                 .child(emoji::in_tone(hand, tone).as_str())
                 .on_click(cx.listener(move |this, _, _, cx| this.set_tone(tone, cx)))
@@ -426,7 +431,7 @@ impl EmojiPicker {
             .child(
                 div()
                     .text_size(px(t.size.caption))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .mr(Theme::space(1))
                     .child("Skin tone"),
             )
@@ -446,7 +451,7 @@ impl EmojiPicker {
             .h(px(420.0))
             .flex()
             .flex_col()
-            .bg(c.surface_base)
+            .bg(c.panel)
             .border_1()
             .border_color(c.line)
             .rounded(px(self.theme.radius.md))
@@ -509,7 +514,7 @@ impl Render for EmojiPicker {
                 .rounded(px(t.radius.sm))
                 .text_size(px(22.0))
                 .cursor_pointer()
-                .hover(|s| s.bg(c.surface_hover))
+                .hover(|s| s.bg(c.hover))
                 .focus_visible(|s| s.border_1().border_color(c.focus_ring))
                 .child(face)
                 .on_click(cx.listener(move |this, _, _, cx| this.pick(cell.clone(), cx)))
@@ -535,7 +540,7 @@ impl Render for EmojiPicker {
                         .pt(Theme::space(2))
                         .text_size(px(t.size.caption))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c.ink_muted)
+                        .text_color(c.muted)
                         .child(heading),
                 )
             })
@@ -581,26 +586,6 @@ pub(crate) enum EmojiTarget {
         message: MessageId,
     },
 }
-
-/// Emoji matching the `:shortcode` being typed, and where it is in the composer.
-pub(crate) struct ShortcodeMatches {
-    range: Range<usize>,
-    found: Vec<Cell>,
-}
-
-impl Cell {
-    /// What goes into the composer for it: the emoji (in `tone`), or a custom one's
-    /// `:name:` with a space, so typing goes on after it.
-    fn typed(&self, tone: SkinTone) -> String {
-        match self {
-            Cell::Standard(e) => emoji::in_tone(e, tone).as_str().to_owned(),
-            Cell::Custom(name, _) => format!(":{name}: "),
-        }
-    }
-}
-
-/// How many matches show above the composer.
-const SHORTCODE_MATCHES: usize = 8;
 
 impl Shell {
     /// Where the composer's emoji button writes: into the message being edited while
@@ -690,6 +675,10 @@ impl Shell {
             window,
             move |this, _, ev: &EmojiEvent, window, cx| {
                 match ev {
+                    // The picker stays open under the question.
+                    EmojiEvent::Confirm(confirmation) => {
+                        return this.ask(confirmation.clone(), window, cx);
+                    }
                     EmojiEvent::Picked(picked) => this.emoji_picked(target, picked, cx),
                     EmojiEvent::Sticker(sticker) => this.send_sticker(sticker.clone(), cx),
                     EmojiEvent::Gif { gif, query } => match target {
@@ -731,13 +720,17 @@ impl Shell {
     /// After each change in the composer: a just-closed `:shortcode:` becomes its emoji,
     /// and the name or shortcode being typed shows its matches.
     pub(crate) fn composer_typed(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+        // With a command's form open, what's typed is one of its fields.
+        if self.form_typed(target, cx) {
+            return;
+        }
         let Some((text, cursor)) = self.composer_text(target, cx) else {
             return;
         };
         if let Some((range, found)) = emoji::closed_shortcode_at(&text, cursor) {
             let typed = emoji::in_tone(found, self.client.skin_tone()).as_str();
             if let Some(composer) = self.composer_mut(target) {
-                composer.shortcode = None;
+                composer.stop_suggesting(cx);
                 composer
                     .input
                     .update(cx, |c, cx| c.replace(range, typed, cx));
@@ -756,6 +749,9 @@ impl Shell {
 
     /// The caret moved: show matches for the name or shortcode it is now in, if any.
     pub(crate) fn refresh_suggestions(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+        if self.has_form(target) {
+            return;
+        }
         if let Some((text, cursor)) = self.composer_text(target, cx) {
             self.suggest(target, &text, cursor, cx);
         }
@@ -764,144 +760,6 @@ impl Shell {
     fn composer_text(&self, target: ComposeTarget, cx: &Context<Self>) -> Option<(String, usize)> {
         let input = self.composer(target)?.input.read(cx);
         Some((input.text().to_owned(), input.cursor()))
-    }
-
-    /// Matches for the `@name` or `:shortcode` around `cursor`.
-    fn suggest(
-        &mut self,
-        target: ComposeTarget,
-        text: &str,
-        cursor: usize,
-        cx: &mut Context<Self>,
-    ) {
-        self.update_mention(target, text, cursor, cx);
-        let shortcode = emoji::shortcode_at(text, cursor).and_then(|(range, code)| {
-            let custom: Vec<Cell> = self
-                .emoji_here()
-                .map(|set| {
-                    crate::custom_emoji::matching(code, set.by_name.keys(), SHORTCODE_MATCHES)
-                        .into_iter()
-                        .map(|name| Cell::Custom(name.clone(), set.image(name)))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let standard = emoji::search(code, SHORTCODE_MATCHES)
-                .into_iter()
-                .map(Cell::Standard);
-            let found: Vec<Cell> = custom
-                .into_iter()
-                .chain(standard)
-                .take(SHORTCODE_MATCHES)
-                .collect();
-            (!found.is_empty()).then_some(ShortcodeMatches { range, found })
-        });
-        let Some(composer) = self.composer_mut(target) else {
-            return;
-        };
-        if shortcode.is_some() || composer.shortcode.is_some() {
-            composer.shortcode = shortcode;
-            cx.notify();
-        }
-    }
-
-    /// Tab in a composer: use the first match for the `@name` or `:shortcode` being typed.
-    pub(crate) fn accept_first_match(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
-        if self.accept_first_mention(target, cx) {
-            return;
-        }
-        let tone = self.client.skin_tone();
-        let Some(composer) = self.composer_mut(target) else {
-            return;
-        };
-        let Some(matches) = composer.shortcode.take() else {
-            return;
-        };
-        if let Some(first) = matches.found.first() {
-            let typed = first.typed(tone);
-            composer
-                .input
-                .update(cx, |c, cx| c.replace(matches.range, &typed, cx));
-        }
-        cx.notify();
-    }
-
-    /// The matches for the `:shortcode` being typed, above the composer; click one (or
-    /// press Tab for the first) to use it.
-    pub(crate) fn render_shortcode_matches(
-        &self,
-        target: ComposeTarget,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let matches = self.composer(target)?.shortcode.as_ref()?;
-        let t = self.theme;
-        let c = t.colors;
-        let tone = self.client.skin_tone();
-        let choices = matches.found.iter().enumerate().map(|(i, cell)| {
-            let (face, code) = match cell {
-                Cell::Standard(e) => (
-                    flags::word(emoji::in_tone(e, tone).as_str()).into_any_element(),
-                    e.shortcode().unwrap_or_else(|| e.name()).to_owned(),
-                ),
-                Cell::Custom(name, image) => (
-                    match image {
-                        Some(path) => img(path.clone())
-                            .size(px(t.size.body * 1.3))
-                            .into_any_element(),
-                        None => div().into_any_element(),
-                    },
-                    name.clone(),
-                ),
-            };
-            let typed = cell.typed(tone);
-            let range = matches.range.clone();
-            div()
-                .id(("shortcode-match", i))
-                .role(Role::ListBoxOption)
-                .aria_label(cell.label())
-                .tab_stop(true)
-                .flex()
-                .items_center()
-                .gap(Theme::space(1))
-                .px(Theme::space(2))
-                .py(px(2.0))
-                .rounded(px(t.radius.sm))
-                .cursor_pointer()
-                .hover(|s| s.bg(c.surface_hover))
-                .focus_visible(|s| s.border_1().border_color(c.focus_ring))
-                .child(div().text_size(px(t.size.body)).child(face))
-                .child(
-                    div()
-                        .text_size(px(t.size.caption))
-                        .text_color(c.ink_muted)
-                        .child(format!(":{code}:")),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Some(composer) = this.composer_mut(target) {
-                        composer.shortcode = None;
-                        composer
-                            .input
-                            .update(cx, |c, cx| c.replace(range.clone(), &typed, cx));
-                    }
-                    this.focus_composer_of(target, window, cx);
-                }))
-        });
-        Some(
-            div()
-                .id("shortcode-matches")
-                .role(Role::ListBox)
-                .aria_label("Matching emoji")
-                .flex()
-                .flex_wrap()
-                .gap(px(2.0))
-                .mb(Theme::space(1))
-                .p(px(2.0))
-                .rounded(px(t.radius.md))
-                .border_1()
-                .border_color(c.line)
-                .bg(c.surface_base)
-                .children(choices)
-                .into_any_element(),
-        )
     }
 }
 

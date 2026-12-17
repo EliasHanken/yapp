@@ -266,7 +266,7 @@ impl Bio {
     }
 }
 
-enum LineError {
+pub(crate) enum LineError {
     Empty,
     Control,
     TooLong,
@@ -394,7 +394,7 @@ fn uses_non_joiner(c: char) -> bool {
 
 /// `input` trimmed, if it is non-empty, has no hidden characters
 /// ([`has_hidden_characters`], so no line breaks) and is at most `max` characters long.
-fn single_line(input: &str, max: usize) -> Result<String, LineError> {
+pub(crate) fn single_line(input: &str, max: usize) -> Result<String, LineError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(LineError::Empty);

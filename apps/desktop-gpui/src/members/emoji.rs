@@ -1,6 +1,6 @@
 //! The members panel's custom emoji (M1.5 slice 3), for the owner and admins: the
 //! workspace's emoji with their images, adding one from an image file under a name you
-//! type (or the file's), and removing one with a second click.
+//! type (or the file's), and deleting one once you've said yes.
 
 use std::path::{Path, PathBuf};
 
@@ -11,11 +11,13 @@ use gpui::{
 use yapp_domain::CustomEmojiId;
 use yapp_protocol::http::CustomEmojiDto;
 
-use super::{After, Confirm, MembersPanel, section};
-use crate::form;
-use crate::icons::{Icon, icon_button};
+use super::{After, MembersPanel, section};
+use crate::confirm::asks;
+use crate::icons::Icon;
 use crate::remote::Remote;
 use crate::theme::Theme;
+use crate::ui::button;
+use crate::ui::icon_button::danger_icon_button;
 
 /// A custom emoji in the list, with its image if here.
 pub(super) type Listed = (CustomEmojiDto, Option<PathBuf>);
@@ -70,15 +72,16 @@ impl MembersPanel {
         }));
     }
 
-    fn remove_emoji(&mut self, id: CustomEmojiId, cx: &mut Context<Self>) {
-        if self.confirmed(Confirm::RemoveEmoji(id), cx) {
-            let (client, ws) = (self.client.clone(), self.target.workspace);
-            self.act(
+    fn remove_emoji(&mut self, id: CustomEmojiId, name: &str, cx: &mut Context<Self>) {
+        let ask = asks::delete_emoji(name, &self.target.workspace_name);
+        self.ask(ask, cx, move |this, _, cx| {
+            let (client, ws) = (this.client.clone(), this.target.workspace);
+            this.act(
                 async move { client.remove_custom_emoji(ws, id).await },
                 After::Reload,
                 cx,
             );
-        }
+        });
     }
 
     pub(super) fn render_emoji(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -86,10 +89,10 @@ impl MembersPanel {
         let t = self.theme;
         let c = t.colors;
         let body = match emoji {
-            Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+            Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
             Remote::Loaded(list) if list.is_empty() => {
-                div().text_color(c.ink_muted).child("No custom emoji yet.")
+                div().text_color(c.muted).child("No custom emoji yet.")
             }
             Remote::Loaded(list) => {
                 let rows: Vec<_> = list
@@ -97,32 +100,23 @@ impl MembersPanel {
                     .enumerate()
                     .map(|(i, (e, image))| {
                         let id = e.id;
-                        let confirming = self.confirming == Some(Confirm::RemoveEmoji(id));
                         let picture = match image {
                             Some(path) => img(path.clone()).size(px(28.0)).into_any_element(),
                             None => div().size(px(28.0)).into_any_element(),
                         };
-                        let remove = cx.listener(move |this, _, _, cx| this.remove_emoji(id, cx));
+                        let name = e.name.to_string();
+                        let remove =
+                            cx.listener(move |this, _, _, cx| this.remove_emoji(id, &name, cx));
                         div()
                             .flex()
                             .items_center()
                             .gap(Theme::space(3))
                             .child(picture)
                             .child(div().flex_1().child(format!(":{}:", e.name)))
-                            .child(if confirming {
-                                form::link(
-                                    ("emoji-remove", i),
-                                    "Remove for everyone?",
-                                    c.danger,
-                                    &t,
-                                )
-                                .on_click(remove)
-                                .into_any_element()
-                            } else {
-                                icon_button(("emoji-remove", i), Icon::Delete, "Remove", &t)
-                                    .on_click(remove)
-                                    .into_any_element()
-                            })
+                            .child(
+                                danger_icon_button(("emoji-remove", i), Icon::Delete, "Delete", &t)
+                                    .on_click(remove),
+                            )
                     })
                     .collect();
                 div().flex().flex_col().gap(Theme::space(2)).children(rows)
@@ -154,14 +148,14 @@ impl MembersPanel {
                                     .child(self.emoji_name.clone()),
                             )
                             .child(
-                                form::secondary_button("emoji-add", "Add image…", &t)
+                                button::secondary_button("emoji-add", "Add image…", &t)
                                     .on_click(cx.listener(|this, _, _, cx| this.add_emoji(cx))),
                             ),
                     )
                     .child(
                         div()
                             .text_size(px(t.size.caption))
-                            .text_color(c.ink_muted)
+                            .text_color(c.muted)
                             .child(
                                 "PNG, JPEG, GIF or WebP, up to 256 KB. Leave the name empty to \
                                  use the file's.",

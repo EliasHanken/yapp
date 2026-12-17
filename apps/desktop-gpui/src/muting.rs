@@ -2,10 +2,13 @@
 //! shows only mentions of you. The setting lives on the server, so the change reaches
 //! the sidebar (here and on your other devices) through the channel list.
 
+use std::rc::Rc;
+
 use gpui::Context;
 use yapp_domain::ChannelId;
 
 use crate::shell::Shell;
+use crate::ui::toast::OnUndo;
 
 impl Shell {
     /// Did you mute `channel` (a workspace channel or a conversation)?
@@ -17,12 +20,26 @@ impl Shell {
             .any(|(id, muted)| id == channel && muted)
     }
 
-    /// Mute the open channel or conversation, or unmute it.
+    /// Mute the open channel or conversation, or unmute it; a toast offers Undo.
     pub(crate) fn toggle_muted(&mut self, cx: &mut Context<Self>) {
         let Some(channel) = self.channel else {
             return;
         };
         let on = !self.is_muted(channel);
+        self.set_muted(channel, on, cx);
+        let name = self
+            .current_channel()
+            .map_or_else(|| self.current_title(), crate::voice::prose_name);
+        let text = match on {
+            true => format!("Muted {name}"),
+            false => format!("Unmuted {name}"),
+        };
+        let undo: OnUndo<Self> = Rc::new(move |this, _, cx| this.set_muted(channel, !on, cx));
+        self.show_toast(text, Some(undo), cx);
+    }
+
+    /// Mute `channel` (`on`) or unmute it.
+    fn set_muted(&mut self, channel: ChannelId, on: bool, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = self
             .rt

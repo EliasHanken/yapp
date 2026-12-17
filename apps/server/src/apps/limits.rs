@@ -75,6 +75,10 @@ pub enum Use {
     Read,
     /// Writing in a channel (posting, editing, deleting, reacting).
     Write(ChannelId),
+    /// Answering an interaction: a write a minute and a day, but not held to a
+    /// channel's writes a second, since people's clicks set the pace (each person's own
+    /// are limited).
+    Answer,
 }
 
 /// A request over a limit: when to try again, and which limit it was, in words.
@@ -126,6 +130,20 @@ impl BotLimiter {
                     SECOND,
                     "writes a second in one channel",
                 ),
+                (
+                    Counter::WritesMinute,
+                    budget.writes_per_minute,
+                    MINUTE,
+                    "writes a minute",
+                ),
+                (
+                    Counter::WritesDay,
+                    budget.writes_per_day,
+                    DAY,
+                    "writes a day",
+                ),
+            ],
+            Use::Answer => vec![
                 (
                     Counter::WritesMinute,
                     budget.writes_per_minute,
@@ -308,6 +326,21 @@ mod tests {
             .take(k, tight, Use::Write(ChannelId::new()), t + SECOND)
             .unwrap_err();
         assert_eq!(r.limit, "writes a day");
+    }
+
+    #[test]
+    fn answers_count_as_writes_but_not_against_a_channels_second() {
+        let l = BotLimiter::default();
+        let (i, a) = (InstallationId::new(), ChannelId::new());
+        let t = Instant::now();
+        let own = budget(3, 5_000, 1, 120);
+        assert!(l.take(i, own, Use::Write(a), t).is_ok());
+        assert!(l.take(i, own, Use::Answer, t).is_ok());
+        assert!(l.take(i, own, Use::Answer, t).is_ok());
+        assert_eq!(
+            l.take(i, own, Use::Answer, t).unwrap_err().limit,
+            "writes a minute"
+        );
     }
 
     #[test]

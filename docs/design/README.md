@@ -7,33 +7,87 @@ desktop conventions; it is not a mobile layout enlarged.
 [`ui-concepts.html`](../../ui-concepts.html) is a **reference**, not a mandate or a
 prototype.
 
+## Direction: Workbench (#140)
+
+Chosen by the founder on 2026-12-16. The work feel of the best tools for focused work,
+in YAPP's own words and shapes:
+
+- quiet neutral greys, light and dark as equals;
+- one accent, `#6d83f2`, used with purpose;
+- hairlines (1 px) between areas instead of boxes and cards;
+- an icon on everything clickable, with a tooltip that names it and shows its shortcut;
+- small, dense, calm type: 13 px body, 11.5 px muted labels;
+- undo for what can be taken back (a toast), a confirm only for what can't.
+
 ## Tokens
 
-[`tokens.json`](tokens.json) is the single source of truth. Both M0 prototypes load it
-directly: GPUI via `include_str!` plus serde.
-No codegen. Spacing scale: 4 / 8 / 12 / 16 / 24.
+The tokens live in code: `apps/desktop-gpui/src/theme.rs` names every colour token and
+what it's for, `theme/palette.rs` holds both palettes, `theme/scale.rs` the scales. Views
+use them through `Theme`; no view writes a colour, and new pieces use the component kit
+(`src/ui.rs`).
 
-### Accessibility adjustments from the concepts
+### Colours
 
-WCAG AA requires 4.5:1 for body text. In the concepts, the muted text color failed this:
+| Token | Light | Dark | For |
+|---|---|---|---|
+| `bg` | `#ffffff` | `#111214` | The page |
+| `sidebar` | `#f7f7f8` | `#0d0e10` | Channel list |
+| `rail` | `#f0f0f2` | `#0a0b0c` | Workspace rail |
+| `panel` | `#fbfbfc` | `#16171a` | Menus, dialogs, cards |
+| `line` | `#e6e6e9` | `#24262b` | Hairlines |
+| `hover` | `#efeff1` | `#1e2024` | Under the pointer |
+| `selected` | `#e9e9ec` | `#23252b` | The chosen row |
+| `text` | `#1b1c1f` | `#e7e8ea` | Body text |
+| `soft` | `#3f4249` | `#b9bcc3` | Rows not chosen, quiet icons |
+| `muted` | `#61656d` | `#8b9099` | Labels, hints, times |
+| `accent` | `#6d83f2` | `#6d83f2` | Marks without words: dots, ticks, rings |
+| `accent_strong` | `#5266dc` | `#5266dc` | Fills under words: primary buttons, counts |
+| `accent_text` | `#4a5ed4` | `#8d9ef7` | Accent words: links, mentions |
+| `on_strong` | `#ffffff` | `#ffffff` | Words on a strong fill |
+| `accent_pill` | accent 12 % | accent 16 % | Behind a mention |
+| `mention_me` | accent 7 % | accent 8 % | Behind a message that mentions you |
+| `selection` | accent 25 % | accent 35 % | Selected text |
+| `focus_ring` | `#5266dc` | `#6d83f2` | Keyboard focus |
+| `danger` | `#c03530` | `#f07a72` | Errors, what can't be undone |
+| `danger_strong` | `#c03530` | `#c03530` | Fills under words: Delete, mention counts |
+| `success` | `#1a7a50` | `#3fb27f` | Online, connected |
+| `warning` | `#8f5d00` | `#e0a84a` | Idle, reconnecting |
+| `toast`, `toast_text` | `#1b1c1f`, `#f3f3f5` | `#e7e8ea`, `#111214` | Toasts and tooltips (inverted) |
+| `toast_muted`, `toast_line` | `#a4a7ae`, `#3a3c42` | `#55585f`, `#c9cbd0` | A shortcut hint on them |
+| `toast_action` | `#9aa8f8` | `#4357c9` | Undo |
+| `scrim` | `#10131740` | `#00000080` | Behind a dialog |
 
-| Pair | Concept | Ratio | Token | Ratio |
-|---|---|---|---|---|
-| Light muted on base | `#767b85` | 4.25 | `#60656f` | 5.85 |
-| Light muted on hover | `#767b85` | 3.46 | `#60656f` | 4.76 |
-| Dark muted on hover | `#9399a4` | 4.36 | `#a3a9b3` | 5.28 |
+### Scales
 
-Ink, accent and focus ring already pass on every surface (≥ 4.75:1 text, ≥ 3:1 non-text).
-The state colors (`state_*`) are unverified placeholders. Check them before using them
-as text.
+- Spacing: 4 / 8 / 12 / 16 / 24 (`Theme::space(1..=5)`).
+- Radii: 4 (pills, hints), 6 (rows, icon buttons, buttons), 8 (menus, toasts), 10
+  (dialogs, composer).
+- Type: 11.5 caption, 12 small, 13 body, 15 title. The UI font is the system's (SF on
+  macOS, Segoe UI on Windows); we don't ship a font, to keep the app small.
+- Shell: rail 56, sidebar 236, details 264, header 44, icon buttons 28 with 15 px icons;
+  pictures 18 (sidebar rows), 24 (Details), 28 (messages, profile bar).
+
+### Accessibility adjustments from the mockup
+
+WCAG AA asks 4.5:1 for text and 3:1 for marks without words. `theme/contrast.rs` checks
+every pairing the views draw, in both themes, on every test run. Where the mockup's
+colour fell short for how it's used, a second token carries an accessible shade and the
+mockup's colour keeps its other jobs:
+
+| Mockup | Ratio | Instead, for words |
+|---|---|---|
+| White on accent `#6d83f2` | 3.40 | `accent_strong` `#5266dc` under white: 4.89 |
+| Accent words on white | 3.40 | `accent_text` `#4a5ed4`: 5.46 |
+| Accent focus ring on the chosen row (light) | 2.8 | `focus_ring` `#5266dc`: 4.0 |
+| Accent "Undo" on the light toast (dark theme) | 2.77 | `toast_action` `#4357c9`: 4.97 |
 
 ## Shell anatomy (M0 workload)
 
 ```
 ┌──────┬────────────┬──────────────────────────────────┬─────────────┐
-│ rail │ sidebar    │ header: # channel · search       │ inspector   │
-│ 64px │ 220px      ├──────────────────────────────────┤ (optional,  │
-│      │ workspace  │ virtualized message list          │  toggled)   │
+│ rail │ sidebar    │ header: Workspace / # channel    │ details     │
+│ 56px │ 236px      ├──────────────────────────────────┤ (optional,  │
+│      │ search     │ virtualized message list          │  ⌘I)        │
 │ ws1  │ channels   │  grouped by author + 5 min        │ members     │
 │ ws2  │            │  day separators                   │             │
 │ +    │ status     ├──────────────────────────────────┤             │

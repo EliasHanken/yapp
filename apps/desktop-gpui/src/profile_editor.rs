@@ -19,6 +19,7 @@ use crate::remote::Remote;
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Submit, TextInput};
 use crate::theme::Theme;
+use crate::ui::button;
 
 /// Escape was pressed in a field: the settings window closes.
 pub struct Dismiss;
@@ -192,6 +193,16 @@ impl ProfileEditor {
         cx.notify();
     }
 
+    /// Draw in `theme` from now on.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        let colors = input_colors(&theme);
+        for input in [&self.name, &self.bio] {
+            input.update(cx, |i, cx| i.set_colors(colors, cx));
+        }
+        cx.notify();
+    }
+
     /// The banner's local copy, fetching it if needed.
     fn banner(
         &mut self,
@@ -218,7 +229,7 @@ impl ProfileEditor {
             .border_1()
             .border_color(c.line)
             .overflow_hidden()
-            .bg(c.surface_side)
+            .bg(c.sidebar)
             .child(
                 div()
                     .h(px(BANNER_HEIGHT))
@@ -252,7 +263,7 @@ impl ProfileEditor {
                                     .mt(px(-AVATAR / 2.0))
                                     .p(px(ring))
                                     .rounded(px(corner(AVATAR + 2.0 * ring)))
-                                    .bg(c.surface_side)
+                                    .bg(c.sidebar)
                                     .child(avatar::avatar(&profile.user, picture, AVATAR)),
                             )
                             .child(
@@ -270,7 +281,7 @@ impl ProfileEditor {
                                     .child(
                                         div()
                                             .text_size(px(t.size.caption))
-                                            .text_color(c.ink_muted)
+                                            .text_color(c.muted)
                                             .child(format!("@{}", profile.user.username)),
                                     ),
                             ),
@@ -311,12 +322,12 @@ impl ProfileEditor {
                     .items_center()
                     .gap(Theme::space(3))
                     .when(has_one, |d| {
-                        d.child(form::link(remove_id, "Remove", c.ink_muted, &t).on_click(
+                        d.child(form::link(remove_id, "Remove", c.muted, &t).on_click(
                             cx.listener(move |this, _, _, cx| this.remove_image(which, cx)),
                         ))
                     })
                     .child(
-                        form::secondary_button(change_id, change, &t).on_click(
+                        button::secondary_button(change_id, change, &t).on_click(
                             cx.listener(move |this, _, _, cx| this.pick_image(which, cx)),
                         ),
                     ),
@@ -330,13 +341,13 @@ impl Render for ProfileEditor {
         let t = self.theme;
         let c = t.colors;
         let profile = match &self.profile {
-            Remote::Loading => return div().text_color(c.ink_muted).child("Loading…"),
+            Remote::Loading => return div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => return div().text_color(c.danger).child(e.clone()),
             Remote::Loaded(p) => p.clone(),
         };
         let preview = self.render_preview(&profile, cx);
         let result = self.result.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.ink_muted).child(msg),
+            Ok(msg) => div().text_color(c.muted).child(msg),
             Err(e) => div()
                 .text_color(c.danger)
                 .font_weight(FontWeight::MEDIUM)
@@ -369,7 +380,7 @@ impl Render for ProfileEditor {
             .children(result)
             .child(
                 div().flex().child(
-                    form::primary_button("save-profile", button, !self.busy, &t)
+                    button::primary_button("save-profile", button, !self.busy, &t)
                         .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                 ),
             )

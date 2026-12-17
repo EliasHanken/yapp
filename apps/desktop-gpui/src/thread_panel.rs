@@ -17,11 +17,14 @@ use yapp_domain::{ChannelId, MessageBody, MessageId};
 
 use crate::composer::{ComposeTarget, ComposerState};
 use crate::errors;
-use crate::icons::{Icon, icon_button};
+use crate::icons::Icon;
+use crate::mention_pills;
 use crate::message_list::{MessageList, PENDING_GRACE_MS, time_label};
+use crate::selectable_text::SelectableText;
 use crate::shell::{Shell, input_colors};
-use crate::text_input::{Cancel, CaretMoved, Changed, MESSAGE_ROW, Submit, TabPressed, TextInput};
+use crate::text_input::{Cancel, CaretMoved, Changed, MESSAGE_ROW, Navigate, Submit, TextInput};
 use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
 
 /// How wide the panel is: wider than the details panel, as it holds a conversation.
 const PANEL_WIDTH: f32 = 400.0;
@@ -37,7 +40,7 @@ pub(crate) struct ThreadPanel {
     pub(crate) list: MessageList,
     pub(crate) composer: ComposerState,
     /// Why the replies couldn't be fetched or a reply queued, until the next try.
-    error: Option<String>,
+    pub(crate) error: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -79,7 +82,9 @@ impl Shell {
         };
         let theme = self.theme;
         let input = cx.new(|cx| {
-            TextInput::new("Reply in the thread", input_colors(&theme), cx).multiline(10)
+            TextInput::new("Reply in the thread", input_colors(&theme), cx)
+                .multiline(10)
+                .formatted(crate::shell::rich_colors(&theme))
         });
         let subs = vec![
             cx.subscribe_in(&input, window, |this, _, _: &Submit, window, cx| {
@@ -88,11 +93,12 @@ impl Shell {
             cx.subscribe(&input, |this, _, _: &Changed, cx| {
                 this.composer_typed(ComposeTarget::Thread, cx)
             }),
-            cx.subscribe(&input, |this, _, _: &CaretMoved, cx| {
+            cx.subscribe(&input, |this, input, _: &CaretMoved, cx| {
+                this.selection_moved(&input, cx);
                 this.refresh_suggestions(ComposeTarget::Thread, cx)
             }),
-            cx.subscribe(&input, |this, _, _: &TabPressed, cx| {
-                this.accept_first_match(ComposeTarget::Thread, cx)
+            cx.subscribe_in(&input, window, |this, _, key: &Navigate, window, cx| {
+                this.list_key(ComposeTarget::Thread, key.0, window, cx)
             }),
             cx.subscribe_in(&input, window, |this, _, _: &Cancel, window, cx| {
                 this.escape(window, cx);
@@ -184,11 +190,20 @@ impl Shell {
     }
 
     /// The thread's composer's text goes into the outbox, as a reply in the thread.
-    fn submit_in_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn submit_in_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = self.thread.as_mut() else {
             return;
         };
-        let text = panel.composer.input.read(cx).text().to_string();
+        if panel.composer.model().form().is_some() {
+            return self.submit_form(ComposeTarget::Thread, window, cx);
+        }
+        let draft = panel.composer.input.read(cx).text().to_string();
+        let Some(text) = self.command_or_message(ComposeTarget::Thread, &draft, window, cx) else {
+            return;
+        };
+        let Some(panel) = self.thread.as_mut() else {
+            return;
+        };
         if text.trim().is_empty() {
             return;
         }
@@ -201,7 +216,7 @@ impl Shell {
         panel.error = None;
         panel.composer.input.update(cx, |c, cx| c.clear(window, cx));
         let (channel, root) = (panel.channel, panel.root);
-        let replying_to = panel.composer.replying_to.take();
+        let replying_to = panel.composer.take_reply();
         let quote = replying_to.as_ref().map(|r| r.id);
         let client = self.client.clone();
         let job = self
@@ -217,9 +232,7 @@ impl Shell {
                 };
                 if let Some(panel) = s.thread.as_mut().filter(|t| t.shows(channel, root)) {
                     panel.error = Some(format!("Not queued: {err}"));
-                    if panel.composer.replying_to.is_none() {
-                        panel.composer.replying_to = replying_to;
-                    }
+                    panel.composer.reply_again(replying_to);
                 }
                 cx.notify();
             });
@@ -254,7 +267,7 @@ impl Shell {
             .items_center()
             .gap(Theme::space(2))
             .px(Theme::space(4))
-            .py(Theme::space(3))
+            .h(px(t.layout.header_height))
             .border_b_1()
             .border_color(c.line)
             .child(
@@ -271,7 +284,7 @@ impl Shell {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_size(px(t.size.small))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child(place),
             )
             .child(
@@ -294,7 +307,7 @@ impl Shell {
             .child(
                 div()
                     .text_size(px(t.size.caption))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child(count),
             )
             .child(div().flex_1().h(px(1.0)).bg(c.line));
@@ -311,7 +324,7 @@ impl Shell {
                 .flex_col()
                 .border_l_1()
                 .border_color(c.line)
-                .bg(c.surface_base)
+                .bg(c.bg)
                 .child(header)
                 .children(root)
                 .child(divider)
@@ -359,18 +372,28 @@ impl Shell {
             (true, n, _) => format!("{n} files"),
         };
         let label = SharedString::from(format!(
-            "{}, {time}: {}",
+            "{}{}, {time}: {}",
             row.author.display_name,
+            if row.author.bot { " (bot)" } else { "" },
             body.chars().take(280).collect::<String>()
         ));
         // What the message holds, as in the channel: its text (custom emoji as images),
         // then its files and GIF.
         let text = (!row.body.trim().is_empty()).then(|| {
-            let rich = self.render_body_with_emoji(&row.body, c.ink);
+            let rich = self.render_body_with_emoji(&row.body, c.text);
             div()
                 .text_size(px(t.size.body))
                 .line_height(px(MESSAGE_ROW))
-                .child(rich.unwrap_or_else(|| row.body.clone().into_any_element()))
+                .child(rich.unwrap_or_else(|| {
+                    let shown = yapp_client_core::format::rendered(&row.body);
+                    let pills = mention_pills::pills(&shown.text, self.client.username());
+                    SelectableText::read_only(shown.text, c.text)
+                        .formatted(shown.segments, crate::rich_text::RichColors::of(&t, c.text))
+                        .mentions(pills, &t)
+                        .on_mention(self.mention_opens_card(cx))
+                        .on_link(self.link_opener(cx))
+                        .into_any_element()
+                }))
         });
         let files = (!row.attachments.is_empty()).then(|| {
             self.render_attachments(&row.attachments, cx)
@@ -408,10 +431,11 @@ impl Shell {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(row.author.display_name.clone()),
                             )
+                            .when(row.author.bot, |d| d.child(crate::ui::pill::bot_tag(&t)))
                             .child(
                                 div()
                                     .text_size(px(t.size.caption))
-                                    .text_color(c.ink_muted)
+                                    .text_color(c.muted)
                                     .child(time),
                             ),
                     )
@@ -442,50 +466,62 @@ impl Shell {
                 .text_color(c.danger)
                 .font_weight(FontWeight::MEDIUM)
                 .child(e.clone()),
-            None => div().text_color(c.ink_muted).child(HINT),
+            None => div().text_color(c.muted).child(HINT),
         };
         div()
             .flex_none()
             .px(Theme::space(4))
             .pb(Theme::space(3))
-            .children(self.render_reply_bar(ComposeTarget::Thread, cx))
-            .children(self.render_shortcode_matches(ComposeTarget::Thread, cx))
-            .children(self.render_mention_matches(ComposeTarget::Thread, cx))
+            .children(self.render_suggestions(ComposeTarget::Thread, cx))
             .child(
                 div()
-                    .id("thread-composer")
-                    .role(Role::Group)
-                    .aria_label("Thread composer")
-                    .px(Theme::space(3))
-                    .py(Theme::space(2))
-                    .rounded(px(t.radius.md))
-                    .border_1()
-                    .border_color(if focused { c.focus_ring } else { c.line })
-                    .bg(c.surface_base)
-                    .text_size(px(t.size.body))
-                    .line_height(px(MESSAGE_ROW))
-                    .flex()
-                    .items_start()
-                    .gap(Theme::space(2))
-                    .child(div().flex_1().min_w_0().child(input))
+                    .relative()
+                    .children(self.render_actions(ComposeTarget::Thread, cx))
                     .child(
-                        icon_button("thread-emoji", Icon::Emoji, "Emoji", &t)
-                            .size(px(MESSAGE_ROW))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let target = crate::emoji_picker::EmojiTarget::Composer(
-                                    ComposeTarget::Thread,
-                                );
-                                this.open_emoji_picker(target, window, cx)
-                            })),
-                    )
-                    .child(
-                        icon_button("thread-send", Icon::Send, "Reply (Enter)", &t)
-                            .size(px(MESSAGE_ROW))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.submit_in_thread(window, cx)
-                                }),
-                            ),
+                        crate::composer::frame(&t, focused)
+                            .id("thread-composer")
+                            .role(Role::Group)
+                            .aria_label("Thread composer")
+                            .children(self.render_reply_bar(ComposeTarget::Thread, cx))
+                            .children(self.render_form(ComposeTarget::Thread, cx))
+                            .when(!self.has_form(ComposeTarget::Thread), |d| {
+                                d.child(
+                                    div()
+                                        .pl(Theme::space(3))
+                                        .pr(Theme::space(2))
+                                        .py(Theme::space(2))
+                                        .line_height(px(MESSAGE_ROW))
+                                        .flex()
+                                        .items_start()
+                                        .gap(Theme::space(2))
+                                        .child(div().flex_1().min_w_0().child(input))
+                                        .child(
+                                            icon_button("thread-emoji", Icon::Emoji, "Emoji", &t)
+                                                .size(px(MESSAGE_ROW))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    let target =
+                                                        crate::emoji_picker::EmojiTarget::Composer(
+                                                            ComposeTarget::Thread,
+                                                        );
+                                                    this.open_emoji_picker(target, window, cx)
+                                                })),
+                                        )
+                                        .child(
+                                            icon_button(
+                                                "thread-send",
+                                                Icon::Send,
+                                                "Reply (Enter)",
+                                                &t,
+                                            )
+                                            .size(px(MESSAGE_ROW))
+                                            .on_click(
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.submit_in_thread(window, cx)
+                                                }),
+                                            ),
+                                        ),
+                                )
+                            }),
                     ),
             )
             .child(

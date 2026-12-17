@@ -1,0 +1,32 @@
+//! YAPP's component kit (#140): the small pieces every page is built from, in the
+//! Workbench look. Each takes the [`Theme`](crate::theme::Theme) and returns an element
+//! the caller finishes (`.on_click`, a role, an accessible name), so views stay thin.
+//!
+//! Which to reach for:
+//! - [`icon_button`]: an action shown as an icon, with a tooltip and its shortcut.
+//! - [`button`]: an action in words: primary, secondary, ghost or danger.
+//! - [`row`]: one entry in a list: an icon, a label, something at the end.
+//! - [`section_label`]: the small heading over a group of rows.
+//! - [`property_row`]: a key and its value, as in the Details panel.
+//! - [`menu`]: a list of actions that opens from a button or (later) a right click.
+//! - [`toast`]: "Done. Undo" after a reversible action.
+//! - [`empty_state`]: what a page shows when it has nothing to show.
+//! - [`pill`]: a count badge or a small tag.
+//! - [`avatar`]: a picture's sizes, with the status badge on its corner.
+//! - [`shortcut`]: a key combination in words, for hints.
+//! - [`keycap`]: a key in a small frame, beside what it does.
+//! - [`tooltip`]: the hint that appears over a control.
+
+pub mod avatar;
+pub mod button;
+pub mod empty_state;
+pub mod icon_button;
+pub mod keycap;
+pub mod menu;
+pub mod pill;
+pub mod property_row;
+pub mod row;
+pub mod section_label;
+pub mod shortcut;
+pub mod toast;
+pub mod tooltip;

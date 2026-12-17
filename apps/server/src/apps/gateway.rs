@@ -2,9 +2,10 @@
 //! address, over a WebSocket at `/v1/bot/gateway`, from the same queue and lanes as
 //! webhooks ([`super::queue`]).
 //!
-//! - **In.** The first frame is `hello` with the bot's token, within the gateway's hello
-//!   timeout; an unknown token closes with `AUTH_FAILED`, one for a disabled installation
-//!   or a switched-off app with `REVOKED`.
+//! - **In.** The bot's token is in the opening request's `Authorization: Bearer` header,
+//!   never in a frame (M3 slice 9: a library logging frames can't log it). An unknown or
+//!   missing token is `401` and one for a disabled installation or a switched-off app
+//!   `403`, before any WebSocket exists; the first frame is the server's `ready`.
 //! - **One per installation.** A new connection with the token replaces the one open
 //!   (closed with `REPLACED`).
 //! - **Lanes and acks.** Each lane's head is sent once due and re-checked, as for a
@@ -23,6 +24,7 @@ use std::time::Instant;
 
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::http::HeaderMap;
 use axum::response::Response;
 use sqlx::FromRow;
 use tokio_util::sync::CancellationToken;
@@ -30,7 +32,7 @@ use uuid::Uuid;
 use yapp_protocol::bot_gateway::{BotClientFrame, BotServerFrame, MAX_BOT_FRAME_BYTES, close};
 
 use crate::app::AppState;
-use crate::apps::bot;
+use crate::apps::bot::{self, BotPrincipal};
 use crate::apps::queue::{self, Queued, Taken, Via};
 use crate::error::AppError;
 use crate::gateway::{close_with, send_bounded};
@@ -85,16 +87,26 @@ impl Drop for Held {
     }
 }
 
-pub async fn upgrade(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
-    ws.max_message_size(MAX_BOT_FRAME_BYTES)
+/// `GET /v1/bot/gateway`: the token is checked before the connection is upgraded.
+pub async fn upgrade(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<Response, AppError> {
+    let token = bot::bearer(&headers)
+        .ok_or(AppError::Unauthorized)?
+        .to_owned();
+    let principal = bot::authenticate(&state.pool, &token).await?;
+    Ok(ws
+        .max_message_size(MAX_BOT_FRAME_BYTES)
         .max_frame_size(MAX_BOT_FRAME_BYTES)
         .on_upgrade(move |mut socket| async move {
-            let code = run(&mut socket, &state).await;
+            let code = run(&mut socket, &state, &token, &principal).await;
             close_with(&mut socket, code, state.config.send_timeout).await;
-        })
+        }))
 }
 
-/// A lane: its channel, or none.
+/// A lane: its channel, none, or an interaction's own.
 type Lane = Option<Uuid>;
 
 /// An event sent and not yet acked.
@@ -108,24 +120,30 @@ struct Unacked {
 #[derive(FromRow)]
 struct Head {
     id: Uuid,
-    channel_id: Option<Uuid>,
+    lane: Lane,
     due: bool,
+    /// An interaction: sent before anything else.
+    urgent: bool,
 }
 
-const HEADS: &str = "SELECT DISTINCT ON (channel_id) id, channel_id, \
-     next_attempt_at <= now() AS due FROM app_events \
-     WHERE installation_id = $1 AND dead_at IS NULL ORDER BY channel_id, ord";
+const HEADS: &str = concat!(
+    "SELECT DISTINCT ON (",
+    queue::lane!(),
+    ") e.id, ",
+    queue::lane!(),
+    " AS lane, e.next_attempt_at <= now() AS due, e.type = 'interaction' AS urgent \
+     FROM app_events e WHERE e.installation_id = $1 AND e.dead_at IS NULL ORDER BY ",
+    queue::lane!(),
+    ", e.ord"
+);
 
-/// Serve one connection; the close code to end it with.
-async fn run(socket: &mut WebSocket, state: &AppState) -> u16 {
-    let token = match hello(socket, state).await {
-        Ok(token) => token,
-        Err(code) => return code,
-    };
-    let principal = match bot::authenticate(&state.pool, &token).await {
-        Ok(p) => p,
-        Err(e) => return refused(e),
-    };
+/// Serve one connection of `principal`, by `token`; the close code to end it with.
+async fn run(
+    socket: &mut WebSocket,
+    state: &AppState,
+    token: &str,
+    principal: &BotPrincipal,
+) -> u16 {
     let installation = principal.installation.as_uuid();
     let held = state.bot_gateways.take_over(installation);
     let ready = BotServerFrame::Ready {
@@ -157,7 +175,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> u16 {
             () = state.shutdown.cancelled() => return close::SERVER_RESTART,
             _ = queued.changed() => look = true,
             _ = tick.tick() => {
-                match bot::authenticate(&state.pool, &token).await {
+                match bot::authenticate(&state.pool, token).await {
                     Ok(_) => {}
                     Err(AppError::Unauthorized | AppError::AppDisabled) => return close::REVOKED,
                     Err(e) => tracing::warn!(error = %e, "bot gateway: token check failed"),
@@ -177,7 +195,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> u16 {
                             look = true;
                         }
                     }
-                    Ok(BotClientFrame::Hello { .. }) | Err(_) => return close::BAD_FRAME,
+                    Err(_) => return close::BAD_FRAME,
                 },
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 Some(Ok(Message::Binary(_))) => return close::BAD_FRAME,
@@ -197,31 +215,6 @@ async fn acked(state: &AppState, id: Uuid) {
 
 /// The bot went away.
 const CLOSE_NORMAL: u16 = 1000;
-
-/// The token from the first frame, or the close code.
-async fn hello(socket: &mut WebSocket, state: &AppState) -> Result<String, u16> {
-    let msg = tokio::time::timeout(state.config.hello_timeout, socket.recv())
-        .await
-        .map_err(|_| close::HELLO_TIMEOUT)?;
-    match msg {
-        Some(Ok(Message::Text(text))) => match BotClientFrame::decode(&text) {
-            Ok(BotClientFrame::Hello { token }) => Ok(token),
-            _ => Err(close::BAD_FRAME),
-        },
-        _ => Err(close::BAD_FRAME),
-    }
-}
-
-fn refused(e: AppError) -> u16 {
-    match e {
-        AppError::Unauthorized => close::AUTH_FAILED,
-        AppError::AppDisabled => close::REVOKED,
-        other => {
-            tracing::error!(error = %other, "bot gateway authentication failed");
-            close::SERVER_RESTART
-        }
-    }
-}
 
 async fn send(socket: &mut WebSocket, state: &AppState, frame: &BotServerFrame) -> Result<(), ()> {
     let text = serde_json::to_string(frame).map_err(|_| ())?;
@@ -262,7 +255,7 @@ async fn fill(
         }
         rounds += 1;
         again = false;
-        let heads: Vec<Head> = match sqlx::query_as(HEADS)
+        let mut heads: Vec<Head> = match sqlx::query_as(HEADS)
             .bind(installation)
             .fetch_all(&state.pool)
             .await
@@ -273,8 +266,9 @@ async fn fill(
                 return Ok(Fill::Done);
             }
         };
+        heads.sort_by_key(|h| !h.urgent);
         for head in heads.into_iter().filter(|h| h.due) {
-            if unacked.len() >= bound || unacked.values().any(|u| u.lane == head.channel_id) {
+            if unacked.len() >= bound || unacked.values().any(|u| u.lane == head.lane) {
                 continue;
             }
             let event = match queue::take(&state.pool, head.id, Via::Gateway).await {
@@ -308,7 +302,7 @@ async fn fill(
             unacked.insert(
                 event.id,
                 Unacked {
-                    lane: head.channel_id,
+                    lane: head.lane,
                     sent: Instant::now(),
                     event,
                 },

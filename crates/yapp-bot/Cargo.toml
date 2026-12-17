@@ -1,0 +1,39 @@
+[package]
+name = "yapp-bot"
+version = "0.0.1"
+description = "Build YAPP bots in Rust: typed events, webhook verification, the bot gateway and the bot API (M3, ADR-0016)."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+# An SDK bots link: permissive, like the other shared-contract crates (ADR-0001).
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+yapp-domain = { path = "../domain" }
+yapp-protocol = { path = "../protocol" }
+fastrand = "2"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+hmac = "0.13"
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+# TLS as the client core does it: rustls on ring, certificates checked the OS's way.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-platform-verifier = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+time = "0.3"
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
+tracing = "0.1"
+url = "2"
+
+[dev-dependencies]
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+tokio = { version = "1", features = ["full", "test-util"] }
+tokio-tungstenite = "0.30"
+uuid = { version = "1", features = ["v7"] }
+
+[lints]
+workspace = true

@@ -10,17 +10,18 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
     prelude::FluentBuilder as _, px,
 };
+use yapp_client_core::composer::{Attached, Attachment};
 use yapp_client_core::error::ClientError;
 use yapp_client_core::{UploadKind, size_text};
 use yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE;
 use yapp_protocol::http::AttachmentDto;
 
 use crate::errors;
-use crate::form;
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::text_input::PastedFile;
 use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
 
 /// The largest an inline image is drawn; smaller images keep their size.
 pub const IMAGE_MAX_W: f32 = 360.0;
@@ -103,25 +104,16 @@ fn web_ready(image: &Image) -> (ImageFormat, Cow<'_, [u8]>) {
     }
 }
 
-/// A file waiting to go with the next message. A pasted image is written to a
-/// temporary folder of its own, removed when this is dropped (sent, removed from the
-/// composer, or abandoned).
+/// A file on its way into the draft. A pasted image is written to a temporary folder
+/// of its own, kept (in the shell's `pasted`) until it's sent or taken off the draft.
 pub struct PendingFile {
     pub path: PathBuf,
-    /// Its size when it was added, if it could be read; checked against the upload
-    /// limit before anything is sent.
-    pub size: Option<u64>,
-    _temp: Option<tempfile::TempDir>,
+    temp: Option<tempfile::TempDir>,
 }
 
 impl PendingFile {
     fn on_disk(path: PathBuf) -> Self {
-        let size = std::fs::metadata(&path).ok().map(|m| m.len());
-        PendingFile {
-            path,
-            size,
-            _temp: None,
-        }
+        PendingFile { path, temp: None }
     }
 
     /// Write pasted image data to a temporary file named like a screenshot.
@@ -132,8 +124,7 @@ impl PendingFile {
         std::fs::write(&path, &bytes)?;
         Ok(PendingFile {
             path,
-            size: Some(bytes.len() as u64),
-            _temp: Some(dir),
+            temp: Some(dir),
         })
     }
 
@@ -143,13 +134,24 @@ impl PendingFile {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default()
     }
+
+    /// As the draft holds it.
+    fn attachment(&self) -> Attachment {
+        let name = self.name();
+        Attachment {
+            path: self.path.clone(),
+            bytes: std::fs::metadata(&self.path).map_or(0, |m| m.len()),
+            image: looks_like_image(&name),
+            name,
+        }
+    }
 }
 
 /// Why a file named `name` of `size` bytes can't be sent when the server takes at most
 /// `limit` bytes ("big.bin is 30 MB. Files can be up to 25 MB."); none if it can, or
-/// if either isn't known (the server still checks).
-pub fn too_large(name: &str, size: Option<u64>, limit: Option<u64>) -> Option<String> {
-    let (size, limit) = (size?, limit?);
+/// if the limit isn't known yet (the server still checks).
+pub fn too_large(name: &str, size: u64, limit: Option<u64>) -> Option<String> {
+    let limit = limit?;
     (size > limit).then(|| {
         let why = ClientError::FileTooLarge {
             what: UploadKind::File,
@@ -252,29 +254,57 @@ impl Shell {
     ) {
         let limit = self.client.upload_limit();
         for file in files {
-            if self.pending_files.len() >= MAX_ATTACHMENTS_PER_MESSAGE {
-                self.show_problem(format!(
-                    "A message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
-                ));
-                break;
-            }
-            if !self.pending_files.iter().any(|f| f.path == file.path) {
-                // Said at once, and the chip stays marked until it's removed.
-                if let Some(why) = too_large(&file.name(), file.size, limit) {
-                    self.show_problem(why);
+            let attachment = file.attachment();
+            let over = too_large(&attachment.name, attachment.bytes, limit);
+            let draft = self.composer.model_mut();
+            match draft.attach(attachment, MAX_ATTACHMENTS_PER_MESSAGE) {
+                Attached::Added => {
+                    // Said at once, and the chip stays marked until it's removed.
+                    if let Some(why) = over {
+                        self.show_problem(why);
+                    }
+                    if let Some(temp) = file.temp {
+                        self.pasted.insert(file.path, temp);
+                    }
                 }
-                self.pending_files.push(file);
+                Attached::AlreadyThere => {}
+                Attached::Full => {
+                    self.show_problem(format!(
+                        "A message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
+                    ));
+                    break;
+                }
             }
         }
         cx.notify();
     }
 
-    /// Why the files waiting to be sent can't all go, naming the first too-large one.
-    pub(crate) fn pending_too_large(&self) -> Option<String> {
+    /// Why the draft's files can't all go, naming the first too-large one.
+    pub(crate) fn draft_too_large(&self) -> Option<String> {
         let limit = self.client.upload_limit();
-        self.pending_files
+        self.composer
+            .model()
+            .attachments()
             .iter()
-            .find_map(|f| too_large(&f.name(), f.size, limit))
+            .find_map(|f| too_large(&f.name, f.bytes, limit))
+    }
+
+    /// Take the draft's file at `index` off it.
+    pub(crate) fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.sending {
+            return;
+        }
+        if let Some(file) = self.composer.model_mut().detach(index) {
+            self.forget_pasted(&[file.path]);
+            cx.notify();
+        }
+    }
+
+    /// These files are gone from their draft (sent): a pasted one's copy goes too.
+    pub(crate) fn forget_pasted(&mut self, paths: &[PathBuf]) {
+        for path in paths {
+            self.pasted.remove(path);
+        }
     }
 
     fn show_composer_error(&mut self, message: String, cx: &mut Context<Self>) {
@@ -397,7 +427,7 @@ impl Shell {
                     .child(
                         div().absolute().top(px(6.0)).left(px(6.0)).child(
                             icon_button(("remove-file", i), Icon::Delete, "Remove file", &t)
-                                .bg(c.surface_base)
+                                .bg(c.bg)
                                 .border_color(c.line)
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.toggle_removed(id, cx)),
@@ -427,14 +457,14 @@ impl Shell {
                         .flex()
                         .gap(px(3.0))
                         .text_size(px(t.size.caption))
-                        .text_color(c.ink_muted)
+                        .text_color(c.muted)
                         .child(format!("{what} will be removed when you save ·"))
                         .child(
                             div()
                                 .id("undo-remove")
                                 .role(Role::Button)
                                 .tab_stop(true)
-                                .text_color(c.accent)
+                                .text_color(c.accent_text)
                                 .cursor_pointer()
                                 .hover(|s| s.underline())
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -486,10 +516,13 @@ impl Shell {
             .id(SharedString::from(format!("att-{id}")))
             .w(px(w))
             .h(px(h))
+            // A preview card: rounded, a hairline frame, a backdrop while it loads.
             .when(framed, |d| {
                 d.rounded(px(t.radius.md))
                     .overflow_hidden()
-                    .bg(c.surface_hover)
+                    .border_1()
+                    .border_color(c.line)
+                    .bg(c.hover)
             })
             .cursor_pointer();
         match (self.local_file(file, cx), self.local_files.get(&id)) {
@@ -515,7 +548,7 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .text_size(px(t.size.caption))
-                .text_color(c.ink_muted)
+                .text_color(c.muted)
                 .child("Couldn't load · click to retry")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.local_files.remove(&id);
@@ -539,7 +572,18 @@ impl Shell {
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
-            .child(icon(Icon::File, 24.0, c.ink_muted))
+            .bg(c.panel)
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(36.0))
+                    .rounded(px(t.radius.sm))
+                    .bg(c.hover)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(Icon::File, 18.0, c.muted)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -555,7 +599,7 @@ impl Shell {
                     .child(
                         div()
                             .text_size(px(t.size.caption))
-                            .text_color(c.ink_muted)
+                            .text_color(c.muted)
                             .child(format_size(file.size)),
                     ),
             )
@@ -571,71 +615,120 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The files waiting to go with the next message, each removable.
+    /// The draft's files as cards: a thumbnail (or a file icon), the name and size, and
+    /// a way to take each off.
     pub(crate) fn render_pending_files(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
         let sending = self.sending;
         let limit = self.client.upload_limit();
         div()
+            .id("draft-files")
+            .role(Role::List)
+            .aria_label("Files to send")
             .flex()
             .flex_wrap()
+            .items_center()
             .gap(Theme::space(2))
-            .pb(Theme::space(2))
-            .children(self.pending_files.iter().enumerate().map(|(i, file)| {
-                let name = file.name();
-                let over = too_large(&name, file.size, limit);
-                let thumbnail = looks_like_image(&name).then(|| {
-                    img(file.path.clone())
-                        .size(px(28.0))
-                        .rounded(px(t.radius.sm))
-                        .object_fit(ObjectFit::Cover)
-                });
-                div()
-                    .id(("pending-file", i))
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(2))
-                    .px(Theme::space(2))
-                    .py(px(2.0))
-                    .rounded(px(t.radius.sm))
-                    .bg(c.surface_hover)
-                    .border_1()
-                    .border_color(if over.is_some() {
-                        c.danger
-                    } else {
-                        c.surface_hover
-                    })
-                    .text_size(px(t.size.small))
-                    .aria_label(over.clone().unwrap_or_else(|| name.clone()))
-                    .children(thumbnail)
-                    .child(div().max_w(px(220.0)).truncate().child(name))
-                    .when_some(file.size.filter(|_| over.is_some()), |d, size| {
-                        // The size, in the colour of a problem: why this one can't go.
-                        d.child(
+            .px(Theme::space(3))
+            .pb(px(10.0))
+            .children(
+                self.composer
+                    .model()
+                    .attachments()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, file)| {
+                        let over = too_large(&file.name, file.bytes, limit);
+                        let picture = if file.image {
+                            img(file.path.clone())
+                                .size(px(34.0))
+                                .rounded(px(t.radius.sm))
+                                .object_fit(ObjectFit::Cover)
+                                .into_any_element()
+                        } else {
                             div()
-                                .text_color(c.danger)
-                                .child(format!("{}, too large", size_text(size))),
-                        )
-                    })
-                    .when(!sending, |d| {
-                        d.child(
-                            form::link(("pending-remove", i), "×", c.ink_muted, &t)
-                                .aria_label("Remove file")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if i < this.pending_files.len() {
-                                        this.pending_files.remove(i);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                    })
-            }))
+                                .size(px(34.0))
+                                .flex_none()
+                                .rounded(px(t.radius.sm))
+                                .bg(c.hover)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon(Icon::File, 16.0, c.soft))
+                                .into_any_element()
+                        };
+                        div()
+                            .id(("draft-file", i))
+                            .role(Role::ListItem)
+                            .aria_label(SharedString::from(over.clone().unwrap_or_else(
+                                || format!("{}, {}", file.name, format_size(file.bytes)),
+                            )))
+                            .group("draft-file")
+                            .w(px(196.0))
+                            .flex()
+                            .items_center()
+                            .gap(Theme::space(2))
+                            .pl(px(5.0))
+                            .pr(px(4.0))
+                            .py(px(5.0))
+                            .rounded(px(t.radius.md))
+                            .border_1()
+                            // A file the server is known to refuse is marked until
+                            // it's taken off.
+                            .border_color(if over.is_some() { c.danger } else { c.line })
+                            .bg(c.bg)
+                            .child(picture)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(t.size.small))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(file.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(t.size.caption - 0.5))
+                                            .text_color(if over.is_some() {
+                                                c.danger
+                                            } else {
+                                                c.muted
+                                            })
+                                            .child(match over {
+                                                Some(_) => {
+                                                    format!("{}, too large", size_text(file.bytes))
+                                                }
+                                                None => format_size(file.bytes),
+                                            }),
+                                    ),
+                            )
+                            .when(!sending, |d| {
+                                d.child(
+                                    icon_button(
+                                        ("draft-file-remove", i),
+                                        Icon::Close,
+                                        "Remove file",
+                                        &t,
+                                    )
+                                    .size(px(22.0))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| this.remove_attachment(i, cx),
+                                    )),
+                                )
+                            })
+                    }),
+            )
             .when(sending, |d| {
                 d.child(
                     div()
                         .text_size(px(t.size.small))
-                        .text_color(c.ink_muted)
+                        .text_color(c.muted)
                         .child("Sending…"),
                 )
             })
@@ -683,16 +776,15 @@ mod tests {
     fn a_file_over_the_limit_is_named_with_its_size_and_the_limit() {
         const MB: u64 = 1024 * 1024;
         assert_eq!(
-            too_large("big.bin", Some(30 * MB), Some(25 * MB)).as_deref(),
+            too_large("big.bin", 30 * MB, Some(25 * MB)).as_deref(),
             Some("big.bin is 30 MB. Files can be up to 25 MB.")
         );
-        assert_eq!(too_large("ok.bin", Some(25 * MB), Some(25 * MB)), None);
+        assert_eq!(too_large("ok.bin", 25 * MB, Some(25 * MB)), None);
         assert_eq!(
-            too_large("big.bin", Some(30 * MB), None),
+            too_large("big.bin", 30 * MB, None),
             None,
             "before the server says its limit, the server decides"
         );
-        assert_eq!(too_large("gone.bin", None, Some(25 * MB)), None);
     }
 
     #[test]

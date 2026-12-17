@@ -62,7 +62,7 @@ impl SettingsPanel {
                     ),
             )
             .child(segmented("noise-levels", "Noise suppression", &t).children(levels))
-            .child(caption(explain(chosen), &t).text_color(c.ink))
+            .child(caption(explain(chosen), &t).text_color(c.text))
             .children(
                 status.map(|s| caption(s.line, &t).when(s.fell_back, |d| d.text_color(c.warning))),
             )

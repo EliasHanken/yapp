@@ -5,9 +5,7 @@
 //! for bots are written in each change's transaction; the sender is woken after commit.
 
 use axum::http::StatusCode;
-use yapp_domain::{
-    AttachmentId, ChannelId, ClientMessageId, MessageBody, MessageId, ReactionEmoji, UserId,
-};
+use yapp_domain::{ChannelId, ClientMessageId, MessageId, ReactionEmoji, UserId};
 use yapp_protocol::gateway::{ReactionChange, ServerFrame};
 use yapp_protocol::http::MessageDto;
 
@@ -15,7 +13,7 @@ use crate::app::AppState;
 use crate::attachments;
 use crate::error::AppError;
 use crate::hub::Audience;
-use crate::messaging::{self, Content, GifEdit, PostOutcome};
+use crate::messaging::{self, Content, PostOutcome, Revision};
 use crate::reactions::{self, Changed};
 
 /// What [`post`] did: `created` is false when the same `client_message_id` had already
@@ -54,8 +52,17 @@ pub async fn post(
         PostOutcome::Created(posted) => (true, posted),
         PostOutcome::Replayed(posted) => (false, posted),
     };
+    publish_post(state, channel, &posted);
+    Ok(Sent {
+        created,
+        message: posted.message,
+    })
+}
+
+/// Publish a committed post to everyone reading `channel`. Only after commit: the
+/// transaction must already be durable.
+pub(crate) fn publish_post(state: &AppState, channel: ChannelId, posted: &messaging::Posted) {
     let messaging::Posted { message, thread } = posted;
-    // Post-commit only: the transaction is already durable.
     match message.thread_root {
         // A reply only in a thread: never as `message.created`, and only to apps that
         // speak threads, with the thread's new summary (ADR-0015).
@@ -65,7 +72,9 @@ pub async fn post(
             };
             state.hub.publish_to(channel, &reply, Audience::Threads);
             if let Some(thread) = thread {
-                let summary = ServerFrame::ThreadUpdated { thread };
+                let summary = ServerFrame::ThreadUpdated {
+                    thread: thread.clone(),
+                };
                 state.hub.publish_to(channel, &summary, Audience::Threads);
             }
         }
@@ -78,7 +87,6 @@ pub async fn post(
             );
         }
     }
-    Ok(Sent { created, message })
 }
 
 /// Edit `editor`'s own `message` and publish the new text. The answer leaves reactions
@@ -88,12 +96,9 @@ pub async fn edit(
     editor: UserId,
     channel: ChannelId,
     message: MessageId,
-    text: Option<MessageBody>,
-    remove: &[AttachmentId],
-    gif: GifEdit,
+    revision: Revision,
 ) -> Result<MessageDto, AppError> {
-    let edited =
-        messaging::edit_message(&state.pool, editor, channel, message, text, remove, gif).await?;
+    let edited = messaging::edit_message(&state.pool, editor, channel, message, revision).await?;
     state.events_queued();
     attachments::delete_objects(state, &edited.files).await;
     let (frame, audience) = crate::threads::updated(edited.message.clone());

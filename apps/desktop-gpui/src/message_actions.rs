@@ -6,16 +6,10 @@ use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_domain::{Role, UserId};
 
 /// Is row `row`'s toolbar shown: while the pointer is on the row (`hovered_row`) or on
-/// the toolbar itself (`over_toolbar`, which reaches above the row), or while its delete
-/// waits for a second click (`confirming`)? Only a shown toolbar is drawn, so a hidden one
-/// never blocks the pointer. See docs/design/hover.md.
-pub fn toolbar_shown(
-    row: i64,
-    hovered_row: Option<i64>,
-    over_toolbar: Option<i64>,
-    confirming: Option<i64>,
-) -> bool {
-    [hovered_row, over_toolbar, confirming].contains(&Some(row))
+/// the toolbar itself (`over_toolbar`, which reaches above the row)? Only a shown toolbar
+/// is drawn, so a hidden one never blocks the pointer. See docs/design/hover.md.
+pub fn toolbar_shown(row: i64, hovered_row: Option<i64>, over_toolbar: Option<i64>) -> bool {
+    [hovered_row, over_toolbar].contains(&Some(row))
 }
 
 /// May `me` edit `row`?
@@ -53,25 +47,20 @@ mod tests {
     #[test]
     fn the_toolbar_shows_while_its_row_needs_it() {
         let (row, other) = (7, 8);
-        assert!(!toolbar_shown(row, None, None, None), "not drawn otherwise");
+        assert!(!toolbar_shown(row, None, None), "not drawn otherwise");
         assert!(
-            toolbar_shown(row, Some(row), None, None),
+            toolbar_shown(row, Some(row), None),
             "the pointer is on the row"
         );
+        assert!(!toolbar_shown(row, Some(other), None), "on another row");
         assert!(
-            !toolbar_shown(row, Some(other), None, None),
-            "on another row"
-        );
-        assert!(
-            toolbar_shown(row, None, Some(row), None),
+            toolbar_shown(row, None, Some(row)),
             "on the toolbar, above the row"
         );
         assert!(
-            !toolbar_shown(row, None, Some(other), None),
+            !toolbar_shown(row, None, Some(other)),
             "another row's toolbar"
         );
-        assert!(toolbar_shown(row, None, None, Some(row)), "a delete waits");
-        assert!(!toolbar_shown(row, None, None, Some(other)));
     }
 
     #[test]
@@ -87,6 +76,7 @@ mod tests {
 
     fn row(author: UserId, state: DeliveryState, body: &str) -> MessageView {
         MessageView {
+            components: Vec::new(),
             local_id: 1,
             id: matches!(state, DeliveryState::Sent).then(MessageId::new),
             seq: None,
@@ -95,6 +85,7 @@ mod tests {
                 username: "u".into(),
                 display_name: "U".into(),
                 avatar: None,
+                bot: false,
             },
             body: body.into(),
             created_at_ms: 0,
@@ -108,6 +99,8 @@ mod tests {
             thread_root: None,
             thread_seq: None,
             thread: None,
+            poll: None,
+            silent: false,
         }
     }
 

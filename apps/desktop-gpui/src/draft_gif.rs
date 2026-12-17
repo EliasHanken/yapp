@@ -139,7 +139,7 @@ impl Shell {
                         .px(Theme::space(2))
                         .py(px(2.0))
                         .rounded(px(t.radius.sm))
-                        .bg(c.surface_hover)
+                        .bg(c.hover)
                         .text_size(px(t.size.small))
                         .child(
                             div()
@@ -147,14 +147,14 @@ impl Shell {
                                 .h(px(h))
                                 .rounded(px(t.radius.sm))
                                 .overflow_hidden()
-                                .bg(c.surface_base)
+                                .bg(c.bg)
                                 .child(gif_face(image, "draft-gif-img", &t)),
                         )
-                        .child(div().text_color(c.ink_muted).child("GIF"))
+                        .child(div().text_color(c.muted).child("GIF"))
                         .child(div().max_w(px(220.0)).truncate().child(title))
                         .when(!self.sending, |d| {
                             d.child(
-                                form::link("draft-gif-remove", "×", c.ink_muted, &t)
+                                form::link("draft-gif-remove", "×", c.muted, &t)
                                     .aria_label("Remove GIF (Esc)")
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.remove_draft_gif(cx)),

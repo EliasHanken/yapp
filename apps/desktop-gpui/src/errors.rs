@@ -54,9 +54,11 @@ pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
         Some(RateLimitKind::NewConversations) => "Too many new conversations",
         Some(RateLimitKind::Calls) => "Too many calls started",
         Some(RateLimitKind::Reactions) => "Too many reactions",
+        Some(RateLimitKind::Votes) => "You're voting too fast",
         Some(RateLimitKind::Search) => "Too many searches",
         Some(RateLimitKind::Presence) => "Too many status changes",
         Some(RateLimitKind::Voice) => "Too many mute and share changes",
+        Some(RateLimitKind::Interactions) => "You're using apps too fast",
         Some(RateLimitKind::Unknown) | None => "Too many attempts",
     }
 }
