@@ -35,7 +35,6 @@ pub fn count(text: impl Into<SharedString>, kind: Count, t: &Theme) -> Div {
 }
 
 /// A framed tag beside a name.
-#[allow(dead_code)] // A kit piece waiting for its first user in the page-by-page rework (#140).
 pub fn tag(text: impl Into<SharedString>, t: &Theme) -> Div {
     let c = t.colors;
     div()
@@ -47,4 +46,10 @@ pub fn tag(text: impl Into<SharedString>, t: &Theme) -> Div {
         .text_size(px(t.size.caption))
         .text_color(c.muted)
         .child(text.into())
+}
+
+/// The tag beside a bot's name, wherever a bot appears (M3, ADR-0016): an app's bot is
+/// never mistaken for a person.
+pub fn bot_tag(t: &Theme) -> Div {
+    tag("Bot", t)
 }

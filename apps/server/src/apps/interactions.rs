@@ -386,5 +386,7 @@ fn ephemeral(
         thread_seq: None,
         thread: None,
         components: Vec::new(),
+        poll: None,
+        silent: false,
     }
 }

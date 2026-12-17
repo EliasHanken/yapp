@@ -1,0 +1,872 @@
+//! The ⌘J palette over the composer (#165 step b): everything the composer can do,
+//! searched by name. What's offered, the order, the scopes and the preview are the
+//! engine's (`yapp_client_core::composer::Palette`); this view builds its sources from
+//! what the shell holds, routes keys, runs the action picked and draws the card above
+//! the composer. Esc or a press outside closes it and the caret goes back.
+
+use gpui::{
+    AnyElement, AppContext as _, BoxShadow, ClickEvent, Context, Entity, Focusable as _,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    actions, deferred, div, point, prelude::FluentBuilder as _, px, relative,
+};
+use yapp_client_core::commands::args_of;
+use yapp_client_core::composer::sources::{
+    ATTACH, AppCommands, Builtin, Builtins, CREATE_POLL, EDIT_LAST, GIF, INSERT_EMOJI, MENTION,
+    REPLY_LAST, SEND_LATER, SEND_SILENTLY, STICKER,
+};
+use yapp_client_core::composer::{
+    Action, Effect, ListKey, Palette, PaletteOutcome, Preview, Registry, Symbol, Visual,
+    context_label,
+};
+
+use crate::app_commands::Chosen;
+use crate::composer::ComposeTarget;
+use crate::emoji_picker::EmojiTarget;
+use crate::icons::{Icon, icon};
+use crate::message_actions::last_editable;
+use crate::shell::{Shell, input_colors};
+use crate::text_input::{Cancel, Changed, Navigate, TextInput};
+use crate::theme::Theme;
+use crate::ui::keycap::keycap;
+use crate::ui::section_label::section_label;
+use crate::ui::shortcut;
+
+actions!(composer_palette, [PaletteUp, PaletteDown, PaletteTab]);
+
+/// ⌘1–3 in the palette: the scope on that tab.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = composer_palette, no_json)]
+pub struct PaletteScope {
+    pub digit: u8,
+}
+
+/// The key context the palette's keys are bound in.
+pub(crate) const CONTEXT: &str = "ComposerPalette";
+
+/// How far back "Edit your last message" looks, as ↑ does.
+const LOOKBACK: usize = 50;
+
+/// The open palette.
+pub(crate) struct ActionsPalette {
+    model: Palette,
+    input: Entity<TextInput>,
+    /// The composer it acts on.
+    target: ComposeTarget,
+    /// The app's own actions that work here, decided when it opened.
+    offered: Vec<Builtin>,
+    _subs: Vec<Subscription>,
+}
+
+impl Shell {
+    /// ⌘J: open the palette for the composer you're writing in, or close it.
+    pub(crate) fn toggle_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.actions.is_some() {
+            self.close_actions(window, cx);
+        } else {
+            self.open_actions(window, cx);
+        }
+    }
+
+    fn open_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.writing_in();
+        if self.timeline_of(target).is_none() {
+            return;
+        }
+        let offered = self.builtins_here(target);
+        let theme = self.theme;
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new("Search actions and commands", input_colors(&theme), cx);
+            // Enter, Home and End are the list's.
+            input.set_list_open(true);
+            input
+        });
+        let subs = vec![
+            cx.subscribe(&input, |this, input, _: &Changed, cx| {
+                let text = input.read(cx).text().to_owned();
+                this.actions_changed(|palette, registry, action_cx, recents| {
+                    palette.set_query(&text, registry, action_cx, recents)
+                });
+                cx.notify();
+            }),
+            cx.subscribe_in(&input, window, |this, _, key: &Navigate, window, cx| {
+                this.actions_key(key.0, window, cx)
+            }),
+            cx.subscribe_in(&input, window, |this, _, _: &Cancel, window, cx| {
+                this.close_actions(window, cx)
+            }),
+        ];
+        let model = {
+            let registry = self.actions_registry(&offered);
+            let Some(action_cx) = self.action_context(target) else {
+                return;
+            };
+            Palette::open(&registry, &action_cx, &self.suggestion_recents)
+        };
+        window.focus(&input.focus_handle(cx), cx);
+        self.actions = Some(ActionsPalette {
+            model,
+            input,
+            target,
+            offered,
+            _subs: subs,
+        });
+        cx.notify();
+    }
+
+    /// Close it; the caret goes back to its composer.
+    pub(crate) fn close_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(palette) = self.actions.take() {
+            self.focus_composer_of(palette.target, window, cx);
+            cx.notify();
+        }
+    }
+
+    /// The app's own actions that work in `target`'s composer now. Sending later and
+    /// silently are the channel composer's, as its Send ▾ menu is.
+    fn builtins_here(&mut self, target: ComposeTarget) -> Vec<Builtin> {
+        if target == ComposeTarget::Thread {
+            return vec![CREATE_POLL, INSERT_EMOJI, MENTION];
+        }
+        let mut offered = vec![CREATE_POLL, ATTACH, INSERT_EMOJI, GIF, STICKER, MENTION];
+        offered.extend([SEND_LATER, SEND_SILENTLY]);
+        if self
+            .newest_rows()
+            .is_some_and(|rows| last_editable(&rows, self.client.user_id()).is_some())
+        {
+            offered.push(EDIT_LAST);
+        }
+        if self.newest_answerable().is_some() {
+            offered.push(REPLY_LAST);
+        }
+        offered
+    }
+
+    /// The open channel's newest rows, as far back as "edit your last message" looks.
+    fn newest_rows(&mut self) -> Option<Vec<yapp_client_core::cache::MessageView>> {
+        let list = self.list.as_mut()?;
+        let len = list.len();
+        Some(
+            (len.saturating_sub(LOOKBACK)..len)
+                .filter_map(|i| list.row(i))
+                .collect(),
+        )
+    }
+
+    /// The newest message here that a reply can answer (one the server has).
+    fn newest_answerable(&mut self) -> Option<yapp_client_core::cache::MessageView> {
+        self.newest_rows()?
+            .into_iter()
+            .rev()
+            .find(|r| r.id.is_some())
+    }
+
+    /// The palette's sources: `offered` and, in a channel, its apps' commands.
+    fn actions_registry<'a>(&'a self, offered: &'a [Builtin]) -> Registry<'a> {
+        let mut registry = Registry::new().limit(40).with(Builtins::new(offered));
+        if let Some(commands) = self.commands_here() {
+            registry = registry.with(AppCommands::new(commands));
+        }
+        registry
+    }
+
+    /// Change the open palette with `f`, given its sources.
+    fn actions_changed(
+        &mut self,
+        f: impl FnOnce(
+            &mut Palette,
+            &Registry<'_>,
+            &yapp_client_core::composer::ActionContext,
+            &yapp_client_core::composer::Recents,
+        ),
+    ) {
+        let Some(mut open) = self.actions.take() else {
+            return;
+        };
+        if let Some(action_cx) = self.action_context(open.target) {
+            let registry = self.actions_registry(&open.offered);
+            f(
+                &mut open.model,
+                &registry,
+                &action_cx,
+                &self.suggestion_recents,
+            );
+        }
+        self.actions = Some(open);
+    }
+
+    /// The channel's commands arrived or changed: the open palette shows them.
+    pub(crate) fn refresh_actions(&mut self) {
+        self.actions_changed(|palette, registry, action_cx, recents| {
+            palette.refresh(registry, action_cx, recents)
+        });
+    }
+
+    fn actions_key(&mut self, key: ListKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.actions.as_mut() else {
+            return;
+        };
+        let outcome = open.model.key(key, &mut self.suggestion_recents);
+        self.actions_outcome(outcome, window, cx);
+    }
+
+    fn actions_scope(&mut self, digit: u8, cx: &mut Context<Self>) {
+        self.actions_changed(|palette, registry, action_cx, recents| {
+            palette.scope_tab(digit, registry, action_cx, recents);
+        });
+        cx.notify();
+    }
+
+    fn actions_outcome(
+        &mut self,
+        outcome: PaletteOutcome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match outcome {
+            PaletteOutcome::Moved => cx.notify(),
+            PaletteOutcome::Unhandled => {}
+            PaletteOutcome::Close => self.close_actions(window, cx),
+            PaletteOutcome::Run(action) | PaletteOutcome::Fill(action) => {
+                let Some(open) = self.actions.as_ref() else {
+                    return;
+                };
+                let (target, offered) = (open.target, open.offered.clone());
+                self.close_actions(window, cx);
+                self.run_action(target, &offered, action, window, cx);
+            }
+        }
+    }
+
+    /// Do what `action`, picked in the palette over `target`'s composer, says.
+    fn run_action(
+        &mut self,
+        target: ComposeTarget,
+        offered: &[Builtin],
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action.effect {
+            Effect::UseCommand(picked) => {
+                if let Some(command) = Chosen::find(&picked, self.commands_in(target)) {
+                    self.use_command(target, command, cx);
+                }
+            }
+            Effect::Insert(text) => self.insert_in_composer(target, &text, cx),
+            Effect::Run => {
+                if let Some(builtin) = offered.iter().find(|b| b.key() == action.key) {
+                    self.run_builtin(target, *builtin, window, cx);
+                }
+            }
+        }
+    }
+
+    fn run_builtin(
+        &mut self,
+        target: ComposeTarget,
+        builtin: Builtin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match builtin {
+            b if b == ATTACH => self.pick_files(cx),
+            b if b == INSERT_EMOJI => {
+                // Into the message being edited while that's where you were typing.
+                let into = match target {
+                    ComposeTarget::Channel => self.writing_target(),
+                    ComposeTarget::Thread => EmojiTarget::Composer(target),
+                };
+                self.open_emoji_picker(into, window, cx)
+            }
+            b if b == GIF => self.open_gif_picker(window, cx),
+            b if b == STICKER => self.open_sticker_picker(window, cx),
+            b if b == MENTION => self.start_mention(target, cx),
+            b if b == EDIT_LAST => self.edit_last(window, cx),
+            b if b == REPLY_LAST => {
+                if let Some(row) = self.newest_answerable() {
+                    self.start_reply(target, &row, window, cx);
+                }
+            }
+            b if b == CREATE_POLL => {
+                // What's typed becomes the question.
+                let typed = self
+                    .composer(target)
+                    .map(|c| args_of(c.input.read(cx).text()).to_owned())
+                    .unwrap_or_default();
+                self.open_command_form(target, yapp_client_core::commands::POLL, &typed, cx);
+            }
+            b if b == SEND_SILENTLY => self.submit_as(true, window, cx),
+            b if b == SEND_LATER => {
+                let page = crate::send_menu::SendPage::Later;
+                self.toggle_send_menu(page, None, window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// "@" at the caret, so the list of people opens.
+    fn start_mention(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+        let Some(composer) = self.composer(target) else {
+            return;
+        };
+        let input = composer.input.read(cx);
+        let before = input.text().get(..input.cursor()).unwrap_or_default();
+        let at = if before.is_empty() || before.ends_with(char::is_whitespace) {
+            "@"
+        } else {
+            " @"
+        };
+        self.insert_in_composer(target, at, cx);
+    }
+
+    fn insert_in_composer(&mut self, target: ComposeTarget, text: &str, cx: &mut Context<Self>) {
+        if let Some(composer) = self.composer(target) {
+            composer
+                .input
+                .update(cx, |input, cx| input.insert(text, cx));
+        }
+    }
+
+    /// A press outside the palette: close it. The ⌘J button that opened it would open it
+    /// again on the same press, so the press is remembered for it.
+    fn actions_press_out(
+        &mut self,
+        press: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.actions_closed_at = Some(press.position);
+        self.close_actions(window, cx);
+    }
+
+    /// The ⌘J button: toggle the palette, unless this press already closed it.
+    pub(crate) fn actions_button(
+        &mut self,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let closed_by_this = (self.actions_closed_at.take()).is_some_and(|at| match click {
+            ClickEvent::Mouse(click) => click.down.position == at,
+            _ => false,
+        });
+        if !closed_by_this {
+            self.toggle_actions(window, cx);
+        }
+    }
+
+    /// The palette's card above `target`'s composer, if it's open there. Its parent is
+    /// the composer's frame wrapper (positioned relative).
+    pub(crate) fn render_actions(
+        &self,
+        target: ComposeTarget,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = self.actions.as_ref().filter(|p| p.target == target)?;
+        let t = self.theme;
+        let c = t.colors;
+        let place = self.place_label();
+        let chip = self.composer(target).and_then(|c| c.model().chip());
+        let context = context_label(&place, chip, target == ComposeTarget::Thread);
+        let preview = (self.action_context(target)).and_then(|action_cx| {
+            open.model
+                .preview(&self.actions_registry(&open.offered), &action_cx)
+        });
+        let card = div()
+            .id("actions-palette")
+            .key_context(CONTEXT)
+            .role(Role::Dialog)
+            .aria_label("Actions")
+            .on_action(cx.listener(|this, _: &PaletteUp, window, cx| {
+                this.actions_key(ListKey::Up, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PaletteDown, window, cx| {
+                this.actions_key(ListKey::Down, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PaletteTab, window, cx| {
+                this.actions_key(ListKey::Tab, window, cx)
+            }))
+            .on_action(cx.listener(|this, a: &PaletteScope, _, cx| this.actions_scope(a.digit, cx)))
+            .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
+                this.actions_press_out(press, window, cx)
+            }))
+            .w_full()
+            .flex()
+            .flex_col()
+            .rounded(px(t.radius.lg + 2.0))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.panel)
+            .shadow(vec![BoxShadow {
+                color: Hsla::black().opacity(0.26),
+                offset: point(px(0.0), px(16.0)),
+                blur_radius: px(40.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .overflow_hidden()
+            .text_size(px(t.size.body))
+            .child(self.render_actions_header(open, context, &t))
+            .child(self.render_actions_tabs(open, &t, cx))
+            .child(
+                div()
+                    .flex()
+                    .h(px(300.0))
+                    .child(self.render_actions_list(open, &t, cx))
+                    .child(render_preview(preview, &t)),
+            )
+            .child(render_actions_footer(&t));
+        Some(
+            deferred(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(relative(1.0))
+                    .pb(Theme::space(2))
+                    .child(card),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+
+    /// Where you write, as the palette's chip and the composer's placeholder say it:
+    /// `# general`, or a conversation's people.
+    pub(crate) fn place_label(&self) -> String {
+        match self.current_channel() {
+            Some(channel) => format!("# {}", channel.name),
+            None => self.current_title(),
+        }
+    }
+
+    /// The composer's placeholder: `Message #general`, or `Message Ann` in a
+    /// conversation.
+    pub(crate) fn composer_placeholder(&self) -> String {
+        match self.current_channel() {
+            Some(channel) => format!("Message #{}", channel.name),
+            None => format!("Message {}", self.current_title()),
+        }
+    }
+
+    fn render_actions_header(
+        &self,
+        open: &ActionsPalette,
+        context: String,
+        t: &Theme,
+    ) -> impl IntoElement + use<> {
+        let c = t.colors;
+        div()
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .px(px(14.0))
+            .py(Theme::space(3))
+            .border_b_1()
+            .border_color(c.line)
+            .child(icon(Icon::Actions, 15.0, c.accent))
+            .child(div().flex_1().min_w_0().child(open.input.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(260.0))
+                    .truncate()
+                    .h(px(22.0))
+                    .flex()
+                    .items_center()
+                    .px(Theme::space(2))
+                    .rounded(px(11.0))
+                    .bg(c.hover)
+                    .text_size(px(t.size.caption))
+                    .text_color(c.soft)
+                    .child(context),
+            )
+    }
+
+    fn render_actions_tabs(
+        &self,
+        open: &ActionsPalette,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let c = t.colors;
+        let current = open.model.scope();
+        div()
+            .id("actions-scopes")
+            .role(Role::TabList)
+            .aria_label("Show")
+            .flex()
+            .items_center()
+            .gap(Theme::space(1))
+            .px(px(10.0))
+            .py(Theme::space(2))
+            .border_b_1()
+            .border_color(c.line)
+            .text_size(px(t.size.small))
+            .children(Palette::TABS.iter().enumerate().map(|(i, scope)| {
+                let on = *scope == current;
+                let digit = i as u8 + 1;
+                div()
+                    .id(("actions-scope", i))
+                    .role(Role::Tab)
+                    .aria_selected(on)
+                    .aria_label(SharedString::from(scope.title()))
+                    .px(px(9.0))
+                    .py(px(3.0))
+                    .rounded(px(t.radius.sm))
+                    .cursor_pointer()
+                    .map(|d| match on {
+                        true => d.bg(c.selected).font_weight(FontWeight::MEDIUM),
+                        false => d.text_color(c.soft).hover(|s| s.bg(c.hover)),
+                    })
+                    .child(scope.title())
+                    .on_click(cx.listener(move |this, _, _, cx| this.actions_scope(digit, cx)))
+            }))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_size(px(t.size.caption - 0.5))
+                    .text_color(c.muted)
+                    .child(format!("{}–3", shortcut::label("mod-1"))),
+            )
+    }
+
+    fn render_actions_list(
+        &self,
+        open: &ActionsPalette,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let c = t.colors;
+        let highlighted = open.model.highlighted();
+        let mut at = 0;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for group in open.model.suggestions().groups() {
+            rows.push(
+                section_label(group.section.title(), t)
+                    .px(Theme::space(2))
+                    .pt(px(6.0))
+                    .pb(Theme::space(1))
+                    .into_any_element(),
+            );
+            for action in &group.actions {
+                let i = at;
+                at += 1;
+                rows.push(self.render_action_row(action, i, highlighted == Some(i), t, cx));
+            }
+        }
+        if rows.is_empty() {
+            rows.push(
+                div()
+                    .p(Theme::space(3))
+                    .text_color(c.muted)
+                    .child("Nothing matches")
+                    .into_any_element(),
+            );
+        }
+        div()
+            .id("actions-list")
+            .role(Role::ListBox)
+            .aria_label("Actions")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .p(px(6.0))
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .border_r_1()
+            .border_color(c.line)
+            .children(rows)
+    }
+
+    fn render_action_row(
+        &self,
+        action: &Action,
+        i: usize,
+        lit: bool,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = t.colors;
+        div()
+            .id(("action", i))
+            .role(Role::ListBoxOption)
+            .aria_label(SharedString::from(action.spoken.clone()))
+            .aria_selected(lit)
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .p(Theme::space(2))
+            .rounded(px(7.0))
+            .cursor_pointer()
+            .when(lit, |d| d.bg(c.selected))
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                if let Some(open) = this.actions.as_mut().filter(|_| *over) {
+                    open.model.hover(i);
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let Some(open) = this.actions.as_mut() else {
+                    return;
+                };
+                let outcome = open.model.pick(i, &mut this.suggestion_recents);
+                this.actions_outcome(outcome, window, cx);
+            }))
+            .child(action_visual(&action.visual, t))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(relative(0.6))
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(action.label.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(t.size.small))
+                    .text_color(c.muted)
+                    .children(action.detail.clone()),
+            )
+            .children(action.keys.map(|keys| keycap(keys, t)))
+            .children(match &action.visual {
+                Visual::App(_) => Some(
+                    div()
+                        .flex_none()
+                        .px(px(5.0))
+                        .rounded(px(t.radius.xs))
+                        .border_1()
+                        .border_color(c.line)
+                        .text_size(px(t.size.caption - 0.5))
+                        .text_color(c.muted)
+                        .child("App"),
+                ),
+                _ => None,
+            })
+            .into_any_element()
+    }
+}
+
+/// An action's picture in the palette and the `/` list: a built-in's icon, an app's
+/// initial.
+pub(crate) fn action_visual(visual: &Visual, t: &Theme) -> AnyElement {
+    let c = t.colors;
+    let glyph = match visual {
+        Visual::Symbol(symbol) => symbol_icon(*symbol),
+        Visual::App(name) => {
+            let initial = name
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_uppercase()
+                .to_string();
+            return div()
+                .flex_none()
+                .size(px(16.0))
+                .rounded(px(t.radius.xs))
+                .bg(c.accent_pill)
+                .text_color(c.accent_text)
+                .text_size(px(10.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(initial)
+                .into_any_element();
+        }
+        _ => Icon::Actions,
+    };
+    icon(glyph, 14.0, c.soft).flex_none().into_any_element()
+}
+
+fn symbol_icon(symbol: Symbol) -> Icon {
+    match symbol {
+        Symbol::Attach => Icon::Attach,
+        Symbol::Emoji => Icon::Emoji,
+        Symbol::Gif => Icon::Gif,
+        Symbol::Sticker => Icon::Sticker,
+        Symbol::Mention => Icon::AtSign,
+        Symbol::Edit => Icon::Edit,
+        Symbol::Reply => Icon::Reply,
+        Symbol::Clock => Icon::Pending,
+        Symbol::Silent => Icon::ChannelMuted,
+        Symbol::Poll => Icon::Poll,
+    }
+}
+
+/// What the highlighted action would do: its name, a sentence, its facts (a command's
+/// usage and app), and a hint from what you can already see, when one applies.
+fn render_preview(preview: Option<Preview>, t: &Theme) -> impl IntoElement + use<> {
+    let c = t.colors;
+    div()
+        .id("actions-preview")
+        .role(Role::Region)
+        .aria_label("What it does")
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .p(px(14.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .bg(c.bg)
+        .when_some(preview, |d, preview| {
+            d.child(div().font_weight(FontWeight::SEMIBOLD).child(preview.title))
+                .child(
+                    div()
+                        .text_size(px(t.size.small))
+                        .line_height(relative(1.5))
+                        .text_color(c.muted)
+                        .child(preview.body),
+                )
+                .children(preview.facts.into_iter().map(|(name, value)| {
+                    div()
+                        .flex()
+                        .gap(Theme::space(2))
+                        .text_size(px(t.size.small))
+                        .child(
+                            div()
+                                .w(px(48.0))
+                                .flex_none()
+                                .text_color(c.muted)
+                                .child(name),
+                        )
+                        .child(div().min_w_0().text_color(c.soft).child(value))
+                }))
+                .child(div().flex_1())
+                .children(preview.hint.map(|hint| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Theme::space(1))
+                        .text_size(px(t.size.caption))
+                        .text_color(c.muted)
+                        .child(icon(Icon::Info, 13.0, c.muted))
+                        .child(hint.line().to_owned())
+                }))
+        })
+}
+
+fn render_actions_footer(t: &Theme) -> impl IntoElement + use<> {
+    let c = t.colors;
+    let hint = |keys: String, what: &'static str| {
+        div()
+            .flex()
+            .gap(Theme::space(1))
+            .child(div().text_color(c.soft).child(keys))
+            .child(what)
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(14.0))
+        .px(px(14.0))
+        .py(px(9.0))
+        .border_t_1()
+        .border_color(c.line)
+        .text_size(px(t.size.caption - 0.5))
+        .text_color(c.muted)
+        .child(hint(
+            format!("{}{}", shortcut::label("up"), shortcut::label("down")),
+            "move",
+        ))
+        .child(hint(shortcut::label("enter"), "run"))
+        .child(hint(shortcut::label("tab"), "fill arguments"))
+        .child(div().flex_1())
+        .child(hint(shortcut::label("escape"), "close"))
+}
+
+/// The palette's keys, beside the text box's own.
+pub(crate) fn bindings() -> Vec<gpui::KeyBinding> {
+    use gpui::KeyBinding;
+    let context = Some(CONTEXT);
+    let mut keys = vec![
+        KeyBinding::new("up", PaletteUp, context),
+        KeyBinding::new("down", PaletteDown, context),
+        KeyBinding::new("tab", PaletteTab, context),
+    ];
+    const TAB_KEYS: [(&str, &str); 3] = [
+        ("cmd-1", "ctrl-1"),
+        ("cmd-2", "ctrl-2"),
+        ("cmd-3", "ctrl-3"),
+    ];
+    for (digit, (mac, other)) in (1..).zip(TAB_KEYS) {
+        let scope = PaletteScope { digit };
+        keys.push(KeyBinding::new(mac, scope.clone(), context));
+        keys.push(KeyBinding::new(other, scope, context));
+    }
+    keys
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{FocusHandle, KeyBinding, Render, TestAppContext};
+
+    use super::*;
+    use crate::shell::SwitchWorkspace;
+
+    /// The shell's keys around the palette's, focus inside the palette.
+    struct Nested {
+        focus: FocusHandle,
+        heard: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Render for Nested {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let heard = self.heard.clone();
+            let heard_too = self.heard.clone();
+            let heard_up = self.heard.clone();
+            div()
+                .key_context("Shell")
+                .on_action(move |a: &SwitchWorkspace, _, _| {
+                    heard.borrow_mut().push(format!("workspace {}", a.index))
+                })
+                .child(
+                    div()
+                        .key_context(CONTEXT)
+                        .track_focus(&self.focus)
+                        .on_action(move |a: &PaletteScope, _, _| {
+                            heard_too.borrow_mut().push(format!("scope {}", a.digit))
+                        })
+                        .on_action(move |_: &PaletteUp, _, _| {
+                            heard_up.borrow_mut().push("up".into())
+                        })
+                        .child(div().size(px(10.0))),
+                )
+                .size_full()
+        }
+    }
+
+    #[gpui::test]
+    fn cmd_1_to_3_pick_a_scope_in_the_palette_not_a_workspace(cx: &mut TestAppContext) {
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let shared = heard.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| Nested {
+            focus: cx.focus_handle(),
+            heard: shared,
+        });
+        cx.update(|_, cx| {
+            let mut keys = bindings();
+            for (mac, index) in [("cmd-2", 1), ("cmd-4", 3)] {
+                keys.push(KeyBinding::new(
+                    mac,
+                    SwitchWorkspace { index },
+                    Some("Shell"),
+                ));
+            }
+            cx.bind_keys(keys);
+        });
+        cx.update(|window, cx| window.focus(&view.read(cx).focus.clone(), cx));
+        cx.simulate_keystrokes("cmd-2 cmd-4 up");
+        assert_eq!(*heard.borrow(), ["scope 2", "workspace 3", "up"]);
+    }
+}

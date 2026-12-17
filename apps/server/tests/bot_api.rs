@@ -143,8 +143,13 @@ async fn a_bots_message_goes_where_a_persons_does(pool: PgPool) {
     })
     .await;
     assert_eq!((live.id, live.author.id), (posted.id, bot_id));
+    assert!(live.author.bot, "people see it's a bot's");
     let history = c.history_as(&alice, c.s.a_general).await;
-    assert!(history.iter().any(|m| m.id == posted.id));
+    let kept = history
+        .iter()
+        .find(|m| m.id == posted.id)
+        .expect("in history");
+    assert!(kept.author.bot);
     let found: SearchResponse = c
         .get(&alice, "/v1/search?q=sushi")
         .await

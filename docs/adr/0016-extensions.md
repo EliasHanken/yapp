@@ -280,8 +280,12 @@ Every webhook is a `POST` of the envelope as `application/json` with these heade
   dead-lettered 24 hours after it was queued, so a lane never drains day-old events.
   Dead letters are kept 7 days, for the admin page, then deleted.
 - **The WebSocket** (`/v1/bot/gateway`, for apps with no webhook address, M3 slice 4b):
-  the bot sends `{"type":"hello","token":"…"}` as its first frame, within 5 s, and gets
-  `{"type":"ready",…}` naming its installation, app and workspace; then the server sends
+  the bot opens it with its token in the `Authorization: Bearer` header, never in a frame
+  (M3 slice 9; slice 4b sent it in a first `hello` frame, which a library logging frames
+  could log, and every client could send the header, so it simply switched). An unknown
+  or missing token is `401` and one that stopped working `403`, before any WebSocket
+  exists. The server's first frame is `{"type":"ready",…}`, naming the installation, app
+  and workspace; then the server sends
   `{"type":"event","event":<envelope>}` and the bot answers
   `{"type":"ack","delivery_id":"…"}`. Each lane's next event waits for the ack of the one
   before, and at most 4 lanes wait for an ack at once. An event not acked within 30 s
@@ -290,8 +294,8 @@ Every webhook is a `POST` of the envelope as `application/json` with these heade
   as for webhooks, and the same re-check runs just before each send. One open connection
   per installation; a new one replaces the old (close `4010`). The token is checked
   again at each poll (every second): once it stops working (disabled, removed, rotated,
-  or the app switched off) the connection closes with `4004`; an unknown token gets
-  `4000`, any frame but `hello` and `ack` `4002`. A bot sends at most 4 KiB a frame.
+  or the app switched off) the connection closes with `4004`; any frame but `ack` gets
+  `4002`. A bot sends at most 4 KiB a frame.
 - **An app uses one way**: webhooks when it has a webhook address, otherwise the
   WebSocket. An app with an address that connects to the gateway gets nothing there, and
   loses nothing: its events wait for the webhook. `app.uninstalled` is queued only for

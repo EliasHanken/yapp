@@ -129,7 +129,7 @@ pub async fn login(
         return Err(AppError::Unauthorized);
     };
 
-    let user = user_dto(id, uname, display_name, avatar);
+    let user = user_dto(id, uname, display_name, avatar, false);
     let session = create_session_if_password_unchanged(pool, user.id, meta, &verified_hash).await?;
     Ok((session.0, session.1, user))
 }
@@ -218,7 +218,8 @@ pub async fn authenticate(pool: &PgPool, token: &str) -> Result<AuthedSession, A
         row.ok_or(AppError::Unauthorized)?;
     Ok(AuthedSession {
         session_id: SessionId::from_uuid(sid),
-        user: user_dto(uid, username, display_name, avatar),
+        // Only people have sessions: bots use their tokens (ADR-0016).
+        user: user_dto(uid, username, display_name, avatar, false),
         expires_at,
     })
 }

@@ -116,6 +116,8 @@ pub struct Arrival {
     pub mentions_you: bool,
     /// The record a call leaves; the ring was the call's notification.
     pub call_record: bool,
+    /// Sent without notifying (#165).
+    pub silent: bool,
     pub content: Content,
 }
 
@@ -296,15 +298,15 @@ impl Notices {
     }
 }
 
-/// A message for you: not yours or from someone you blocked, and in a conversation you
-/// haven't muted (muting one silences it all), or mentioning you in a channel (muted or
-/// not).
+/// A message for you: not yours or from someone you blocked, not sent silently (#165),
+/// and in a conversation you haven't muted (muting one silences it all), or mentioning
+/// you in a channel (muted or not).
 fn deserves(place: &Place, a: &Arrival, me: UserId) -> bool {
     let for_you = match place.direct() {
         true => !place.muted,
         false => a.mentions_you,
     };
-    a.author != me && !a.blocked && !a.call_record && for_you
+    a.author != me && !a.blocked && !a.call_record && !a.silent && for_you
 }
 
 #[cfg(test)]
@@ -376,6 +378,7 @@ mod tests {
             blocked: false,
             mentions_you: false,
             call_record: false,
+            silent: false,
             content: Content {
                 text: text.into(),
                 ..Content::default()
@@ -695,6 +698,30 @@ mod tests {
         );
         assert_eq!(n.read(channel(7)), vec![], "once");
         assert_eq!(n.read(channel(8)), vec![], "never shown");
+    }
+
+    #[test]
+    fn a_message_sent_silently_never_notifies() {
+        let (mut n, t0) = online();
+        let quiet = |a: Arrival| Arrival { silent: true, ..a };
+        let dm_posts = n.messages(&dm(7), &[quiet(from_bob(3, "hi"))], &away(), t0);
+        assert_eq!(dm_posts, vec![], "a direct message");
+        let m = quiet(mention(from_bob(4, "@me no rush")));
+        assert_eq!(
+            n.messages(&general(), &[m], &away(), t0),
+            vec![],
+            "a mention"
+        );
+        // An older one that deserves it still shows past the silent newest.
+        let new = [
+            quiet(mention(from_bob(6, "@me later"))),
+            mention(from_bob(5, "@me now")),
+        ];
+        let posts = n.messages(&general(), &new, &away(), t0);
+        assert_eq!(
+            shown(&posts),
+            [("Bob in #general (Acme)".into(), "@me now".into())]
+        );
     }
 
     #[test]

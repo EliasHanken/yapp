@@ -60,6 +60,12 @@ pub enum AppError {
     /// A service we rely on failed; the message says which, in plain words.
     #[error("{0}")]
     Unavailable(&'static str),
+    /// The poll has ended (#161).
+    #[error("this poll has ended")]
+    PollClosed,
+    /// Someone voted, so the poll's options are fixed (#161).
+    #[error("someone has voted, so the options can't change; the question can")]
+    PollLocked,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -95,6 +101,8 @@ impl AppError {
             AppError::MissingScope(_) => ErrorCode::MissingScope,
             AppError::BotLimited(_) => ErrorCode::RateLimited,
             AppError::InteractionExpired => ErrorCode::InteractionExpired,
+            AppError::PollClosed => ErrorCode::PollClosed,
+            AppError::PollLocked => ErrorCode::PollLocked,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -121,6 +129,7 @@ impl AppError {
             }
             AppError::BotLimited(_) => StatusCode::TOO_MANY_REQUESTS,
             AppError::InteractionExpired => StatusCode::GONE,
+            AppError::PollClosed | AppError::PollLocked => StatusCode::CONFLICT,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

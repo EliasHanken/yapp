@@ -10,6 +10,9 @@
 //! - while a list is open over it ([`TextInput::set_list_open`]), ↑ ↓ Home End and Enter
 //!   are the list's: they emit [`Navigate`] instead (Tab always does, in multi-line);
 //! - colors come from the YAPP theme;
+//! - message inputs can be [formatted](TextInput::formatted): bold, italic, code and
+//!   links show as they will look, markers dimmed, and ⌘B ⌘I ⌘E ⌘K toggle them on a
+//!   selection ([`TextInput::format`]);
 //! - a public API ([`TextInput::new`], [`TextInput::text`], [`TextInput::clear`]);
 //! - the demo wrapper and its `main` are removed.
 
@@ -23,7 +26,7 @@ use gpui::{
     App, AvailableSpace, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, CursorStyle,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, GlobalElementId, Hsla, Image, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style, TextRun,
     UTF16Selection, Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
@@ -35,6 +38,9 @@ use crate::text_layout::{
 };
 use crate::text_model::{BULLET, Mask, line_for_offset, line_starts, normalize_pasted, reveal};
 use yapp_client_core::composer::ListKey;
+use yapp_client_core::format::{self, Format};
+
+use crate::rich_text::{RichColors, styled_runs, underlined};
 
 actions!(
     text_input,
@@ -60,6 +66,10 @@ actions!(
         SelectUp,
         SelectDown,
         Tab,
+        FormatBold,
+        FormatItalic,
+        FormatCode,
+        FormatLink,
     ]
 );
 
@@ -146,9 +156,28 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-down", SelectDown, Some(MULTILINE)),
         KeyBinding::new("tab", Tab, Some(MULTILINE)),
     ]);
+    bind_format_keys(cx);
 }
 
 const MULTILINE: &str = "TextInput && multiline";
+
+/// A formatted input with text selected: only then do ⌘B ⌘I ⌘E ⌘K format, so with
+/// nothing selected ⌘K stays search and ⌘I the inspector.
+const FORMATTING: &str = "TextInput && formatting && selected";
+
+/// The formatting keys, on both modifier keys like the other editing keys.
+fn bind_format_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-b", FormatBold, Some(FORMATTING)),
+        KeyBinding::new("ctrl-b", FormatBold, Some(FORMATTING)),
+        KeyBinding::new("cmd-i", FormatItalic, Some(FORMATTING)),
+        KeyBinding::new("ctrl-i", FormatItalic, Some(FORMATTING)),
+        KeyBinding::new("cmd-e", FormatCode, Some(FORMATTING)),
+        KeyBinding::new("ctrl-e", FormatCode, Some(FORMATTING)),
+        KeyBinding::new("cmd-k", FormatLink, Some(FORMATTING)),
+        KeyBinding::new("ctrl-k", FormatLink, Some(FORMATTING)),
+    ]);
+}
 
 impl EventEmitter<Submit> for TextInput {}
 impl EventEmitter<Navigate> for TextInput {}
@@ -183,6 +212,8 @@ pub struct TextInput {
     /// The text-run nodes of the last accessibility tree, to read positions a screen
     /// reader sends back (see `a11y.rs`).
     a11y_runs: a11y::RunIds,
+    /// A message input: formatting shows as it will look, in these colours.
+    formatting: Option<RichColors>,
 }
 
 impl TextInput {
@@ -546,6 +577,7 @@ impl TextInput {
             label: None,
             a11y_runs: Default::default(),
             list_open: false,
+            formatting: None,
         }
     }
 
@@ -560,6 +592,22 @@ impl TextInput {
         self.multiline = true;
         self.max_rows = max_rows.max(1);
         self
+    }
+
+    /// A message input: bold, italic, code and links show as they will look (markers
+    /// dimmed, so the caret and the text never disagree), and can be toggled on a
+    /// selection ([`TextInput::format`]).
+    pub fn formatted(mut self, colors: RichColors) -> Self {
+        self.formatting = Some(colors);
+        self
+    }
+
+    /// New colours for the formatting (the theme changed); nothing for a plain input.
+    pub fn set_formatting(&mut self, colors: RichColors, cx: &mut Context<Self>) {
+        if self.formatting.is_some() {
+            self.formatting = Some(colors);
+            cx.notify();
+        }
     }
 
     /// Start with `text`, cursor at the end.
@@ -604,6 +652,56 @@ impl TextInput {
     /// Where the cursor is, as a byte offset into [`TextInput::text`].
     pub fn cursor(&self) -> usize {
         self.cursor_offset()
+    }
+
+    /// What's selected, as byte offsets into [`TextInput::text`]; empty at the caret.
+    pub fn selection(&self) -> Range<usize> {
+        self.selected_range.clone()
+    }
+
+    /// Where the selection starts on screen (the top left of its first row, in window
+    /// coordinates), as of the last frame; `None` with nothing selected.
+    pub fn selection_origin(&self) -> Option<Point<Pixels>> {
+        if self.selected_range.is_empty() {
+            return None;
+        }
+        let (layout, bounds) = (self.last_layout.as_ref()?, self.last_bounds?);
+        let at = layout.position_for(self.shown(self.selected_range.start));
+        let y = (at.y - self.scroll_y).max(px(0.));
+        Some(point(bounds.left() + at.x, bounds.top() + y))
+    }
+
+    /// Toggle `format` on the selection: wrap it in markers, or take them off; what
+    /// was selected stays selected (a new link selects its address, to type). Only in
+    /// a formatted input, and not while an IME composes.
+    pub fn format(&mut self, format: Format, cx: &mut Context<Self>) {
+        if self.formatting.is_none() || self.marked_range.is_some() {
+            return;
+        }
+        let Some(done) = format::toggle(&self.content, self.selected_range.clone(), format) else {
+            return;
+        };
+        self.content = done.text.into();
+        self.selected_range = done.selection;
+        self.selection_reversed = false;
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    fn format_bold(&mut self, _: &FormatBold, _: &mut Window, cx: &mut Context<Self>) {
+        self.format(Format::Bold, cx)
+    }
+
+    fn format_italic(&mut self, _: &FormatItalic, _: &mut Window, cx: &mut Context<Self>) {
+        self.format(Format::Italic, cx)
+    }
+
+    fn format_code(&mut self, _: &FormatCode, _: &mut Window, cx: &mut Context<Self>) {
+        self.format(Format::Code, cx)
+    }
+
+    fn format_link(&mut self, _: &FormatLink, _: &mut Window, cx: &mut Context<Self>) {
+        self.format(Format::Link, cx)
     }
 
     /// Type `text` at the cursor, replacing any selection.
@@ -873,6 +971,23 @@ fn display(input: &TextInput) -> (SharedString, Hsla) {
     }
 }
 
+/// The runs `text` (what [`display`] shows, in `color`) is shaped with: formatted
+/// when the input is and holds text of its own, the IME's `marked` range underlined.
+fn text_runs(
+    input: &TextInput,
+    text: &str,
+    color: Hsla,
+    font: gpui::Font,
+    marked: Option<&Range<usize>>,
+) -> Vec<TextRun> {
+    match input.formatting {
+        Some(colors) if !input.content.is_empty() && !input.masked => {
+            underlined(styled_runs(&format::segments(text), &font, &colors), marked)
+        }
+        _ => runs_for(text.len(), font, color, marked),
+    }
+}
+
 impl Element for TextElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -901,7 +1016,7 @@ impl Element for TextElement {
         }
         // Height follows the wrapped text, up to `max_rows` rows.
         let (text, color) = display(input);
-        let runs = runs_for(text.len(), window.text_style().font(), color, None);
+        let runs = text_runs(input, &text, color, window.text_style().font(), None);
         let max_rows = input.max_rows;
         let key = MeasureKey::new(text.clone(), max_rows, window);
         let metrics = key.metrics();
@@ -941,10 +1056,11 @@ impl Element for TextElement {
             (input.marked_range.as_ref()).map(|r| input.shown(r.start)..input.shown(r.end));
         let multiline = input.multiline;
         let (text, color) = display(input);
-        let runs = runs_for(
-            text.len(),
-            window.text_style().font(),
+        let runs = text_runs(
+            input,
+            &text,
             color,
+            window.text_style().font(),
             marked_range.as_ref(),
         );
         let wrap = multiline.then_some(bounds.size.width);
@@ -1040,17 +1156,33 @@ impl Element for TextElement {
         });
     }
 }
+impl TextInput {
+    /// `TextInput`, and `multiline`, `formatting` and `selected` when they apply.
+    fn key_context(&self) -> gpui::KeyContext {
+        let mut context = gpui::KeyContext::default();
+        context.add("TextInput");
+        if self.multiline {
+            context.add("multiline");
+        }
+        if self.formatting.is_some() {
+            context.add("formatting");
+            // Only words can be formatted: with just spaces selected, ⌘K stays search.
+            let words = self.content.get(self.selected_range.clone());
+            if words.is_some_and(|w| !w.trim().is_empty()) {
+                context.add("selected");
+            }
+        }
+        context
+    }
+}
+
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let element = div()
             // An id makes the input its own node in the accessibility tree (see `a11y.rs`).
             .id("text-input")
             .flex()
-            .key_context(if self.multiline {
-                "TextInput multiline"
-            } else {
-                "TextInput"
-            })
+            .key_context(self.key_context())
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
@@ -1078,6 +1210,10 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::down))
             .on_action(cx.listener(Self::select_up))
             .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::format_bold))
+            .on_action(cx.listener(Self::format_italic))
+            .on_action(cx.listener(Self::format_code))
+            .on_action(cx.listener(Self::format_link))
             .w_full()
             .child(TextElement { input: cx.entity() });
         self.accessible(element, window, cx)
@@ -1188,6 +1324,91 @@ mod tests {
         });
         cx.simulate_keystrokes(keys);
         heard.take()
+    }
+
+    fn rich() -> RichColors {
+        RichColors {
+            text: gpui::black(),
+            marker: gpui::black(),
+            link: gpui::black(),
+            code_fill: gpui::black(),
+        }
+    }
+
+    gpui::actions!(text_input_test, [OuterK]);
+
+    struct Outer {
+        input: Entity<TextInput>,
+        searched: usize,
+    }
+
+    impl Render for Outer {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .key_context("Outer")
+                .on_action(cx.listener(|this, _: &OuterK, _, _| this.searched += 1))
+                .size_full()
+                .child(self.input.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn the_format_keys_work_on_a_selection_and_leave_k_to_search_without_one(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            bind_keys(cx);
+            cx.bind_keys([KeyBinding::new("cmd-k", OuterK, Some("Outer"))]);
+        });
+        let (outer, cx) = cx.add_window_view(|_, cx| Outer {
+            input: cx.new(|cx| {
+                TextInput::new("Message", colors(), cx)
+                    .multiline(5)
+                    .formatted(rich())
+                    .with_text("make it big")
+            }),
+            searched: 0,
+        });
+        let input = outer.read_with(cx, |o, _| o.input.clone());
+        cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
+
+        cx.simulate_keystrokes("cmd-k");
+        assert_eq!(
+            outer.read_with(cx, |o, _| o.searched),
+            1,
+            "nothing selected: search"
+        );
+
+        cx.simulate_keystrokes("shift-left shift-left shift-left cmd-b");
+        input.read_with(cx, |i, _| {
+            assert_eq!(i.text(), "make it **big**");
+            assert_eq!(&i.text()[i.selection()], "big", "still selected");
+        });
+        cx.simulate_keystrokes("cmd-i");
+        input.read_with(cx, |i, _| assert_eq!(i.text(), "make it ***big***"));
+        cx.simulate_keystrokes("cmd-i cmd-b cmd-e");
+        input.read_with(cx, |i, _| assert_eq!(i.text(), "make it `big`"));
+        cx.simulate_keystrokes("cmd-e cmd-k");
+        input.read_with(cx, |i, _| {
+            assert_eq!(i.text(), "make it [big](https://)");
+            assert_eq!(&i.text()[i.selection()], "https://", "the address, to type");
+        });
+        assert_eq!(
+            outer.read_with(cx, |o, _| o.searched),
+            1,
+            "a selection: a link"
+        );
+    }
+
+    #[gpui::test]
+    fn a_plain_input_doesnt_format(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (input, cx) = show(cx, |cx| {
+            TextInput::new("Name", colors(), cx).with_text("big")
+        });
+        cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
+        cx.simulate_keystrokes("shift-left cmd-b");
+        input.read_with(cx, |i, _| assert_eq!(i.text(), "big"));
     }
 
     #[gpui::test]

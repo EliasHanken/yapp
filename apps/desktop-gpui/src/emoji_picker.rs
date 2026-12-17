@@ -720,6 +720,10 @@ impl Shell {
     /// After each change in the composer: a just-closed `:shortcode:` becomes its emoji,
     /// and the name or shortcode being typed shows its matches.
     pub(crate) fn composer_typed(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+        // With a command's form open, what's typed is one of its fields.
+        if self.form_typed(target, cx) {
+            return;
+        }
         let Some((text, cursor)) = self.composer_text(target, cx) else {
             return;
         };
@@ -745,6 +749,9 @@ impl Shell {
 
     /// The caret moved: show matches for the name or shortcode it is now in, if any.
     pub(crate) fn refresh_suggestions(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+        if self.has_form(target) {
+            return;
+        }
         if let Some((text, cursor)) = self.composer_text(target, cx) {
             self.suggest(target, &text, cursor, cx);
         }
