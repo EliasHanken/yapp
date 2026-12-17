@@ -68,24 +68,28 @@ pub async fn mine(
     Ok(Json(ListAppsResponse { apps }))
 }
 
+/// `GET /v1/apps/{app}`: for its developer and those who may install it; `404` to
+/// anyone else.
 pub async fn get_app(
     State(state): State<AppState>,
-    _session: AuthedSession,
+    session: AuthedSession,
     Path(app): Path<String>,
 ) -> Result<Json<AppDto>, AppError> {
     let app = parse_id::<AppId>(&app)?;
-    Ok(Json(registry::get(&state.pool, app).await?))
+    Ok(Json(
+        registry::get(&state.pool, app, session.user.id).await?,
+    ))
 }
 
-/// `GET /v1/apps/lookup/{manifest_id}`: an app by its manifest's id.
+/// `GET /v1/apps/lookup/{manifest_id}`: an app by its manifest's id, for the same people
+/// as [`get_app`].
 pub async fn lookup_app(
     State(state): State<AppState>,
-    _session: AuthedSession,
+    session: AuthedSession,
     Path(manifest_id): Path<String>,
 ) -> Result<Json<AppDto>, AppError> {
-    Ok(Json(
-        registry::by_manifest_id(&state.pool, &manifest_id).await?,
-    ))
+    let app = registry::by_manifest_id(&state.pool, &manifest_id, session.user.id).await?;
+    Ok(Json(app))
 }
 
 pub async fn upload(

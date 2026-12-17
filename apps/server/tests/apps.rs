@@ -98,10 +98,47 @@ async fn a_manifest_id_belongs_to_whoever_registered_it_first(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn anyone_signed_in_finds_an_app_by_its_manifest_id(pool: PgPool) {
+async fn only_those_who_may_install_find_an_app_by_its_manifest_id(pool: PgPool) {
     let c = Ctx::new(pool).await;
-    let registered = c.registered(&c.login("bob").await).await.app;
+    let carol = c.login("carol").await;
+    let registered = c.registered(&carol).await.app;
+    // carol registered it as an instance admin. Now she's neither that nor any
+    // workspace's owner, but it's still hers.
+    c.set_instance_admin("carol", false).await;
+    sqlx::query("UPDATE memberships SET role = 'member' WHERE user_id = $1")
+        .bind(c.s.carol.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
     let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+
+    // bob is only a member: to him there's no such app, by either address.
+    for path in [
+        "/v1/apps/lookup/com.example.poll".to_owned(),
+        format!("/v1/apps/{}", registered.id),
+    ] {
+        let r = c.get(&bob, &path).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            error_code(r).await,
+            error_code(c.get(&bob, "/v1/apps/lookup/com.example.nothing").await).await,
+            "the same as for no app at all"
+        );
+        assert_eq!(
+            c.get(&carol, &path).await.status(),
+            StatusCode::OK,
+            "its developer"
+        );
+    }
+    // Made a workspace admin, he may install, so he finds it.
+    sqlx::query("UPDATE memberships SET role = 'admin' WHERE user_id = $1")
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let r = c.get(&bob, "/v1/apps/lookup/com.example.poll").await;
+    assert_eq!(r.status(), StatusCode::OK);
 
     let r = c.get(&alice, "/v1/apps/lookup/com.example.poll").await;
     assert_eq!(r.status(), StatusCode::OK);
