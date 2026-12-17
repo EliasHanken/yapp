@@ -9,6 +9,17 @@ use super::recents::Recents;
 use super::registry::{Registry, Suggestions};
 use super::scope::Scope;
 use super::session::Session;
+use super::source::Trigger;
+
+/// Why an open list has nothing in it: a `/` that matches no command still shows a
+/// row saying so, so commands never seem broken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Empty {
+    /// Nothing typed after the slash, and there are no commands here.
+    NoCommands,
+    /// No command has the name typed (`/xyz`).
+    NoSuchCommand(String),
+}
 
 /// An open suggestion list.
 #[derive(Debug, Clone)]
@@ -23,8 +34,9 @@ pub struct Suggesting {
 
 impl Suggesting {
     /// The list for `text` with the caret at `cursor`, from `registry`, if anything is
-    /// being typed there that it has matches for. `before` is the list open until now:
-    /// its highlight carries over while the query is the same.
+    /// being typed there that it has matches for, or if it's a `/name` (with no
+    /// matches, the list is [empty](Suggesting::empty)). `before` is the list open until
+    /// now: its highlight carries over while the query is the same.
     pub fn update(
         before: Option<Suggesting>,
         text: &str,
@@ -35,7 +47,7 @@ impl Suggesting {
     ) -> Option<Suggesting> {
         let session = Session::at(text, cursor)?;
         let found = registry.suggest(session.query(), cx, recents, Scope::All);
-        if found.is_empty() {
+        if found.is_empty() && session.trigger != Trigger::Command {
             return None;
         }
         let keys = found.keys();
@@ -78,6 +90,17 @@ impl Suggesting {
 
     pub fn suggestions(&self) -> &Suggestions {
         &self.found
+    }
+
+    /// Why there's nothing in it, if there isn't.
+    pub fn empty(&self) -> Option<Empty> {
+        if !self.found.is_empty() {
+            return None;
+        }
+        Some(match self.session.query.as_str() {
+            "" => Empty::NoCommands,
+            name => Empty::NoSuchCommand(name.to_owned()),
+        })
     }
 
     /// Whether this is a choice the person must make (see [`Suggesting::choice`]).
@@ -127,6 +150,7 @@ mod tests {
             username: username.into(),
             display_name: username.into(),
             avatar: None,
+            bot: false,
         }
     }
 
@@ -221,5 +245,28 @@ mod tests {
         assert!(list.hover(1));
         assert!(!list.hover(1), "already there");
         assert_eq!(highlighted_label(&list), Some("al"));
+    }
+
+    #[test]
+    fn a_slash_that_matches_nothing_still_shows_a_row_saying_so() {
+        let registry = Registry::new();
+        let open = |text: &str| {
+            let cx = in_channel();
+            Suggesting::update(None, text, text.len(), &registry, &cx, &Recents::default())
+        };
+        let nothing = open("/").expect("a list, not none");
+        assert!(nothing.suggestions().is_empty());
+        assert_eq!(nothing.empty(), Some(Empty::NoCommands));
+        let unknown = open("/xyz").expect("a list, not none");
+        assert_eq!(unknown.empty(), Some(Empty::NoSuchCommand("xyz".into())));
+        assert_eq!(unknown.highlighted(), None);
+        assert!(open("/xyz ").is_none(), "the name is done");
+        assert!(open("//").is_none(), "a literal slash");
+        assert!(
+            update(None, &[], "@zed").is_none(),
+            "names still show nothing"
+        );
+        let people = [someone("al")];
+        assert_eq!(update(None, &people, "@al").and_then(|l| l.empty()), None);
     }
 }

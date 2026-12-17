@@ -101,6 +101,7 @@ fn golden_widgets() {
                     username: "poll-bot".into(),
                     display_name: "Poll".into(),
                     avatar: None,
+                    bot: true,
                 },
                 content: content(),
                 rev: 3,

@@ -95,17 +95,23 @@ impl Shell {
                 .role(Role::Link)
                 .aria_label(label)
                 .map(reachable)
-                .mt(px(2.0))
+                // A chip under the message: the repliers' faces, the count, the rest
+                // quiet (#166).
+                .mt(px(4.0))
+                .self_start()
                 .flex()
                 .items_center()
                 .gap(Theme::space(2))
-                .px(Theme::space(1))
-                .py(px(2.0))
-                .rounded(px(t.radius.sm))
+                .px(Theme::space(2))
+                .py(px(3.0))
+                .rounded(px(t.radius.md))
+                .border_1()
+                .border_color(c.line)
+                .bg(c.panel)
                 .cursor_pointer()
                 .text_size(px(t.size.small))
-                .hover(|s| s.bg(c.bg))
-                .focus_visible(|s| s.border_1().border_color(c.focus_ring))
+                .hover(|s| s.bg(c.hover))
+                .focus_visible(|s| s.border_color(c.focus_ring))
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.open_thread(&opened, window, cx)),
                 )
@@ -139,6 +145,7 @@ mod tests {
             username: name.to_lowercase(),
             display_name: name.into(),
             avatar: None,
+            bot: false,
         }
     }
 
@@ -198,6 +205,8 @@ mod tests {
             thread_seq: None,
             thread: None,
             components: Vec::new(),
+            poll: None,
+            silent: false,
         }
     }
 

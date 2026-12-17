@@ -12,6 +12,7 @@ use yapp_client_core::ClientError;
 use yapp_client_core::error::MAX_RETRY_AFTER_S;
 use yapp_protocol::http::RateLimitKind;
 
+use crate::composer::ComposeTarget;
 use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -101,6 +102,37 @@ impl Shell {
     pub(crate) fn show_problem(&mut self, text: impl Into<String>) {
         self.composer_notice = Some(ComposerNotice::Problem(text.into()));
         self.notice_ticker = None;
+    }
+
+    /// Show `text` under `target`'s composer: the channel's notice line, or the
+    /// thread's own.
+    pub(crate) fn show_problem_in(&mut self, target: ComposeTarget, text: impl Into<String>) {
+        match (target, self.thread.as_mut()) {
+            (ComposeTarget::Thread, Some(panel)) => panel.error = Some(text.into()),
+            _ => self.show_problem(text),
+        }
+    }
+
+    /// Clear what's said under `target`'s composer.
+    pub(crate) fn drop_problem_in(&mut self, target: ComposeTarget) {
+        match (target, self.thread.as_mut()) {
+            (ComposeTarget::Thread, Some(panel)) => panel.error = None,
+            _ => self.drop_problem(),
+        }
+    }
+
+    /// Show that `e` happened under `target`'s composer: `what` says what didn't.
+    pub(crate) fn show_failure_in(
+        &mut self,
+        target: ComposeTarget,
+        what: &str,
+        e: &ClientError,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            ComposeTarget::Thread => self.show_problem_in(target, format!("{what}: {e}")),
+            ComposeTarget::Channel => self.show_failure(Some(what), e, cx),
+        }
     }
 
     /// Show that `e` happened: `what` says what didn't ("Not sent"). A limit counts

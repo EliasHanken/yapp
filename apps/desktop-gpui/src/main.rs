@@ -9,8 +9,10 @@
 
 #[cfg(test)]
 mod a11y_tree;
+mod app_card;
 mod app_commands;
 mod app_components;
+mod app_scopes;
 mod app_widgets;
 mod appearance;
 mod attachments;
@@ -18,10 +20,14 @@ mod avatar;
 mod bench;
 mod blocking;
 mod bridge;
+mod call_controls;
+mod call_details;
 mod calls;
 mod channel_editor;
+mod command_form;
 mod composer;
 mod composer_notice;
+mod composer_palette;
 mod confirm;
 mod confirming;
 mod custom_emoji;
@@ -43,13 +49,16 @@ mod icons;
 mod id_set;
 mod idle;
 mod lifecycle;
+mod links;
 mod list_scroll;
+mod local_time;
 mod members;
 mod mention_pills;
 mod mentions;
 mod message_actions;
 mod message_list;
 mod message_panel;
+mod message_row;
 mod mic_test;
 mod motion;
 mod muting;
@@ -59,18 +68,24 @@ mod notifications;
 mod palette;
 mod people;
 mod pins;
+mod poll_card;
 mod popover;
+mod profile_card;
 mod profile_editor;
 mod push_to_talk;
 mod reactions;
 mod remote;
 mod replies;
+mod rich_text;
 mod root;
 mod saved;
+mod scheduling;
 mod search;
 mod segmented;
 mod selectable_text;
 mod selection;
+mod selection_bar;
+mod send_menu;
 mod settings;
 mod share;
 mod share_picker;
@@ -98,13 +113,14 @@ mod views;
 mod voice;
 mod watching;
 mod welcome;
+mod workspace_apps;
 
 use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, size};
 
 use crate::root::Root;
 use crate::shell::{
-    CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings, PrevChannel, PrevUnread,
-    Quit, SwitchWorkspace, ToggleInspector, ToggleSearch, UndoToast,
+    AttachFiles, CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings, PrevChannel,
+    PrevUnread, Quit, SwitchWorkspace, ToggleActions, ToggleInspector, ToggleSearch, UndoToast,
 };
 
 fn main() {
@@ -153,6 +169,8 @@ fn main() {
         dropdown::bind_keys(cx);
         confirm::bind_keys(cx);
         ui::menu::bind_keys(cx);
+        call_controls::bind_keys(cx);
+        message_row::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         cx.open_window(
@@ -178,6 +196,10 @@ fn bind_keys(cx: &mut App) {
     let mut keys = vec![
         KeyBinding::new("cmd-k", ToggleSearch, shell),
         KeyBinding::new("ctrl-k", ToggleSearch, shell),
+        KeyBinding::new("cmd-j", ToggleActions, shell),
+        KeyBinding::new("ctrl-j", ToggleActions, shell),
+        KeyBinding::new("cmd-u", AttachFiles, shell),
+        KeyBinding::new("ctrl-u", AttachFiles, shell),
         KeyBinding::new("alt-up", PrevChannel, shell),
         KeyBinding::new("alt-down", NextChannel, shell),
         KeyBinding::new("alt-shift-up", PrevUnread, shell),
@@ -210,5 +232,6 @@ fn bind_keys(cx: &mut App) {
         keys.push(KeyBinding::new(mac, SwitchWorkspace { index }, shell));
         keys.push(KeyBinding::new(other, SwitchWorkspace { index }, shell));
     }
+    keys.extend(composer_palette::bindings());
     cx.bind_keys(keys);
 }

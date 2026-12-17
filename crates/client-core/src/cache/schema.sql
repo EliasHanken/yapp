@@ -5,7 +5,8 @@ CREATE TABLE users (
     id           BLOB PRIMARY KEY,
     username     TEXT NOT NULL,
     display_name TEXT NOT NULL,
-    avatar_id    BLOB
+    avatar_id    BLOB,
+    bot          INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE workspaces (
@@ -85,6 +86,12 @@ CREATE TABLE messages (
     -- row is local (pending or failed) when state <> 'sent'.
     thread_root       BLOB,
     thread_seq        INTEGER,
+    -- A poll (#161) as you see it (JSON, the protocol's PollDto with your picks), and
+    -- the revision it's from: versioned apart from the text, as reactions are.
+    poll              TEXT,
+    poll_rev          INTEGER NOT NULL DEFAULT 0,
+    -- Sent without notifying (#165): no ping and no mention badge, still unread.
+    silent            INTEGER NOT NULL DEFAULT 0,
     UNIQUE (channel_id, seq),
     -- Idempotency keys are unique per author on the server, so only per author here:
     -- another member may reuse a key they saw on one of our messages.

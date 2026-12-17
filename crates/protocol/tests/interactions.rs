@@ -43,6 +43,7 @@ fn bot() -> UserDto {
         username: "poll-bot".into(),
         display_name: "Poll".into(),
         avatar: None,
+        bot: true,
     }
 }
 
@@ -96,6 +97,8 @@ fn bot_message() -> MessageDto {
         thread_seq: None,
         thread: None,
         components: Vec::new(),
+        poll: None,
+        silent: false,
     }
 }
 

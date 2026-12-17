@@ -44,7 +44,6 @@ pub fn secondary_button(
 }
 
 /// A quiet action with no frame until hovered.
-#[allow(dead_code)] // A kit piece waiting for its first user in the page-by-page rework (#140).
 pub fn ghost_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,

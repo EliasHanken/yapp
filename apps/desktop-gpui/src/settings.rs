@@ -11,7 +11,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
-use yapp_domain::{InviteId, SessionId, WorkspaceId};
+use yapp_domain::{InviteId, Role as WorkspaceRole, SessionId, WorkspaceId};
 use yapp_protocol::http::{InviteDto, RateLimitHitDto, SessionDto, UserDto};
 
 use crate::confirm::{Confirmation, asks};
@@ -28,6 +28,7 @@ use crate::ui::icon_button::icon_button;
 use crate::ui::section_label::section_label;
 
 mod appearance;
+mod apps;
 mod check;
 mod notifications;
 mod safety;
@@ -47,6 +48,7 @@ pub enum SettingsTab {
     Sharing,
     Sounds,
     Notifications,
+    Apps,
     Invites,
     RateLimits,
 }
@@ -59,8 +61,9 @@ pub struct TabGroup {
 }
 
 impl SettingsTab {
-    /// The menu's sections for this person, without empty ones.
-    pub fn groups(instance_admin: bool) -> Vec<TabGroup> {
+    /// The menu's sections for this person, without empty ones: `manages_workspace`
+    /// when they own or administer the open workspace.
+    pub fn groups(instance_admin: bool, manages_workspace: bool) -> Vec<TabGroup> {
         let groups = [
             TabGroup {
                 title: "You",
@@ -80,6 +83,14 @@ impl SettingsTab {
                     SettingsTab::Sounds,
                     SettingsTab::Notifications,
                 ],
+            },
+            TabGroup {
+                title: "This workspace",
+                tabs: if manages_workspace {
+                    vec![SettingsTab::Apps]
+                } else {
+                    Vec::new()
+                },
             },
             TabGroup {
                 title: "This server",
@@ -104,6 +115,7 @@ impl SettingsTab {
             SettingsTab::Sharing => Icon::Share,
             SettingsTab::Sounds => Icon::Voice,
             SettingsTab::Notifications => Icon::ChannelUnmuted,
+            SettingsTab::Apps => Icon::Apps,
             SettingsTab::Invites => Icon::Invites,
             SettingsTab::RateLimits => Icon::RateLimits,
         }
@@ -120,6 +132,7 @@ impl SettingsTab {
             SettingsTab::Sharing => "Sharing",
             SettingsTab::Sounds => "Sounds",
             SettingsTab::Notifications => "Notifications",
+            SettingsTab::Apps => "Apps",
             SettingsTab::Invites => "Invites",
             SettingsTab::RateLimits => "Rate limits",
         }
@@ -171,6 +184,8 @@ pub struct SettingsPanel {
     appearance_result: Option<String>,
     tab: SettingsTab,
     profile: Entity<ProfileEditor>,
+    /// The open workspace's apps; `None` unless you own or administer it.
+    apps: Option<Entity<apps::AppsPage>>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
@@ -182,6 +197,7 @@ impl SettingsPanel {
         client: ClientHandle,
         theme: Theme,
         workspace: Option<(WorkspaceId, String)>,
+        role: Option<WorkspaceRole>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -203,6 +219,18 @@ impl SettingsPanel {
             subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| {
                 cx.emit(SettingsEvent::Dismiss)
             }));
+        }
+        // Owners and admins manage apps, as they do channels (the server checks again).
+        let apps = workspace
+            .clone()
+            .filter(|_| role.is_some_and(WorkspaceRole::manages_channels))
+            .map(|ws| cx.new(|_| apps::AppsPage::new(rt.clone(), client.clone(), theme, ws)));
+        if let Some(apps) = &apps {
+            subs.push(
+                cx.subscribe(apps, |_, _, event: &apps::AppsEvent, cx| match event {
+                    apps::AppsEvent::Confirm(c) => cx.emit(SettingsEvent::Confirm(c.clone())),
+                }),
+            );
         }
         let voice = voice::VoicePage::new(theme, cx);
         let mut panel = SettingsPanel {
@@ -227,6 +255,7 @@ impl SettingsPanel {
             appearance_result: None,
             tab: SettingsTab::Profile,
             profile,
+            apps,
             focus: cx.focus_handle(),
             _subs: subs,
             _tasks: Vec::new(),
@@ -247,6 +276,9 @@ impl SettingsPanel {
         }
         self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
         self.voice.set_theme(theme, cx);
+        if let Some(apps) = &self.apps {
+            apps.update(cx, |a, cx| a.set_theme(theme, cx));
+        }
         cx.notify();
     }
 
@@ -672,6 +704,16 @@ impl SettingsPanel {
             )
     }
 
+    /// The Apps page, on the app whose bot is `bot` (an app card's Manage in Settings).
+    /// Nothing changes for someone who doesn't manage apps here.
+    pub(crate) fn show_app(&mut self, bot: yapp_domain::UserId, cx: &mut Context<Self>) {
+        let Some(apps) = self.apps.clone() else {
+            return;
+        };
+        apps.update(cx, |a, cx| a.point_at(bot, cx));
+        self.select_tab(SettingsTab::Apps, cx);
+    }
+
     fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         if tab == self.tab {
             return;
@@ -682,6 +724,9 @@ impl SettingsPanel {
         self.tab = tab;
         if tab == SettingsTab::Voice {
             self.voice_page_opened(cx);
+        }
+        if let (SettingsTab::Apps, Some(apps)) = (tab, &self.apps) {
+            apps.update(cx, |a, cx| a.reload(cx));
         }
         cx.notify();
     }
@@ -727,7 +772,7 @@ impl SettingsPanel {
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let groups = SettingsTab::groups(self.invites.is_some());
+        let groups = SettingsTab::groups(self.invites.is_some(), self.apps.is_some());
         div()
             .flex_none()
             .w(px(168.0))
@@ -808,6 +853,10 @@ impl Render for SettingsPanel {
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
             SettingsTab::Notifications => self.render_notifications(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits().into_any_element(),
+            SettingsTab::Apps => match &self.apps {
+                Some(apps) => apps.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             SettingsTab::Invites => match self.render_invites(cx) {
                 Some(invites) => invites.into_any_element(),
                 None => div().into_any_element(),
@@ -872,7 +921,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tabs_come_in_sections_and_server_tabs_only_for_instance_admins() {
+    fn tabs_come_in_sections_and_admin_tabs_only_for_admins() {
         use SettingsTab::*;
         let you = TabGroup {
             title: "You",
@@ -882,20 +931,29 @@ mod tests {
             title: "This device",
             tabs: vec![Appearance, Voice, Sharing, Sounds, Notifications],
         };
+        let workspace = TabGroup {
+            title: "This workspace",
+            tabs: vec![Apps],
+        };
+        let server = TabGroup {
+            title: "This server",
+            tabs: vec![Invites, RateLimits],
+        };
         assert_eq!(
-            SettingsTab::groups(false),
+            SettingsTab::groups(false, false),
             vec![you.clone(), device.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(true),
-            vec![
-                you,
-                device,
-                TabGroup {
-                    title: "This server",
-                    tabs: vec![Invites, RateLimits],
-                },
-            ]
+            SettingsTab::groups(false, true),
+            vec![you.clone(), device.clone(), workspace.clone()]
+        );
+        assert_eq!(
+            SettingsTab::groups(true, false),
+            vec![you.clone(), device.clone(), server.clone()]
+        );
+        assert_eq!(
+            SettingsTab::groups(true, true),
+            vec![you, device, workspace, server]
         );
     }
 }

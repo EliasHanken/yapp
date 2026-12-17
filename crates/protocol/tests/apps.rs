@@ -39,6 +39,7 @@ fn bot() -> UserDto {
         username: "poll-bot".into(),
         display_name: "Poll".into(),
         avatar: None,
+        bot: true,
     }
 }
 
@@ -63,6 +64,10 @@ fn installation() -> InstallationDto {
             scopes: vec!["members:read".into(), "messages:read".into()],
         }),
         installed_at: datetime!(2026-12-16 10:00:00 UTC),
+        last_delivery: Some(DeliveryDto {
+            at: datetime!(2026-12-16 11:00:00 UTC),
+            error: Some("HTTP 500".into()),
+        }),
     }
 }
 
@@ -128,6 +133,47 @@ fn golden_apps() {
             scopes: vec!["messages:read".into()],
         },
     );
+}
+
+#[test]
+fn what_members_see_of_a_workspace_s_apps() {
+    check(
+        "workspace_apps_response",
+        &WorkspaceAppsResponse {
+            apps: vec![WorkspaceAppDto {
+                bot: bot(),
+                name: "Poll".into(),
+                description: Some("Quick polls".into()),
+                added_by: Some(UserDto {
+                    id: UserId::from_uuid(uid(1)),
+                    username: "alice".into(),
+                    display_name: "Alice".into(),
+                    avatar: None,
+                    bot: false,
+                }),
+                added_at: datetime!(2026-12-16 10:00 UTC),
+                commands: vec![AppCommandDto {
+                    name: "poll".into(),
+                    description: "Start a poll".into(),
+                }],
+                scopes: vec!["commands".into(), "messages:write".into()],
+            }],
+        },
+    );
+    // Nothing optional is sent when it's empty.
+    let bare = serde_json::to_value(WorkspaceAppDto {
+        bot: bot(),
+        name: "Poll".into(),
+        description: None,
+        added_by: None,
+        added_at: datetime!(2026-12-16 10:00 UTC),
+        commands: vec![],
+        scopes: vec![],
+    })
+    .unwrap();
+    for absent in ["description", "added_by", "commands"] {
+        assert!(bare.get(absent).is_none(), "{absent}");
+    }
 }
 
 #[test]

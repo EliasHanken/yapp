@@ -18,7 +18,7 @@ use crate::errors;
 use crate::icons::Icon;
 use crate::message_actions::last_editable;
 use crate::shell::{Shell, input_colors};
-use crate::text_input::{Cancel, MESSAGE_ROW, Submit, TextInput};
+use crate::text_input::{Cancel, CaretMoved, MESSAGE_ROW, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
@@ -40,7 +40,7 @@ pub struct Editing {
     /// Whether the edit box, not the composer, is where you were last typing: the
     /// composer's emoji button then writes here.
     pub typing_here: bool,
-    _subs: [Subscription; 3],
+    _subs: [Subscription; 4],
 }
 
 impl Editing {
@@ -65,10 +65,12 @@ impl Shell {
         };
         // The toolbar that started this goes away with no "pointer left" to clear it.
         self.over_toolbar = None;
-        let colors = input_colors(&self.theme);
+        let (theme, colors) = (self.theme, input_colors(&self.theme));
         let body = row.body.clone();
         let input = cx.new(|cx| {
-            let mut input = TextInput::new("Edit message", colors, cx).multiline(10);
+            let mut input = TextInput::new("Edit message", colors, cx)
+                .multiline(10)
+                .formatted(crate::shell::rich_colors(&theme));
             input.set_text(body, cx);
             input
         });
@@ -78,6 +80,9 @@ impl Shell {
             }),
             cx.subscribe_in(&input, window, |this, _, _: &Cancel, window, cx| {
                 this.cancel_edit(window, cx)
+            }),
+            cx.subscribe(&input, |this, input, _: &CaretMoved, cx| {
+                this.selection_moved(&input, cx)
             }),
             cx.on_focus(&input.focus_handle(cx), window, |this, _, _| {
                 if let Some(e) = this.editing.as_mut() {
