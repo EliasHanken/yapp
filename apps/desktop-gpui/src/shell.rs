@@ -524,6 +524,7 @@ impl Shell {
             shell.ws_ix = ws;
             shell.select_channel(ch, cx);
         }
+        shell.open_landing(cx);
         shell.focus_composer(window, cx);
         let this = cx.weak_entity();
         when_painted(
@@ -734,6 +735,17 @@ impl Shell {
         cx.notify();
     }
 
+    /// Open the channel the sign-up link named, when client-core gives it: once the
+    /// workspace list is held here and only soon after signing up (beta slice 4). If it's
+    /// gone by then, the channel already open stays.
+    fn open_landing(&mut self, cx: &mut Context<Self>) {
+        if let Some(channel) = self.client.take_landing()
+            && self.known_channels().any(|c| c == channel)
+        {
+            self.select_channel(channel, cx);
+        }
+    }
+
     /// Reload the channel lists; leave the open channel if it is gone.
     fn channels_changed(&mut self, cx: &mut Context<Self>) {
         self.reload_workspaces();
@@ -749,6 +761,15 @@ impl Shell {
         } else {
             self.channel = None;
             self.list = None;
+        }
+        self.open_landing(cx);
+        let members = self
+            .modal
+            .as_ref()
+            .filter(|m| m.kind == ModalKind::Members)
+            .and_then(|m| m.view.clone().downcast::<MembersPanel>().ok());
+        if let Some(members) = members {
+            members.update(cx, |p, cx| p.channels_changed(cx));
         }
     }
 
@@ -1184,9 +1205,14 @@ impl Shell {
                 match event {
                     NewItemEvent::Dismiss => {}
                     NewItemEvent::CreatedChannel(channel) => this.select_channel(*channel, cx),
-                    NewItemEvent::OpenWorkspace(workspace) => {
+                    NewItemEvent::OpenWorkspace { workspace, landing } => {
                         if let Some(i) = this.workspaces.iter().position(|w| w.id == *workspace) {
                             this.switch_workspace(i, cx);
+                        }
+                        if let Some(channel) = *landing
+                            && this.known_channels().any(|c| c == channel)
+                        {
+                            this.select_channel(channel, cx);
                         }
                     }
                     NewItemEvent::SwitchTo(item) => this.open_new_item(item.clone(), window, cx),

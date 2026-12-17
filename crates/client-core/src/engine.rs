@@ -85,6 +85,11 @@ pub(crate) struct Shared {
     /// The server's version, from `ready`, as the app may show it; `None` until known,
     /// from older servers, or when what it sent isn't fit to show.
     pub(crate) server_version: std::sync::Mutex<Option<String>>,
+    /// Where to open first after signing up with an invite that names a channel
+    /// ([`crate::landing`]); taken once.
+    pub(crate) landing: std::sync::Mutex<Option<crate::landing::Landing>>,
+    /// The workspace list has been stored here since this session started.
+    pub(crate) directory_stored: std::sync::atomic::AtomicBool,
     /// Threads to catch up unopened: the one shown and those you're in.
     pub(crate) thread_catch_up: std::sync::Mutex<crate::threads::CatchUp>,
     /// Who is typing where, and when you last said you were.
@@ -201,6 +206,9 @@ impl Shared {
         for (channel, seq) in ahead {
             self.queue_read(channel, seq);
         }
+        // Before saying so: whoever asks for the landing on this event finds it held.
+        self.directory_stored
+            .store(true, std::sync::atomic::Ordering::Release);
         let _ = self.events.send(ClientEvent::ChannelsChanged);
         Ok(())
     }
