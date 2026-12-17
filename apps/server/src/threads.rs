@@ -321,9 +321,10 @@ pub async fn page(
 /// `thread.reply_updated`, to `threads.v1` connections only.
 pub fn updated(message: MessageDto) -> (ServerFrame, Audience) {
     let audience = Audience::of(&message);
-    let frame = match audience {
-        Audience::Everyone => ServerFrame::MessageUpdated { message },
-        Audience::Threads => ServerFrame::ThreadReplyUpdated { message },
+    let frame = if audience == Audience::Everyone {
+        ServerFrame::MessageUpdated { message }
+    } else {
+        ServerFrame::ThreadReplyUpdated { message }
     };
     (frame, audience)
 }

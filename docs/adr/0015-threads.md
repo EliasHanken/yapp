@@ -158,7 +158,7 @@ feature negotiation.
   before this were backfilled (migration 0040): their root's author and repliers follow
   them, read up to where they stood. Read marks move forward only and never
   past `last_seq`; reading doesn't follow. Changes go as `thread.state` to your own
-  `threads.v1` connections, and `GET /v1/account/threads` lists the threads you follow
+  connections that negotiated `threads.follow.v1`, and `GET /v1/account/threads` lists the threads you follow
   in channels you can read (the newest 200 by activity), each root with its summary and
   your read mark. A server with all this says `threads.follow.v1` in `ready.features`;
   apps call the new endpoints only then. The app side (unread, the Threads list,

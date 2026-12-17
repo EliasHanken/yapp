@@ -96,6 +96,8 @@ struct Conn {
     calls: bool,
     /// Negotiated `threads.v1`.
     threads: bool,
+    /// Negotiated `threads.follow.v1`.
+    thread_follows: bool,
 }
 
 /// Which of a channel's connections a frame may reach.
@@ -105,6 +107,9 @@ pub enum Audience {
     /// Only connections that negotiated `threads.v1`: a frame carrying (or about) a reply
     /// that is only in a thread, which older apps must never see (ADR-0015).
     Threads,
+    /// Only connections that negotiated `threads.follow.v1`: a `thread.state`, which an
+    /// app that speaks threads but not follows doesn't know.
+    ThreadFollows,
 }
 
 impl Audience {
@@ -120,6 +125,7 @@ impl Audience {
         match self {
             Audience::Everyone => true,
             Audience::Threads => conn.threads,
+            Audience::ThreadFollows => conn.thread_follows,
         }
     }
 }
@@ -145,6 +151,7 @@ pub struct Registration {
     pub wants_directory: bool,
     pub wants_calls: bool,
     pub wants_threads: bool,
+    pub wants_thread_follows: bool,
 }
 
 struct ConnEntry {
@@ -281,6 +288,7 @@ impl Hub {
             wants_directory,
             wants_calls,
             wants_threads,
+            wants_thread_follows,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -291,6 +299,7 @@ impl Hub {
             directory: wants_directory,
             calls: wants_calls,
             threads: wants_threads,
+            thread_follows: wants_thread_follows,
         };
         let mut out = voice::Outbox::default();
         let mut inner = self.write();

@@ -13,7 +13,7 @@ use support::{Ctx, Ws, next_matching};
 use yapp_domain::{ChannelId, ClientMessageId, MessageId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{FollowedThreadsResponse, MessageDto, ThreadStateDto};
-use yapp_protocol::version::{FEATURES_HEADER, THREADS};
+use yapp_protocol::version::{FEATURES_HEADER, THREADS, THREADS_FOLLOW};
 
 impl Ctx {
     async fn say(&self, token: &str, ch: ChannelId, text: &str) -> MessageDto {
@@ -200,9 +200,12 @@ async fn thread_state_goes_only_to_your_connections(pool: PgPool) {
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let ch = c.s.a_general;
     let root = c.say(&alice, ch, "root").await;
-    let mut bobs = c.gateway_with(&bob, &["resume.v1", THREADS]).await;
+    let follows = ["resume.v1", THREADS, THREADS_FOLLOW];
+    let mut bobs = c.gateway_with(&bob, &follows).await;
     let mut bobs_older = c.gateway(&bob).await;
-    let mut alices = c.gateway_with(&alice, &["resume.v1", THREADS]).await;
+    // Speaks threads but not follows: a thread.state would be a frame it doesn't know.
+    let mut bobs_threads_only = c.gateway_with(&bob, &["resume.v1", THREADS]).await;
+    let mut alices = c.gateway_with(&alice, &follows).await;
 
     assert_eq!(
         c.follow(&bob, ch, root.id, true).await,
@@ -240,10 +243,15 @@ async fn thread_state_goes_only_to_your_connections(pool: PgPool) {
         next_state_or_message(&mut alices).await,
         Err("after".into())
     );
-    // An app that doesn't speak threads gets none of it.
+    // An app that doesn't speak follows gets none of it.
     assert_eq!(
         next_state_or_message(&mut bobs_older).await,
         Err("after".into())
+    );
+    assert_eq!(
+        next_state_or_message(&mut bobs_threads_only).await,
+        Err("after".into()),
+        "threads.v1 without threads.follow.v1"
     );
 }
 
