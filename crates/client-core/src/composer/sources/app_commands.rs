@@ -35,7 +35,12 @@ impl ActionSource for AppCommands<'_> {
         if !offered {
             return Vec::new();
         }
-        self.commands.iter().map(app_command_action).collect()
+        let wanted = |c: &&CommandDto| cx.only_app.is_none_or(|app| c.installation_id == app);
+        self.commands
+            .iter()
+            .filter(wanted)
+            .map(app_command_action)
+            .collect()
     }
 
     fn preview(&self, action: &Action, _: &ActionContext) -> Option<Preview> {
@@ -71,21 +76,27 @@ fn command_key(command: &CommandDto) -> ActionKey {
 /// The action for `command`: in the suggestions, and in the choice between apps that
 /// share its name.
 pub fn app_command_action(command: &CommandDto) -> Action {
-    let usage = command.usage.as_deref().unwrap_or_default();
+    let usage = (command.usage.as_deref())
+        .map(str::trim)
+        .filter(|u| !u.is_empty());
     // The bot's username too: it's unique, its display name may not be.
     let bot = format!("{} · @{}", command.bot.display_name, command.bot.username);
     Action {
         key: command_key(command),
         section: Section::Apps,
-        label: format!("/{} {usage}", command.name).trim_end().to_owned(),
+        label: format!("/{}", command.name),
+        usage: usage.map(str::to_owned),
         detail: Some(command.description.clone()),
         spoken: format!(
-            "/{} {usage}, {}, from {bot}",
-            command.name, command.description
+            "/{}{}, {}, from {bot}",
+            command.name,
+            usage.map(|u| format!(" {u}")).unwrap_or_default(),
+            command.description
         ),
         keys: None,
         trailing: Some(bot),
         visual: Visual::App(command.bot.display_name.clone()),
+        heading: Some(command.bot.display_name.clone()),
         terms: vec![command.name.clone()],
         effect: Effect::UseCommand(PickedCommand::of(command)),
     }
@@ -116,14 +127,10 @@ mod tests {
         ];
         let registry = Registry::new().with(AppCommands::new(&all[..]));
         let names = |q: &str| labels(&ask(&registry, Trigger::Command, q)).join(" ");
-        assert_eq!(names("p"), "/poll <what> /pin <what>");
-        assert_eq!(names("PO"), "/poll <what>");
+        assert_eq!(names("p"), "/pin /poll", "each app's together");
+        assert_eq!(names("PO"), "/poll");
         assert_eq!(names("").matches('/').count(), 3);
-        assert_eq!(
-            names("ll"),
-            "/poll <what> /roll <what>",
-            "anywhere in the name"
-        );
+        assert_eq!(names("ll"), "/roll /poll", "anywhere in the name");
         assert_eq!(names("x"), "");
         assert_eq!(
             ask(&registry, Trigger::Palette, "ro").len(),
@@ -139,11 +146,34 @@ mod tests {
         let registry = Registry::new().with(AppCommands::new(&all[..]));
         let found = ask(&registry, Trigger::Command, "poll");
         assert_eq!(found.len(), 2, "both apps listed");
-        let other = found.get(1).expect("listed");
+        let other = found
+            .iter()
+            .find(|a| a.effect == Effect::UseCommand(PickedCommand::of(&all[1])))
+            .expect("listed");
         assert_eq!(other.trailing.as_deref(), Some("Other · @other-bot"));
         assert_eq!(other.detail.as_deref(), Some("poll things"));
-        assert_eq!(other.effect, Effect::UseCommand(PickedCommand::of(&all[1])));
-        assert_ne!(found.get(0).map(|a| &a.key), Some(&other.key));
+        assert_eq!(other.usage.as_deref(), Some("<what>"));
+        assert_eq!(other.heading.as_deref(), Some("Other"), "under its app");
+        assert_eq!(
+            found.get(0).map(|a| &a.key),
+            Some(&other.key),
+            "Other, then Poll"
+        );
+        assert_ne!(found.get(1).map(|a| &a.key), Some(&other.key));
+    }
+
+    #[test]
+    fn opened_for_one_app_only_its_commands_are_offered() {
+        let all = [command("roll", "Dice"), command("poll", "Poll")];
+        let registry = Registry::new().with(AppCommands::new(&all[..]));
+        let mut cx = in_channel();
+        cx.only_app = Some(all[1].installation_id);
+        let query = crate::composer::Query {
+            trigger: Trigger::Command,
+            text: "",
+        };
+        let found = registry.suggest(query, &cx, &Recents::default(), Scope::All);
+        assert_eq!(labels(&found), ["/poll"]);
     }
 
     #[test]

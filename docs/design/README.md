@@ -34,12 +34,16 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
 | `sidebar` | `#f7f7f8` | `#0d0e10` | Channel list |
 | `rail` | `#f0f0f2` | `#0a0b0c` | Workspace rail |
 | `panel` | `#fbfbfc` | `#16171a` | Menus, dialogs, cards |
+| `raised` | `#ffffff` | `#1a1b1f` | The composer |
+| `edge`, `edge_focus` | black 8 %, 14 % | white 7 %, 13 % | The composer's hairline, at rest and while you write |
+| `lift` | black 9 % | black 36 % | The composer's shadow while you write |
 | `line` | `#e6e6e9` | `#24262b` | Hairlines |
 | `hover` | `#efeff1` | `#1e2024` | Under the pointer |
 | `selected` | `#e9e9ec` | `#23252b` | The chosen row |
 | `text` | `#1b1c1f` | `#e7e8ea` | Body text |
 | `soft` | `#3f4249` | `#b9bcc3` | Rows not chosen, quiet icons |
 | `muted` | `#61656d` | `#8b9099` | Labels, hints, times |
+| `faint` | `#8a8e96` | `#6b707a` | A hint that only repeats what is taught elsewhere: the resting box's "/ commands" (held to 3:1) |
 | `accent` | `#6d83f2` | `#6d83f2` | Marks without words: dots, ticks, rings |
 | `accent_strong` | `#5266dc` | `#5266dc` | Fills under words: primary buttons, counts |
 | `accent_text` | `#4a5ed4` | `#8d9ef7` | Accent words: links, mentions |
@@ -61,7 +65,7 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
 
 - Spacing: 4 / 8 / 12 / 16 / 24 (`Theme::space(1..=5)`).
 - Radii: 4 (pills, hints), 6 (rows, icon buttons, buttons), 8 (menus, toasts), 10
-  (dialogs, composer).
+  (dialogs), 12 (the composer).
 - Type: 11.5 caption, 12 small, 13 body, 15 title. The UI font is the system's (SF on
   macOS, Segoe UI on Windows); we don't ship a font, to keep the app small.
 - Shell: rail 56, sidebar 236, details 264, header 44, icon buttons 28 with 15 px icons;

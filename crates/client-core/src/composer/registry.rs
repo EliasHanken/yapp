@@ -73,17 +73,33 @@ impl<'a> Registry<'a> {
                     Some(_) if query.text.is_empty() => Section::Recent,
                     _ => action.section,
                 };
-                let order = (shown, matched, recent.unwrap_or(usize::MAX), from, at);
+                // Recent picks are one list; elsewhere an action's heading splits its
+                // section (each app's commands together).
+                let heading = match shown {
+                    Section::Recent => None,
+                    _ => action.heading.clone(),
+                };
+                let order = (
+                    shown,
+                    heading,
+                    matched,
+                    recent.unwrap_or(usize::MAX),
+                    from,
+                    at,
+                );
                 ranked.push((order, action));
             }
         }
-        ranked.sort_by_key(|(order, _)| *order);
+        ranked.sort_by(|(a, _), (b, _)| a.cmp(b));
         let mut groups: Vec<Group> = Vec::new();
-        for ((section, ..), action) in ranked.into_iter().take(self.limit) {
+        for ((section, heading, ..), action) in ranked.into_iter().take(self.limit) {
             match groups.last_mut() {
-                Some(group) if group.section == section => group.actions.push(action),
+                Some(group) if group.section == section && group.heading == heading => {
+                    group.actions.push(action)
+                }
                 _ => groups.push(Group {
                     section,
+                    heading,
                     actions: vec![action],
                 }),
             }
@@ -101,7 +117,16 @@ impl<'a> Registry<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub section: Section,
+    /// Its own heading within the section (an app's name), if the section splits.
+    pub heading: Option<String>,
     pub actions: Vec<Action>,
+}
+
+impl Group {
+    /// What the list says over it: its own heading, else its section's.
+    pub fn title(&self) -> &str {
+        self.heading.as_deref().unwrap_or(self.section.title())
+    }
 }
 
 /// Ranked actions, grouped by section in [`Section::ORDER`]. Lists index them flat, in
@@ -119,7 +144,11 @@ impl Suggestions {
             return Suggestions::default();
         }
         Suggestions {
-            groups: vec![Group { section, actions }],
+            groups: vec![Group {
+                section,
+                heading: None,
+                actions,
+            }],
         }
     }
 
@@ -165,9 +194,11 @@ mod tests {
             key: ActionKey::new(source, name),
             section,
             label: name.into(),
+            usage: None,
             detail: None,
             trailing: None,
             visual: Visual::None,
+            heading: None,
             spoken: name.into(),
             keys: None,
             terms: vec![name.into()],
@@ -225,6 +256,27 @@ mod tests {
             ["Al Green", "al", "alice", "Bob Alder", "kalle"],
             "prefixes in the source's order, then the word start, then the substring"
         );
+    }
+
+    #[test]
+    fn a_heading_keeps_its_actions_together_within_their_section() {
+        let under = |name: &str, heading: &str| Action {
+            heading: Some(heading.into()),
+            ..action("app", name, Section::Apps)
+        };
+        let registry = Registry::new().with(Fixed {
+            trigger: Trigger::Command,
+            actions: vec![
+                under("roll", "Demo"),
+                under("rate", "Ratings"),
+                under("remind", "Demo"),
+                action("builtin", "reply", Section::Commands),
+            ],
+        });
+        let found = ask(&registry, Trigger::Command, "r", &Recents::default());
+        assert_eq!(labels(&found), ["reply", "roll", "remind", "rate"]);
+        let titles: Vec<&str> = found.groups().iter().map(Group::title).collect();
+        assert_eq!(titles, ["Built in", "Demo", "Ratings"]);
     }
 
     #[test]

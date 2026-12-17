@@ -90,8 +90,9 @@ impl Shell {
                     .find(|c| c.bot.id == bot && c.name == name)
                     .cloned();
                 if let Some(command) = command {
-                    // As if picked from the composer's list: the draft names it.
-                    self.use_command(ComposeTarget::Channel, Chosen::App(command), cx);
+                    // As if picked from the composer's list: the draft's chip.
+                    let chosen = Chosen::App(command);
+                    self.use_command(ComposeTarget::Channel, chosen, window, cx);
                     self.focus_composer(window, cx);
                 }
             }

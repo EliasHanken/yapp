@@ -125,11 +125,17 @@ pub struct Action {
     pub section: Section,
     /// What the list shows first: a name, `/poll <question>`, `:smile:`.
     pub label: String,
+    /// What a command takes (`[dice, such as 2d6]`), shown after its name in type.
+    pub usage: Option<String>,
     /// The quieter text beside it: `@ann`, what a command does.
     pub detail: Option<String>,
     /// At the end of the row: whose it is (an app's bot).
     pub trailing: Option<String>,
     pub visual: Visual,
+    /// The heading it's listed under within its section, when the section splits: an
+    /// app's name, so each app's commands sit together. `None` lists it under the
+    /// section's own heading.
+    pub heading: Option<String>,
     /// What assistive technology reads for it.
     pub spoken: String,
     /// The shortcut that does the same, as GPUI writes key bindings (`"mod-u"`).

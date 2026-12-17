@@ -13,11 +13,11 @@ use crate::theme::Theme;
 /// The monospace family code is set in; GPUI falls back to its own stack where it's
 /// missing.
 #[cfg(target_os = "macos")]
-const MONO: &str = "Menlo";
+pub(crate) const MONO: &str = "Menlo";
 #[cfg(target_os = "windows")]
-const MONO: &str = "Consolas";
+pub(crate) const MONO: &str = "Consolas";
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-const MONO: &str = "DejaVu Sans Mono";
+pub(crate) const MONO: &str = "DejaVu Sans Mono";
 
 /// The colours formatted text is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -14,6 +14,7 @@ use gpui::{
 use std::path::PathBuf;
 
 use yapp_client_core::ClientHandle;
+use yapp_client_core::commands::command_being_typed;
 use yapp_client_core::emoji::{self, Emoji, Group, SkinTone, TONES};
 use yapp_domain::{ChannelId, MessageId, ReactionEmoji};
 use yapp_protocol::http::{GifDto, StickerDto};
@@ -725,9 +726,22 @@ impl Shell {
         if self.form_typed(target, cx) {
             return;
         }
+        // A finished command name becomes a chip: the input's change from that does
+        // the rest.
+        if self.chip_typed_command(target, cx) {
+            return;
+        }
         let Some((text, cursor)) = self.composer_text(target, cx) else {
             return;
         };
+        if let Some(composer) = self.composer_mut(target) {
+            composer.typo_asked = false;
+            // The + menu's `/` for one app lasts while its name is being typed.
+            if composer.command().is_some() || command_being_typed(&text).is_none() {
+                composer.only_app = None;
+            }
+        }
+        self.refresh_command_hint(target, cx);
         if let Some((range, found)) = emoji::closed_shortcode_at(&text, cursor) {
             let typed = emoji::in_tone(found, self.client.skin_tone()).as_str();
             if let Some(composer) = self.composer_mut(target) {
@@ -738,12 +752,16 @@ impl Shell {
             }
             return;
         }
-        // Each composer's draft is kept; others are told you're typing in the channel.
-        if !self.keep_draft(target, &text, cx) {
+        // Each composer's draft is kept (a command's name in front, if it's a chip);
+        // others are told you're typing in the channel.
+        let draft = (self.composer(target))
+            .map(|c| c.draft_text(cx))
+            .unwrap_or_default();
+        if !self.keep_draft(target, &draft, cx) {
             return;
         }
         if target == ComposeTarget::Channel {
-            self.tell_typing(&text);
+            self.tell_typing(&draft);
         }
         self.suggest(target, &text, cursor, cx);
     }

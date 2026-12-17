@@ -13,6 +13,8 @@
 //! - message inputs can be [formatted](TextInput::formatted): bold, italic, code and
 //!   links show as they will look, markers dimmed, and ⌘B ⌘I ⌘E ⌘K toggle them on a
 //!   selection ([`TextInput::format`]);
+//! - a faint [ghost](TextInput::set_ghost) after the text (a command's usage), and
+//!   ⌫ at the very start reported to an owner that asks ([`BackspaceAtStart`]);
 //! - a public API ([`TextInput::new`], [`TextInput::text`], [`TextInput::clear`]);
 //! - the demo wrapper and its `main` are removed.
 
@@ -86,6 +88,9 @@ pub struct CaretMoved;
 pub struct Navigate(pub ListKey);
 /// Images or files were pasted into an input that [accepts files](TextInput::accepts_files).
 pub struct PastedFiles(pub Vec<PastedFile>);
+/// ⌫ with the caret at the very start and nothing selected, in an input whose owner
+/// [asked](TextInput::set_reports_start) (a command's chip sits before the text).
+pub struct BackspaceAtStart;
 
 /// One thing pasted that is a file rather than text.
 #[derive(Debug, Clone, PartialEq)]
@@ -186,6 +191,7 @@ impl EventEmitter<Changed> for TextInput {}
 impl EventEmitter<CaretMoved> for TextInput {}
 impl EventEmitter<EmptyUp> for TextInput {}
 impl EventEmitter<PastedFiles> for TextInput {}
+impl EventEmitter<BackspaceAtStart> for TextInput {}
 
 pub struct TextInput {
     colors: InputColors,
@@ -214,6 +220,10 @@ pub struct TextInput {
     a11y_runs: a11y::RunIds,
     /// A message input: formatting shows as it will look, in these colours.
     formatting: Option<RichColors>,
+    /// Faint words after the text (in place of the placeholder while it's empty).
+    ghost: Option<SharedString>,
+    /// ⌫ at the very start goes to the owner ([`BackspaceAtStart`]).
+    reports_start: bool,
 }
 
 impl TextInput {
@@ -335,6 +345,10 @@ impl TextInput {
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             let prev = self.previous_boundary(self.cursor_offset());
+            if self.cursor_offset() == prev && self.reports_start && self.marked_range.is_none() {
+                cx.emit(BackspaceAtStart);
+                return;
+            }
             if self.cursor_offset() == prev {
                 window.play_system_bell();
                 return;
@@ -579,6 +593,8 @@ impl TextInput {
             a11y_runs: Default::default(),
             list_open: false,
             formatting: None,
+            ghost: None,
+            reports_start: false,
         }
     }
 
@@ -638,6 +654,21 @@ impl TextInput {
     pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.placeholder = text.into();
         cx.notify();
+    }
+
+    /// Faint words after the text, or in place of the placeholder while it's empty:
+    /// what a command takes, after what's typed of it. `None` takes them away.
+    pub fn set_ghost(&mut self, ghost: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.ghost != ghost {
+            self.ghost = ghost;
+            cx.notify();
+        }
+    }
+
+    /// Whether ⌫ at the very start goes to the owner ([`BackspaceAtStart`]) instead of
+    /// the bell.
+    pub fn set_reports_start(&mut self, reports: bool) {
+        self.reports_start = reports;
     }
 
     /// Password mode: bullets on screen, no copy or cut.
@@ -708,6 +739,29 @@ impl TextInput {
     /// Type `text` at the cursor, replacing any selection.
     pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
         self.replace(self.selected_range.clone(), text, cx)
+    }
+
+    /// Put `open` before and `close` after the selection (or the caret), the caret then
+    /// after what was selected, between them: a code block's fences. Not while the IME
+    /// composes.
+    pub fn insert_pair(&mut self, open: &str, close: &str, cx: &mut Context<Self>) {
+        if self.marked_range.is_some() {
+            return;
+        }
+        let range = self.selected_range.clone();
+        let Some(inner) = self.content.get(range.clone()) else {
+            return;
+        };
+        let wrapped = format!("{open}{inner}{close}");
+        let caret = range.start + open.len() + inner.len();
+        let Some((content, _)) = crate::text_model::splice(&self.content, range, &wrapped) else {
+            return;
+        };
+        self.content = content.into();
+        self.selected_range = caret..caret;
+        self.selection_reversed = false;
+        cx.emit(Changed);
+        cx.notify();
     }
 
     /// Replace `range` (byte offsets) with `text`, cursor after it, as if typed. Not
@@ -958,13 +1012,19 @@ struct PrepaintState {
     content_height: Pixels,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
+    /// The ghost after the text, shaped, and where it starts in content coordinates.
+    ghost: Option<(gpui::ShapedLine, Point<Pixels>)>,
 }
 
-/// What the input displays: its text (bullets for a password), or the placeholder when
-/// empty.
+/// The room between the end of the text and its ghost.
+const GHOST_GAP: f32 = 8.0;
+
+/// What the input displays: its text (bullets for a password), or the placeholder (its
+/// ghost, if it has one) when empty.
 fn display(input: &TextInput) -> (SharedString, Hsla) {
     if input.content.is_empty() {
-        (input.placeholder.clone(), input.colors.placeholder)
+        let shown = input.ghost.clone().unwrap_or(input.placeholder.clone());
+        (shown, input.colors.placeholder)
     } else if let Some(mask) = input.mask() {
         (mask.text().into(), input.colors.text)
     } else {
@@ -1065,13 +1125,15 @@ impl Element for TextElement {
             marked_range.as_ref(),
         );
         let wrap = multiline.then_some(bounds.size.width);
-        let (lines, content_height) = lay_out(text, &runs, wrap, TextMetrics::of(window), window);
+        let metrics = TextMetrics::of(window);
+        let (lines, content_height) = lay_out(text, &runs, wrap, metrics, window);
         let line_height = window.line_height();
         let layout = Layout {
             lines,
             line_height,
             height: content_height,
         };
+        let ghost = ghost_after(input, &layout, bounds.size.width, metrics, window);
 
         // Keep the cursor in view when the text is taller than the input.
         let cursor_pos = layout.position_for(cursor);
@@ -1106,6 +1168,7 @@ impl Element for TextElement {
             content_height,
             cursor,
             selections,
+            ghost,
         }
     }
 
@@ -1139,6 +1202,10 @@ impl Element for TextElement {
                     laid.line
                         .paint(origin, line_height, gpui::TextAlign::Left, None, window, cx);
             }
+            if let Some((ghost, at)) = prepaint.ghost.take() {
+                let origin = point(bounds.left() + at.x, bounds.top() + at.y - scroll);
+                let _ = ghost.paint(origin, line_height, gpui::TextAlign::Left, None, window, cx);
+            }
             if focus_handle.is_focused(window)
                 && let Some(cursor) = prepaint.cursor.take()
             {
@@ -1157,6 +1224,34 @@ impl Element for TextElement {
         });
     }
 }
+/// The input's ghost after its text, shaped, and where it goes: on the text's last row,
+/// a little after its end, if it fits there. While the input is empty the ghost is its
+/// placeholder instead ([`display`]).
+fn ghost_after(
+    input: &TextInput,
+    layout: &Layout,
+    width: Pixels,
+    metrics: TextMetrics,
+    window: &mut Window,
+) -> Option<(gpui::ShapedLine, Point<Pixels>)> {
+    let ghost = input.ghost.clone()?;
+    if input.content.is_empty() || input.masked {
+        return None;
+    }
+    let end = layout.position_for(input.shown(input.content.len()));
+    let runs = runs_for(
+        ghost.len(),
+        window.text_style().font(),
+        input.colors.placeholder,
+        None,
+    );
+    let shaped = window
+        .text_system()
+        .shape_line(ghost, metrics.font_size, &runs, None);
+    let x = end.x + px(GHOST_GAP);
+    (x + shaped.width <= width).then_some((shaped, point(x, end.y)))
+}
+
 impl TextInput {
     /// `TextInput`, and `multiline`, `formatting` and `selected` when they apply.
     fn key_context(&self) -> gpui::KeyContext {
@@ -1325,6 +1420,79 @@ mod tests {
         });
         cx.simulate_keystrokes(keys);
         heard.take()
+    }
+
+    #[gpui::test]
+    fn backspace_at_the_start_goes_to_an_owner_that_asks(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (input, cx) = show(cx, |cx| {
+            TextInput::new("Message", colors(), cx)
+                .multiline(5)
+                .with_text("2d6")
+        });
+        cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
+        let heard = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = heard.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&input, move |_, _: &BackspaceAtStart, _| {
+                count.set(count.get() + 1)
+            })
+        });
+        cx.simulate_keystrokes("home backspace");
+        assert_eq!(heard.get(), 0, "not asked: only the bell");
+        input.update(cx, |i, _| i.set_reports_start(true));
+        cx.simulate_keystrokes("end backspace");
+        assert_eq!(input.read_with(cx, |i, _| i.text().to_owned()), "2d");
+        assert_eq!(heard.get(), 0, "not at the start");
+        cx.simulate_keystrokes("home backspace");
+        assert_eq!(heard.get(), 1);
+        assert_eq!(
+            input.read_with(cx, |i, _| i.text().to_owned()),
+            "2d",
+            "untouched"
+        );
+    }
+
+    #[gpui::test]
+    fn a_pair_goes_around_the_selection_or_the_caret(cx: &mut TestAppContext) {
+        let (input, cx) = show(cx, |cx| {
+            TextInput::new("Message", colors(), cx).with_text("say hi")
+        });
+        input.update(cx, |i, cx| {
+            i.selected_range = 4..6;
+            i.insert_pair("```\n", "\n```", cx);
+        });
+        input.read_with(cx, |i, _| {
+            assert_eq!(i.text(), "say ```\nhi\n```");
+            assert_eq!(i.cursor(), "say ```\nhi".len(), "after what was selected");
+        });
+        input.update(cx, |i, cx| {
+            i.selected_range = 0..0;
+            i.insert_pair("**", "**", cx);
+        });
+        input.read_with(cx, |i, _| {
+            assert!(i.text().starts_with("****say"));
+            assert_eq!(i.cursor(), 2, "between them");
+        });
+    }
+
+    #[gpui::test]
+    fn an_empty_input_shows_its_ghost_instead_of_its_placeholder(cx: &mut TestAppContext) {
+        let (input, cx) = show(cx, |cx| TextInput::new("Message", colors(), cx));
+        input.read_with(cx, |i, _| assert_eq!(display(i).0, "Message"));
+        input.update(cx, |i, cx| {
+            i.set_ghost(Some("dice, such as 2d6".into()), cx)
+        });
+        input.read_with(cx, |i, _| assert_eq!(display(i).0, "dice, such as 2d6"));
+        input.update(cx, |i, cx| i.set_text("2d", cx));
+        input.read_with(cx, |i, _| {
+            assert_eq!(display(i).0, "2d", "then after the text")
+        });
+        input.update(cx, |i, cx| {
+            i.set_text("", cx);
+            i.set_ghost(None, cx);
+        });
+        input.read_with(cx, |i, _| assert_eq!(display(i).0, "Message"));
     }
 
     fn rich() -> RichColors {

@@ -63,7 +63,8 @@ impl MenuState {
         }
     }
 
-    /// The menu opened: its keys work from now on, starting with nothing highlighted.
+    /// The menu opened: its keys work from now on, starting with nothing highlighted
+    /// (and nothing drawn lit: the first Down lights the first entry).
     pub fn opened(&mut self, window: &mut Window, cx: &mut App) {
         self.model.reset();
         window.focus(&self.focus, cx);
@@ -92,6 +93,7 @@ pub struct MenuItem<A> {
     glyph: Option<Icon>,
     lead: Option<AnyElement>,
     keys: Option<&'static str>,
+    hint: Option<SharedString>,
     checked: Option<bool>,
     danger: bool,
     enabled: bool,
@@ -106,6 +108,7 @@ impl<A> MenuItem<A> {
             glyph: None,
             lead: None,
             keys: None,
+            hint: None,
             checked: None,
             danger: false,
             enabled: true,
@@ -131,9 +134,15 @@ impl<A> MenuItem<A> {
     }
 
     /// The shortcut that does the same, as GPUI writes key bindings (`"mod-z"`).
-    #[allow(dead_code)] // First used by the right-click menus (#144).
     pub fn shortcut(mut self, keys: &'static str) -> Self {
         self.keys = Some(keys);
+        self
+    }
+
+    /// Quiet words at the end that teach the fast way, where it isn't a key: a
+    /// command (`/poll`), what to type (`` ``` ``).
+    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.hint = Some(hint.into());
         self
     }
 
@@ -359,7 +368,9 @@ fn item_row<A>(item: MenuItem<A>, id: SharedString, lit: bool, t: &Theme) -> Sta
         .text_size(px(t.size.body))
         .text_color(words)
         .map(|d| match item.enabled {
-            true => d.cursor_pointer().hover(|s| s.bg(c.hover)),
+            // The pointer moves the highlight (its on_hover), so there's no hover
+            // style of its own: one row is ever drawn lit, the one Enter takes.
+            true => d.cursor_pointer(),
             // GPUI has no disabled state for an element; AccessKit's lets screen readers
             // say the item can't be chosen now rather than skip it.
             false => d
@@ -389,13 +400,19 @@ fn item_row<A>(item: MenuItem<A>, id: SharedString, lit: bool, t: &Theme) -> Sta
                         .child(detail)
                 })),
         )
-        .children(item.keys.map(|keys| {
-            div()
-                .flex_none()
-                .text_size(px(t.size.caption))
-                .text_color(c.muted)
-                .child(shortcut::label(keys))
-        }))
+        .children(
+            (item
+                .keys
+                .map(|keys| SharedString::from(shortcut::label(keys))))
+            .or(item.hint)
+            .map(|hint| {
+                div()
+                    .flex_none()
+                    .text_size(px(t.size.caption))
+                    .text_color(c.muted)
+                    .child(hint)
+            }),
+        )
         .when(item.checked == Some(true), |d| {
             d.child(icon(Icon::Check, 14.0, c.accent))
         })
@@ -505,6 +522,24 @@ mod tests {
                 MenuEvent::Dismissed,
             ]
         );
+    }
+
+    /// What's drawn lit is what the keys are on: nothing when it opens (the pointer
+    /// resting over an entry doesn't light it either; there's no hover style), so the
+    /// first Down lights the first entry, and the next moves on from it.
+    #[gpui::test]
+    fn an_opened_menu_lights_nothing_until_the_first_key(cx: &mut TestAppContext) {
+        let (cx, heard) = open(cx);
+        let lit = |cx: &mut VisualTestContext| {
+            let tree = a11y_tree::tree(cx);
+            let active = tree.active.clone()?;
+            tree.nodes.iter().find(|n| n.key == active)?.label.clone()
+        };
+        assert_eq!(lit(cx), None);
+        cx.simulate_keystrokes("down");
+        assert_eq!(lit(cx).as_deref(), Some("Copy text"));
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(*heard.borrow(), [MenuEvent::Chose("delete")]);
     }
 
     #[gpui::test]

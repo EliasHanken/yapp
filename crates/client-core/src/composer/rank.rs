@@ -38,6 +38,28 @@ pub fn best_match<S: AsRef<str>>(query: &str, terms: &[S]) -> Option<MatchKind> 
         .min()
 }
 
+/// How much of `term`'s start `query` typed, in bytes of `term` (case ignored), to show
+/// it lit: 2 for `ro` in `Roll`, 0 when `term` doesn't start with it.
+pub fn typed_prefix(query: &str, term: &str) -> usize {
+    let mut typed = query.chars().flat_map(char::to_lowercase);
+    let mut end = 0;
+    let mut chars = term.char_indices();
+    loop {
+        let Some(want) = typed.next() else {
+            return end;
+        };
+        let Some((at, got)) = chars.next() else {
+            return 0;
+        };
+        let mut lower = got.to_lowercase();
+        // A letter that lowercases to several is matched whole or not at all.
+        if lower.next() != Some(want) || lower.next().is_some() {
+            return 0;
+        }
+        end = at + got.len_utf8();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,6 +83,16 @@ mod tests {
     #[test]
     fn an_empty_query_matches_everything_as_a_prefix() {
         assert_eq!(match_kind("", "anything"), Some(MatchKind::Prefix));
+    }
+
+    #[test]
+    fn the_typed_start_of_a_name_is_measured_to_light_it() {
+        assert_eq!(typed_prefix("r", "roll"), 1);
+        assert_eq!(typed_prefix("RO", "roll"), 2);
+        assert_eq!(typed_prefix("", "roll"), 0);
+        assert_eq!(typed_prefix("ll", "roll"), 0, "not its start");
+        assert_eq!(typed_prefix("rolls", "roll"), 0, "longer than it");
+        assert_eq!(typed_prefix("é", "école"), "é".len());
     }
 
     #[test]

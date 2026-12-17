@@ -256,7 +256,7 @@ impl Shell {
         match action.effect {
             Effect::UseCommand(picked) => {
                 if let Some(command) = Chosen::find(&picked, self.commands_in(target)) {
-                    self.use_command(target, command, cx);
+                    self.use_command(target, command, window, cx);
                 }
             }
             Effect::Insert(text) => self.insert_in_composer(target, &text, cx),
@@ -312,7 +312,7 @@ impl Shell {
     }
 
     /// "@" at the caret, so the list of people opens.
-    fn start_mention(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+    pub(crate) fn start_mention(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
         let Some(composer) = self.composer(target) else {
             return;
         };

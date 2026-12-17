@@ -103,6 +103,11 @@ impl Suggesting {
         })
     }
 
+    /// Whether it lists commands for a `/name` being typed (or to choose between).
+    pub fn for_command(&self) -> bool {
+        self.session.trigger == Trigger::Command
+    }
+
     /// Whether this is a choice the person must make (see [`Suggesting::choice`]).
     pub fn choosing(&self) -> bool {
         self.choosing

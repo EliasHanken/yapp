@@ -19,11 +19,17 @@ const SOURCE: &str = "builtin-command";
 
 impl ActionSource for BuiltinCommands<'_> {
     fn actions(&self, query: Query<'_>, cx: &ActionContext) -> Vec<Action> {
-        let offered = query.trigger == Trigger::Command && !matches!(cx.chip, Some(Chip::Edit(_)));
+        let offered = query.trigger == Trigger::Command
+            && !matches!(cx.chip, Some(Chip::Edit(_)))
+            && cx.only_app.is_none();
         if !offered {
             return Vec::new();
         }
-        self.commands.iter().map(builtin_command_action).collect()
+        let here = |b: &&BuiltinCommand| b.in_threads || !cx.in_thread();
+        (self.commands.iter())
+            .filter(here)
+            .map(builtin_command_action)
+            .collect()
     }
 }
 
@@ -34,9 +40,11 @@ pub fn builtin_command_action(command: &BuiltinCommand) -> Action {
         key: ActionKey::new(SOURCE, command.name),
         section: Section::Commands,
         label: format!("/{}", command.name),
+        usage: (!command.usage.is_empty()).then(|| command.usage.to_owned()),
         detail: Some(command.description.to_owned()),
         trailing: None,
         visual: Visual::Symbol(symbol(command)),
+        heading: None,
         spoken: format!("/{}, {}, built in", command.name, command.description),
         keys: None,
         terms: vec![command.name.to_owned()],
@@ -47,6 +55,7 @@ pub fn builtin_command_action(command: &BuiltinCommand) -> Action {
 fn symbol(command: &BuiltinCommand) -> Symbol {
     match command.name {
         "poll" => Symbol::Poll,
+        "gif" => Symbol::Gif,
         _ => Symbol::Edit,
     }
 }
@@ -73,7 +82,7 @@ mod tests {
     fn poll_is_listed_under_built_in_with_no_apps_at_all() {
         let none = [];
         let found = ask(&registry(&none), Trigger::Command, "");
-        assert_eq!(labels(&found), ["/poll"]);
+        assert_eq!(labels(&found), ["/poll", "/gif"]);
         let group = &found.groups()[0];
         assert_eq!(group.section.title(), "Built in");
         let poll = found.get(0).expect("listed");
@@ -98,7 +107,8 @@ mod tests {
     fn an_apps_poll_is_listed_beside_it_under_its_app() {
         let apps = [command("poll", "Poll")];
         let found = ask(&registry(&apps), Trigger::Command, "poll");
-        assert_eq!(labels(&found), ["/poll", "/poll <what>"]);
+        assert_eq!(labels(&found), ["/poll", "/poll"]);
+        assert_eq!(found.groups()[1].title(), "Poll", "under its app");
         assert_eq!(
             found.get(1).and_then(|a| a.trailing.as_deref()),
             Some("Poll · @poll-bot")
@@ -106,7 +116,7 @@ mod tests {
     }
 
     #[test]
-    fn poll_is_offered_in_threads_but_not_in_an_edit() {
+    fn poll_is_offered_in_threads_gif_is_not_and_neither_in_an_edit() {
         let none = [];
         let registry = registry(&none);
         let query = Query {
@@ -128,7 +138,11 @@ mod tests {
                 .suggest(query, cx, &Recents::default(), Scope::All)
                 .len()
         };
-        assert_eq!(found(&thread), 1);
+        assert_eq!(found(&thread), 1, "only /poll");
+        assert_eq!(found(&in_channel()), 2);
         assert_eq!(found(&editing), 0);
+        let mut one_app = in_channel();
+        one_app.only_app = Some(yapp_domain::InstallationId::new());
+        assert_eq!(found(&one_app), 0, "opened for an app's commands");
     }
 }

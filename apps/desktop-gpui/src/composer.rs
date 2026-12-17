@@ -1,18 +1,21 @@
 //! Composer: validates locally, queues text through client-core or sends a draft with
 //! files or a GIF at once, shows errors and delivery hints. Its state is client-core's
-//! composer model (#165); its look is C2: a slim line at rest, a framed draft with a
-//! footer of working keys while you write. Delivery state of sent messages is shown on
-//! the rows themselves.
+//! composer model (#165); its look is "Composer, ours" (M3 slice 11): a raised surface
+//! with a hairline that brightens while you write, no coloured ring. At rest one line;
+//! while you write, the reply line, the text, the files and one row of tools
+//! (`composer_tools.rs`), or a command's chip and who answers it (`command_chip.rs`).
+//! Delivery state of sent messages is shown on the rows themselves.
 
 use gpui::{
-    App, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
+    Role, StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
 use yapp_client_core::SendOptions;
 use yapp_client_core::cache::Timeline;
+use yapp_client_core::commands::{PickedCommand, command_text};
 use yapp_client_core::composer::{Chip, ChipMessage, Composer, Suggesting};
 use yapp_client_core::gifs::GifMessage;
-use yapp_domain::{ChannelId, MessageBody, MessageId};
+use yapp_domain::{ChannelId, InstallationId, MessageBody, MessageId};
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -41,9 +44,15 @@ pub(crate) enum ComposeTarget {
 pub(crate) struct ComposerState {
     pub(crate) input: Entity<TextInput>,
     /// The draft. Its list is set through [`ComposerState::show`], so the input knows.
+    /// Its command, when its name became a chip, is which one exactly (two apps may
+    /// share a name): set through [`ComposerState::use_command`].
     model: Composer,
-    /// The command picked from those suggestions: which app's, since two may share a name.
-    pub(crate) picked_command: Option<yapp_client_core::commands::PickedCommand>,
+    /// Enter was pressed on a `/name` nothing here has: the line saying so shows even
+    /// while the name is still being typed. Gone with the next change.
+    pub(crate) typo_asked: bool,
+    /// The + menu opened `/` for this app: only its commands are suggested, while the
+    /// draft is a `/name` being typed.
+    pub(crate) only_app: Option<InstallationId>,
     /// A draft just put in it, so its change isn't taken for typing.
     pub(crate) restored_draft: Option<String>,
     /// Saves its draft after a pause in typing.
@@ -62,7 +71,8 @@ impl ComposerState {
         ComposerState {
             input,
             model: Composer::default(),
-            picked_command: None,
+            typo_asked: false,
+            only_app: None,
             restored_draft: None,
             draft_save: None,
             form_for: Default::default(),
@@ -78,6 +88,47 @@ impl ComposerState {
     /// The draft, to change its chip or files. Its list goes through [`Self::show`].
     pub(crate) fn model_mut(&mut self) -> &mut Composer {
         &mut self.model
+    }
+
+    /// The command the draft uses, if its name is a chip.
+    pub(crate) fn command(&self) -> Option<&PickedCommand> {
+        self.model.command()
+    }
+
+    /// The draft as it's sent and kept: with a command, its `/name` before the text.
+    pub(crate) fn draft_text(&self, cx: &App) -> String {
+        let text = self.input.read(cx).text();
+        match self.model.command() {
+            Some(command) => command_text(&command.name, text),
+            None => text.to_owned(),
+        }
+    }
+
+    /// Whether there's nothing in it to send or keep: no text, no command.
+    pub(crate) fn is_blank(&self, cx: &App) -> bool {
+        self.model.command().is_none() && self.input.read(cx).text().is_empty()
+    }
+
+    /// Use `command`, its name a chip before the text, which becomes `args`. ⌫ at the
+    /// text's start then turns the chip back into text.
+    pub(crate) fn use_command(&mut self, command: PickedCommand, args: &str, cx: &mut App) {
+        self.only_app = None;
+        self.model.set_command(Some(command));
+        self.sync_list_open(cx);
+        let args = args.to_owned();
+        self.input.update(cx, |input, cx| {
+            input.set_reports_start(true);
+            input.set_text(args, cx);
+        });
+    }
+
+    /// The command is gone (sent, cancelled, back to text): the input is plain again.
+    pub(crate) fn drop_command(&mut self, cx: &mut App) {
+        self.model.set_command(None);
+        self.input.update(cx, |input, cx| {
+            input.set_reports_start(false);
+            input.set_ghost(None, cx);
+        });
     }
 
     /// The message its next send answers.
@@ -239,7 +290,7 @@ impl Shell {
         if self.composer.model().form().is_some() {
             return self.submit_form(ComposeTarget::Channel, window, cx);
         }
-        let draft = self.composer.input.read(cx).text().to_string();
+        let draft = self.composer.draft_text(cx);
         let Some(text) = self.command_or_message(ComposeTarget::Channel, &draft, window, cx) else {
             return;
         };
@@ -443,10 +494,10 @@ impl Shell {
         }
     }
 
-    /// The channel's composer (C2): at rest one slim line (⌘J, the placeholder,
-    /// "Scheduled (n)" while you have some, a quiet hint); while you write, a frame with a focus ring holding the reply line, the text,
-    /// the files and a footer of keys that work here, "Draft saved" and Send. The ⌘J
-    /// palette opens above it.
+    /// The channel's composer: at rest one line (⌘J, the placeholder, "Scheduled (n)"
+    /// while you have some, a faint "/ commands"); while you write, the reply line, the
+    /// text, the files and one row of tools, or a command's chip and who answers it.
+    /// The ⌘J palette and the suggestion lists open above it.
     pub(crate) fn render_composer(
         &self,
         window: &mut Window,
@@ -459,8 +510,8 @@ impl Shell {
         let writing = Open {
             focused,
             palette: self.actions.is_some(),
-            send_menu: self.send_menu.is_open(),
-            text: !self.composer.input.read(cx).text().is_empty(),
+            send_menu: self.send_menu.is_open() || self.add_menu.is_open(),
+            text: !self.composer.is_blank(cx),
             extras: model.chip().is_some()
                 || model.form().is_some()
                 || !model.attachments().is_empty(),
@@ -486,26 +537,26 @@ impl Shell {
                 .child(match self.render_form(ComposeTarget::Channel, cx) {
                     Some(form) => form,
                     None => div()
-                        .px(Theme::space(3))
-                        .py(px(10.0))
-                        .line_height(px(MESSAGE_ROW))
-                        .child(self.composer.input.clone())
+                        .pt(px(13.0))
+                        .pb(px(6.0))
+                        .px(px(14.0))
+                        .child(self.render_text_row(ComposeTarget::Channel))
                         .into_any_element(),
                 })
                 .when(!model.attachments().is_empty(), |d| {
                     d.child(self.render_pending_files(cx))
                 })
                 .when(model.form().is_none(), |d| {
-                    d.child(self.render_composer_footer(cx))
+                    d.child(self.render_composer_strip(cx))
                 })
         } else {
             frame
-                .h(px(44.0))
-                .pl(px(6.0))
+                .h(px(46.0))
+                .pl(px(7.0))
                 .pr(px(10.0))
                 .flex_row()
                 .items_center()
-                .gap(Theme::space(2))
+                .gap(px(10.0))
                 .child(actions_button(&t, cx))
                 .child(
                     div()
@@ -520,8 +571,8 @@ impl Shell {
                     div()
                         .flex_none()
                         .text_size(px(t.size.caption))
-                        .text_color(c.muted)
-                        .child(format!("/ commands · {} actions", shortcut::label("mod-j"))),
+                        .text_color(c.faint)
+                        .child("/ commands"),
                 )
         };
         div()
@@ -546,66 +597,17 @@ impl Shell {
             }))
     }
 
-    /// Under the text: the keys that work here, "Draft saved" once the draft is kept,
-    /// and Send.
-    fn render_composer_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = self.theme;
-        let c = t.colors;
-        let saved = self
-            .timeline_of(ComposeTarget::Channel)
-            .is_some_and(|timeline| {
-                let text = self.composer.input.read(cx).text();
-                !text.is_empty() && self.drafts.is_saved(timeline, text)
-            });
-        let hint = |id: &'static str, keys: &str, what: &str| {
-            div()
-                .id(id)
-                .role(Role::Button)
-                .flex()
-                .gap(Theme::space(1))
-                .cursor_pointer()
-                .hover(|s| s.text_color(c.soft))
-                .child(div().text_color(c.soft).child(shortcut::label(keys)))
-                .child(what.to_owned())
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(Theme::space(3))
-            .pl(Theme::space(3))
-            .pr(Theme::space(2))
-            .py(px(7.0))
-            .border_t_1()
-            .border_color(c.line)
-            .text_size(px(t.size.caption))
-            .text_color(c.muted)
-            .child(
-                hint("composer-actions", "mod-j", "actions")
-                    .aria_label("Actions")
-                    .on_click(cx.listener(|this, click, window, cx| {
-                        this.actions_button(click, window, cx)
-                    })),
-            )
-            .child(
-                hint("composer-attach", "mod-u", "attach")
-                    .aria_label("Attach files")
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(Theme::space(1))
-                    .child(
-                        div()
-                            .text_color(c.soft)
-                            .child(shortcut::label("shift-enter")),
-                    )
-                    .child("new line"),
-            )
-            .child(div().flex_1())
-            .when(saved, |d| d.child("Draft saved"))
-            .children(self.render_scheduled_pill(cx))
-            .child(self.render_send_split(cx))
+    /// The row at the foot of the channel's open composer: what's wrong with a
+    /// `/name`, else a command's "who answers" and Run, else the tools and Send.
+    fn render_composer_strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let target = ComposeTarget::Channel;
+        if let Some(typo) = self.render_typo_line(target, cx) {
+            return typo;
+        }
+        if let Some(strip) = self.render_command_strip(cx) {
+            return strip;
+        }
+        self.render_tool_row(cx)
     }
 }
 
@@ -616,9 +618,10 @@ struct Open {
     focused: bool,
     /// The ⌘J palette is open over it.
     palette: bool,
-    /// Its Send menu is open: the menu hangs off the footer, so the footer must show.
+    /// One of its menus is open (Send ▾, +): a menu hangs off its tool row, so the row
+    /// must show.
     send_menu: bool,
-    /// There's text in it.
+    /// There's text in it, or a command.
     text: bool,
     /// A reply line, a command form or files.
     extras: bool,
@@ -630,38 +633,50 @@ impl Open {
     }
 }
 
-/// The composer's frame: the panel, a hairline, and while focused the accent ring with
-/// its glow.
+/// The composer's frame: a raised surface with 12 px corners and a hairline; while
+/// you write in it the hairline brightens and a soft shadow lifts it. No coloured ring:
+/// colour lives in the caret and Send.
 pub(crate) fn frame(t: &Theme, focused: bool) -> gpui::Div {
     let c = t.colors;
     div()
         .flex()
         .flex_col()
-        .rounded(px(t.radius.lg))
+        .rounded(px(t.radius.xl))
         .border_1()
-        .bg(c.panel)
-        .text_size(px(t.size.body))
+        .bg(c.raised)
+        .text_size(px(COMPOSER_TEXT))
         .map(|d| match focused {
-            true => d.border_color(c.focus_ring).shadow(vec![gpui::BoxShadow {
-                color: c.focus_glow,
-                offset: gpui::point(px(0.0), px(0.0)),
-                blur_radius: px(0.0),
-                spread_radius: px(3.0),
+            true => d.border_color(c.edge_focus).shadow(vec![gpui::BoxShadow {
+                color: c.lift,
+                offset: gpui::point(px(0.0), px(10.0)),
+                blur_radius: px(28.0),
+                spread_radius: px(0.0),
                 inset: false,
             }]),
-            false => d.border_color(c.line),
+            false => d.border_color(c.edge),
         })
 }
 
-/// The ⌘J button at the start of the composer at rest: the actions palette.
-fn actions_button(t: &Theme, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+/// The size of what you write in the composer: a step up from the 13 px of the page,
+/// so writing has room.
+pub(crate) const COMPOSER_TEXT: f32 = 14.0;
+
+/// The ⌘J button, at the start of the composer at rest and of its tool row: the
+/// actions palette.
+pub(crate) fn actions_button(t: &Theme, cx: &mut Context<Shell>) -> gpui::Stateful<gpui::Div> {
     let c = t.colors;
     div()
         .id("composer-actions-button")
         .role(Role::Button)
         .aria_label("Actions")
+        .map(crate::ui::focus::reachable)
+        .tooltip(crate::ui::tooltip::Tooltip::with_keys(
+            "Actions",
+            Some("mod-j"),
+            *t,
+        ))
         .flex_none()
-        .h(px(30.0))
+        .h(px(28.0))
         .px(Theme::space(2))
         .flex()
         .items_center()
@@ -677,31 +692,33 @@ fn actions_button(t: &Theme, cx: &mut Context<Shell>) -> impl IntoElement + use<
         .on_click(cx.listener(|this, click, window, cx| this.actions_button(click, window, cx)))
 }
 
-/// Send, with its key.
-pub(crate) fn send_button(t: &Theme) -> gpui::Stateful<gpui::Div> {
+/// The labelled half of the split at the end of the tool row: `Send ↵`, or `Run ↵`
+/// for a command.
+pub(crate) fn send_button(label: &'static str, t: &Theme) -> gpui::Stateful<gpui::Div> {
     let c = t.colors;
     div()
         .id("send")
         .role(Role::Button)
-        .aria_label("Send")
+        .aria_label(label)
+        .map(crate::ui::focus::reachable)
         .flex_none()
         .h(px(28.0))
         .px(px(10.0))
         .flex()
         .items_center()
         .gap(px(6.0))
-        .rounded(px(t.radius.sm))
+        .rounded(px(7.0))
         .bg(c.accent_strong)
         .text_color(c.on_strong)
         .text_size(px(12.5))
         .font_weight(gpui::FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(|s| s.opacity(0.9))
-        .child("Send")
+        .child(label)
         .child(
             div()
                 .text_size(px(t.size.caption - 0.5))
-                .opacity(0.75)
+                .opacity(0.7)
                 .child(shortcut::label("enter")),
         )
 }
