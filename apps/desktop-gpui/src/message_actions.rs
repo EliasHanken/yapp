@@ -6,10 +6,19 @@ use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_domain::{Role, UserId};
 
 /// Is row `row`'s toolbar shown: while the pointer is on the row (`hovered_row`) or on
-/// the toolbar itself (`over_toolbar`, which reaches above the row)? Only a shown toolbar
-/// is drawn, so a hidden one never blocks the pointer. See docs/design/hover.md.
-pub fn toolbar_shown(row: i64, hovered_row: Option<i64>, over_toolbar: Option<i64>) -> bool {
-    [hovered_row, over_toolbar].contains(&Some(row))
+/// the toolbar itself (`over_toolbar`, which reaches above the row), or while the
+/// keyboard is on it in a list that has focus (`keyboard_row`, #238)? While the keyboard
+/// is on a row, the row under the resting pointer doesn't show its bar too: one bar,
+/// the one the keys act on. Only a shown toolbar is drawn, so a hidden one never blocks
+/// the pointer. See docs/design/hover.md.
+pub fn toolbar_shown(
+    row: i64,
+    hovered_row: Option<i64>,
+    over_toolbar: Option<i64>,
+    keyboard_row: Option<i64>,
+) -> bool {
+    let hovered = hovered_row.filter(|_| keyboard_row.is_none());
+    [hovered, over_toolbar, keyboard_row].contains(&Some(row))
 }
 
 /// May `me` edit `row`? Not a forwarded copy: its words are someone else's.
@@ -62,19 +71,35 @@ mod tests {
     #[test]
     fn the_toolbar_shows_while_its_row_needs_it() {
         let (row, other) = (7, 8);
-        assert!(!toolbar_shown(row, None, None), "not drawn otherwise");
+        assert!(!toolbar_shown(row, None, None, None), "not drawn otherwise");
         assert!(
-            toolbar_shown(row, Some(row), None),
+            toolbar_shown(row, Some(row), None, None),
             "the pointer is on the row"
         );
-        assert!(!toolbar_shown(row, Some(other), None), "on another row");
         assert!(
-            toolbar_shown(row, None, Some(row)),
+            !toolbar_shown(row, Some(other), None, None),
+            "on another row"
+        );
+        assert!(
+            toolbar_shown(row, None, Some(row), None),
             "on the toolbar, above the row"
         );
         assert!(
-            !toolbar_shown(row, None, Some(other)),
+            !toolbar_shown(row, None, Some(other), None),
             "another row's toolbar"
+        );
+        assert!(
+            toolbar_shown(row, None, None, Some(row)),
+            "the keyboard is on the row (#238)"
+        );
+        assert!(!toolbar_shown(row, None, None, Some(other)));
+        assert!(
+            !toolbar_shown(row, Some(row), None, Some(other)),
+            "one bar: the keyboard's, not the resting pointer's too"
+        );
+        assert!(
+            toolbar_shown(row, None, Some(row), Some(other)),
+            "the pointer on a bar keeps it"
         );
     }
 

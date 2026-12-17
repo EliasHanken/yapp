@@ -149,10 +149,14 @@ pub fn more(can: &RowActions) -> Vec<MoreAction> {
     .collect()
 }
 
-/// The row the message keys act on: the one whose bar is shown (the pointer is on the
-/// bar, or else on the row).
-pub fn key_target(hovered_row: Option<i64>, over_toolbar: Option<i64>) -> Option<i64> {
-    over_toolbar.or(hovered_row)
+/// The row the message keys act on: the one whose bar the pointer is on, else the
+/// keyboard's row (#238), else the row under the pointer.
+pub fn key_target(
+    cursor: Option<i64>,
+    hovered_row: Option<i64>,
+    over_toolbar: Option<i64>,
+) -> Option<i64> {
+    over_toolbar.or(cursor).or(hovered_row)
 }
 
 /// Whether a group of messages starting here is set off from the one before by a
@@ -275,12 +279,19 @@ mod tests {
 
     #[test]
     fn the_keys_act_on_the_row_whose_bar_is_shown() {
-        assert_eq!(key_target(None, None), None);
-        assert_eq!(key_target(Some(3), None), Some(3));
+        assert_eq!(key_target(None, None, None), None);
+        assert_eq!(key_target(None, Some(3), None), Some(3));
         assert_eq!(
-            key_target(Some(3), Some(2)),
+            key_target(None, Some(3), Some(2)),
             Some(2),
             "on row 2's bar, over row 3"
+        );
+        // #238: the keyboard's row wins over the one the pointer merely rests on.
+        assert_eq!(key_target(Some(5), Some(3), None), Some(5));
+        assert_eq!(
+            key_target(Some(5), Some(3), Some(2)),
+            Some(2),
+            "but not over a bar the pointer is on"
         );
     }
 

@@ -12,8 +12,9 @@ use gpui::{
 };
 use yapp_client_core::commands::args_of;
 use yapp_client_core::composer::sources::{
-    ATTACH, AppCommands, Builtin, Builtins, CREATE_POLL, EDIT_LAST, GIF, INSERT_EMOJI, MENTION,
-    OPEN_LATEST_THREAD, REPLY_LAST, SEND_LATER, SEND_SILENTLY, STICKER, THREAD_LAST,
+    ATTACH, AppCommands, Builtin, Builtins, CREATE_POLL, EDIT_LAST, GIF, GO_TO_MESSAGES,
+    INSERT_EMOJI, MENTION, OPEN_LATEST_THREAD, REPLY_LAST, SEND_LATER, SEND_SILENTLY, STICKER,
+    THREAD_LAST,
 };
 use yapp_client_core::composer::{
     Action, Effect, ListKey, Palette, PaletteOutcome, Preview, Registry, Symbol, Visual,
@@ -133,6 +134,9 @@ impl Shell {
             offered.push(STICKER);
         }
         offered.push(MENTION);
+        if self.list_of(target).is_some_and(|l| l.len() > 0) {
+            offered.push(GO_TO_MESSAGES);
+        }
         if target == ComposeTarget::Channel {
             offered.extend([SEND_LATER, SEND_SILENTLY]);
         }
@@ -341,6 +345,7 @@ impl Shell {
                 }
             }
             b if b == THREAD_LAST => self.thread_on_last(window, cx),
+            b if b == GO_TO_MESSAGES => self.go_to_rows(target, window, cx),
             b if b == OPEN_LATEST_THREAD => {
                 if let Some(root) = self.latest_thread() {
                     self.open_thread(&root, window, cx);

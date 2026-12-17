@@ -5,6 +5,8 @@
 //! author's picture or name opens their profile card. The hover bar and More are
 //! `toolbar`; what a row offers is decided in `model`.
 
+mod cursor;
+mod keyboard;
 mod model;
 mod toolbar;
 
@@ -17,8 +19,15 @@ use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_client_core::format;
 use yapp_protocol::forward::ForwardedDto;
 
+pub(crate) use cursor::RowCursor;
+pub(crate) use keyboard::{FocusRows, KEYS_HINT};
 pub(crate) use model::RowActions;
-pub(crate) use toolbar::{RowMenu, bind_keys};
+pub(crate) use toolbar::RowMenu;
+
+pub fn bind_keys(cx: &mut gpui::App) {
+    toolbar::bind_keys(cx);
+    keyboard::bind_keys(cx);
+}
 
 use crate::composer::ComposeTarget;
 use crate::form;
@@ -197,15 +206,20 @@ impl Shell {
                     )
                 },
             );
+        // The keyboard's row (#238): its bar out and lit as if hovered, and the item a
+        // screen reader is on.
+        let keyboard_on = self.keyboard_row(pane) == Some(local_id);
         let bar_shown = !being_edited
             && can.any()
             && (crate::message_actions::toolbar_shown(
                 local_id,
                 self.hovered_row,
                 self.over_toolbar,
+                self.keyboard_row(pane),
             ) || self.row_menu_open_on(local_id));
         let lit = highlighted
             || being_edited
+            || keyboard_on
             || self.over_toolbar == Some(local_id)
             || self.row_menu_open_on(local_id);
         div()
@@ -235,6 +249,9 @@ impl Shell {
                     }))
                     .role(Role::ListItem)
                     .aria_label(SharedString::from(label))
+                    .when(keyboard_on, |d| {
+                        d.aria_selected(true).aria_active_descendant()
+                    })
                     .flex()
                     .gap(Theme::space(3))
                     .px(Theme::space(4))
@@ -263,7 +280,10 @@ impl Shell {
                     .hover(|s| s.bg(c.hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.highlighted = None;
-                        window.focus(&this.list_focus, cx);
+                        this.clicked_row(pane);
+                        if let Some(rows) = this.rows_focus(pane).cloned() {
+                            window.focus(&rows, cx);
+                        }
                         cx.notify();
                     }))
                     .child(gutter)

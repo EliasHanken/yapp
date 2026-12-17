@@ -11,7 +11,7 @@ mod people;
 pub use app_commands::{AppCommands, app_command_action};
 pub use builtin_commands::{BuiltinCommands, builtin_command_action};
 pub use builtins::{
-    ATTACH, Builtin, Builtins, CREATE_POLL, EDIT_LAST, GIF, INSERT_EMOJI, MENTION,
+    ATTACH, Builtin, Builtins, CREATE_POLL, EDIT_LAST, GIF, GO_TO_MESSAGES, INSERT_EMOJI, MENTION,
     OPEN_LATEST_THREAD, REPLY_LAST, SEND_LATER, SEND_SILENTLY, STICKER, THREAD_LAST,
 };
 pub use emoji::Emoji;

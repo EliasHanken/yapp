@@ -130,6 +130,18 @@ pub const OPEN_LATEST_THREAD: Builtin = Builtin {
     shows_times: false,
 };
 
+pub const GO_TO_MESSAGES: Builtin = Builtin {
+    id: "messages",
+    name: "Go to the messages",
+    description: "Move through the messages with ↑ ↓ and act on one by key: Enter opens its \
+                  thread, E reacts, R replies, T replies in a thread, S saves, P pins, ⌘E \
+                  edits, M shows more, Backspace deletes. Esc comes back here.",
+    symbol: Symbol::Reply,
+    keys: Some("shift-tab"),
+    hints_presence: false,
+    shows_times: false,
+};
+
 pub const CREATE_POLL: Builtin = Builtin {
     id: "poll",
     name: "Create poll",
@@ -347,6 +359,18 @@ mod tests {
             ]
         );
         assert_eq!(THREAD_LAST.keys, Some("mod-shift-t"));
+    }
+
+    /// #238: the message keys are found in ⌘J by what you'd look for.
+    #[test]
+    fn the_message_keys_are_found_by_name() {
+        let registry = Registry::new().with(Builtins::new(vec![REPLY_LAST, GO_TO_MESSAGES]));
+        for asked in ["messages", "go to"] {
+            assert!(
+                labels(&ask(&registry, Trigger::Palette, asked)).contains(&"Go to the messages"),
+                "{asked}"
+            );
+        }
     }
 
     #[test]

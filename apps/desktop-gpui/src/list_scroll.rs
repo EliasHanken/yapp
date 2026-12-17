@@ -10,6 +10,20 @@ pub(crate) fn reveal(state: &ListState, ix: usize) {
     state.scroll_to_reveal_item(ix);
 }
 
+/// Whether row `ix` is known to be on screen (laid out, not above or below the view).
+pub(crate) fn on_screen(state: &ListState, ix: usize) -> bool {
+    state.item_is_above_viewport(ix) == Some(false)
+        && state.item_is_below_viewport(ix) == Some(false)
+}
+
+/// [`reveal`] row `ix` only if it isn't on screen, so a list following its newest row
+/// keeps following while the row is in view.
+pub(crate) fn reveal_if_hidden(state: &ListState, ix: usize) {
+    if !on_screen(state, ix) {
+        reveal(state, ix);
+    }
+}
+
 /// A scroll handler for a `ListState` that runs `react` once the list has finished
 /// scrolling. GPUI calls scroll handlers while it holds the list's state, so reading
 /// that state there (`is_following_tail`, `logical_scroll_top`, …) would panic.
