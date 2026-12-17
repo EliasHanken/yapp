@@ -9,8 +9,10 @@
 
 #[cfg(test)]
 mod a11y_tree;
+mod app_card;
 mod app_commands;
 mod app_components;
+mod app_scopes;
 mod app_widgets;
 mod appearance;
 mod attachments;

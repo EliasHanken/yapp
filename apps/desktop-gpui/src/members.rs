@@ -4,7 +4,8 @@
 //! banning, blocking, leaving, revoking a link and deleting an emoji ask first, in the
 //! confirm dialog the shell shows (#143). The owner and admins also make invite
 //! links that existing accounts use to join, and see who is banned and the moderation
-//! log (`moderation`).
+//! log (`moderation`). Apps' bots are listed apart, after the people, with no status
+//! and no role or remove buttons: an app is managed in Settings → Apps.
 
 use std::future::Future;
 
@@ -435,92 +436,10 @@ impl MembersPanel {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
             Remote::Loaded(list) => {
-                let rows: Vec<_> = list
-                    .iter()
-                    .enumerate()
-                    .map(|(i, m)| {
-                        let acts = actions_for(self.me, self.target.my_role, m);
-                        let id = m.user.id;
-                        let blocked = self.client.is_blocked(id);
-                        let user = m.user.clone();
-                        person_row(
-                            &m.user,
-                            role_badge(m.role),
-                            self.client.status_of(m.user.id),
-                            &self.images,
-                            &t,
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .gap(px(2.0))
-                                .when_some(acts.set_role, |d, role| {
-                                    let (glyph, label) = match role {
-                                        Role::Admin => (Icon::MakeAdmin, "Make admin"),
-                                        _ => (Icon::MakeMember, "Make member"),
-                                    };
-                                    d.child(
-                                        icon_button(("member-role", i), glyph, label, &t).on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.set_role(id, role, cx)
-                                            }),
-                                        ),
-                                    )
-                                })
-                                .when(id != self.me, |d| {
-                                    let user = user.clone();
-                                    d.child(if blocked {
-                                        icon_button(
-                                            ("member-block", i),
-                                            Icon::Unblock,
-                                            "Unblock",
-                                            &t,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.toggle_block(&user, cx)
-                                            }),
-                                        )
-                                    } else {
-                                        danger_icon_button(
-                                            ("member-block", i),
-                                            Icon::Block,
-                                            "Block",
-                                            &t,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.toggle_block(&user, cx)
-                                            }),
-                                        )
-                                    })
-                                })
-                                .when(acts.remove, |d| {
-                                    let (for_remove, for_ban) = (user.clone(), user.clone());
-                                    d.child(
-                                        danger_icon_button(
-                                            ("member-remove", i),
-                                            Icon::RemovePerson,
-                                            "Remove from the workspace",
-                                            &t,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.remove(&for_remove, cx)
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        danger_icon_button(("member-ban", i), Icon::Ban, "Ban", &t)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.ban(&for_ban, cx)
-                                            })),
-                                    )
-                                }),
-                        )
-                        .into_any_element()
-                    })
+                let rows: Vec<_> = people_and_apps(list)
+                    .0
+                    .into_iter()
+                    .map(|(i, m)| self.member_row(i, m, cx))
                     .collect();
                 div().flex().flex_col().gap(Theme::space(2)).children(rows)
             }
@@ -533,6 +452,89 @@ impl MembersPanel {
                         .on_click(cx.listener(|this, _, _, cx| this.leave_workspace(cx))),
                 )
             })
+    }
+
+    /// "Apps in …": the bots of the apps installed here, after the people; nothing when
+    /// there are none.
+    fn render_workspace_apps(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let Remote::Loaded(list) = &self.members else {
+            return None;
+        };
+        let apps = people_and_apps(list).1;
+        if apps.is_empty() {
+            return None;
+        }
+        let rows: Vec<_> = apps
+            .into_iter()
+            .map(|(i, m)| self.member_row(i, m, cx))
+            .collect();
+        Some(
+            section(
+                format!("Apps in {}", self.target.workspace_name),
+                &self.theme,
+            )
+            .child(div().flex().flex_col().gap(Theme::space(2)).children(rows)),
+        )
+    }
+
+    /// One member's row with what you may do to them; an app's bot has no status (bots
+    /// aren't online or away) and is managed in Settings → Apps.
+    fn member_row(&self, i: usize, m: &MemberDto, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        let acts = actions_for(self.me, self.target.my_role, m);
+        let id = m.user.id;
+        let blocked = self.client.is_blocked(id);
+        let user = m.user.clone();
+        let shown = (!m.user.bot).then(|| self.client.status_of(id));
+        person_row(&m.user, role_badge(m.role), shown, &self.images, &t)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(2.0))
+                    .when_some(acts.set_role, |d, role| {
+                        let (glyph, label) = match role {
+                            Role::Admin => (Icon::MakeAdmin, "Make admin"),
+                            _ => (Icon::MakeMember, "Make member"),
+                        };
+                        d.child(icon_button(("member-role", i), glyph, label, &t).on_click(
+                            cx.listener(move |this, _, _, cx| this.set_role(id, role, cx)),
+                        ))
+                    })
+                    .when(id != self.me, |d| {
+                        let user = user.clone();
+                        d.child(if blocked {
+                            icon_button(("member-block", i), Icon::Unblock, "Unblock", &t).on_click(
+                                cx.listener(move |this, _, _, cx| this.toggle_block(&user, cx)),
+                            )
+                        } else {
+                            danger_icon_button(("member-block", i), Icon::Block, "Block", &t)
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.toggle_block(&user, cx)),
+                                )
+                        })
+                    })
+                    .when(acts.remove, |d| {
+                        let (for_remove, for_ban) = (user.clone(), user.clone());
+                        d.child(
+                            danger_icon_button(
+                                ("member-remove", i),
+                                Icon::RemovePerson,
+                                "Remove from the workspace",
+                                &t,
+                            )
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.remove(&for_remove, cx)),
+                            ),
+                        )
+                        .child(
+                            danger_icon_button(("member-ban", i), Icon::Ban, "Ban", &t).on_click(
+                                cx.listener(move |this, _, _, cx| this.ban(&for_ban, cx)),
+                            ),
+                        )
+                    }),
+            )
+            .into_any_element()
     }
 
     fn render_channel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -556,7 +558,7 @@ impl MembersPanel {
                             (Icon::RemovePerson, "Remove from the channel")
                         };
                         let (user, name) = (u.clone(), name.clone());
-                        person_row(u, None, self.client.status_of(u.id), &self.images, &t)
+                        person_row(u, None, Some(self.client.status_of(u.id)), &self.images, &t)
                             .when(me || manages, |d| {
                                 d.child(
                                     danger_icon_button(("channel-remove", i), glyph, label, &t)
@@ -585,7 +587,7 @@ impl MembersPanel {
             .enumerate()
             .map(|(i, u)| {
                 let id = u.id;
-                person_row(u, None, self.client.status_of(u.id), &self.images, &t)
+                person_row(u, None, Some(self.client.status_of(u.id)), &self.images, &t)
                     .child(
                         form::link(("channel-add", i), "Add", c.accent_text, &t).on_click(
                             cx.listener(move |this, _, _, cx| this.add_to_channel(channel, id, cx)),
@@ -626,7 +628,8 @@ pub struct MemberActions {
 }
 
 pub fn actions_for(viewer: UserId, viewer_role: Role, member: &MemberDto) -> MemberActions {
-    if member.user.id == viewer {
+    // An app's bot is installed and uninstalled in Settings → Apps, never promoted.
+    if member.user.id == viewer || member.user.bot {
         return MemberActions::default();
     }
     match (viewer_role, member.role) {
@@ -663,6 +666,11 @@ pub fn expires_label(remaining_s: i64) -> String {
     }
 }
 
+/// `list` as people, then apps' bots, each with its place in `list`.
+pub fn people_and_apps(list: &[MemberDto]) -> (Vec<(usize, &MemberDto)>, Vec<(usize, &MemberDto)>) {
+    list.iter().enumerate().partition(|(_, m)| !m.user.bot)
+}
+
 fn role_badge(role: Role) -> Option<&'static str> {
     match role {
         Role::Owner => Some("Owner"),
@@ -679,11 +687,12 @@ fn section(title: String, t: &Theme) -> gpui::Div {
         .child(section_label(title, t))
 }
 
-/// A person, with an optional badge; actions are added as further children.
+/// A person or bot, with an optional badge and their status if they have one; actions
+/// are added as further children.
 fn person_row(
     user: &UserDto,
     badge: Option<&'static str>,
-    shown: Status,
+    shown: Option<Status>,
     images: &ProfileImages,
     t: &Theme,
 ) -> gpui::Div {
@@ -698,7 +707,10 @@ fn person_row(
             .flex()
             .items_center()
             .gap(Theme::space(2))
-            .child(status::with_status(picture, ROW_AVATAR, shown, c.bg, t))
+            .child(match shown {
+                Some(shown) => status::with_status(picture, ROW_AVATAR, shown, c.bg, t),
+                None => picture,
+            })
             .child(
                 div()
                     .font_weight(FontWeight::MEDIUM)
@@ -776,6 +788,8 @@ impl Render for MembersPanel {
                 [
                     self.render_channel(cx).map(IntoElement::into_any_element),
                     Some(self.render_workspace(cx).into_any_element()),
+                    self.render_workspace_apps(cx)
+                        .map(IntoElement::into_any_element),
                     self.render_invites(cx).map(IntoElement::into_any_element),
                     self.render_emoji(cx).map(IntoElement::into_any_element),
                     self.render_bans(cx).map(IntoElement::into_any_element),
@@ -831,6 +845,30 @@ mod tests {
             actions_for(me, Role::Owner, &myself),
             MemberActions::default()
         );
+    }
+
+    #[test]
+    fn an_app_s_bot_is_managed_in_settings_not_here() {
+        let mut bot = member(Role::Member);
+        bot.user.bot = true;
+        assert_eq!(
+            actions_for(UserId::new(), Role::Owner, &bot),
+            MemberActions::default()
+        );
+    }
+
+    #[test]
+    fn people_and_apps_are_listed_apart_in_their_order() {
+        let mut list = vec![
+            member(Role::Owner),
+            member(Role::Member),
+            member(Role::Admin),
+        ];
+        list[1].user.bot = true;
+        let (people, apps) = people_and_apps(&list);
+        let ix = |v: &[(usize, &MemberDto)]| v.iter().map(|(i, _)| *i).collect::<Vec<_>>();
+        assert_eq!(ix(&people), [0, 2]);
+        assert_eq!(ix(&apps), [1]);
     }
 
     #[test]

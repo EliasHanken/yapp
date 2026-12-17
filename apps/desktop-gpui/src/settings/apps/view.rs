@@ -10,8 +10,9 @@ use gpui::{
 use yapp_protocol::apps::InstallationDto;
 
 use super::AppsPage;
-use super::review::{Review, Target, scope_meaning};
+use super::review::{Review, Target};
 use super::status::{State, delivery_line};
+use crate::app_scopes::scope_meaning;
 use crate::icons::Icon;
 use crate::remote::Remote;
 use crate::theme::Theme;
