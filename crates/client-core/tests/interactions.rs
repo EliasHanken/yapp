@@ -102,7 +102,9 @@ async fn a_command_waits_for_its_bot_whose_answer_only_you_see(pool: PgPool) {
     assert_eq!(commands.len(), 1);
     assert_eq!(commands[0].bot.display_name, "Poll");
     let target = InteractionTarget::Command { channel: ch };
-    bob.use_command(ch, &commands[0], "Lunch?").await.unwrap();
+    bob.use_command(ch, &commands[0], "Lunch?", vec![], 0)
+        .await
+        .unwrap();
     let waiting = bob.interaction(&target).unwrap();
     assert_eq!(
         (waiting.bot.as_str(), waiting.state),

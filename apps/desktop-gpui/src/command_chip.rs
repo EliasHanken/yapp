@@ -12,7 +12,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::commands::{
-    Command, PickedCommand, command_typed, ghost, unchipped, unknown_command,
+    Command, OptionForm, PickedCommand, command_typed, ghost, unchipped, unknown_command,
 };
 use yapp_client_core::composer::sources::builtin_command_action;
 use yapp_client_core::composer::{Chip, Visual};
@@ -50,8 +50,15 @@ impl Shell {
             return false;
         };
         let (picked, args) = (PickedCommand::of_command(command), args.to_owned());
+        let with_options = match command {
+            Command::App(dto) if !dto.options.is_empty() => Some(dto.clone()),
+            _ => None,
+        };
         if let Some(composer) = self.composer_mut(target) {
             composer.use_command(picked, &args, cx);
+        }
+        if let Some(dto) = with_options {
+            self.start_options(target, &dto, &args, cx);
         }
         true
     }
@@ -62,6 +69,10 @@ impl Shell {
         let Some(composer) = self.composer(target) else {
             return;
         };
+        // Pills say their own hints.
+        if composer.options.is_some() {
+            return;
+        }
         let usage = self.chip_command(target).map(|c| match c {
             Command::Builtin(b) => b.usage.to_owned(),
             Command::App(a) => a.usage.clone().unwrap_or_default(),
@@ -77,14 +88,28 @@ impl Shell {
 
     /// ⌫ before the text: the chip becomes text again, the caret after the name.
     pub(crate) fn unchip_command(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+        // In a pill after the first, ⌫ at its start goes back a pill instead.
+        if self.option_backspace(target, cx) {
+            return;
+        }
         let Some(composer) = self.composer_mut(target) else {
             return;
         };
         let Some(name) = composer.command().map(|c| c.name.clone()) else {
             return;
         };
+        let pills = composer.options.as_ref().map(OptionForm::line);
         composer.drop_command(cx);
-        let args = composer.input.read(cx).text().to_owned();
+        let args = match pills {
+            Some(line) => {
+                let line_ = line.clone();
+                composer
+                    .input
+                    .update(cx, |input, cx| input.set_text(line_, cx));
+                line
+            }
+            None => composer.input.read(cx).text().to_owned(),
+        };
         let (text, caret) = unchipped(&name, &args);
         let named = text.get(..caret).unwrap_or_default().to_owned();
         // In front of what's typed, so the caret lands right after the name.
@@ -138,7 +163,11 @@ impl Shell {
 
     /// The text line of `target`'s composer: the command's chip, if there's one, then
     /// the input (with its hint after the text).
-    pub(crate) fn render_text_row(&self, target: ComposeTarget) -> AnyElement {
+    pub(crate) fn render_text_row(
+        &self,
+        target: ComposeTarget,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let Some(composer) = self.composer(target) else {
@@ -164,14 +193,19 @@ impl Shell {
                 .text_size(px(12.5))
                 .child(format!("/{}", command.name))
         });
-        div()
+        let row = div()
             .flex()
-            .items_center()
+            .items_start()
             .gap(Theme::space(2))
             .line_height(px(MESSAGE_ROW))
-            .children(chip)
-            .child(div().flex_1().min_w_0().child(composer.input.clone()))
-            .into_any_element()
+            .children(chip);
+        match self.render_option_pills(target, cx) {
+            Some(pills) => row.child(pills).into_any_element(),
+            None => row
+                .items_center()
+                .child(div().flex_1().min_w_0().child(composer.input.clone()))
+                .into_any_element(),
+        }
     }
 
     /// The channel composer's row while a command is written: who answers it and

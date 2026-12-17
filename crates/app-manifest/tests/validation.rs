@@ -1,7 +1,8 @@
 //! What a manifest may say, field by field (ADR-0016 section 2).
 
 use yapp_app_manifest::{
-    ConfigType, EventType, FieldError, Manifest, ManifestErrors, Problem, Scope, WidgetSlot,
+    ConfigType, EventType, FieldError, Manifest, ManifestErrors, OptionKind, Problem, Scope,
+    WidgetSlot,
 };
 
 const FULL: &str = r#"
@@ -524,5 +525,102 @@ fn a_long_unknown_key_is_named_but_cut_short() {
         errs[0].field.chars().count() <= 41,
         "{}",
         errs[0].field.len()
+    );
+}
+
+const REMIND: &str = r#"
+scopes = ["commands"]
+
+[[commands]]
+name = "remind"
+description = "Remind someone"
+options = [
+  { name = "who", kind = "person", required = true },
+  { name = "when", kind = "time", required = true, hint = "tomorrow 9:00" },
+  { name = "what", kind = "text" },
+]
+
+[[commands]]
+name = "size"
+description = "Pick a size"
+options = [{ name = "size", kind = "choice", choices = ["Small", "Large"] }]
+"#;
+
+#[test]
+fn a_commands_options_are_read_and_say_its_usage() {
+    let m = Manifest::from_toml(&minimal_with(REMIND)).expect("valid");
+    let remind = &m.commands()[0];
+    let kinds: Vec<OptionKind> = remind.options.iter().map(|o| o.kind).collect();
+    assert_eq!(
+        kinds,
+        [OptionKind::Person, OptionKind::Time, OptionKind::Text]
+    );
+    assert_eq!(
+        remind.usage_or_derived().as_deref(),
+        Some("<who> <when, tomorrow 9:00> [what]")
+    );
+    assert_eq!(m.commands()[1].options[0].choices, ["Small", "Large"]);
+    // A written usage stays.
+    let full = Manifest::from_toml(FULL).expect("valid");
+    assert_eq!(
+        full.commands()[0].usage_or_derived().as_deref(),
+        Some("<question> | <option> | <option>")
+    );
+    // Stored and read back the same.
+    let json = m.to_canonical_json();
+    assert!(
+        json.contains(r#"{"name":"who","kind":"person","required":true}"#),
+        "{json}"
+    );
+    assert_eq!(Manifest::from_json(&json).expect("reads back"), m);
+}
+
+#[test]
+fn bad_options_are_refused_with_their_field() {
+    let toml = minimal_with(
+        r#"
+scopes = ["commands"]
+
+[[commands]]
+name = "bad"
+description = "d"
+options = [
+  { name = "a", kind = "text" },
+  { name = "b", kind = "person", required = true },
+  { name = "a", kind = "number" },
+  { name = "c", kind = "user" },
+  { name = "d", kind = "text", choices = ["x"] },
+  { name = "e", kind = "choice" },
+  { name = "f", kind = "choice", choices = ["two words", "ok", "OK"] },
+  { name = "g", kind = "text", colour = "red" },
+]
+"#,
+    );
+    assert_eq!(
+        fields(&toml),
+        [
+            "commands[0].options[1].required",
+            "commands[0].options[2].name",
+            "commands[0].options[3].kind",
+            "commands[0].options[4].choices",
+            "commands[0].options[5].choices",
+            "commands[0].options[6].choices[0]",
+            "commands[0].options[6].choices[2]",
+            "commands[0].options[7].colour",
+        ]
+    );
+    let mut many = String::from(
+        "scopes = [\"commands\"]\n[[commands]]\nname = \"m\"\ndescription = \"d\"\noptions = [",
+    );
+    for i in 0..11 {
+        many.push_str(&format!("{{ name = \"o{i}\", kind = \"text\" }},"));
+    }
+    many.push_str("]\n");
+    assert_eq!(
+        errors(&minimal_with(&many)),
+        [FieldError::new(
+            "commands[0].options",
+            Problem::TooMany { max: 10 }
+        )]
     );
 }

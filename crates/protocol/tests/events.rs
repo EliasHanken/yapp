@@ -15,7 +15,9 @@ use yapp_domain::{
 };
 use yapp_protocol::bot::{BotAuthorDto, BotMemberDto, BotMessageDto};
 use yapp_protocol::events::*;
-use yapp_protocol::interactions::{InteractionAction, InteractionData};
+use yapp_protocol::interactions::{
+    ChannelRefDto, InteractionAction, InteractionData, OptionValue, OptionValueDto,
+};
 
 fn uid(n: u128) -> Uuid {
     Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000 | n)
@@ -156,6 +158,47 @@ fn golden_events() {
                 action: InteractionAction::Command {
                     name: "poll".into(),
                     text: "Lunch? | Pizza | Sushi".into(),
+                    options: vec![],
+                },
+            }),
+        ),
+        (
+            "event_interaction_command_with_options",
+            Event::Interaction(InteractionData {
+                interaction_id: InteractionId::from_uuid(uid(71)),
+                channel_id: channel(),
+                user: dana(),
+                expires_at: datetime!(2026-12-16 10:15:33.123 UTC),
+                action: InteractionAction::Command {
+                    name: "remind".into(),
+                    text: "@dana tomorrow 9:00 stretch".into(),
+                    options: vec![
+                        OptionValueDto {
+                            name: "who".into(),
+                            value: OptionValue::Person { user: dana() },
+                        },
+                        OptionValueDto {
+                            name: "when".into(),
+                            value: OptionValue::Time {
+                                at: datetime!(2026-12-17 8:00 UTC),
+                            },
+                        },
+                        OptionValueDto {
+                            name: "count".into(),
+                            value: OptionValue::Number {
+                                number: serde_json::Number::from(2),
+                            },
+                        },
+                        OptionValueDto {
+                            name: "where".into(),
+                            value: OptionValue::Channel {
+                                channel: ChannelRefDto {
+                                    id: channel(),
+                                    name: "general".into(),
+                                },
+                            },
+                        },
+                    ],
                 },
             }),
         ),

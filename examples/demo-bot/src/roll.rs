@@ -11,9 +11,9 @@ use crate::dice::{Dice, NotDice};
 pub const AGAIN: &str = "roll-again";
 pub const ONLY_ME: &str = "roll-me";
 
-/// `/roll [dice]`.
+/// `/roll [dice]`: its `dice` option, or (from an older app) the text after it.
 pub async fn command(i: Interaction) -> Result<()> {
-    roll_in_channel(i, |i| i.text()).await
+    roll_in_channel(i, |i| i.text_option("dice").unwrap_or(i.text())).await
 }
 
 /// **Roll again**.

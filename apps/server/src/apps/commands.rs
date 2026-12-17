@@ -8,7 +8,7 @@ use uuid::Uuid;
 use yapp_app_manifest::Manifest;
 use yapp_domain::{AppId, ChannelId, InstallationId, WorkspaceId};
 use yapp_protocol::http::UserDto;
-use yapp_protocol::interactions::CommandDto;
+use yapp_protocol::interactions::{CommandDto, CommandOptionDto};
 
 use crate::apps::outbox::Interacted;
 use crate::authz::readable_predicate;
@@ -116,9 +116,21 @@ pub fn commands_of(reachable: &[Reachable]) -> Vec<CommandDto> {
                 installation_id: r.to.installation,
                 name: c.name.clone(),
                 description: c.description.clone(),
-                usage: c.usage.clone(),
+                usage: c.usage_or_derived(),
+                options: c.options.iter().map(option_dto).collect(),
                 bot: r.bot.clone(),
             })
         })
         .collect()
+}
+
+/// An option as clients see it.
+pub fn option_dto(o: &yapp_app_manifest::CommandOption) -> CommandOptionDto {
+    CommandOptionDto {
+        name: o.name.clone(),
+        kind: o.kind.into(),
+        required: o.required,
+        hint: o.hint.clone(),
+        choices: o.choices.clone(),
+    }
 }

@@ -21,6 +21,21 @@ pub(crate) fn wall_clock(at: OffsetDateTime) -> PrimitiveDateTime {
     wall_clock_in(at, &TimeZone::system()).unwrap_or(PrimitiveDateTime::MIN)
 }
 
+/// The system zone's offset from UTC now, in minutes (for times a server reads in
+/// words).
+pub(crate) fn offset_minutes() -> i16 {
+    i16::try_from(jiff::Zoned::now().offset().seconds() / 60).unwrap_or(0)
+}
+
+/// A time typed in words ("tomorrow 9:00") as the RFC 3339 instant it is here, so it
+/// lands right across a daylight-saving change; `None` if it doesn't read as one.
+pub(crate) fn typed_instant(typed: &str) -> Option<String> {
+    let at = yapp_client_core::scheduled::when::parse_when(typed, now()).ok()?;
+    instant(at)?
+        .format(&time::format_description::well_known::Rfc3339)
+        .ok()
+}
+
 fn instant_in(at: PrimitiveDateTime, tz: &TimeZone) -> Option<OffsetDateTime> {
     let civil = DateTime::new(
         i16::try_from(at.year()).ok()?,

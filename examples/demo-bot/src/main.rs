@@ -25,7 +25,7 @@ async fn main() -> ExitCode {
     };
     match client.me().await {
         Ok(me) => {
-            tracing::info!(bot = %me.user.username, "connected; waiting for /roll and /standup")
+            tracing::info!(bot = %me.user.username, "connected; waiting for /roll, /remind and /standup")
         }
         Err(e) => {
             eprintln!("yapp-demo-bot: {e}");

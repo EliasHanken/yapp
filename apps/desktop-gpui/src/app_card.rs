@@ -307,6 +307,7 @@ mod tests {
                 .map(|n| AppCommandDto {
                     name: (*n).into(),
                     description: format!("Does {n}"),
+                    options: vec![],
                 })
                 .collect(),
             scopes: vec!["commands".into(), "messages:write".into()],

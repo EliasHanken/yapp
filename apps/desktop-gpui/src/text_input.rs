@@ -68,6 +68,7 @@ actions!(
         SelectUp,
         SelectDown,
         Tab,
+        BackTab,
         FormatBold,
         FormatItalic,
         FormatCode,
@@ -91,6 +92,9 @@ pub struct PastedFiles(pub Vec<PastedFile>);
 /// ⌫ with the caret at the very start and nothing selected, in an input whose owner
 /// [asked](TextInput::set_reports_start) (a command's chip sits before the text).
 pub struct BackspaceAtStart;
+/// ⇧Tab in an input whose owner [asked](TextInput::set_reports_start): a command's
+/// options are pills to step back through.
+pub struct BackTabbed;
 
 /// One thing pasted that is a file rather than text.
 #[derive(Debug, Clone, PartialEq)]
@@ -160,6 +164,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-up", SelectUp, Some(MULTILINE)),
         KeyBinding::new("shift-down", SelectDown, Some(MULTILINE)),
         KeyBinding::new("tab", Tab, Some(MULTILINE)),
+        KeyBinding::new("shift-tab", BackTab, Some("TextInput && reports_start")),
     ]);
     bind_format_keys(cx);
 }
@@ -192,6 +197,7 @@ impl EventEmitter<CaretMoved> for TextInput {}
 impl EventEmitter<EmptyUp> for TextInput {}
 impl EventEmitter<PastedFiles> for TextInput {}
 impl EventEmitter<BackspaceAtStart> for TextInput {}
+impl EventEmitter<BackTabbed> for TextInput {}
 
 pub struct TextInput {
     colors: InputColors,
@@ -810,6 +816,10 @@ impl TextInput {
         cx.emit(Navigate(ListKey::Tab));
     }
 
+    fn back_tab(&mut self, _: &BackTab, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(BackTabbed);
+    }
+
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
         if self.marked_range.is_none() && !self.send_to_list(ListKey::Enter, cx) {
             cx.emit(Submit);
@@ -1260,6 +1270,9 @@ impl TextInput {
         if self.multiline {
             context.add("multiline");
         }
+        if self.reports_start {
+            context.add("reports_start");
+        }
         if self.formatting.is_some() {
             context.add("formatting");
             // Only words can be formatted: with just spaces selected, ⌘K stays search.
@@ -1300,6 +1313,7 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::tab))
+            .on_action(cx.listener(Self::back_tab))
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::up))

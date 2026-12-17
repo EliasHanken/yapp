@@ -731,6 +731,16 @@ impl Shell {
         if self.chip_typed_command(target, cx) {
             return;
         }
+        // With pills, what's typed is the focused pill's; the draft is the whole line.
+        if self.options_typed(target, cx) {
+            let draft = (self.composer(target))
+                .map(|c| c.draft_text(cx))
+                .unwrap_or_default();
+            if self.keep_draft(target, &draft, cx) && target == ComposeTarget::Channel {
+                self.tell_typing(&draft);
+            }
+            return;
+        }
         let Some((text, cursor)) = self.composer_text(target, cx) else {
             return;
         };

@@ -136,12 +136,38 @@ didn't answer.
   Then handle it in `main.rs` with another `.command("roll", …)`, and `yapp-cli app dev`
   again. A version that asks for a scope the workspace hasn't approved waits for an
   admin; `app install` approves it for you and lists the scopes it approves.
+- **Typed options.** Instead of one line of text, a command can ask for its values one
+  by one. Each becomes a pill after the command's chip in the box, Tab and ⇧Tab move
+  between them, and a person, channel or choice pill lists what fits:
+
+  ```toml
+  [[commands]]
+  name = "remind"
+  description = "Remind someone in this channel"
+  options = [
+    { name = "who", kind = "person", required = true },
+    { name = "when", kind = "time", required = true, hint = "tomorrow 9:00" },
+    { name = "what", kind = "text" },
+  ]
+  ```
+
+  Kinds are `text`, `number`, `person`, `channel`, `choice` (with `choices = ["a",
+  "b"]`) and `time` ("in 2 hours", "tomorrow 9:00", "monday", or a full date). At most
+  10 options; required ones come first. The server checks every value before your bot
+  sees it: a person is in the workspace, a channel is one the person can read, a time is
+  ahead and within a year. Your handler reads them typed:
+  `i.person_option("who")` (their id and names), `i.time_option("when")` (an
+  `OffsetDateTime`), `i.text_option("what")`, and likewise `number_option`,
+  `channel_option` and `choice_option`. Typing the whole line (`/remind @bob tomorrow
+  9:00 stretch`) still works: it fills the pills in order. Without `options`, a command
+  keeps its single line, and its `usage` is what the box shows. The demo bot's
+  `/remind` is this example.
 - **The widget.** A bot can keep a small panel in a channel's Details column: ask for
   the `widgets` scope, declare a `[[widgets]]` in the manifest, and set its content with
   `client.set_widget(channel, "my-widget", nodes)`, a list of headings, text, lists,
   key–value rows, progress bars and buttons. Its buttons come back as interactions, like
   a message's. The demo bot's `/standup` does exactly this:
-  [examples/demo-bot](../../examples/demo-bot) (`/roll` and `/standup`).
+  [examples/demo-bot](../../examples/demo-bot) (`/roll`, `/remind` and `/standup`).
 - **Everything else** the bot may do is on `yapp_bot::Client`: post, edit and delete its
   own messages, react, read history (`messages:read`) and list members
   (`members:read`). Events other than interactions (a message posted, someone joining)

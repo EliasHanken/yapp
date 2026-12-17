@@ -26,6 +26,7 @@ mod calls;
 mod channel_editor;
 mod command_chip;
 mod command_form;
+mod command_options;
 mod composer;
 mod composer_notice;
 mod composer_palette;

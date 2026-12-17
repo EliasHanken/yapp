@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use yapp_domain::{ChannelId, InstallationId, InteractionId, MessageId};
 use yapp_protocol::http::MessageDto;
-use yapp_protocol::interactions::{CommandDto, EphemeralMessage, InteractRequest};
+use yapp_protocol::interactions::{CommandDto, EphemeralMessage, InteractRequest, OptionInputDto};
 use yapp_protocol::widgets::WidgetDto;
 
 use crate::client::{ClientEvent, ClientHandle};
@@ -247,20 +247,19 @@ impl ClientHandle {
         Ok(self.shared.api.commands(channel).await?)
     }
 
-    /// Use `command` in `channel` with `text` after its name. Its state shows under
-    /// [`InteractionTarget::Command`]; the bot's answer comes as a message (or only to
-    /// you, see [`Self::answer_cards`]).
+    /// Use `command` in `channel` with `text` after its name and, for one with options,
+    /// their values (`utc_offset_minutes`: the person's zone, for times in words). Its
+    /// state shows under [`InteractionTarget::Command`]; the bot's answer comes as a
+    /// message (or only to you, see [`Self::answer_cards`]).
     pub async fn use_command(
         &self,
         channel: ChannelId,
         command: &CommandDto,
         text: &str,
+        options: Vec<OptionInputDto>,
+        utc_offset_minutes: i16,
     ) -> Result<()> {
-        let req = InteractRequest::Command {
-            installation_id: command.installation_id,
-            name: command.name.clone(),
-            text: text.to_owned(),
-        };
+        let req = command_request(command, text, options, utc_offset_minutes);
         let shown = format!("/{} {text}", command.name);
         let what = Use {
             target: InteractionTarget::Command { channel },
@@ -412,6 +411,25 @@ pub(crate) fn changed(events: &tokio::sync::broadcast::Sender<ClientEvent>, chan
     });
 }
 
+/// Using `command` with `text`. Its options and the person's UTC offset go only with a
+/// command that has options: a server from before options (M3 slice 11) refuses fields
+/// it doesn't know, and it can still run every command without them.
+fn command_request(
+    command: &CommandDto,
+    text: &str,
+    options: Vec<OptionInputDto>,
+    utc_offset_minutes: i16,
+) -> InteractRequest {
+    let typed = !command.options.is_empty();
+    InteractRequest::Command {
+        installation_id: command.installation_id,
+        name: command.name.clone(),
+        text: text.to_owned(),
+        options: if typed { options } else { Vec::new() },
+        utc_offset_minutes: if typed { utc_offset_minutes } else { 0 },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,6 +454,51 @@ mod tests {
 
     fn state(i: &Interactions, t: &InteractionTarget, at: Instant) -> Option<InteractionState> {
         i.state_of(t, at).map(|p| p.state)
+    }
+
+    #[test]
+    fn a_command_without_options_is_sent_as_an_older_server_reads_it() {
+        use yapp_protocol::interactions::{CommandOptionDto, OptionKindDto};
+        let mut command = CommandDto {
+            installation_id: InstallationId::new(),
+            name: "roll".into(),
+            description: String::new(),
+            usage: None,
+            options: vec![],
+            bot: UserDto {
+                id: UserId::new(),
+                username: "demo".into(),
+                display_name: "Demo".into(),
+                avatar: None,
+                bot: true,
+            },
+        };
+        let input = || {
+            vec![OptionInputDto {
+                name: "dice".into(),
+                value: "2d6".into(),
+            }]
+        };
+        let json = serde_json::to_value(command_request(&command, "2d6", input(), 60)).unwrap();
+        let fields: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert!(!fields.contains(&"utc_offset_minutes"), "{json}");
+        assert!(!fields.contains(&"options"), "{json}");
+
+        command.options = vec![CommandOptionDto {
+            name: "dice".into(),
+            kind: OptionKindDto::Text,
+            required: false,
+            hint: None,
+            choices: vec![],
+        }];
+        let json = serde_json::to_value(command_request(&command, "", input(), 60)).unwrap();
+        assert_eq!(json["utc_offset_minutes"], 60);
+        assert_eq!(json["options"][0]["value"], "2d6");
     }
 
     #[test]

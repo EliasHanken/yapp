@@ -103,8 +103,14 @@ impl Shell {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(Ok(commands)) => {
                     this.channel_commands.insert(channel, commands);
-                    // An open palette lists them.
+                    // An open palette lists them; a draft brought back before they came
+                    // gets its chip (and pills) now.
                     this.refresh_actions();
+                    if this.channel == Some(channel)
+                        && this.chip_typed_command(ComposeTarget::Channel, cx)
+                    {
+                        this.refresh_command_hint(ComposeTarget::Channel, cx);
+                    }
                     cx.notify();
                 }
                 Ok(Err(e)) => log::warn!("loading a channel's commands: {e}"),
@@ -179,7 +185,9 @@ impl Shell {
                 self.run_builtin_command(target, builtin, args_of(&text), window, cx);
             }
             Chosen::App(command) => {
-                composer.use_command(PickedCommand::of(&command), args_of(&text), cx);
+                let args = args_of(&text).to_owned();
+                composer.use_command(PickedCommand::of(&command), &args, cx);
+                self.start_options(target, &command, &args, cx);
             }
         }
         cx.notify();
@@ -274,7 +282,7 @@ impl Shell {
                     }
                     Chosen::App(command) => {
                         let channel = self.channel?;
-                        self.send_to_app(channel, text, command, args, window, cx);
+                        self.send_to_app(target, channel, text, command, args, window, cx);
                     }
                 }
             }
@@ -303,8 +311,10 @@ impl Shell {
     }
 
     /// Send `command` with `args` (the draft was `text`) to its bot, and say so.
+    #[allow(clippy::too_many_arguments)]
     fn send_to_app(
         &mut self,
+        target: ComposeTarget,
         channel: ChannelId,
         text: &str,
         command: CommandDto,
@@ -312,13 +322,25 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.drop_problem();
-        self.composer.stop_suggesting(cx);
+        self.drop_problem_in(target);
+        if let Some(composer) = self.composer_mut(target) {
+            composer.stop_suggesting(cx);
+        }
+        // A required option left empty: it stays put, and the line under it says which.
+        let options = match self.option_inputs(target) {
+            Ok(options) => options,
+            Err(missing) => {
+                self.show_problem_in(target, format!("Fill in {missing} first"));
+                cx.notify();
+                return;
+            }
+        };
+        let offset = crate::local_time::offset_minutes();
         let sent = text.to_owned();
         let client = self.client.clone();
         let job = self.rt.spawn(async move {
             client
-                .use_command(channel, &command, &args)
+                .use_command(channel, &command, &args, options, offset)
                 .await
                 .map(|()| command)
         });
@@ -328,15 +350,18 @@ impl Shell {
                 match result {
                     Ok(Ok(_)) => {
                         // Gone once sent, unless you moved on or wrote something else.
-                        let same = s.composer.draft_text(cx) == sent;
-                        if s.channel == Some(channel) && same {
-                            s.composer.drop_command(cx);
-                            s.composer.input.update(cx, |c, cx| c.clear(window, cx));
+                        let here = s.channel == Some(channel);
+                        if let Some(composer) = s.composer_mut(target)
+                            && here
+                            && composer.draft_text(cx) == sent
+                        {
+                            composer.drop_command(cx);
+                            composer.input.update(cx, |c, cx| c.clear(window, cx));
                         }
                         s.redraw_when_interactions_change(cx);
                     }
-                    Ok(Err(e)) => s.show_failure(Some("Not sent to the app"), &e, cx),
-                    Err(e) => s.show_problem(format!("Not sent to the app: {e}")),
+                    Ok(Err(e)) => s.show_failure_in(target, "Not sent to the app", &e, cx),
+                    Err(e) => s.show_problem_in(target, format!("Not sent to the app: {e}")),
                 }
                 cx.notify();
             });

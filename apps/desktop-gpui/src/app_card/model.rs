@@ -79,6 +79,7 @@ mod tests {
                 .map(|n| AppCommandDto {
                     name: (*n).into(),
                     description: String::new(),
+                    options: vec![],
                 })
                 .collect(),
             scopes: vec![],
@@ -107,6 +108,7 @@ mod tests {
             name: name.into(),
             description: String::new(),
             usage: None,
+            options: vec![],
             bot: bot.clone(),
         };
         let other = user("Other", true);

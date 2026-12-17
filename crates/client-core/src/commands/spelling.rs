@@ -119,6 +119,7 @@ mod tests {
             name: name.into(),
             description: String::new(),
             usage: None,
+            options: vec![],
             bot: UserDto {
                 id: UserId::new(),
                 username: "demo-bot".into(),

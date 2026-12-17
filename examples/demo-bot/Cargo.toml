@@ -16,7 +16,7 @@ path = "src/main.rs"
 [dependencies]
 yapp-bot = { path = "../../crates/yapp-bot" }
 fastrand = "2"
-time = "0.3"
+time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }

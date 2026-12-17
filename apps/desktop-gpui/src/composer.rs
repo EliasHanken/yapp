@@ -12,7 +12,7 @@ use gpui::{
 };
 use yapp_client_core::SendOptions;
 use yapp_client_core::cache::Timeline;
-use yapp_client_core::commands::{PickedCommand, command_text};
+use yapp_client_core::commands::{OptionForm, PickedCommand, command_text};
 use yapp_client_core::composer::{Chip, ChipMessage, Composer, Suggesting};
 use yapp_client_core::gifs::GifMessage;
 use yapp_domain::{ChannelId, InstallationId, MessageBody, MessageId};
@@ -64,6 +64,9 @@ pub(crate) struct ComposerState {
     /// What was typed before an edit form opened over it: it comes back when the form
     /// closes.
     pub(crate) form_stash: Option<String>,
+    /// The chip's command's options as pills, when it has options (M3 slice 11): the
+    /// input holds the focused pill's value.
+    pub(crate) options: Option<OptionForm>,
 }
 
 impl ComposerState {
@@ -78,6 +81,7 @@ impl ComposerState {
             form_for: Default::default(),
             form_busy: false,
             form_stash: None,
+            options: None,
         }
     }
 
@@ -98,9 +102,10 @@ impl ComposerState {
     /// The draft as it's sent and kept: with a command, its `/name` before the text.
     pub(crate) fn draft_text(&self, cx: &App) -> String {
         let text = self.input.read(cx).text();
-        match self.model.command() {
-            Some(command) => command_text(&command.name, text),
-            None => text.to_owned(),
+        match (self.model.command(), &self.options) {
+            (Some(command), Some(form)) => command_text(&command.name, &form.line()),
+            (Some(command), None) => command_text(&command.name, text),
+            (None, _) => text.to_owned(),
         }
     }
 
@@ -125,6 +130,8 @@ impl ComposerState {
     /// The command is gone (sent, cancelled, back to text): the input is plain again.
     pub(crate) fn drop_command(&mut self, cx: &mut App) {
         self.model.set_command(None);
+        self.options = None;
+        self.sync_list_open(cx);
         self.input.update(cx, |input, cx| {
             input.set_reports_start(false);
             input.set_ghost(None, cx);
@@ -195,8 +202,9 @@ impl ComposerState {
         self.sync_list_open(cx);
     }
 
-    fn sync_list_open(&self, cx: &mut App) {
-        let open = self.model.suggesting().is_some();
+    pub(crate) fn sync_list_open(&self, cx: &mut App) {
+        // Pills take ↑ ↓ and Enter too, for their lists.
+        let open = self.model.suggesting().is_some() || self.options.is_some();
         self.input.update(cx, |input, _| input.set_list_open(open));
     }
 
@@ -540,7 +548,7 @@ impl Shell {
                         .pt(px(13.0))
                         .pb(px(6.0))
                         .px(px(14.0))
-                        .child(self.render_text_row(ComposeTarget::Channel))
+                        .child(self.render_text_row(ComposeTarget::Channel, cx))
                         .into_any_element(),
                 })
                 .when(!model.attachments().is_empty(), |d| {

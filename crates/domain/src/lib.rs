@@ -2,6 +2,7 @@
 //!
 //! This crate has no IO, UI or database dependencies (see docs/architecture.md).
 
+pub mod command_option;
 mod custom_emoji;
 mod ids;
 mod mention;
@@ -12,6 +13,7 @@ mod reaction;
 mod scheduling;
 mod sticker;
 mod text;
+pub mod when;
 
 pub use custom_emoji::{
     CustomEmojiName, CustomEmojiNameError, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE,

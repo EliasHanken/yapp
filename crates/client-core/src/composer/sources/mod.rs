@@ -34,6 +34,7 @@ pub(crate) mod testing {
             name: name.into(),
             description: format!("{name} things"),
             usage: Some("<what>".into()),
+            options: vec![],
             bot: UserDto {
                 id: UserId::new(),
                 username: format!("{bot}-bot").to_lowercase(),

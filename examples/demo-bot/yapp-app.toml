@@ -3,8 +3,8 @@
 manifest = 1
 id = "dev.yapp.demo"
 name = "Demo"
-version = "1.0.0"
-description = "Rolls dice and keeps a daily standup."
+version = "1.1.0"
+description = "Rolls dice, reminds people and keeps a daily standup."
 host_api = "^1"
 scopes = ["commands", "members:read", "messages:write", "widgets"]
 events = []
@@ -12,7 +12,16 @@ events = []
 [[commands]]
 name = "roll"
 description = "Roll dice for everyone to see"
-usage = "[dice, such as 2d6]"
+options = [{ name = "dice", kind = "text", hint = "such as 2d6" }]
+
+[[commands]]
+name = "remind"
+description = "Remind someone here, when it's time"
+options = [
+  { name = "who", kind = "person", required = true },
+  { name = "when", kind = "time", required = true, hint = "tomorrow 9:00" },
+  { name = "what", kind = "text" },
+]
 
 [[commands]]
 name = "standup"

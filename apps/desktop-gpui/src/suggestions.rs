@@ -116,8 +116,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A command's form takes Tab, and ↑ ↓ on a pick.
-        if self.form_key(target, key, window, cx) {
+        // A command's form takes Tab, and ↑ ↓ on a pick; its options' pills too.
+        if self.form_key(target, key, window, cx) || self.options_key(target, key, window, cx) {
             return;
         }
         // Tab on a misspelt `/name` fixes it to the one it's close to.
