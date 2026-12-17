@@ -4,101 +4,19 @@
 //! only delays the next one.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::collections::BTreeMap;
-use std::io::{Read as _, Write as _};
-use std::net::{SocketAddr, TcpListener};
-use std::sync::{Arc, Mutex};
+mod update_host;
+
+use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
+use update_host::{Host, Reply, Routes, Script, host, host_script};
 use yapp_client_core::updater::{CheckError, UpdateCheck, UpdateCheckConfig};
 use yapp_updater::{
     Channel, ManifestError, Platform, PublicKey, Schedule, TrustedKeys, UpdateSource,
 };
-
-/// What the test server answers per path: a status line's code and a body.
-type Routes = BTreeMap<String, (u16, Vec<u8>)>;
-
-/// A one-host HTTPS server for `localhost` with a fresh test CA, recording each
-/// request's head as it came. With `silent`, it accepts and never answers.
-struct Host {
-    addr: SocketAddr,
-    ca: Vec<u8>,
-    requests: Arc<Mutex<Vec<String>>>,
-}
-
-fn host(routes: Routes, silent: bool) -> Host {
-    let ca_key = KeyPair::generate().unwrap();
-    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    ca_params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, "YAPP update test CA");
-    let ca = ca_params.self_signed(&ca_key).unwrap().der().to_vec();
-    let issuer = Issuer::new(ca_params, ca_key);
-    let leaf_key = KeyPair::generate().unwrap();
-    let mut leaf_params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
-    leaf_params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, "localhost");
-    let leaf = leaf_params.signed_by(&leaf_key, &issuer).unwrap();
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = Arc::new(
-        rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![leaf.der().clone()],
-                rustls::pki_types::PrivateKeyDer::try_from(leaf_key.serialize_der()).unwrap(),
-            )
-            .unwrap(),
-    );
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&requests);
-    std::thread::spawn(move || {
-        for tcp in listener.incoming() {
-            let Ok(tcp) = tcp else { return };
-            let (config, seen, routes) = (Arc::clone(&config), Arc::clone(&seen), routes.clone());
-            std::thread::spawn(move || {
-                let conn = rustls::ServerConnection::new(config).unwrap();
-                let mut tls = rustls::StreamOwned::new(conn, tcp);
-                let mut head = Vec::new();
-                let mut byte = [0u8; 1];
-                while !head.ends_with(b"\r\n\r\n") {
-                    if tls.read(&mut byte).unwrap_or(0) == 0 {
-                        return;
-                    }
-                    head.push(byte[0]);
-                }
-                let head = String::from_utf8(head).unwrap();
-                seen.lock().unwrap().push(head.clone());
-                if silent {
-                    std::thread::sleep(Duration::from_secs(30));
-                    return;
-                }
-                let path = head.split(' ').nth(1).unwrap_or("").to_owned();
-                let (status, body) = routes.get(&path).cloned().unwrap_or((404, Vec::new()));
-                let reply = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nlocation: https://elsewhere.example/\r\nconnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = tls.write_all(reply.as_bytes());
-                let _ = tls.write_all(&body);
-                let _ = tls.flush();
-                tls.conn.send_close_notify();
-                let _ = tls.flush();
-            });
-        }
-    });
-    Host { addr, ca, requests }
-}
 
 fn key(seed: u8) -> Ed25519KeyPair {
     Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap()
@@ -112,8 +30,12 @@ fn trusted(k: &Ed25519KeyPair) -> TrustedKeys {
 }
 
 fn manifest(port: u16) -> Vec<u8> {
+    manifest_with(port, 7)
+}
+
+fn manifest_with(port: u16, serial: u64) -> Vec<u8> {
     format!(
-        r#"{{"channel":"beta","platform":"macos-aarch64","version":"1.4.0","serial":7,"issued":"2026-12-20T11:00:00Z","expires":"2026-12-27T11:00:00Z","url":"https://localhost:{port}/desktop/YAPP-1.4.0-macos-aarch64.dmg","size":4,"sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}}"#
+        r#"{{"channel":"beta","platform":"macos-aarch64","version":"1.4.0","serial":{serial},"issued":"2026-12-20T11:00:00Z","expires":"2026-12-27T11:00:00Z","url":"https://localhost:{port}/desktop/YAPP-1.4.0-macos-aarch64.dmg","size":4,"sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}}"#
     )
     .into_bytes()
 }
@@ -123,10 +45,13 @@ fn routes(port: u16, signer: &Ed25519KeyPair) -> Routes {
     let body = manifest(port);
     let sig = STANDARD.encode(signer.sign(&body).as_ref());
     Routes::from([
-        ("/desktop/beta/macos-aarch64.json".to_owned(), (200, body)),
+        (
+            "/desktop/beta/macos-aarch64.json".to_owned(),
+            Reply::ok(body),
+        ),
         (
             "/desktop/beta/macos-aarch64.json.sig".to_owned(),
-            (200, format!("{sig}\n").into_bytes()),
+            Reply::ok(format!("{sig}\n")),
         ),
     ])
 }
@@ -223,7 +148,7 @@ async fn a_redirect_is_not_followed_and_a_huge_manifest_is_cut_off() {
     let mut r = routes(0, &k);
     r.insert(
         "/desktop/beta/macos-aarch64.json".to_owned(),
-        (302, Vec::new()),
+        Reply::status(302),
     );
     let h = host(r, false);
     let got = check(h.addr.port(), &h.ca, trusted(&k), Duration::from_secs(5))
@@ -235,7 +160,7 @@ async fn a_redirect_is_not_followed_and_a_huge_manifest_is_cut_off() {
     let mut r = routes(0, &k);
     r.insert(
         "/desktop/beta/macos-aarch64.json".to_owned(),
-        (200, vec![b' '; 1024 * 1024]),
+        Reply::ok(vec![b' '; 1024 * 1024]),
     );
     let h = host(r, false);
     let got = check(h.addr.port(), &h.ca, trusted(&k), Duration::from_secs(5))
@@ -275,5 +200,101 @@ async fn an_offline_check_retries_later_and_never_blocks() {
     assert_eq!(
         Schedule::default().after_failure(),
         Duration::from_secs(10 * 60)
+    );
+}
+
+#[tokio::test]
+async fn checks_never_resume_a_tls_session() {
+    // A resumed session would let the update host link checks made from different
+    // addresses (T57): every connection is a full handshake.
+    let k = key(1);
+    let h = serving(&k);
+    let c = check(h.addr.port(), &h.ca, trusted(&k), Duration::from_secs(5));
+    c.fetch(Channel::Beta, Platform::MacosAarch64)
+        .await
+        .unwrap();
+    c.fetch(Channel::Beta, Platform::MacosAarch64)
+        .await
+        .unwrap();
+    let kinds = h.handshakes.lock().unwrap().clone();
+    assert_eq!(
+        kinds.len(),
+        4,
+        "a connection per request, none kept: {kinds:?}"
+    );
+    assert!(
+        kinds.iter().all(|k| *k == rustls::HandshakeKind::Full),
+        "{kinds:?}"
+    );
+}
+
+const MANIFEST: &str = "/desktop/beta/macos-aarch64.json";
+const SIGNATURE: &str = "/desktop/beta/macos-aarch64.json.sig";
+
+fn sig(k: &Ed25519KeyPair, body: &[u8]) -> Reply {
+    Reply::ok(STANDARD.encode(k.sign(body).as_ref()))
+}
+
+#[tokio::test]
+async fn a_manifest_published_between_the_two_requests_is_read_on_a_second_try() {
+    // The old manifest, then the new one's signature (published meanwhile): a mismatch
+    // that isn't tampering. The second try reads the new pair.
+    let k = key(1);
+    let (old, new) = (manifest_with(443, 7), manifest_with(443, 8));
+    let h = host_script(
+        Script::from([
+            (
+                MANIFEST.to_owned(),
+                vec![Reply::ok(old), Reply::ok(new.clone())],
+            ),
+            (SIGNATURE.to_owned(), vec![sig(&k, &new)]),
+        ]),
+        false,
+    );
+    let m = check(h.addr.port(), &h.ca, trusted(&k), Duration::from_secs(5))
+        .fetch(Channel::Beta, Platform::MacosAarch64)
+        .await
+        .unwrap();
+    assert_eq!(m.serial, 8);
+    assert_eq!(h.requests.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn a_manifest_that_keeps_changing_is_retried_later_not_called_tampering() {
+    let k = key(1);
+    let (m7, m8, m9) = (
+        manifest_with(443, 7),
+        manifest_with(443, 8),
+        manifest_with(443, 9),
+    );
+    let h = host_script(
+        Script::from([
+            (MANIFEST.to_owned(), vec![Reply::ok(m7), Reply::ok(m8)]),
+            (SIGNATURE.to_owned(), vec![sig(&k, &m9)]),
+        ]),
+        false,
+    );
+    let r = check(h.addr.port(), &h.ca, trusted(&k), Duration::from_secs(5))
+        .fetch(Channel::Beta, Platform::MacosAarch64)
+        .await;
+    assert_eq!(r, Err(CheckError::Changing));
+}
+
+#[tokio::test]
+async fn a_signature_that_stays_wrong_is_still_refused_after_a_second_try() {
+    let h = serving(&key(2));
+    let r = check(
+        h.addr.port(),
+        &h.ca,
+        trusted(&key(1)),
+        Duration::from_secs(5),
+    )
+    .fetch(Channel::Beta, Platform::MacosAarch64)
+    .await;
+    assert_eq!(r, Err(CheckError::Manifest(ManifestError::NotOurSignature)));
+    assert_eq!(
+        h.requests.lock().unwrap().len(),
+        4,
+        "asked twice before saying so"
     );
 }
