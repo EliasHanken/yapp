@@ -438,6 +438,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/workspaces/{id}/apps",
             get(apps::list_installations).post(apps::install),
         )
+        .route(
+            "/v1/workspaces/{id}/apps/summary",
+            get(apps::workspace_apps),
+        )
         .route("/v1/installations/{id}", delete(apps::uninstall))
         .route("/v1/installations/{id}/approve", post(apps::approve))
         .route("/v1/installations/{id}/disable", post(apps::disable))
