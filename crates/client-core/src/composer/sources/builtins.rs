@@ -1,6 +1,6 @@
 //! The app's own actions, for the ⌘J palette (#165): attach a file, insert an emoji, a
-//! GIF or a sticker, mention someone, edit your last message, reply to the last one;
-//! and, once they run (step c), send later and send silently. Each is data: a name,
+//! GIF or a sticker, mention someone, edit your last message, reply to the last one,
+//! create a poll, send later and send silently. Each is data: a name,
 //! what it does, its picture and its shortcut. The desktop app says which it offers
 //! where (only what works there), and runs the one picked.
 
@@ -10,6 +10,7 @@ use crate::composer::{
     Action, ActionContext, ActionKey, ActionSource, Effect, Hint, Preview, Query, Section, Symbol,
     Trigger, Visual,
 };
+use crate::scheduled::when::later_choices;
 
 /// One of the app's own actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +26,8 @@ pub struct Builtin {
     /// Whether the preview may carry a hint from how the person it goes to is shown
     /// (their presence), as for sending later.
     pub hints_presence: bool,
+    /// Whether the preview lists the quick times to send at (sending later).
+    pub shows_times: bool,
 }
 
 const SOURCE: &str = "builtin";
@@ -43,6 +46,7 @@ pub const ATTACH: Builtin = Builtin {
     symbol: Symbol::Attach,
     keys: Some("mod-u"),
     hints_presence: false,
+    shows_times: false,
 };
 
 pub const INSERT_EMOJI: Builtin = Builtin {
@@ -52,6 +56,7 @@ pub const INSERT_EMOJI: Builtin = Builtin {
     symbol: Symbol::Emoji,
     keys: None,
     hints_presence: false,
+    shows_times: false,
 };
 
 pub const GIF: Builtin = Builtin {
@@ -61,6 +66,7 @@ pub const GIF: Builtin = Builtin {
     symbol: Symbol::Gif,
     keys: None,
     hints_presence: false,
+    shows_times: false,
 };
 
 pub const STICKER: Builtin = Builtin {
@@ -70,6 +76,7 @@ pub const STICKER: Builtin = Builtin {
     symbol: Symbol::Sticker,
     keys: None,
     hints_presence: false,
+    shows_times: false,
 };
 
 pub const MENTION: Builtin = Builtin {
@@ -79,6 +86,7 @@ pub const MENTION: Builtin = Builtin {
     symbol: Symbol::Mention,
     keys: None,
     hints_presence: false,
+    shows_times: false,
 };
 
 pub const EDIT_LAST: Builtin = Builtin {
@@ -88,6 +96,7 @@ pub const EDIT_LAST: Builtin = Builtin {
     symbol: Symbol::Edit,
     keys: None,
     hints_presence: false,
+    shows_times: false,
 };
 
 pub const REPLY_LAST: Builtin = Builtin {
@@ -97,6 +106,18 @@ pub const REPLY_LAST: Builtin = Builtin {
     symbol: Symbol::Reply,
     keys: None,
     hints_presence: false,
+    shows_times: false,
+};
+
+pub const CREATE_POLL: Builtin = Builtin {
+    id: "poll",
+    name: "Create poll",
+    description: "Ask a question with 2 to 10 answers. Everyone here sees the votes live, \
+                  and you can end it when you like. /poll in the composer does the same.",
+    symbol: Symbol::Poll,
+    keys: None,
+    hints_presence: false,
+    shows_times: false,
 };
 
 pub const SEND_LATER: Builtin = Builtin {
@@ -106,6 +127,7 @@ pub const SEND_LATER: Builtin = Builtin {
     symbol: Symbol::Clock,
     keys: None,
     hints_presence: true,
+    shows_times: true,
 };
 
 pub const SEND_SILENTLY: Builtin = Builtin {
@@ -115,6 +137,7 @@ pub const SEND_SILENTLY: Builtin = Builtin {
     symbol: Symbol::Silent,
     keys: None,
     hints_presence: false,
+    shows_times: false,
 };
 
 /// The built-ins a list offers.
@@ -144,13 +167,23 @@ impl ActionSource for Builtins<'_> {
             (Some(person), true) => Hint::from_presence(person),
             _ => None,
         };
+        let facts = match (cx.now, builtin.shows_times) {
+            (Some(now), true) => times(now),
+            _ => Vec::new(),
+        };
         Some(Preview {
             title: builtin.name.to_owned(),
             body: builtin.description.to_owned(),
-            facts: Vec::new(),
+            facts,
             hint,
         })
     }
+}
+
+/// The quick times to send at, then picking one.
+fn times(now: time::PrimitiveDateTime) -> Vec<(&'static str, String)> {
+    let quick = later_choices(now).into_iter().map(|c| (c.label, c.when));
+    quick.chain([("Pick a time…", String::new())]).collect()
 }
 
 fn action(builtin: &Builtin) -> Action {
@@ -192,6 +225,19 @@ mod tests {
     }
 
     #[test]
+    fn create_poll_is_found_by_poll_and_previews_what_it_does() {
+        let registry = Registry::new().with(Builtins::new(vec![ATTACH, CREATE_POLL]));
+        let found = ask(&registry, Trigger::Palette, "poll");
+        assert_eq!(labels(&found), ["Create poll"]);
+        let poll = found.get(0).expect("offered");
+        assert_eq!(poll.visual, Visual::Symbol(Symbol::Poll));
+        let preview = registry.preview(poll, &in_channel()).expect("a preview");
+        assert_eq!(preview.title, "Create poll");
+        assert!(preview.body.contains("2 to 10 answers"), "{}", preview.body);
+        assert!(preview.body.contains("/poll"), "{}", preview.body);
+    }
+
+    #[test]
     fn a_built_in_shows_its_picture_and_shortcut() {
         let registry = Registry::new().with(Builtins::new(vec![ATTACH, INSERT_EMOJI]));
         let found = ask(&registry, Trigger::Palette, "attach");
@@ -230,6 +276,35 @@ mod tests {
             plain.body, preview.body,
             "a hint never changes what it does"
         );
+    }
+
+    #[test]
+    fn sending_later_previews_the_quick_times_from_the_clock() {
+        let registry = Registry::new().with(Builtins::new(&BOTH[..]));
+        let actions = ask(&registry, Trigger::Palette, "send");
+        let all: Vec<_> = actions.iter().cloned().collect();
+        let (later, silently) = (&all[0], &all[1]);
+        let mut cx = in_channel();
+        cx.now = Some(time::macros::datetime!(2026-12-16 14:10));
+        let facts = registry.preview(later, &cx).expect("a preview").facts;
+        assert_eq!(
+            facts,
+            [
+                ("Later today", "17:00".to_owned()),
+                ("Tomorrow", "Thu 09:00".to_owned()),
+                ("Monday", "09:00".to_owned()),
+                ("Pick a time…", String::new()),
+            ]
+        );
+        assert!(
+            registry
+                .preview(silently, &cx)
+                .expect("a preview")
+                .facts
+                .is_empty()
+        );
+        let no_clock = registry.preview(later, &in_channel()).expect("a preview");
+        assert!(no_clock.facts.is_empty());
     }
 
     #[test]

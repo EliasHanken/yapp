@@ -10,15 +10,17 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
     actions, deferred, div, point, prelude::FluentBuilder as _, px, relative,
 };
+use yapp_client_core::commands::args_of;
 use yapp_client_core::composer::sources::{
-    ATTACH, AppCommands, Builtin, Builtins, EDIT_LAST, GIF, INSERT_EMOJI, MENTION, REPLY_LAST,
-    STICKER,
+    ATTACH, AppCommands, Builtin, Builtins, CREATE_POLL, EDIT_LAST, GIF, INSERT_EMOJI, MENTION,
+    REPLY_LAST, SEND_LATER, SEND_SILENTLY, STICKER,
 };
 use yapp_client_core::composer::{
     Action, Effect, ListKey, Palette, PaletteOutcome, Preview, Registry, Symbol, Visual,
     context_label,
 };
 
+use crate::app_commands::Chosen;
 use crate::composer::ComposeTarget;
 use crate::emoji_picker::EmojiTarget;
 use crate::icons::{Icon, icon};
@@ -121,12 +123,13 @@ impl Shell {
     }
 
     /// The app's own actions that work in `target`'s composer now. Sending later and
-    /// silently wait for step c.
+    /// silently are the channel composer's, as its Send ▾ menu is.
     fn builtins_here(&mut self, target: ComposeTarget) -> Vec<Builtin> {
         if target == ComposeTarget::Thread {
-            return vec![INSERT_EMOJI, MENTION];
+            return vec![CREATE_POLL, INSERT_EMOJI, MENTION];
         }
-        let mut offered = vec![ATTACH, INSERT_EMOJI, GIF, STICKER, MENTION];
+        let mut offered = vec![CREATE_POLL, ATTACH, INSERT_EMOJI, GIF, STICKER, MENTION];
+        offered.extend([SEND_LATER, SEND_SILENTLY]);
         if self
             .newest_rows()
             .is_some_and(|rows| last_editable(&rows, self.client.user_id()).is_some())
@@ -246,9 +249,8 @@ impl Shell {
     ) {
         match action.effect {
             Effect::UseCommand(picked) => {
-                let commands = self.commands_here().unwrap_or_default();
-                if let Some(command) = picked.find_in(commands).cloned() {
-                    self.use_command_match(&command, cx);
+                if let Some(command) = Chosen::find(&picked, self.commands_in(target)) {
+                    self.use_command(target, command, cx);
                 }
             }
             Effect::Insert(text) => self.insert_in_composer(target, &text, cx),
@@ -286,7 +288,19 @@ impl Shell {
                     self.start_reply(target, &row, window, cx);
                 }
             }
-            // Sending later and silently come with step c.
+            b if b == CREATE_POLL => {
+                // What's typed becomes the question.
+                let typed = self
+                    .composer(target)
+                    .map(|c| args_of(c.input.read(cx).text()).to_owned())
+                    .unwrap_or_default();
+                self.open_command_form(target, yapp_client_core::commands::POLL, &typed, cx);
+            }
+            b if b == SEND_SILENTLY => self.submit_as(true, window, cx),
+            b if b == SEND_LATER => {
+                let page = crate::send_menu::SendPage::Later;
+                self.toggle_send_menu(page, None, window, cx);
+            }
             _ => {}
         }
     }
@@ -639,8 +653,9 @@ impl Shell {
     }
 }
 
-/// An action's picture in the palette: a built-in's icon, an app's initial.
-fn action_visual(visual: &Visual, t: &Theme) -> AnyElement {
+/// An action's picture in the palette and the `/` list: a built-in's icon, an app's
+/// initial.
+pub(crate) fn action_visual(visual: &Visual, t: &Theme) -> AnyElement {
     let c = t.colors;
     let glyph = match visual {
         Visual::Symbol(symbol) => symbol_icon(*symbol),
@@ -681,6 +696,7 @@ fn symbol_icon(symbol: Symbol) -> Icon {
         Symbol::Reply => Icon::Reply,
         Symbol::Clock => Icon::Pending,
         Symbol::Silent => Icon::ChannelMuted,
+        Symbol::Poll => Icon::Poll,
     }
 }
 

@@ -1,11 +1,10 @@
-//! Apps' slash commands in the channel's composer (M3 slice 5): `/` suggests the
-//! commands of the apps there, with their bot's name (the composer's action engine, see
-//! `suggestions.rs`); Tab or Enter takes one by #163's rules
-//! (`yapp_client_core::commands`); Enter on a draft naming one sends it to its bot
-//! instead of posting it, and the line under the composer says while the bot is
-//! answering, or that it didn't.
-//!
-//! Only the channel's composer: a command isn't a reply in a thread.
+//! Slash commands in the composers: the app's own (`/poll`, #161) everywhere, and the
+//! channel's apps' (M3 slice 5) in the channel itself, a command not being a reply in
+//! a thread. `/` suggests them (the composer's action engine, see `suggestions.rs`);
+//! Tab or Enter takes one by #163's rules (`yapp_client_core::commands`). Enter on a
+//! draft naming an app's sends it to its bot instead of posting it, and the line under
+//! the composer says while the bot is answering, or that it didn't; the app's own opens
+//! its argument form (`command_form.rs`).
 
 use std::time::Duration;
 
@@ -14,19 +13,77 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use yapp_client_core::commands::{
-    Completion, Enter, Offered, PickedCommand, complete, name_range, on_enter, with_name,
+    BUILTIN_COMMANDS, BuiltinCommand, Command, Commands, Completion, Enter, Offered, PickedCommand,
+    args_of, complete, name_range, on_enter, with_name,
 };
-use yapp_client_core::composer::sources::app_command_action;
-use yapp_client_core::composer::{Effect, Section, Session, Suggesting, Trigger};
+use yapp_client_core::composer::sources::{app_command_action, builtin_command_action};
+use yapp_client_core::composer::{Action, Effect, Section, Session, Suggesting, Trigger};
 use yapp_client_core::interactions::{
     FAILED_SHOWN, InteractionState, InteractionTarget, WAIT_FOR_ANSWER,
 };
 use yapp_domain::ChannelId;
 use yapp_protocol::interactions::CommandDto;
 
+use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
+
+/// A command taken out of the list, owned so the shell can change while it's used.
+#[derive(Debug, Clone)]
+pub(crate) enum Chosen {
+    Builtin(BuiltinCommand),
+    App(CommandDto),
+}
+
+impl Chosen {
+    fn of(command: Command<'_>) -> Chosen {
+        match command {
+            Command::Builtin(b) => Chosen::Builtin(*b),
+            Command::App(c) => Chosen::App(c.clone()),
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Chosen::Builtin(b) => b.name,
+            Chosen::App(c) => &c.name,
+        }
+    }
+
+    fn action(&self) -> Action {
+        match self {
+            Chosen::Builtin(b) => builtin_command_action(b),
+            Chosen::App(c) => app_command_action(c),
+        }
+    }
+
+    /// The command `picked` names among `commands`, if it's still offered there.
+    pub(crate) fn find(picked: &PickedCommand, commands: Commands<'_>) -> Option<Chosen> {
+        picked.find_in(commands).map(Chosen::of)
+    }
+}
+
+/// What Enter does ([`Enter`]), owned.
+enum Owned {
+    Message(String),
+    Use(Chosen, String),
+    Complete(Chosen),
+    NoSuchCommand(String),
+    Choose(Vec<Chosen>),
+}
+
+impl Owned {
+    fn of(enter: Enter<'_>) -> Owned {
+        match enter {
+            Enter::Message(text) => Owned::Message(text.to_owned()),
+            Enter::Use(command, args) => Owned::Use(Chosen::of(command), args.to_owned()),
+            Enter::Complete(command) => Owned::Complete(Chosen::of(command)),
+            Enter::NoSuchCommand(name) => Owned::NoSuchCommand(name.to_owned()),
+            Enter::Choose(found) => Owned::Choose(found.into_iter().map(Chosen::of).collect()),
+        }
+    }
+}
 
 impl Shell {
     /// Fetch the commands you may use in `channel`. Kept from the last fetch meanwhile;
@@ -58,14 +115,24 @@ impl Shell {
         self.channel_commands.get(&self.channel?).map(Vec::as_slice)
     }
 
-    /// The commands the list over the channel's composer offers, for #163's rules: those
-    /// suggested for the `/name` being typed, or the apps to choose between, with the
-    /// one highlighted.
-    fn offered(&self) -> Offered<'_> {
-        let Some(list) = self.composer.suggestions() else {
+    /// The commands you may use in `target`'s composer: the app's own everywhere, and
+    /// the channel's apps' in the channel itself (a command isn't a reply in a thread).
+    pub(crate) fn commands_in(&self, target: ComposeTarget) -> Commands<'_> {
+        let apps = match target {
+            ComposeTarget::Channel => self.commands_here().unwrap_or_default(),
+            ComposeTarget::Thread => &[],
+        };
+        Commands::new(BUILTIN_COMMANDS, apps)
+    }
+
+    /// The commands the list over `target`'s composer offers, for #163's rules: those
+    /// suggested for the `/name` being typed, or the commands to choose between, with
+    /// the one highlighted.
+    fn offered(&self, target: ComposeTarget) -> Offered<'_> {
+        let Some(list) = self.composer(target).and_then(|c| c.suggestions()) else {
             return Offered::Nothing;
         };
-        let commands = self.commands_here().unwrap_or_default();
+        let commands = self.commands_in(target);
         let command_at = |at: usize| match &list.get(at)?.effect {
             Effect::UseCommand(picked) => picked.find_in(commands),
             _ => None,
@@ -86,89 +153,113 @@ impl Shell {
         }
     }
 
-    /// `command` was picked: it's the one the draft uses, even if another app has the
-    /// same name. The draft names it and keeps what followed the name.
-    pub(crate) fn use_command_match(&mut self, command: &CommandDto, cx: &mut Context<Self>) {
-        self.composer.stop_suggesting(cx);
-        self.composer.picked_command = Some(PickedCommand::of(command));
-        self.suggestion_recents
-            .note(app_command_action(command).key);
-        let typed = with_name(self.composer.input.read(cx).text(), &command.name);
-        self.composer
-            .input
-            .update(cx, |c, cx| c.set_text(typed, cx));
+    /// `command` was picked for `target`'s composer: it's the one the draft uses, even if
+    /// another has the same name. An app's: the draft names it and keeps what followed
+    /// the name. The app's own: its arguments open as a form.
+    pub(crate) fn use_command(
+        &mut self,
+        target: ComposeTarget,
+        command: Chosen,
+        cx: &mut Context<Self>,
+    ) {
+        self.suggestion_recents.note(command.action().key);
+        let Some(composer) = self.composer_mut(target) else {
+            return;
+        };
+        composer.stop_suggesting(cx);
+        let text = composer.input.read(cx).text().to_owned();
+        match command {
+            Chosen::Builtin(builtin) => {
+                self.open_command_form(target, builtin, args_of(&text), cx);
+            }
+            Chosen::App(command) => {
+                composer.picked_command = Some(PickedCommand::of(&command));
+                let typed = with_name(&text, &command.name);
+                composer.input.update(cx, |c, cx| c.set_text(typed, cx));
+            }
+        }
         cx.notify();
     }
 
-    /// Ask which of `found`, apps sharing a command name, is meant: nothing is taken
-    /// until the person picks one (#163).
-    fn offer_choice(&mut self, found: &[CommandDto], cx: &mut Context<Self>) {
-        let text = self.composer.input.read(cx).text();
+    /// Ask which of `found`, commands sharing a name, is meant: nothing is taken until
+    /// the person picks one (#163).
+    fn offer_choice(&mut self, target: ComposeTarget, found: &[Chosen], cx: &mut Context<Self>) {
+        let Some(composer) = self.composer_mut(target) else {
+            return;
+        };
+        let text = composer.input.read(cx).text();
         let session = Session {
             trigger: Trigger::Command,
             range: name_range(text).unwrap_or_default(),
-            query: found.first().map(|c| c.name.clone()).unwrap_or_default(),
+            query: found
+                .first()
+                .map(|c| c.name().to_owned())
+                .unwrap_or_default(),
         };
-        let actions = found.iter().map(app_command_action).collect();
+        let actions = found.iter().map(Chosen::action).collect();
         let choice = Suggesting::choice(session, Section::Apps, actions);
-        self.composer.show(Some(choice), cx);
+        composer.show(Some(choice), cx);
         cx.notify();
     }
 
     /// Tab with commands offered: take the one highlighted, unless the person didn't
-    /// choose it and other apps share its name; then ask which (#163).
-    pub(crate) fn complete_command(&mut self, cx: &mut Context<Self>) {
-        let commands = self.commands_here().unwrap_or_default();
-        let next = match complete(self.offered(), commands) {
-            Some(Completion::Take(command)) => Ok(command.clone()),
-            Some(Completion::Choose(found)) => Err(found.into_iter().cloned().collect::<Vec<_>>()),
-            None => return,
-        };
+    /// choose it and another shares its name; then ask which (#163).
+    pub(crate) fn complete_command(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+        let next: Result<Chosen, Vec<Chosen>> =
+            match complete(self.offered(target), self.commands_in(target)) {
+                Some(Completion::Take(command)) => Ok(Chosen::of(command)),
+                Some(Completion::Choose(found)) => Err(found.into_iter().map(Chosen::of).collect()),
+                None => return,
+            };
         match next {
-            Ok(command) => self.use_command_match(&command, cx),
-            Err(found) => self.offer_choice(&found, cx),
+            Ok(command) => self.use_command(target, command, cx),
+            Err(found) => self.offer_choice(target, &found, cx),
         }
     }
 
-    /// Enter with `text` in the channel's composer, for apps' commands: complete a name
-    /// being typed (as Tab), send a command to its bot, offer the apps that share a name,
-    /// or refuse a `/name` no app here has. The text to post as a message if it's none
-    /// of those (`//text` posts `/text`); `None` when it was handled here.
+    /// Enter with `text` in `target`'s composer, for commands: complete a name being
+    /// typed (as Tab), use a command (an app's goes to its bot, the app's own opens its
+    /// form), offer the commands that share a name, or refuse a `/name` nothing here
+    /// has. The text to post as a message if it's none of those (`//text` posts
+    /// `/text`); `None` when it was handled here.
     pub(crate) fn command_or_message(
         &mut self,
-        channel: ChannelId,
+        target: ComposeTarget,
         text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        let commands = self.commands_here().unwrap_or_default();
-        let picked = self.composer.picked_command.as_ref();
-        let (command, args) = match on_enter(text, commands, picked, self.offered()) {
-            Enter::Message(text) => return Some(text.to_owned()),
-            Enter::Use(command, args) => (command.clone(), args.to_owned()),
-            Enter::Complete(command) => {
-                let command = command.clone();
-                self.use_command_match(&command, cx);
-                return None;
+        let picked = self.composer(target)?.picked_command.clone();
+        let commands = self.commands_in(target);
+        let enter = on_enter(text, commands, picked.as_ref(), self.offered(target));
+        match Owned::of(enter) {
+            Owned::Message(text) => return Some(text),
+            Owned::Use(Chosen::Builtin(builtin), args) => {
+                self.open_command_form(target, builtin, &args, cx);
             }
-            Enter::NoSuchCommand(name) => {
-                let line = format!("No app here has /{name}. Start with // to post a slash.");
-                self.show_problem(line);
+            Owned::Use(Chosen::App(command), args) => {
+                let channel = self.channel?;
+                self.send_to_app(channel, text, command, args, window, cx);
+            }
+            Owned::Complete(command) => self.use_command(target, command, cx),
+            Owned::NoSuchCommand(name) => {
+                let line = format!("Nothing here has /{name}. Start with // to post a slash.");
+                self.show_problem_in(target, line);
                 cx.notify();
-                return None;
             }
-            Enter::Choose(found) => {
-                let found: Vec<CommandDto> = found.into_iter().cloned().collect();
-                let name = found.first().map(|c| c.name.clone()).unwrap_or_default();
-                self.offer_choice(&found, cx);
-                self.show_problem(format!(
-                    "More than one app has /{name}: pick the one you mean."
-                ));
+            Owned::Choose(found) => {
+                let name = found
+                    .first()
+                    .map(|c| c.name().to_owned())
+                    .unwrap_or_default();
+                self.offer_choice(target, &found, cx);
+                self.show_problem_in(
+                    target,
+                    format!("More than one command is called /{name}: pick the one you mean."),
+                );
                 cx.notify();
-                return None;
             }
-        };
-        self.send_to_app(channel, text, command, args, window, cx);
+        }
         None
     }
 

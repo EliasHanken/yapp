@@ -48,6 +48,7 @@ icons! {
     Info => "info",
     Attach => "paperclip",
     Appearance => "sun-moon",
+    Apps => "blocks",
     Ban => "ban",
     Block => "user-x",
     Unblock => "user-check",
@@ -111,6 +112,12 @@ icons! {
     Previous => "chevron-left",
     OpenExternally => "external-link",
     ShowInFolder => "folder-open",
+    Poll => "chart-no-axes-column",
+    More => "ellipsis",
+    Bold => "bold",
+    Italic => "italic",
+    Code => "code",
+    Link => "link",
     Copy => "copy",
 }
 

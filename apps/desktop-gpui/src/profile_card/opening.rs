@@ -1,0 +1,306 @@
+//! The shell's side of profile cards: open one for a person from what was pressed,
+//! fetch their profile and the workspaces you share, draw it over the window, run its
+//! buttons, and close it with the keys going back where they were.
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ClickEvent, Context, FocusHandle, InteractiveElement as _, IntoElement as _,
+    MouseDownEvent, Pixels, Point, SharedString, Window,
+};
+use yapp_protocol::http::{ProfileDto, UserDto};
+
+use super::model::{self, CardAction, Opener, Reopen};
+use super::{CardContent, Fetched, PICTURE};
+use crate::shell::Shell;
+use crate::ui::menu;
+
+/// The card that's open, if one is, and the rule for the button that opened it.
+#[derive(Default)]
+pub(crate) struct ProfileCards {
+    open: Option<OpenCard>,
+    reopen: Reopen<yapp_domain::UserId>,
+}
+
+impl ProfileCards {
+    pub(crate) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+}
+
+/// An open card: whose, where, and what's been fetched for it.
+pub(crate) struct OpenCard {
+    user: UserDto,
+    opener: Opener,
+    at: Point<Pixels>,
+    profile: Fetched<ProfileDto>,
+    /// None on your own card.
+    in_common: Option<Fetched<Vec<String>>>,
+    focus: FocusHandle,
+    /// What had the keys before the card took them.
+    return_focus: Option<FocusHandle>,
+}
+
+/// Where a click happened: the press for the mouse, the pressed element's corner for
+/// the keyboard. `None` from the keyboard as the press, for [`Reopen`].
+fn click_point(click: &ClickEvent) -> (Point<Pixels>, Option<Point<Pixels>>) {
+    match click {
+        ClickEvent::Mouse(e) => (e.down.position, Some(e.down.position)),
+        ClickEvent::Touch(e) => (e.position, Some(e.position)),
+        ClickEvent::Keyboard(e) => (e.bounds.origin, None),
+    }
+}
+
+impl Shell {
+    /// `user`'s card, from a click on something `opener` names; a second click on it
+    /// closes the card.
+    pub(crate) fn toggle_profile_card(
+        &mut self,
+        user: UserDto,
+        opener: Opener,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (at, pressed) = click_point(click);
+        if !self.profile_card.reopen.should_open(pressed, user.id) {
+            return;
+        }
+        // From the keyboard, pressing it again closes the card it opened.
+        let same = self.profile_card.open.as_ref().map(|c| c.user.id) == Some(user.id);
+        if same {
+            self.close_profile_card(window, cx);
+            return;
+        }
+        self.open_profile_card(user, opener, at, window, cx);
+    }
+
+    /// The card of whoever a mention (`@alice`) names, below the point it was pressed
+    /// at. Someone this device doesn't know gets no card.
+    pub(crate) fn open_mention_card(
+        &mut self,
+        mention: &str,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(user) = self.client.known_user_named(model::mentioned(mention)) else {
+            log::info!("no card for {mention}: not known on this device");
+            return;
+        };
+        self.open_profile_card(user, Opener::Mention, at, window, cx);
+    }
+
+    /// For [`SelectableText::on_mention`](crate::selectable_text::SelectableText::on_mention): a pressed mention opens that person's card.
+    pub(crate) fn mention_opens_card(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(SharedString, Point<Pixels>, &mut Window, &mut App) + 'static {
+        let shell = cx.entity().downgrade();
+        move |mention, at, window, cx| {
+            let _ = shell.update(cx, |this, cx| {
+                this.open_mention_card(&mention, at, window, cx)
+            });
+        }
+    }
+
+    fn open_profile_card(
+        &mut self,
+        user: UserDto,
+        opener: Opener,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.status_menu.close();
+        let return_focus = match self.profile_card.open.take() {
+            // Opened from inside another card: the keys go back where that one found them.
+            Some(card) => card.return_focus,
+            None => window.focused(cx),
+        };
+        let yours = user.id == self.client.user_id();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.profile_card.open = Some(OpenCard {
+            opener,
+            at,
+            profile: Fetched::Loading,
+            in_common: (!yours).then_some(Fetched::Loading),
+            focus,
+            return_focus,
+            user: user.clone(),
+        });
+        self.fetch_profile(user.clone(), cx);
+        if !yours {
+            self.fetch_in_common(user, cx);
+        }
+        cx.notify();
+    }
+
+    /// Close the card and give the keys back to what had them.
+    pub(crate) fn close_profile_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.profile_card.reopen.closed();
+        let Some(card) = self.profile_card.open.take() else {
+            return;
+        };
+        match card.return_focus {
+            Some(focus) => window.focus(&focus, cx),
+            None => self.focus_composer(window, cx),
+        }
+        cx.notify();
+    }
+
+    fn fetch_profile(&mut self, user: UserDto, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move { client.profile(user.id).await });
+        cx.spawn(async move |this, cx| {
+            let fetched = match job.await {
+                Ok(Ok(profile)) => Fetched::Ready(profile),
+                Ok(Err(e)) => Fetched::Failed(e.to_string()),
+                Err(e) => Fetched::Failed(e.to_string()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(card) = this.card_of(&user) {
+                    card.profile = fetched;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Which of your workspaces they're in, asking each for its members.
+    fn fetch_in_common(&mut self, user: UserDto, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let workspaces: Vec<_> = self
+            .workspaces
+            .iter()
+            .map(|w| (w.id, w.name.clone()))
+            .collect();
+        let job = self.rt.spawn(async move {
+            let mut found = Vec::with_capacity(workspaces.len());
+            for (id, name) in workspaces {
+                let members = client.members(id).await?;
+                found.push((name, members.iter().any(|m| m.user.id == user.id)));
+            }
+            Ok::<_, yapp_client_core::ClientError>(model::in_common(found))
+        });
+        cx.spawn(async move |this, cx| {
+            let fetched = match job.await {
+                Ok(Ok(names)) => Fetched::Ready(names),
+                Ok(Err(e)) => Fetched::Failed(e.to_string()),
+                Err(e) => Fetched::Failed(e.to_string()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(card) = this.card_of(&user) {
+                    card.in_common = Some(fetched);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The open card, if it's `user`'s (an answer for a card since closed is dropped).
+    fn card_of(&mut self, user: &UserDto) -> Option<&mut OpenCard> {
+        self.profile_card
+            .open
+            .as_mut()
+            .filter(|c| c.user.id == user.id)
+    }
+
+    /// The open card, floating beside what opened it.
+    pub(crate) fn render_profile_card(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let card = self.profile_card.open.as_ref()?;
+        let (user, opener, at, focus) =
+            (card.user.clone(), card.opener, card.at, card.focus.clone());
+        let (bio, banner_id, latest) = match &card.profile {
+            Fetched::Ready(p) => (Fetched::Ready(p.bio.clone()), p.banner, p.user.clone()),
+            Fetched::Loading => (Fetched::Loading, None, user.clone()),
+            Fetched::Failed(why) => (Fetched::Failed(why.clone()), None, user.clone()),
+        };
+        let in_common = card.in_common.clone();
+        let picture = latest.avatar.and_then(|id| {
+            self.profile_images
+                .picture(id, PICTURE, &self.client, &self.rt, cx, |s| {
+                    &mut s.profile_images
+                })
+        });
+        let banner = banner_id.and_then(|id| {
+            self.profile_images
+                .get(id, &self.client, &self.rt, cx, |s| &mut s.profile_images)
+        });
+        let can_call =
+            !self.fixture && self.connection == yapp_client_core::ConnectionState::Online;
+        let content = CardContent {
+            status: self.client.status_of(latest.id),
+            actions: model::actions(self.client.user_id(), latest.id, can_call),
+            call_label: model::call_label(
+                self.client.my_voice_channel().is_some(),
+                &super::shown_name(&latest),
+            ),
+            user: latest,
+            picture,
+            banner,
+            bio,
+            in_common,
+        };
+        let shell = cx.entity().downgrade();
+        let on = Rc::new(move |action, window: &mut Window, cx: &mut gpui::App| {
+            let _ = shell.update(cx, |this, cx| this.card_action(action, window, cx));
+        });
+        let card = super::card(content, &focus, on, &self.theme)
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
+                let Some(card) = this.profile_card.open.take() else {
+                    return;
+                };
+                (this.profile_card.reopen).closed_by_press(press.position, card.user.id);
+                // The keys go to the composer now, before the press reaches what it's on
+                // (this runs first, as the press is captured): that takes them if it can.
+                if card.focus.is_focused(window) {
+                    this.focus_composer(window, cx);
+                }
+                cx.notify();
+            }));
+        let (anchor, offset) = opener.placement();
+        Some(menu::floating(card, anchor, offset, Some(at)).into_any_element())
+    }
+
+    fn card_action(&mut self, action: CardAction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(user) = self.profile_card.open.as_ref().map(|c| c.user.id) else {
+            return;
+        };
+        self.close_profile_card(window, cx);
+        match action {
+            CardAction::EditProfile => self.toggle_settings(window, cx),
+            CardAction::Message => self.open_conversation_with(user, cx),
+            CardAction::Call => self.call_person(user, cx),
+        }
+    }
+
+    /// Open the one-to-one conversation with `user` (starting it if there is none) and
+    /// start a call in it, which rings them.
+    fn call_person(&mut self, user: yapp_domain::UserId, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.open_direct(&[user]).await });
+        cx.spawn(async move |this, cx| {
+            let opened = job.await;
+            let _ = this.update(cx, |this, cx| {
+                match opened {
+                    Ok(Ok(channel)) => {
+                        this.reload_workspaces();
+                        this.select_channel(channel, cx);
+                        this.place_call(channel, cx);
+                    }
+                    Ok(Err(e)) => this.show_failure(None, &e, cx),
+                    Err(e) => this.show_problem(format!("Couldn't start the call: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}

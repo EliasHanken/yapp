@@ -483,8 +483,13 @@ impl Shell {
             .id(SharedString::from(format!("att-{id}")))
             .w(px(w))
             .h(px(h))
+            // A preview card: rounded, a hairline frame, a backdrop while it loads.
             .when(framed, |d| {
-                d.rounded(px(t.radius.md)).overflow_hidden().bg(c.hover)
+                d.rounded(px(t.radius.md))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(c.line)
+                    .bg(c.hover)
             })
             .cursor_pointer();
         let opened = file.clone();
@@ -534,7 +539,18 @@ impl Shell {
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
-            .child(icon(Icon::File, 24.0, c.muted))
+            .bg(c.panel)
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(36.0))
+                    .rounded(px(t.radius.sm))
+                    .bg(c.hover)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(Icon::File, 18.0, c.muted)),
+            )
             .child(
                 div()
                     .flex_1()

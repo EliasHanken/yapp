@@ -6,8 +6,10 @@ mod custom_emoji;
 mod ids;
 mod mention;
 mod model;
+mod poll;
 mod presence;
 mod reaction;
+mod scheduling;
 mod sticker;
 mod text;
 
@@ -16,16 +18,22 @@ pub use custom_emoji::{
 };
 pub use ids::{
     AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId, IdParseError,
-    InstallationId, InteractionId, InviteId, MessageId, ProfileImageId, SessionId, StickerId,
-    UserId, WorkspaceId,
+    InstallationId, InteractionId, InviteId, MessageId, PollOptionId, ProfileImageId,
+    ScheduledMessageId, SessionId, StickerId, UserId, WorkspaceId,
 };
 pub use mention::{mention_at, mention_being_typed, mention_spans, mentions};
 pub use model::{
     ChannelKind, ChannelMedium, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DIRECT_MEMBERS,
     MAX_VOICE_PARTICIPANTS, Message, Role, Seq, SeqError,
 };
+pub use poll::{
+    MAX_POLL_DURATION, MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS,
+    MIN_POLL_DURATION, MIN_POLL_OPTIONS, PollChoice, PollDuration, PollError, PollOptions,
+    PollQuestion,
+};
 pub use presence::{Presence, Status};
 pub use reaction::{MAX_REACTIONS_PER_MESSAGE, ReactionEmoji, ReactionError};
+pub use scheduling::{MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PER_AUTHOR, SendAtError, check_send_at};
 pub use sticker::{
     MAX_PERSONAL_STICKERS, MAX_STICKER_BYTES, MAX_STICKERS_PER_WORKSPACE, StickerName,
     StickerNameError,

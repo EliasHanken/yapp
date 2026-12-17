@@ -212,13 +212,49 @@ pub async fn upload(
 
 /// `app` as anyone signed in may see it, to decide whether to install it: its latest
 /// manifest, never its secret.
-pub async fn get(pool: &PgPool, app: AppId) -> Result<AppDto, AppError> {
+/// Who may see an app's manifest (`$2` is the viewer): its developer, and those who
+/// may install apps, an instance admin or a workspace's owner or admin. To anyone else
+/// it doesn't exist, so a stranger can't learn which apps (or webhook endpoints and
+/// settings) an instance has.
+macro_rules! may_see {
+    () => {
+        "(a.developer_id = $2 \
+          OR EXISTS (SELECT 1 FROM users u WHERE u.id = $2 AND u.instance_admin) \
+          OR EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = $2 \
+                     AND m.role IN ('owner', 'admin')))"
+    };
+}
+
+/// App `app`, as `viewer` may see it ([`may_see`]): its latest manifest.
+pub async fn get(pool: &PgPool, app: AppId, viewer: UserId) -> Result<AppDto, AppError> {
     let row: Option<(Uuid, bool, String)> = sqlx::query_as(concat!(
         "SELECT a.id, a.killed_at IS NOT NULL, ",
         latest_manifest!(),
-        " FROM apps a WHERE a.id = $1"
+        " FROM apps a WHERE a.id = $1 AND ",
+        may_see!()
     ))
     .bind(app.as_uuid())
+    .bind(viewer.as_uuid())
+    .fetch_optional(pool)
+    .await?;
+    row.map(app_dto).ok_or(AppError::NotFound)?
+}
+
+/// The app registered under the manifest id `manifest_id` (`com.example.poll`), as
+/// [`get`] shows it: an admin holding a manifest finds what to install.
+pub async fn by_manifest_id(
+    pool: &PgPool,
+    manifest_id: &str,
+    viewer: UserId,
+) -> Result<AppDto, AppError> {
+    let row: Option<(Uuid, bool, String)> = sqlx::query_as(concat!(
+        "SELECT a.id, a.killed_at IS NOT NULL, ",
+        latest_manifest!(),
+        " FROM apps a WHERE a.manifest_id = $1 AND ",
+        may_see!()
+    ))
+    .bind(manifest_id)
+    .bind(viewer.as_uuid())
     .fetch_optional(pool)
     .await?;
     row.map(app_dto).ok_or(AppError::NotFound)?

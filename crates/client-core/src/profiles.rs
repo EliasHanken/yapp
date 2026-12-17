@@ -33,6 +33,13 @@ impl ClientHandle {
         Ok(self.shared.api.profile(user).await?)
     }
 
+    /// The person this device knows by `username` (any case), if any: whom a mention
+    /// names.
+    pub fn known_user_named(&self, username: &str) -> Option<yapp_protocol::http::UserDto> {
+        let id = self.shared.cache.user_id_by_username(username).ok()??;
+        self.known_user(id)
+    }
+
     /// Change your display name and/or bio (`None` keeps it). Checked here first.
     pub async fn update_profile(
         &self,

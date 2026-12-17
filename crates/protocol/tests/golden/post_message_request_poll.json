@@ -1,0 +1,13 @@
+{
+  "body": "",
+  "client_message_id": "01900000-0000-7000-8000-000000000005",
+  "poll": {
+    "choice": "many",
+    "ends_in_secs": 86400,
+    "options": [
+      "Pizza",
+      "Sushi"
+    ],
+    "question": "Lunch on Friday?"
+  }
+}

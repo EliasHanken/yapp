@@ -153,16 +153,28 @@ impl Shell {
             .id(("quote", local_id as u64 as usize))
             .role(Role::Link)
             .aria_label(format!("Go to the message this answers: {text}"))
+            .tab_stop(true)
+            // A chip above the answer: a hairline frame with the reply mark, the author
+            // and the first words; it lights under the pointer (#166).
             .flex()
+            .flex_none()
+            .self_start()
             .items_center()
             .gap(Theme::space(1))
             .max_w_full()
             .overflow_hidden()
+            .mb(px(2.0))
+            .px(Theme::space(2))
+            .py(px(1.0))
+            .rounded(px(t.radius.sm))
+            .border_1()
+            .border_color(c.line)
             .text_size(px(t.size.small))
             .text_color(c.muted)
             .cursor_pointer()
-            .hover(|s| s.text_color(c.text))
-            .child(icon(Icon::Reply, 12.0, c.muted))
+            .hover(|s| s.text_color(c.text).bg(c.hover))
+            .focus_visible(|s| s.border_color(c.focus_ring))
+            .child(icon(Icon::Reply, 12.0, c.accent))
             .when_some(author, |d, name| {
                 d.child(div().font_weight(FontWeight::SEMIBOLD).child(name))
             })
@@ -187,9 +199,11 @@ impl Shell {
     }
 }
 
-/// The first line of `body`, cut to [`EXCERPT_CHARS`] characters.
+/// The first line of `body` as it shows (formatting markup taken out), cut to
+/// [`EXCERPT_CHARS`] characters.
 pub fn excerpt(body: &str) -> String {
-    let line = body.trim().lines().next().unwrap_or_default();
+    let shown = yapp_client_core::format::rendered(body).text;
+    let line = shown.trim().lines().next().unwrap_or_default();
     match line.char_indices().nth(EXCERPT_CHARS) {
         Some((cut, _)) => format!("{}…", &line[..cut]),
         None => line.to_owned(),
@@ -218,6 +232,7 @@ mod tests {
                     username: "alice".into(),
                     display_name: "Alice".into(),
                     avatar: None,
+                    bot: false,
                 },
                 body: body.into(),
                 deleted,
@@ -258,6 +273,11 @@ mod tests {
     #[test]
     fn an_excerpt_is_the_first_line_cut_short() {
         assert_eq!(excerpt("  hi\nthere"), "hi");
+        assert_eq!(
+            excerpt("**so** [this](https://a.example)"),
+            "so this",
+            "as it shows"
+        );
         assert_eq!(excerpt(&"é".repeat(100)), format!("{}…", "é".repeat(90)));
         assert_eq!(excerpt(&"a".repeat(90)), "a".repeat(90), "exactly fits");
     }

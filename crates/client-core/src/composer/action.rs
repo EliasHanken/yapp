@@ -41,7 +41,7 @@ impl fmt::Display for ActionKey {
 pub enum Section {
     /// What you picked lately, shown first while nothing is typed yet.
     Recent,
-    /// The app's own commands (send later, send silently).
+    /// The app's own commands and actions (`/poll`, attach, send later), "Built in".
     Commands,
     /// Apps' slash commands.
     Apps,
@@ -66,7 +66,7 @@ impl Section {
     pub fn title(self) -> &'static str {
         match self {
             Section::Recent => "Recent",
-            Section::Commands => "Commands",
+            Section::Commands => "Built in",
             Section::Apps => "Apps",
             Section::People => "People",
             Section::Emoji => "Emoji",
@@ -103,6 +103,7 @@ pub enum Symbol {
     Reply,
     Clock,
     Silent,
+    Poll,
 }
 
 /// What picking an action does to the draft.
