@@ -19,8 +19,8 @@
 # - LiveKit v1.14.0 release assets and their SHA-256 digests: from GitHub's release
 #   page (https://github.com/livekit/livekit/releases/tag/v1.14.0), the version the
 #   project tests against (.github/workflows/ci.yml)
-# - Ubuntu 24.04 ships Postgres 16 and `age` (universe), with local peer authentication
-#   and an included conf.d directory by default (to verify)
+# - Ubuntu 24.04 ships Postgres 16 and `borgbackup` 1.2 (universe), with local peer
+#   authentication and an included conf.d directory by default (to verify)
 set -euo pipefail
 
 site=${1:?usage: box/setup.sh SITE_CONF}
@@ -59,14 +59,24 @@ if [ ! -f /etc/apt/sources.list.d/caddy-stable.list ]; then
         /etc/apt/sources.list.d/caddy-stable.list
 fi
 apt-get update
-apt-get install -y postgresql caddy age rsync perl openssl
+apt-get install -y postgresql caddy borgbackup rsync perl openssl
 
 step "users and directories"
 id yapp >/dev/null 2>&1 || useradd --system --home /var/lib/yapp --create-home --shell /usr/sbin/nologin yapp
 id livekit >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin livekit
-install -d -o yapp -g yapp -m 0700 /var/lib/yapp /var/lib/yapp/data /var/lib/yapp-backup
+# Backups run as their own user (threat model T49, T50): it holds the Storage Box key
+# and the Borg passphrase, which the YAPP server's process can't read, and it reads the
+# data directory through its group and Postgres through a read-only role.
+id yapp-backup >/dev/null 2>&1 \
+    || useradd --system --home /var/lib/yapp-backup --no-create-home --shell /usr/sbin/nologin yapp-backup
+install -d -o yapp -g yapp-backup -m 0750 /var/lib/yapp
+# setgid: new files and folders get the group yapp-backup; the server's UMask=0027
+# leaves them group-readable (yapp-server.service).
+install -d -o yapp -g yapp-backup -m 2750 /var/lib/yapp/data
+install -d -o yapp -g yapp -m 0700 /var/lib/yapp/pre-deploy
+install -d -o yapp-backup -g yapp-backup -m 0700 /var/lib/yapp-backup /var/lib/yapp-backup/borg
 install -d -o root -g root -m 0755 /etc/yapp /opt/yapp /opt/yapp/releases
-install -d -o yapp -g yapp -m 0700 /etc/yapp/backup
+install -d -o yapp-backup -g yapp-backup -m 0700 /etc/yapp/backup
 install -d -o root -g livekit -m 0750 /etc/livekit
 install -d -o caddy -g caddy -m 0750 /var/log/caddy
 
@@ -79,13 +89,18 @@ listen_addresses = ''
 CONF
 systemctl enable --now postgresql
 systemctl restart postgresql
-runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_roles WHERE rolname = 'yapp'" | grep -q 1 \
+grep -q 1 <<<"$(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_roles WHERE rolname = 'yapp'")" \
     || runuser -u postgres -- createuser yapp
-runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname = 'yapp'" | grep -q 1 \
+grep -q 1 <<<"$(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname = 'yapp'")" \
     || runuser -u postgres -- createdb --owner yapp yapp
+# The backup's role: may read every table (pg_read_all_data, Postgres 14 and later),
+# write none. Peer authentication maps the OS user yapp-backup to it.
+grep -q 1 <<<"$(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_roles WHERE rolname = 'yapp-backup'")" \
+    || runuser -u postgres -- createuser yapp-backup
+runuser -u postgres -- psql -qc 'GRANT pg_read_all_data TO "yapp-backup"'
 
 step "livekit $LIVEKIT_VERSION"
-if ! /usr/local/bin/livekit-server --version 2>/dev/null | grep -q "$LIVEKIT_VERSION"; then
+if ! grep -qF "$LIVEKIT_VERSION" <<<"$(/usr/local/bin/livekit-server --version 2>/dev/null || true)"; then
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
     curl -fsSL -o "$tmp/$livekit_asset" \
@@ -142,9 +157,9 @@ systemctl enable --now livekit
 systemctl enable caddy
 systemctl restart caddy
 # The server starts with its first deploy (box/deploy.sh), the backup timer once
-# /etc/yapp/backup.env exists (README, "Backups").
+# /etc/yapp/backup/backup.env exists (README, "Backups").
 systemctl enable yapp-server
-[ -f /etc/yapp/backup.env ] && systemctl enable --now yapp-backup.timer
+if [ -f /etc/yapp/backup/backup.env ]; then systemctl enable --now yapp-backup.timer; fi
 
 step "done"
 echo "Next: deploy a release with box/deploy.sh, then set up backups (README)."

@@ -16,18 +16,27 @@ previous=$(readlink /opt/yapp/previous 2>/dev/null) \
 failed=$(readlink /opt/yapp/current)
 
 if [ "${1:-}" = --restore ]; then
-    backup=$(find /var/lib/yapp-backup -maxdepth 1 -name 'pre-deploy-*' | sort | tail -n1)
-    [ -n "$backup" ] || { echo "no pre-deploy backup in /var/lib/yapp-backup" >&2; exit 1; }
+    backup=$(find /var/lib/yapp/pre-deploy -mindepth 1 -maxdepth 1 -type d | sort | tail -n1)
+    [ -n "$backup" ] || { echo "no pre-deploy backup in /var/lib/yapp/pre-deploy" >&2; exit 1; }
+    # Only a backup made under the release we go back to fits its schema.
+    made_under=$(cat "$backup/RELEASE" 2>/dev/null || echo unknown)
+    [ "$made_under" = "$(basename "$previous")" ] || {
+        echo "$backup was made under $made_under, not $(basename "$previous"): not restoring it" >&2
+        exit 1; }
     stamp=$(date -u +%Y%m%dT%H%M%SZ)
     echo "==> stop, and keep the failed state as yapp_failed_$stamp"
     systemctl stop yapp-server
     runuser -u postgres -- psql -c "ALTER DATABASE yapp RENAME TO yapp_failed_$stamp"
     runuser -u postgres -- createdb --owner yapp yapp
     mv /var/lib/yapp/data "/var/lib/yapp/data.failed-$stamp"
-    install -d -o yapp -g yapp -m 0700 /var/lib/yapp/data
+    install -d -o yapp -g yapp-backup -m 2750 /var/lib/yapp/data
     echo "==> restore $backup"
     runuser -u yapp -- env DATABASE_URL='postgres:///yapp?host=/var/run/postgresql' \
         YAPP_DATA_DIR=/var/lib/yapp/data "$previous/scripts/restore.sh" "$backup"
+    # The backup user reads the data directory through its group (box/setup.sh).
+    chgrp -R yapp-backup /var/lib/yapp/data
+    chmod -R g+rX,g-w,o-rwx /var/lib/yapp/data
+    find /var/lib/yapp/data -type d -exec chmod g+s {} +
 fi
 
 echo "==> back to $previous (from $failed)"

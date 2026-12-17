@@ -15,7 +15,7 @@ keyfile=${3:?usage: render-user-data.sh HOSTNAME SSH_PUBLIC_KEY_FILE TAILSCALE_A
 here=$(cd "$(dirname "$0")" && pwd)
 
 [[ $host =~ ^[a-z][a-z0-9-]{0,30}$ ]] || { echo "hostname: lowercase letters, digits, -" >&2; exit 1; }
-mode=$(stat -f %Lp "$keyfile" 2>/dev/null || stat -c %a "$keyfile")
+mode=$(stat -c %a "$keyfile" 2>/dev/null || stat -f %Lp "$keyfile")   # GNU, then BSD
 [ "$mode" = 600 ] || { echo "$keyfile must be mode 0600 (is $mode): chmod 600 it" >&2; exit 1; }
 pub=$(head -n1 "$pubfile")
 pub_re='^ssh-ed25519 [A-Za-z0-9+/=]+( [^"\\]*)?$'

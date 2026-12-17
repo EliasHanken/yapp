@@ -3,8 +3,9 @@
 # or any cloud account. Run by scripts/check.sh; takes about a second.
 #
 # Always: shell syntax, the cloud-init YAML and its placeholders, the firewall rules
-# (only the ports ADR-0017 allows, never SSH), the units' and Caddyfile's basics, the
-# retention tests. When installed, also: shellcheck, `caddy validate`, and
+# (only the ports ADR-0017 allows, never SSH), the units (backups apart from the
+# server), the Caddyfile (no credentials or LiveKit passes in logs), that nothing on the
+# server prunes backups, and the tests in tests/. When installed, also: shellcheck, `caddy validate`, and
 # `systemd-analyze verify` (Linux).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -27,7 +28,7 @@ trap 'rm -rf "$tmp"' EXIT
 echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest ops@example" > "$tmp/ops.pub"
 ( umask 077; echo "tskey-auth-kTEST-0000" > "$tmp/authkey" )
 ./render-user-data.sh yapp-1 "$tmp/ops.pub" "$tmp/authkey" "$tmp/user-data.yaml" >/dev/null
-umask_mode=$(stat -f %Lp "$tmp/user-data.yaml" 2>/dev/null || stat -c %a "$tmp/user-data.yaml")
+umask_mode=$(stat -c %a "$tmp/user-data.yaml" 2>/dev/null || stat -f %Lp "$tmp/user-data.yaml")
 [ "$umask_mode" = 600 ] || { echo "rendered user-data must be 0600 (is $umask_mode)" >&2; exit 1; }
 say "render-user-data: ok"
 
@@ -77,23 +78,77 @@ assert "policy drop" in nft and "dport 22" not in nft
 assert 'iifname "tailscale0" accept' in nft
 print("  host firewall: ok")
 
-for unit, user in (("systemd/yapp-server.service", "yapp"), ("systemd/livekit.service", "livekit")):
-    u = open(unit).read()
-    assert f"User={user}" in u and "NoNewPrivileges=true" in u and "ProtectSystem=strict" in u, unit
-assert "--bind 127.0.0.1:7171" in open("systemd/yapp-server.service").read()
+units = {"yapp-server": "yapp", "livekit": "livekit", "yapp-backup": "yapp-backup"}
+for name, user in units.items():
+    u = open(f"systemd/{name}.service").read()
+    assert f"User={user}\n" in u and "NoNewPrivileges=true" in u and "ProtectSystem=strict" in u, name
+server = open("systemd/yapp-server.service").read()
+assert "--bind 127.0.0.1:7171" in server
+inaccessible = re.search(r"^InaccessiblePaths=(.*)$", server, re.M)
+assert inaccessible and {"/etc/yapp/backup", "/var/lib/yapp-backup"} <= set(inaccessible.group(1).split()), \
+    "the server must never see the backup's credentials (T50)"
+assert "UMask=0027" in server, "uploads must stay readable by the backup's group, by nobody else"
 print("  units: ok")
+
+# Nothing on the server prunes, deletes or compacts backups: only the founder's Mac does
+# (prune-backups.sh), with a key no server holds (T49).
+for f in __import__("glob").glob("box/*.sh"):
+    code = "\n".join(l for l in open(f).read().splitlines() if not l.lstrip().startswith("#"))
+    for word in ("prune", "delete", "compact"):
+        assert not re.search(rf"\bborg\b[^\n]*\b{word}\b", code), f"{f} runs borg {word}"
+print("  no pruning on the server: ok")
+
+def code(path):
+    return "\n".join(l for l in open(path).read().splitlines() if not l.lstrip().startswith("#"))
+
+# `stat -f` on GNU means filesystem status, prints, and fails: GNU's `-c %a` goes first.
+for f in __import__("glob").glob("*.sh") + __import__("glob").glob("box/*.sh") + ["check.sh"]:
+    for line in code(f).splitlines():
+        if re.search(r"\bstat -f ", line):
+            assert "stat -c" in line and line.index("stat -c") < line.index("stat -f"), f"{f}: {line.strip()}"
+
+deploy = code("box/deploy.sh")
+assert "--no-same-owner --no-same-permissions" in deploy and "chown -R root:root" in deploy, \
+    "a release is unpacked as root's, never as the archive's owners"
+assert re.search(r'mktemp -d "\$releases/', deploy) and 'mv "$tmp/tree" "$dest"' in deploy, \
+    "a release is unpacked aside and moved in only when complete"
+assert '"$dest/.sha256"' in deploy and '> "$tmp/tree/.sha256"' in deploy, \
+    "a release already here is used only if it came from the same SHA-256"
+assert "is-active" not in deploy, "the pre-deploy backup must not depend on the server running"
+assert "/RELEASE" in deploy and "/RELEASE" in code("box/rollback.sh"), \
+    "a pre-deploy backup records its release, and rollback checks it"
+restore = code("box/restore-backup.sh")
+assert "[ -L /opt/yapp/current ]" in restore and '"$tmp/scripts/restore.sh"' in restore, \
+    "restore runs a copy of restore.sh that `yapp` can read"
+release = open("../../.github/workflows/server-release.yml").read()
+assert 'chmod 0755 "$stage"' in release and "--owner=0 --group=0 --numeric-owner" in release, \
+    "the release archive is root's and readable"
+print("  deploy, rollback, restore, release: ok")
 
 caddy = "\n".join(l for l in open("Caddyfile").read().splitlines() if not l.lstrip().startswith("#"))
 assert "log_credentials" not in caddy, "Caddy must keep redacting credentials in logs"
+snippet = re.search(r"^\(access_log\) \{\n(.*?)\n\}$", caddy, re.S | re.M).group(1)
+assert re.search(r"format filter \{\s*request>uri regexp \[\?\]\.\* \?\s*\}", snippet), \
+    "no query string may reach a log: LiveKit's access_token, search terms (T54)"
+for site in ("YAPP_DOMAIN", "MEDIA_DOMAIN"):
+    block = re.search(r"^\{\$" + site + r"\} \{\n(.*?)\n\}$", caddy, re.S | re.M).group(1)
+    assert "import access_log" in block and not re.search(r"^\s*log\b", block, re.M), \
+        f"{site} logs only through the filtered snippet"
+
 assert "log_skip /i/*" in caddy and "max_size" in caddy
 assert "reverse_proxy 127.0.0.1:7171" in caddy and "reverse_proxy 127.0.0.1:7880" in caddy
 print("  Caddyfile: ok")
 PY
 
 if command -v caddy >/dev/null; then
+    # validate opens the log files, so they go to the scratch directory here.
+    mkdir -p "$tmp/caddy-logs"
+    sed "s|/var/log/caddy/|$tmp/caddy-logs/|" Caddyfile > "$tmp/Caddyfile"
     YAPP_DOMAIN=chat.example.org MEDIA_DOMAIN=media.example.org ACME_EMAIL=ops@example.org \
-        caddy validate --adapter caddyfile --config Caddyfile >/dev/null
-    say "caddy validate: ok"
+        caddy validate --adapter caddyfile --config "$tmp/Caddyfile" >/dev/null 2>&1 \
+        || { caddy validate --adapter caddyfile --config "$tmp/Caddyfile"; exit 1; }
+    caddy fmt Caddyfile >/dev/null 2>&1 || { echo "Caddyfile isn't formatted: caddy fmt --overwrite" >&2; exit 1; }
+    say "caddy validate and fmt: ok"
 else
     say "caddy: not installed, validate skipped"
 fi
@@ -104,4 +159,4 @@ if command -v systemd-analyze >/dev/null; then
     say "systemd-analyze: ran"
 fi
 
-bash tests/retention-test.sh | sed 's/^/  /'
+for t in tests/*-test.sh; do bash "$t" | sed 's/^/  /'; done

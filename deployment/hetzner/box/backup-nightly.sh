@@ -1,58 +1,34 @@
 #!/usr/bin/env bash
-# The nightly backup (threat model T49, ADR-0017 §5), run by yapp-backup.service as
-# `yapp`: dump with scripts/backup.sh, pack, encrypt with `age` to the founder's public
-# key, upload to the Storage Box, delete what retention.sh says. The server can write
-# backups but never read one back: the private key isn't here.
+# shellcheck source-path=SCRIPTDIR
+# The nightly backup (threat model T49, ADR-0017 §5), run by yapp-backup.service as the
+# `yapp-backup` user: a Postgres dump through its read-only role, and the data
+# directory, into one Borg archive on the Storage Box, encrypted by Borg
+# (repokey-blake2) and deduplicated against earlier nights.
 #
-# /etc/yapp/backup.env (owner yapp, 0600) sets:
-#   BACKUP_TARGET=u12345-sub1@u12345.your-storagebox.de   # Storage Box (sub-)account
-#   BACKUP_DIR=yapp                                        # folder there
-# and these files sit in /etc/yapp/backup/ (owner yapp, 0600):
-#   recipients.txt   the founder's age public key(s), one per line (not secret)
-#   storagebox_ed25519   the SSH key for the Storage Box account
-#   known_hosts      the Storage Box's host key, checked against Hetzner's published one
+# It never prunes, deletes or compacts (check.sh enforces that), and couldn't for good
+# anyway: this server's key is append-only on the Storage Box. Pruning is the
+# founder's, from their Mac (prune-backups.sh).
 #
-# Hetzner facts, from https://docs.hetzner.com/storage/storage-box/access/access-ssh-rsync-borg/:
-# SSH, SFTP and rsync on port 23, as uXXXXX@uXXXXX.your-storagebox.de.
+# For the offline tests, these may be set: YAPP_BACKUP_CONF, YAPP_BACKUP_WORK,
+# YAPP_DATA_DIR, YAPP_BACKUP_DB.
 set -euo pipefail
+# shellcheck source=borg-env.sh
+. "$(dirname "$0")/borg-env.sh"
 
-: "${BACKUP_TARGET:?set in /etc/yapp/backup.env}"
-: "${BACKUP_DIR:?set in /etc/yapp/backup.env}"
-conf=/etc/yapp/backup
-release=/opt/yapp/current
-work=/var/lib/yapp-backup
-for f in recipients.txt storagebox_ed25519 known_hosts; do
-    [ -f "$conf/$f" ] || { echo "missing $conf/$f" >&2; exit 1; }
-done
-mode=$(stat -c %a "$conf/storagebox_ed25519")
-[ "$mode" = 600 ] || { echo "$conf/storagebox_ed25519 must be 0600 (is $mode)" >&2; exit 1; }
+data=${YAPP_DATA_DIR:-/var/lib/yapp/data}
+db=${YAPP_BACKUP_DB:-postgresql:///yapp?host=/var/run/postgresql}
+[ -d "$data" ] || { echo "no data directory at $data" >&2; exit 1; }
+stage="$backup_work/stage"
+rm -rf "$stage"
+mkdir -m 0700 "$stage"
+trap 'rm -rf "$stage"' EXIT
 
-opts=(-i "$conf/storagebox_ed25519" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
-    -o "UserKnownHostsFile=$conf/known_hosts" -o BatchMode=yes)
-storagebox_sftp() { sftp -q -b - -P 23 "${opts[@]}" "$BACKUP_TARGET"; }
+# Uncompressed, so Borg deduplicates it against last night's (Borg compresses it).
+# Peer authentication: the OS user `yapp-backup` is the role "yapp-backup", which may
+# only read (pg_read_all_data; box/setup.sh).
+pg_dump --format=custom --compress=0 --no-owner --no-privileges --dbname="$db" \
+    > "$stage/db.dump"
 
-day=$(date -u +%F)
-name="yapp-$day.tar.age"
-dump="$work/dump-$day"
-rm -rf "$dump" "$work/$name"
-trap 'rm -rf "$dump"' EXIT
-
-DATABASE_URL='postgres:///yapp?host=/var/run/postgresql' YAPP_DATA_DIR=/var/lib/yapp/data \
-    "$release/scripts/backup.sh" "$dump"
-tar -C "$work" -cf - "dump-$day" | age -R "$conf/recipients.txt" -o "$work/$name"
-rm -rf "$dump"
-
-rsync -e "ssh -p 23 ${opts[*]}" --chmod=F600 "$work/$name" "$BACKUP_TARGET:$BACKUP_DIR/$name"
-echo "uploaded $name ($(du -h "$work/$name" | cut -f1))"
-# Keep only tonight's on this server, for a quick look; older ones are on the Storage Box.
-find "$work" -maxdepth 1 -name 'yapp-*.tar.age' ! -name "$name" -delete
-
-# shellcheck source=retention.sh
-. "$(dirname "$0")/retention.sh"
-old=$(echo "ls -1 $BACKUP_DIR" | storagebox_sftp | sed 's#.*/##' | backups_to_delete)
-if [ -n "$old" ]; then
-    while IFS= read -r f; do
-        printf 'rm %s/%s\n' "$BACKUP_DIR" "$f"
-    done <<<"$old" | storagebox_sftp
-    echo "deleted: $(echo "$old" | tr '\n' ' ')"
-fi
+cd "$stage"
+borg create --compression zstd,6 --stats \
+    "::yapp-{utcnow:%Y-%m-%dT%H%M}" db.dump "$data"

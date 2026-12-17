@@ -53,13 +53,16 @@ jobs:
           set -euo pipefail
           asset="yapp-server-$VERSION-$(uname -m)-linux.tar.gz"
           stage=$(mktemp -d)
+          # mktemp makes it 0700; the archive's top directory must be readable by all.
+          chmod 0755 "$stage"
           install -m 0755 target/release/yapp-server "$stage/yapp-server"
           mkdir -p "$stage/scripts/lib" "$stage/deployment"
           install -m 0755 scripts/backup.sh scripts/restore.sh "$stage/scripts/"
           install -m 0644 scripts/lib/pg.sh "$stage/scripts/lib/"
           cp -R deployment/hetzner "$stage/deployment/"
           rm -rf "$stage/deployment/hetzner/out"
-          tar -C "$stage" -czf "$asset" .
+          chmod -R u=rwX,go=rX "$stage"
+          tar -C "$stage" --owner=0 --group=0 --numeric-owner -czf "$asset" .
           sha=$(sha256sum "$asset" | cut -d' ' -f1)
           echo "ASSET=$asset" >> "$GITHUB_ENV"
           echo "SHA=$sha" >> "$GITHUB_ENV"
@@ -70,7 +73,7 @@ jobs:
             echo "|---|---|"
             echo "| \`$asset\` | \`$sha\` |"
             echo
-            echo "Deploy: \`sudo deployment/hetzner/box/deploy.sh server-v$VERSION $sha\`"
+            echo "Deploy: \`sudo /opt/yapp/current/deployment/hetzner/box/deploy.sh server-v$VERSION $sha\`"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Publish
         env:

@@ -1,39 +1,44 @@
 # The public server on Hetzner: playbook
 
-Beta slice 1 (ADR-0017, threat model T46–T56; both arrive with #214). **Nothing here has
-run on a real server yet.** No account, token or server exists: the founder buys the
-server later. Everything below is written to be reviewed first, then run step by step.
+Beta slice 1 (ADR-0017, threat model T46–T56). **Nothing here has run on a real server
+yet.** No account, token or server exists: the founder buys the server later.
+Everything below is written to be reviewed first, then run step by step.
 
-Every fact about a vendor (Hetzner, Tailscale, Caddy, LiveKit, Ubuntu) is either linked
-to the vendor's docs or marked *to verify*. The list of what to verify is at the end.
+Every fact about a vendor (Hetzner, Tailscale, Caddy, LiveKit, Borg, Ubuntu) is either
+linked to the vendor's docs or marked *to verify*. The list of what to verify is at the
+end.
 
 ## Who does what
 
 - **[Founder]**: anything that costs money, creates an account, or touches a credential:
-  the Hetzner account and its token, the Tailscale key, the domain, the backup key, and
-  a yes before each command that creates something paid.
+  the Hetzner account and its token, the Tailscale key, the domain, the backup admin key
+  and passphrase, and a yes before each command that creates something paid.
 - **[Lead]**: everything else, from the founder's Mac or over Tailscale, using the
   founder's `hcloud` context without ever reading the token.
 
 ## Files
 
-| File | What it is | Where it goes |
+| File | What it is | Where it runs |
 |---|---|---|
 | `cloud-init.yaml` | First boot: `ops` user, SSH keys only, no root, nftables, security updates, journald 14 days, Tailscale | A template; `render-user-data.sh` fills it for `hcloud server create` |
-| `render-user-data.sh` | Fills the template from the SSH public key and the Tailscale key file (0600) | Runs on the Mac; writes `out/user-data.yaml` (0600, git-ignored) |
+| `render-user-data.sh` | Fills the template from the SSH public key and the Tailscale key file (0600) | The Mac; writes `out/user-data.yaml` (0600, git-ignored) |
 | `firewall-rules.json` | The Hetzner Cloud firewall: 80, 443, 7881/tcp, 50000–60000/udp, ICMP. Never 22 | `hcloud firewall create --rules-file` |
-| `box/setup.sh` | Postgres, Caddy, LiveKit 1.14.0 (pinned, SHA-256 checked), the units, the YAPP server's settings | Runs once (or again) on the server as root |
-| `Caddyfile`, `systemd/caddy-yapp.conf` | TLS, security headers, request size limits, logs without credentials or invite paths | `/etc/caddy/` |
+| `box/setup.sh` | Postgres, Caddy, LiveKit 1.14.0 (pinned, SHA-256 checked), Borg, the users and units, the YAPP server's settings | On the server as root, once or again |
+| `Caddyfile`, `systemd/caddy-yapp.conf` | TLS, security headers, request size limits; logs without credentials or query strings, and without invite paths | `/etc/caddy/` |
 | `livekit.yaml`, `systemd/livekit.service` | LiveKit on its documented ports, TURN off, no secrets in the file | `/etc/livekit/`, `/etc/systemd/system/` |
-| `systemd/yapp-server.service` | The YAPP server on 127.0.0.1:7171 behind Caddy, hardened | `/etc/systemd/system/` |
-| `box/deploy.sh`, `box/rollback.sh` | Deploy a CI-built release (SHA-256 checked, backup first); go back | On the server |
-| `box/backup-nightly.sh`, `box/retention.sh`, `systemd/yapp-backup.*` | Nightly dump, encrypted with `age` to the founder's key, uploaded to a Storage Box; 14 daily and 8 weekly kept | On the server |
-| `box/restore-backup.sh` | Restores an encrypted backup into an empty server | On a new or throwaway server |
-| `check.sh`, `tests/` | Offline checks: run by `scripts/check.sh` and CI | Here |
+| `systemd/yapp-server.service` | The YAPP server on 127.0.0.1:7171 behind Caddy, sandboxed, blind to the backup's credentials | `/etc/systemd/system/` |
+| `box/deploy.sh`, `box/rollback.sh` | Deploy a CI-built release (SHA-256 checked, unpacked as root's, backup first); go back | On the server |
+| `box/backup-nightly.sh`, `box/borg-env.sh`, `box/borg.sh`, `systemd/yapp-backup.*` | A nightly Borg archive (database and uploads) on a Storage Box, as the `yapp-backup` user, with an append-only key | On the server |
+| `box/restore-backup.sh` | Restores a Borg archive into an empty server | On a new or throwaway server |
+| `storagebox-authorized-keys.sh` | The Storage Box's `authorized_keys`: servers forced to `borg serve --append-only`, the founder's admin key not | The founder's Mac |
+| `init-backup-repo.sh` | Creates the Borg repository with the admin key, and exports its key | The founder's Mac, once |
+| `prune-backups.sh` | `borg check`, then prune to 14 daily and 8 weekly, then compact; admin key only | The founder's Mac |
+| `check.sh`, `tests/` | Offline checks, and tests with fake `borg` and `pg_dump` | `scripts/check.sh` and CI |
 | `.github/workflows/server-release.yml` | Builds the server on Ubuntu 24.04 and publishes `server-v<version>` | GitHub Actions, started by hand |
 
 Names used below: server `yapp-1`, firewall `yapp-public`, SSH key `yapp-ops`, sites
-`chat.example.org` and `media.example.org`. Replace the example domain with the real one.
+`chat.example.org` and `media.example.org`, Storage Box `u12345` with sub-account
+`u12345-sub1`. Replace them with the real ones.
 
 ## 1. [Founder] Hetzner account and the CLI context
 
@@ -124,97 +129,185 @@ certificates once they resolve.
 ## 5. [Lead] Set up the application
 
 ```sh
-rsync -aR deployment/hetzner scripts ops@yapp-1:yapp-setup/
+rsync -aR deployment/hetzner scripts ops@yapp-1:/tmp/yapp-setup/
 ssh ops@yapp-1
-cat > site.conf <<'EOF'
-YAPP_DOMAIN=chat.example.org
-MEDIA_DOMAIN=media.example.org
-ACME_EMAIL=ops@example.org
-EOF
-sudo yapp-setup/deployment/hetzner/box/setup.sh site.conf
+sudo rm -rf /opt/yapp-setup && sudo mv /tmp/yapp-setup /opt/yapp-setup
+sudo chown -R root:root /opt/yapp-setup && sudo chmod -R u=rwX,go=rX /opt/yapp-setup
+printf 'YAPP_DOMAIN=%s\nMEDIA_DOMAIN=%s\nACME_EMAIL=%s\n' \
+  chat.example.org media.example.org ops@example.org > site.conf
+sudo /opt/yapp-setup/deployment/hetzner/box/setup.sh site.conf
 ```
+
+The scripts live in `/opt/yapp-setup` (root's, readable by all), not in a home
+directory, because the `yapp` and `yapp-backup` users run some of them.
 
 `setup.sh` makes LiveKit's key and secret on the server and writes
 `/etc/yapp/yapp.env` (root, 0600). They never leave the server. A GIF provider key, if
-wanted, goes into `yapp.env` by hand, typed through `sudoedit`, never pasted into a
-command line.
+wanted, goes into `yapp.env` by hand through `sudoedit`, never pasted into a command
+line.
 
-## 6. [Lead] First deploy
+## 6. [Lead] The team's data, then the first deploy
 
-1. GitHub → Actions → **server-release** → Run workflow, version `0.0.2` (for example).
-   The run's summary shows the asset and its SHA-256.
-2. On the server, with the SHA-256 copied **from the run's summary**:
+**Order matters:** the first deploy starts the server, which migrates and fills an empty
+database. The team's data must go in **before** that, while the database is still empty.
+
+1. **The team's data** (skip for a fresh start). On the Mac-hosted server, run
+   `scripts/backup.sh` into a new directory and copy it over Tailscale to
+   `/tmp/team-backup` on `yapp-1`. Then on `yapp-1`:
 
    ```sh
-   sudo yapp-setup/deployment/hetzner/box/deploy.sh server-v0.0.2 <sha256>
+   sudo chown -R yapp:yapp /tmp/team-backup
+   sudo runuser -u yapp -- env DATABASE_URL='postgres:///yapp?host=/var/run/postgresql' \
+     YAPP_DATA_DIR=/var/lib/yapp/data /opt/yapp-setup/scripts/restore.sh /tmp/team-backup
+   sudo chgrp -R yapp-backup /var/lib/yapp/data && sudo chmod -R g+rX,g-w,o-rwx /var/lib/yapp/data
+   sudo find /var/lib/yapp/data -type d -exec chmod g+s {} +
+   sudo rm -rf /tmp/team-backup
    ```
 
-   Later deploys use `/opt/yapp/current/deployment/hetzner/box/deploy.sh`, from the
-   release itself.
-3. From outside: `curl -sI https://chat.example.org/healthz` answers `200` with
-   `strict-transport-security`; `curl -sI http://chat.example.org/` redirects.
-4. The team's data: back up the Mac-hosted server with `scripts/backup.sh`, copy the
-   directory over Tailscale, stop `yapp-server`, and restore it with
-   `scripts/restore.sh` into the new, empty database (as `box/restore-backup.sh` does,
-   without the decryption). Then start the server and sign in from YAPP.
+   `restore.sh` refuses a database that already has tables, which is why this comes
+   first. If the server was started by mistake, drop and recreate the database
+   (`sudo -u postgres dropdb yapp && sudo -u postgres createdb --owner yapp yapp`),
+   empty `/var/lib/yapp/data`, and restore again.
+2. **The release.** GitHub → Actions → **server-release** → Run workflow, with a version
+   such as `0.0.2`. The run's summary shows the asset and its SHA-256.
+3. **Deploy**, with the SHA-256 copied **from the run's summary**:
 
-## 7. Backups
+   ```sh
+   sudo /opt/yapp-setup/deployment/hetzner/box/deploy.sh server-v0.0.2 <sha256>
+   ```
+
+   It backs up a database that has tables first (step 1's data, here). It starts the
+   server, which migrates the team's data to the new schema. Later deploys use
+   `/opt/yapp/current/deployment/hetzner/box/deploy.sh` from the running release.
+4. From outside: `curl -sI https://chat.example.org/healthz` answers `200` with
+   `strict-transport-security`, and `curl -sI http://chat.example.org/` redirects. Sign
+   in from YAPP.
+
+## 7. Backups (Borg, append-only)
+
+**What protects what (threat model T49, T50):**
+- **The server can't delete history.** Its key is forced to `borg serve --append-only`
+  on the Storage Box, so a hacked server can add archives, or mark them deleted, but
+  can't remove committed data. Only the founder's admin key prunes, and it never lives
+  on a server. From [Borg's notes on append-only mode](https://borgbackup.readthedocs.io/en/stable/usage/notes.html):
+  "a hacked client machine cannot delete backups on the server permanently".
+  [Hetzner documents](https://docs.hetzner.com/storage/storage-box/access/access-ssh-rsync-borg/)
+  that append-only mode exists on a Storage Box, and that keys live in
+  `.ssh/authorized_keys` ([adding keys](https://docs.hetzner.com/storage/storage-box/ssh-keys/add-ssh-keys)).
+  That it honours a `command="…"` on a key is **not** in Hetzner's docs: step 6's check
+  below tests it.
+- **The server's process can't read the backup's credentials.** Backups run as the
+  `yapp-backup` user, which alone owns `/etc/yapp/backup` (the Storage Box key, the
+  passphrase, `backup.env`). `yapp-server.service` can't even see that directory
+  (`InaccessiblePaths`). The backup reads Postgres through a read-only role
+  (`pg_read_all_data`) and the uploads through its group.
+- **Trade-off, accepted:** Borg needs the passphrase to write, so the server holds it,
+  and someone with root on the server can read old backups. That adds little, since
+  root there already holds the live data. The bigger risks are deletion and ransomware,
+  and append-only covers those.
+- **No `age` layer on top.** It would keep old backups from the server, but every night
+  would become a new opaque blob Borg can't deduplicate, so storage would grow by a full
+  copy a night, for little gain while the live data is on the server. If that changes,
+  a monthly `age`-encrypted export from the founder's Mac is where to add it back.
 
 1. **[Founder]** Order a Storage Box in another location (*product and price to
-   verify*), create a sub-account for YAPP, enable SSH for it. Then make the backup key
-   on your Mac and keep the private half offline (a password manager):
+   verify*), create a sub-account for YAPP, and enable SSH for it.
+2. **[Founder]** On your Mac, make the admin key (it never leaves the Mac; give it a
+   passphrase), and a strong repository passphrase in your password manager:
 
    ```sh
-   age-keygen -o ~/.config/yapp-deploy/yapp-backup.key && chmod 600 ~/.config/yapp-deploy/yapp-backup.key
-   age-keygen -y ~/.config/yapp-deploy/yapp-backup.key     # the public key: send this one
+   ssh-keygen -t ed25519 -f ~/.ssh/yapp-borg-admin -C yapp-borg-admin
    ```
-2. **[Lead]** On the server, as root:
+3. **[Lead]** On the server, make its key (as `yapp-backup`), record the Storage Box's
+   host key, and send the public key to the founder:
 
    ```sh
-   echo 'age1...' > /etc/yapp/backup/recipients.txt   # the founder's public key
-   sudo -u yapp ssh-keygen -t ed25519 -N '' -f /etc/yapp/backup/storagebox_ed25519
-   ssh-keyscan -p 23 u12345.your-storagebox.de > /etc/yapp/backup/known_hosts
-   chown yapp:yapp /etc/yapp/backup/*; chmod 600 /etc/yapp/backup/*
-   ( umask 077; printf 'BACKUP_TARGET=%s\nBACKUP_DIR=yapp\n' u12345-sub1@u12345.your-storagebox.de > /etc/yapp/backup.env )
-   chown yapp:yapp /etc/yapp/backup.env
-   systemctl enable --now yapp-backup.timer
-   systemctl start yapp-backup && journalctl -u yapp-backup -n 20
+   sudo -u yapp-backup ssh-keygen -t ed25519 -N '' -C yapp-1 -f /etc/yapp/backup/storagebox_ed25519
+   sudo sh -c 'ssh-keyscan -p 23 u12345.your-storagebox.de > /etc/yapp/backup/known_hosts'
+   sudo cat /etc/yapp/backup/storagebox_ed25519.pub    # public: save on the Mac as yapp-1.pub
    ```
 
-   Compare the scanned host key with the fingerprints Hetzner publishes (*to verify
-   where*) before trusting it. Add `storagebox_ed25519.pub` to the Storage Box account as
-   [Hetzner describes](https://docs.hetzner.com/storage/storage-box/access/access-ssh-rsync-borg/)
-   (port 23, OpenSSH format).
-3. What the box can and can't do: it encrypts to the founder's public key, so it can't
-   read a backup back. It **can** delete backups on the Storage Box. Hetzner documents
-   an append-only mode only for Borg, not for plain rsync or SFTP. That is T49's
-   residual; Storage Box snapshots, if available, would cover it (*to verify*).
+   Compare the scanned host key with the fingerprints Hetzner publishes (*where, to
+   verify*) before trusting it.
+4. **[Founder]** Write the Storage Box's `authorized_keys` and upload it, the first time
+   with the sub-account's password. This replaces the whole file:
+
+   ```sh
+   deployment/hetzner/storagebox-authorized-keys.sh ~/.ssh/yapp-borg-admin.pub yapp-1.pub > authorized_keys
+   scp -P 23 authorized_keys u12345-sub1@u12345.your-storagebox.de:.ssh/authorized_keys
+   ```
+
+   (*Whether `.ssh` must be created first, to verify.*) Then create the repository with
+   the admin key. Borg asks for the new passphrase twice, and the script exports the
+   repository's key for your password manager:
+
+   ```sh
+   BORG_REPO=ssh://u12345-sub1@u12345.your-storagebox.de:23/./yapp-borg \
+     deployment/hetzner/init-backup-repo.sh ~/.ssh/yapp-borg-admin
+   ```
+5. **[Founder]** Give the server the passphrase without it ever being on screen or in a
+   command line (copy it from the password manager first):
+
+   ```sh
+   pbpaste | ssh ops@yapp-1 'sudo install -o yapp-backup -g yapp-backup -m 600 /dev/stdin /etc/yapp/backup/borg-passphrase'
+   ```
+6. **[Lead]** Finish, run one backup, and check append-only:
+
+   ```sh
+   sudo sh -c 'echo BORG_REPO=ssh://u12345-sub1@u12345.your-storagebox.de:23/./yapp-borg > /etc/yapp/backup/backup.env'
+   sudo chown yapp-backup:yapp-backup /etc/yapp/backup/*; sudo chmod 600 /etc/yapp/backup/*
+   sudo systemctl enable --now yapp-backup.timer
+   sudo systemctl start yapp-backup && journalctl -u yapp-backup -n 30
+   sudo -u yapp-backup /opt/yapp/current/deployment/hetzner/box/borg.sh list
+   sudo -u yapp-backup sftp -P 23 -i /etc/yapp/backup/storagebox_ed25519 \
+     -o UserKnownHostsFile=/etc/yapp/backup/known_hosts u12345-sub1@u12345.your-storagebox.de
+   ```
+
+   **The last command must not open an SFTP session**: the forced command runs Borg
+   instead. If it does open one, the Storage Box ignores `command=`, and the server
+   could delete backups. Stop and tell the lead (T49's evidence).
+7. **[Founder] Pruning**, weekly or monthly, from your Mac only:
+
+   ```sh
+   BORG_REPO=ssh://u12345-sub1@u12345.your-storagebox.de:23/./yapp-borg \
+     deployment/hetzner/prune-backups.sh ~/.ssh/yapp-borg-admin
+   ```
+
+   It runs `borg check`, lists the newest archives, and asks you to confirm they look
+   right (one a night, none missing). Then it keeps 14 daily and 8 weekly and compacts.
+   Pruning in normal mode makes permanent anything a hacked server marked deleted. If a
+   server might have been compromised, **don't prune**: follow Borg's append-only
+   recovery notes (linked above) first.
 
 ## 8. Restore rehearsal (before strangers arrive, then monthly)
 
 1. **[Founder]** says yes to a throwaway server, and makes a fresh one-off Tailscale key
    (step 2).
-2. **[Lead]** Create `yapp-restore` as in step 3, with its own rendered user-data and
-   **no** firewall rule changes. Run `box/setup.sh` with `site.conf` naming
-   `restore.invalid` domains (Caddy then fails to get certificates, which is fine: the
-   rehearsal talks to the server on 127.0.0.1).
-3. Copy last night's encrypted backup from `yapp-1:/var/lib/yapp-backup/` to
-   `yapp-restore` over Tailscale.
-4. **[Founder]** Copy the private key there for this restore only:
-   `scp ~/.config/yapp-deploy/yapp-backup.key ops@yapp-restore:` then on it
-   `sudo install -m 600 yapp-backup.key /root/ && rm yapp-backup.key`.
-5. **[Lead]**:
+2. **[Lead]** Create `yapp-restore` as in step 3, with its own rendered user-data, and run
+   step 5 with `site.conf` naming `restore.invalid` domains. Caddy then fails to get
+   certificates, which is fine: the rehearsal talks to the server on 127.0.0.1. Make its
+   own backup key and host key as in 7.3, with `-C yapp-restore`.
+3. **[Founder]** Add its key, append-only like yapp-1's, and give it the passphrase:
 
    ```sh
-   sudo yapp-setup/deployment/hetzner/box/restore-backup.sh yapp-YYYY-MM-DD.tar.age /root/yapp-backup.key
-   sudo yapp-setup/deployment/hetzner/box/deploy.sh <the tag yapp-1 runs> <its sha256>
+   deployment/hetzner/storagebox-authorized-keys.sh ~/.ssh/yapp-borg-admin.pub yapp-1.pub yapp-restore.pub > authorized_keys
+   scp -P 23 -i ~/.ssh/yapp-borg-admin authorized_keys u12345-sub1@u12345.your-storagebox.de:.ssh/authorized_keys
+   pbpaste | ssh ops@yapp-restore 'sudo install -o yapp-backup -g yapp-backup -m 600 /dev/stdin /etc/yapp/backup/borg-passphrase'
+   ```
+4. **[Lead]** On `yapp-restore`, write `backup.env` as in 7.6 (no timer), then:
+
+   ```sh
+   sudo -u yapp-backup /opt/yapp-setup/deployment/hetzner/box/borg.sh list --last 3
+   sudo /opt/yapp-setup/deployment/hetzner/box/restore-backup.sh yapp-YYYY-MM-DDTHHMM
+   sudo /opt/yapp-setup/deployment/hetzner/box/deploy.sh <the tag yapp-1 runs> <its sha256>
    curl -s http://127.0.0.1:7171/healthz
    sudo -u yapp psql -d yapp -tAc 'SELECT count(*) FROM users; SELECT count(*) FROM messages'
    ```
 
-   The script deletes the key when it ends. Compare the counts with `yapp-1`'s.
-6. **[Lead]** `hcloud --context yapp server delete yapp-restore`, and note the date and
-   the result in the M-report or the beta report.
+   Compare the counts with `yapp-1`'s.
+5. **[Lead]** `hcloud --context yapp server delete yapp-restore`. **[Founder]** Upload
+   `authorized_keys` again without `yapp-restore.pub`. Note the date and the result in
+   the beta report.
 
 ## 9. Rollback
 
@@ -224,10 +317,13 @@ command line.
 - **It migrated the database:** the older binary refuses the newer schema. `sudo
   …/rollback.sh --restore` stops the server, keeps the failed database as
   `yapp_failed_<time>` and the data as `data.failed-<time>`, and restores the backup
-  `deploy.sh` took just before. Messages sent between the deploy and the rollback are
-  only in the kept copies.
-- **The server is gone:** create a new one (steps 3–5), then restore last night's
-  backup (step 8's commands, on the new server). Up to a day of messages is lost (T49).
+  `deploy.sh` took just before. That backup records which release it was made under,
+  and the rollback refuses one that doesn't match the release it goes back to.
+  Messages sent between the deploy and the rollback are only in the kept copies.
+  Pre-deploy backups live in `/var/lib/yapp/pre-deploy/`.
+- **The server is gone:** create a new one (steps 3–5), give it a backup key added
+  append-only (8.3, with the new server's key in place of `yapp-restore`'s), and restore
+  last night's archive (8.4). Up to a day of messages is lost (T49).
 
 ## 10. Routine
 
@@ -238,7 +334,7 @@ command line.
   changing `LIVEKIT_VERSION` and both digests in `box/setup.sh`, from the GitHub release
   page, and running it again.
 - **Logs:** `journalctl -u yapp-server`, `journalctl -u livekit`, `/var/log/caddy/`. Kept
-  14 days.
+  14 days. Caddy's logs keep paths but never query strings.
 
 ## Not done yet (slice 1's remaining work)
 
@@ -260,19 +356,24 @@ Each of these is an assumption in the files above, not a checked fact:
    and IPv4 billing; `hcloud ssh-key create --public-key-from-file`; that `--ssh-key`
    means no root password; that the cloud firewall's rules file uses the API's rule
    fields (`direction`, `protocol`, `port`, `source_ips`, `description`); that user-data
-   stays readable through the metadata service; Storage Box snapshots and host-key
-   fingerprints; whether a server's public address is on its interface (LiveKit's
-   `use_external_ip: false` relies on it).
-2. Tailscale: the access-policy syntax for the tag; that a stateful firewall dropping
+   stays readable through the metadata service; whether a server's public address is on
+   its interface (LiveKit's `use_external_ip: false` relies on it).
+2. Storage Box: **that a key's `command="…",restrict` is honoured** (7.6's SFTP check);
+   that `borg-1.2` is the remote Borg's name and `--restrict-to-repository yapp-borg`
+   (relative to the sub-account's home) works; the host-key fingerprints; whether `.ssh`
+   exists for a new sub-account.
+3. Tailscale: the access-policy syntax for the tag; that a stateful firewall dropping
    unsolicited inbound UDP still lets it connect (directly or through its relays).
-3. Ubuntu 24.04: Postgres 16 with `conf.d` included and local peer authentication by
-   default; `age` in the archive; `ssh` as the service name.
-4. sqlx: that `postgres:///yapp?host=/var/run/postgresql` connects over the socket with
+4. Ubuntu 24.04: Postgres 16 with `conf.d` included and local peer authentication by
+   default; that `pg_read_all_data` alone lets `pg_dump` dump the whole database;
+   `borgbackup` 1.2 in the archive; `rsync` present; `ssh` as the service name.
+5. sqlx: that `postgres:///yapp?host=/var/run/postgresql` connects over the socket with
    peer authentication.
-5. LiveKit: that `LIVEKIT_KEYS` in the environment sets the keys; whether it also offers
-   the Tailscale address as a candidate (harmless, but tidy to exclude).
-6. Caddy: the admin socket (`admin unix//run/caddy/admin.sock`) with `caddy reload` from
-   the packaged unit; the `{args[0]}` snippet syntax; `caddy validate` on the Caddyfile
-   (needs Caddy installed; `check.sh` runs it when it is).
-7. GitHub: that the release workflow's asset name matches `deploy.sh`
-   (`yapp-server-<version>-x86_64-linux.tar.gz`), on its first run.
+6. LiveKit: that `LIVEKIT_KEYS` in the environment sets the keys, and that it logs no
+   tokens at `info`; whether it also offers the Tailscale address as a candidate
+   (harmless, but tidy to exclude).
+7. Caddy: the admin socket (`admin unix//run/caddy/admin.sock`) with `caddy reload` from
+   the packaged unit; the `{args[0]}` snippet syntax; the `regexp` log filter as written;
+   `caddy validate` on the Caddyfile (`check.sh` runs it where Caddy is installed).
+8. GitHub: on the release workflow's first run, that its asset name matches `deploy.sh`
+   (`yapp-server-<version>-x86_64-linux.tar.gz`).

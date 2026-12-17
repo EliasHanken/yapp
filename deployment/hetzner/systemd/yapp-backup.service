@@ -1,7 +1,7 @@
-# The nightly backup (threat model T49): dump, encrypt to the founder's age key, upload
-# to the Storage Box. Runs as `yapp`, which can read the database (peer authentication)
-# and the data directory, and holds the Storage Box key. It can't read a backup once
-# encrypted: the private age key never comes to this server.
+# The nightly backup (threat model T49): a Borg archive of the database and the data
+# directory, on the Storage Box, with this server's append-only key. Runs as
+# `yapp-backup`, which alone holds the key and the passphrase (/etc/yapp/backup), reads
+# Postgres through a read-only role and the data directory through its group.
 [Unit]
 Description=YAPP nightly encrypted backup
 After=postgresql.service
@@ -9,13 +9,13 @@ Requires=postgresql.service
 
 [Service]
 Type=oneshot
-User=yapp
-Group=yapp
-EnvironmentFile=/etc/yapp/backup.env
+User=yapp-backup
+Group=yapp-backup
 ExecStart=/opt/yapp/current/deployment/hetzner/box/backup-nightly.sh
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/var/lib/yapp-backup
+ReadOnlyPaths=/var/lib/yapp/data
 PrivateTmp=true
 UMask=0077

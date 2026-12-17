@@ -9,7 +9,6 @@
 #   REDACTED unless `log_credentials` is set (it isn't):
 #   https://caddyserver.com/docs/caddyfile/directives/log
 # - log_skip: https://caddyserver.com/docs/caddyfile/directives/log_skip
-
 {
 	email {$ACME_EMAIL}
 	# No admin API on a TCP port; reloads go through systemd (`caddy reload` uses the
@@ -35,6 +34,13 @@
 			roll_keep 10
 			# 14 days, like journald (T54).
 			roll_keep_for 336h
+		}
+		# No query string ever reaches a log (T54): LiveKit's clients open
+		# /rtc?access_token=<a pass into a call>, and search and GIF search carry what
+		# people typed (?q=…). Paths stay. The `regexp` field filter is from the log
+		# directive's docs above.
+		format filter {
+			request>uri regexp [?].* ?
 		}
 	}
 }
