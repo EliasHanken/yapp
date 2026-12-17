@@ -82,7 +82,9 @@ impl Shell {
         };
         let theme = self.theme;
         let input = cx.new(|cx| {
-            TextInput::new("Reply in the thread", input_colors(&theme), cx).multiline(10)
+            TextInput::new("Reply in the thread", input_colors(&theme), cx)
+                .multiline(10)
+                .formatted(crate::shell::rich_colors(&theme))
         });
         let subs = vec![
             cx.subscribe_in(&input, window, |this, _, _: &Submit, window, cx| {
@@ -91,7 +93,8 @@ impl Shell {
             cx.subscribe(&input, |this, _, _: &Changed, cx| {
                 this.composer_typed(ComposeTarget::Thread, cx)
             }),
-            cx.subscribe(&input, |this, _, _: &CaretMoved, cx| {
+            cx.subscribe(&input, |this, input, _: &CaretMoved, cx| {
+                this.selection_moved(&input, cx);
                 this.refresh_suggestions(ComposeTarget::Thread, cx)
             }),
             cx.subscribe_in(&input, window, |this, _, key: &Navigate, window, cx| {
@@ -381,10 +384,13 @@ impl Shell {
                 .text_size(px(t.size.body))
                 .line_height(px(MESSAGE_ROW))
                 .child(rich.unwrap_or_else(|| {
-                    let pills = mention_pills::pills(&row.body, self.client.username());
-                    SelectableText::read_only(row.body.clone(), c.text)
+                    let shown = yapp_client_core::format::rendered(&row.body);
+                    let pills = mention_pills::pills(&shown.text, self.client.username());
+                    SelectableText::read_only(shown.text, c.text)
+                        .formatted(shown.segments, crate::rich_text::RichColors::of(&t, c.text))
                         .mentions(pills, &t)
                         .on_mention(self.mention_opens_card(cx))
+                        .on_link(self.link_opener(cx))
                         .into_any_element()
                 }))
         });

@@ -110,6 +110,10 @@ icons! {
     Screen => "monitor",
     Poll => "chart-no-axes-column",
     More => "ellipsis",
+    Bold => "bold",
+    Italic => "italic",
+    Code => "code",
+    Link => "link",
 }
 
 /// Serves the bundled icons to GPUI (`Application::with_assets`).

@@ -2,7 +2,9 @@
 //! the owner passes the current highlight in and receives pointer events out, because
 //! list rows are rebuilt every frame. While a drag is active, every visible instance
 //! reports pointer moves over its own rows, so a drag can cross messages. A mention of a
-//! person can be pressed ([`SelectableText::on_mention`]): it opens their card.
+//! person can be pressed ([`SelectableText::on_mention`]): it opens their card. Text
+//! can be [formatted](SelectableText::formatted) (bold, italic, code, links), and a
+//! link pressed ([`SelectableText::on_link`]).
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -13,7 +15,10 @@ use gpui::{
     MouseUpEvent, Pixels, Point, SharedString, Size, Style, Window, point, px, relative,
 };
 
+use yapp_client_core::format::Segment;
+
 use crate::mention_pills::{self, Named, Pill, PillColors};
+use crate::rich_text::{RichColors, recolor, styled_runs};
 use crate::text_layout::{Layout, MeasureKey, TextMetrics, colored_runs, lay_out, selection_quads};
 use crate::text_model::word_range;
 use crate::theme::Theme;
@@ -34,6 +39,8 @@ pub enum SelectEvent {
 type Handler = Rc<dyn Fn(SelectEvent, &mut Window, &mut App)>;
 /// A mention was pressed: its text (`@alice`) and the bottom left of the pill pressed.
 type MentionHandler = Rc<dyn Fn(SharedString, Point<Pixels>, &mut Window, &mut App)>;
+/// A link was pressed: its text and its address.
+type LinkHandler = Rc<dyn Fn(SharedString, SharedString, &mut Window, &mut App)>;
 
 /// The pill under `p`, if any: an index into the mentions and the pill's row.
 fn pill_hit(rows: &[(usize, Bounds<Pixels>)], p: Point<Pixels>) -> Option<(usize, Bounds<Pixels>)> {
@@ -52,6 +59,12 @@ pub struct SelectableText {
     on_select: Option<Handler>,
     /// Where a press on a person's mention goes; none and mentions are only drawn.
     on_mention: Option<MentionHandler>,
+    /// How each run looks, when the text is formatted.
+    styles: Option<(Vec<Segment>, RichColors)>,
+    /// The links in the text: where each is, and its address.
+    links: Vec<(Range<usize>, SharedString)>,
+    /// Where a press on a link goes; none and links are only drawn.
+    on_link: Option<LinkHandler>,
 }
 
 impl SelectableText {
@@ -68,6 +81,9 @@ impl SelectableText {
             drag_active: false,
             on_select: Some(Rc::new(on_select)),
             on_mention: None,
+            styles: None,
+            links: Vec::new(),
+            on_link: None,
         }
     }
 
@@ -106,36 +122,53 @@ impl SelectableText {
         self
     }
 
-    /// The text's runs: its color, and each mention's.
+    /// Draw the text formatted: `segments` (byte ranges into it, in order, covering
+    /// it) say how each run looks, in `colors`. A message's text, its markup taken out
+    /// (`client_core::format::rendered`).
+    pub fn formatted(mut self, segments: Vec<Segment>, colors: RichColors) -> Self {
+        self.links = (segments.iter())
+            .filter_map(|s| Some((s.range.clone(), s.style.link.clone()?.into())))
+            .collect();
+        self.styles = Some((segments, colors));
+        self
+    }
+
+    /// Pressing a link calls `on` with its text and address, instead of starting a
+    /// selection.
+    pub fn on_link(
+        mut self,
+        on: impl Fn(SharedString, SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_link = Some(Rc::new(on));
+        self
+    }
+
+    /// The text's runs: its color or formatting, and each mention's color.
     fn runs(&self, window: &Window) -> Vec<gpui::TextRun> {
         let spans: Vec<_> = self
             .pills
             .iter()
             .map(|(range, colors, _)| (range.clone(), colors.text))
             .collect();
-        colored_runs(
-            self.text.len(),
-            window.text_style().font(),
-            self.color,
-            &spans,
-        )
+        let font = window.text_style().font();
+        match &self.styles {
+            Some((segments, colors)) => recolor(styled_runs(segments, &font, colors), &spans),
+            None => colored_runs(self.text.len(), font, self.color, &spans),
+        }
     }
 
-    /// A press on a person's pill (`targets`, whose rows are `rows`) calls `on`
-    /// instead of starting a selection; the pointer shows a hand over them.
-    fn press_mentions(
-        &self,
+    /// A press on one of `targets` (rows of the ranges `rows` index) calls `on` with
+    /// which one and its row, instead of starting a selection; the pointer shows a hand
+    /// over them.
+    fn press(
         targets: &[(usize, Hitbox)],
         rows: Rc<Vec<(usize, Bounds<Pixels>)>>,
-        on: MentionHandler,
         window: &mut Window,
+        on: impl Fn(usize, Bounds<Pixels>, &mut Window, &mut App) + 'static,
     ) {
         for (_, hitbox) in targets {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         }
-        let texts: Vec<SharedString> = (self.pills.iter())
-            .map(|(range, _, _)| SharedString::from(self.text[range.clone()].to_owned()))
-            .collect();
         let hovered: Vec<Hitbox> = targets.iter().map(|(_, h)| h.clone()).collect();
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble
@@ -147,7 +180,7 @@ impl SelectableText {
             }
             if let Some((ix, row)) = pill_hit(&rows, e.position) {
                 cx.stop_propagation();
-                on(texts[ix].clone(), row.bottom_left(), window, cx);
+                on(ix, row, window, cx);
             }
         });
     }
@@ -165,6 +198,8 @@ pub struct Prepaint {
     pill_rows: Vec<(usize, Bounds<Pixels>)>,
     /// The pills of people, as pointer targets, when they can be pressed.
     people: Vec<(usize, Hitbox)>,
+    /// Each link, row by row, as pointer targets, when they can be pressed.
+    links: Vec<(usize, Hitbox)>,
 }
 
 impl Element for SelectableText {
@@ -253,11 +288,30 @@ impl Element for SelectableText {
                 .collect(),
             None => Vec::new(),
         };
+        let links = match self.on_link {
+            Some(_) => (self.links.iter().enumerate())
+                .flat_map(|(ix, (range, _))| {
+                    let rows = selection_quads(
+                        &layout,
+                        range.clone(),
+                        bounds.origin,
+                        bounds.size.width,
+                        gpui::transparent_black(),
+                    );
+                    rows.into_iter().map(move |row| (ix, row.bounds))
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|(ix, row)| (ix, window.insert_hitbox(row, HitboxBehavior::Normal)))
+                .collect(),
+            None => Vec::new(),
+        };
         Prepaint {
             layout,
             hitbox,
             pill_rows,
             people,
+            links,
         }
     }
 
@@ -296,13 +350,35 @@ impl Element for SelectableText {
         if self.on_select.is_some() {
             window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
         }
-        let people: Rc<Vec<(usize, Bounds<Pixels>)>> = Rc::new(
-            (prepaint.people.iter())
-                .map(|(ix, hitbox)| (*ix, hitbox.bounds))
-                .collect(),
-        );
+        let rows_of = |targets: &[(usize, Hitbox)]| -> Rc<Vec<(usize, Bounds<Pixels>)>> {
+            Rc::new(targets.iter().map(|(ix, h)| (*ix, h.bounds)).collect())
+        };
+        let people = rows_of(&prepaint.people);
+        let links = rows_of(&prepaint.links);
         if let Some(on_mention) = self.on_mention.clone() {
-            self.press_mentions(&prepaint.people, people.clone(), on_mention, window);
+            let texts: Vec<SharedString> = (self.pills.iter())
+                .map(|(range, _, _)| SharedString::from(self.text[range.clone()].to_owned()))
+                .collect();
+            Self::press(
+                &prepaint.people,
+                people.clone(),
+                window,
+                move |ix, row, w, cx| on_mention(texts[ix].clone(), row.bottom_left(), w, cx),
+            );
+        }
+        if let Some(on_link) = self.on_link.clone() {
+            let targets: Vec<(SharedString, SharedString)> = (self.links.iter())
+                .map(|(range, url)| (self.text[range.clone()].to_owned().into(), url.clone()))
+                .collect();
+            Self::press(
+                &prepaint.links,
+                links.clone(),
+                window,
+                move |ix, _, w, cx| {
+                    let (text, url) = targets[ix].clone();
+                    on_link(text, url, w, cx)
+                },
+            );
         }
         let Some(on_select) = self.on_select.clone() else {
             return;
@@ -338,6 +414,7 @@ impl Element for SelectableText {
                 || e.button != MouseButton::Left
                 || !hitbox.is_hovered(window)
                 || pill_hit(&people, e.position).is_some()
+                || pill_hit(&links, e.position).is_some()
             {
                 return;
             }
