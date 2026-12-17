@@ -661,9 +661,9 @@ impl Shell {
                         div()
                             .id(("draft-file", i))
                             .role(Role::ListItem)
-                            .aria_label(SharedString::from(over.clone().unwrap_or_else(
-                                || format!("{}, {}", file.name, format_size(file.bytes)),
-                            )))
+                            .aria_label(SharedString::from(over.clone().unwrap_or_else(|| {
+                                format!("{}, {}", file.name, format_size(file.bytes))
+                            })))
                             .group("draft-file")
                             .w(px(196.0))
                             .flex()
