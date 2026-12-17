@@ -61,22 +61,45 @@ impl ThreadReturn {
         self.root == Some(local_id)
     }
 
-    /// Where focus goes as the thread closes, given where the channel shows each row.
-    pub(crate) fn on_close(&self, position_of: impl FnOnce(i64) -> Option<usize>) -> AfterClose {
-        match self.root.and_then(position_of) {
-            Some(ix) => AfterClose::Summary(ix),
-            None => AfterClose::Composer,
+    /// Where focus goes as the thread closes, given where the channel draws the
+    /// root's summary (`summary_at`), and whether the channel follows its newest
+    /// message. A summary on screen takes focus as it is; one off screen is scrolled to,
+    /// unless the channel is following its newest messages, which it would stop doing
+    /// (and you'd be taken back to an old message): then the composer.
+    pub(crate) fn on_close(
+        &self,
+        summary_at: impl FnOnce(i64) -> Option<SummaryAt>,
+        following_tail: bool,
+    ) -> AfterClose {
+        match self.root.and_then(summary_at) {
+            Some(SummaryAt {
+                on_screen: true, ..
+            }) => AfterClose::Summary { reveal: None },
+            Some(SummaryAt { ix, .. }) if !following_tail => {
+                AfterClose::Summary { reveal: Some(ix) }
+            }
+            _ => AfterClose::Composer,
         }
     }
+}
+
+/// Where the root's summary is drawn in the channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SummaryAt {
+    /// Its row's place in the list.
+    pub(crate) ix: usize,
+    /// Known to be on screen (not above or below it, nor not laid out yet).
+    pub(crate) on_screen: bool,
 }
 
 /// Where focus lands when a thread closes.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum AfterClose {
-    /// The summary under the root, at this row of the channel (scrolled into view).
-    Summary(usize),
-    /// The channel's composer: the root's summary isn't shown in the channel (it's
-    /// scrolled out of what's held, or has no replies left).
+    /// The summary under the root, first scrolled to this row if it's off screen.
+    Summary { reveal: Option<usize> },
+    /// The channel's composer: the root's summary isn't drawn in the channel (it's not
+    /// held, has no replies left or is folded, its author blocked), or reaching it would
+    /// stop the channel following its newest messages.
     Composer,
 }
 
@@ -311,23 +334,31 @@ impl Shell {
     pub(crate) fn close_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_thread(cx);
         self.writing_in = ComposeTarget::Channel;
-        let mut list = self.list.as_mut();
-        // Only where its summary is drawn: a thread whose replies were all deleted
-        // meanwhile has none to focus.
-        let after = self.thread_return.on_close(|root| {
-            let l = list.as_deref_mut()?;
+        let summary_at = |root| {
+            let l = self.list.as_mut()?;
             let ix = l.view.position_of(root).ok().flatten()?;
-            l.row(ix)
-                .and_then(|r| r.thread)
-                .is_some_and(|t| t.reply_count > 0)
-                .then_some(ix)
-        });
-        match (after, list) {
-            (AfterClose::Summary(ix), Some(list)) => {
-                crate::list_scroll::reveal(&list.state, ix);
+            let row = l.row(ix)?;
+            let on_screen = l.state.item_is_above_viewport(ix) == Some(false)
+                && l.state.item_is_below_viewport(ix) == Some(false);
+            Some((row, SummaryAt { ix, on_screen }))
+        };
+        let found = self.thread_return.root.and_then(summary_at);
+        // Only where its summary is drawn, as the row draws it.
+        let found = found
+            .filter(|(row, _)| self.summary_drawn(row, ComposeTarget::Channel))
+            .map(|(_, at)| at);
+        let following = self
+            .list
+            .as_ref()
+            .is_some_and(|l| l.state.is_following_tail());
+        match self.thread_return.on_close(|_| found, following) {
+            AfterClose::Summary { reveal } => {
+                if let (Some(ix), Some(list)) = (reveal, self.list.as_ref()) {
+                    crate::list_scroll::reveal(&list.state, ix);
+                }
                 window.focus(&self.thread_return.focus, cx);
             }
-            _ => self.focus_composer(window, cx),
+            AfterClose::Composer => self.focus_composer(window, cx),
         }
         cx.notify();
     }
@@ -436,7 +467,8 @@ impl Shell {
         let state = panel.list.state.clone();
         let replies = panel.list.len();
         let root = panel.root_row.clone();
-        let name = SharedString::from(crate::thread_summary::panel_name(root.as_ref()));
+        let collapsed = root.as_ref().is_some_and(|r| self.is_collapsed(r));
+        let name = SharedString::from(crate::thread_summary::panel_name(root.as_ref(), collapsed));
         let header = div()
             .flex_none()
             .flex()
@@ -665,18 +697,43 @@ mod tests {
     /// the channel shows that row, else to the channel's composer.
     #[gpui::test]
     fn closing_a_thread_returns_to_its_summary(cx: &mut gpui::TestAppContext) {
+        let at = |ix, on_screen| Some(SummaryAt { ix, on_screen });
         let mut back = cx.update(|cx| ThreadReturn::new(cx.focus_handle()));
         assert_eq!(
-            back.on_close(|_| Some(3)),
+            back.on_close(|_| at(3, true), false),
             AfterClose::Composer,
             "none opened"
         );
         back.opened(42);
         assert!(back.is(42) && !back.is(7));
         assert_eq!(
-            back.on_close(|id| (id == 42).then_some(5)),
-            AfterClose::Summary(5)
+            back.on_close(
+                |id| (id == 42).then_some(SummaryAt {
+                    ix: 5,
+                    on_screen: false
+                }),
+                false
+            ),
+            AfterClose::Summary { reveal: Some(5) },
+            "scrolled to"
         );
-        assert_eq!(back.on_close(|_| None), AfterClose::Composer, "not shown");
+        assert_eq!(
+            back.on_close(|_| None, false),
+            AfterClose::Composer,
+            "not drawn"
+        );
+        // #243 review: on screen, nothing scrolls, so a channel following its newest
+        // messages keeps following.
+        for following in [true, false] {
+            assert_eq!(
+                back.on_close(|_| at(5, true), following),
+                AfterClose::Summary { reveal: None }
+            );
+        }
+        assert_eq!(
+            back.on_close(|_| at(5, false), true),
+            AfterClose::Composer,
+            "not yanked away from new messages to an old one"
+        );
     }
 }
