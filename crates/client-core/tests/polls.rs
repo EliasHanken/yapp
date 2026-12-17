@@ -8,6 +8,7 @@ mod support;
 use std::time::Duration;
 
 use sqlx::PgPool;
+use support::proxy::FaultProxy;
 use support::{Env, PW, eventually};
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::error::ClientError;
@@ -168,7 +169,9 @@ async fn a_refused_vote_goes_back_to_what_the_server_said(pool: PgPool) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn votes_missed_while_offline_arrive_on_reconnecting(pool: PgPool) {
     let mut env = Env::new(pool).await;
-    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    let proxy = FaultProxy::start(env.addr).await;
+    let alice = env.client_via(&proxy, "alice").await;
+    let bob = env.client("bob").await;
     online(&alice).await;
     online(&bob).await;
     let ch = env.s.a_general;
@@ -178,14 +181,14 @@ async fn votes_missed_while_offline_arrive_on_reconnecting(pool: PgPool) {
         .unwrap();
     assert!(eventually(PATIENCE, || async { seen(&bob, ch).is_some() }).await);
 
-    env.stop_server().await;
-    env.start_server().await;
-    // Alice too: the vote reaches her live, so she must be connected again first.
-    support::back_online(&[&alice, &bob]).await;
+    // alice's device goes away; bob votes meanwhile, and she comes back.
+    support::cut_off(&proxy, &alice).await;
     let (poll, held) = at(ch, &last(&bob, ch).unwrap());
     bob.vote(poll, &held, held.options[1].id, true)
         .await
         .unwrap();
+    proxy.set_accepting(true);
+    support::back_online(&[&alice]).await;
     assert!(
         eventually(PATIENCE, || async {
             seen(&alice, ch) == Some((vec![0, 1], 0))

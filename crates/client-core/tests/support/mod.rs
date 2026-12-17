@@ -78,6 +78,15 @@ impl Env {
             .unwrap()
     }
 
+    /// `user`'s device, talking to the server through `proxy`, so that it alone can be
+    /// taken offline ([`cut_off`]).
+    pub async fn client_via(&self, proxy: &proxy::FaultProxy, user: &str) -> ClientHandle {
+        let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+        ClientHandle::login(self.config(origin, user), user, PW)
+            .await
+            .unwrap()
+    }
+
     /// Shut the test server down gracefully. A test that ends with calls or rings still
     /// going should end with this: otherwise the server's tasks are still running when
     /// `#[sqlx::test]` deletes the test database, and with several tests in parallel
@@ -103,6 +112,18 @@ impl Env {
 /// client's reconnect cap (30 s), since each attempt that failed meanwhile doubled its
 /// wait (#33). Only a failing test waits this long.
 pub const BACK_ONLINE: Duration = Duration::from_secs(35);
+
+/// Take `c`, behind `proxy`, offline, and wait until it knows: what happens from here
+/// on is missed until `proxy.set_accepting(true)` lets it back ([`back_online`]).
+pub async fn cut_off(proxy: &proxy::FaultProxy, c: &ClientHandle) {
+    proxy.set_accepting(false);
+    proxy.cut_all().await;
+    let offline = || async { c.connection() != ConnectionState::Online };
+    assert!(
+        eventually(Duration::from_secs(10), offline).await,
+        "offline"
+    );
+}
 
 /// Wait until every one of `clients` is connected again after `Env::start_server`.
 pub async fn back_online(clients: &[&ClientHandle]) {

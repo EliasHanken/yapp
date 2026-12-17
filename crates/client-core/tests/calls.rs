@@ -850,8 +850,29 @@ async fn unanswered(pool: PgPool) -> (Env, FaultProxy, Arc<FakeEngine>, ClientHa
     let lounge = voice_channel(&env, &alice).await;
     alice.join_voice(lounge).await.unwrap();
     assert!(state_becomes(&alice, CallState::Connected).await);
+    // The server's word on alice's new seat (unmuted) may still be on its way: arriving
+    // after a mute below, it would put the seat from before the mute back. The answers
+    // stop only once it's in.
+    gateway_caught_up(&env, &alice).await;
     proxy.set_blackhole_downstream(true);
     (env, proxy, engine, alice)
+}
+
+/// Wait until `c` has handled every gateway frame the server sent it so far: a message
+/// sent now arrives after them, on the same connection, in order.
+async fn gateway_caught_up(env: &Env, c: &ClientHandle) {
+    let bob = env.client("bob").await;
+    let online = || async { bob.connection() == ConnectionState::Online };
+    assert!(eventually(T, online).await, "bob is online");
+    let ch = env.s.a_general;
+    bob.send_message(ch, "caught up?").await.unwrap();
+    let arrived = || async {
+        c.open_channel(ch).ok().is_some_and(|v| {
+            let n = v.len();
+            n > 0 && v.rows(n - 1..n).unwrap()[0].body == "caught up?"
+        })
+    };
+    assert!(eventually(T, arrived).await, "the gateway caught up");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
