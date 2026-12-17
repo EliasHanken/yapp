@@ -96,6 +96,8 @@ pub struct Config {
     pub bot_limits: crate::apps::limits::Budget,
     /// How events reach bots (ADR-0016 section 6).
     pub delivery: crate::apps::delivery::DeliveryConfig,
+    /// How often scheduled messages that are due go out (#165).
+    pub scheduled_every: Duration,
     /// Tests only: holds joins of conversations' calls between their checks and the hub.
     pub call_join_pause: Option<Arc<crate::calls::JoinPause>>,
 }
@@ -132,6 +134,7 @@ impl Default for Config {
             per_address_ipv6: Default::default(),
             bot_limits: Default::default(),
             delivery: Default::default(),
+            scheduled_every: crate::scheduled::SEND_EVERY,
             call_join_pause: None,
         }
     }
@@ -503,6 +506,16 @@ pub fn router(state: AppState) -> Router {
             get(crate::polls::poll_voters),
         )
         .route(
+            "/v1/channels/{id}/scheduled",
+            post(crate::scheduled::schedule_message),
+        )
+        .route("/v1/scheduled", get(crate::scheduled::list_scheduled))
+        .route(
+            "/v1/scheduled/{id}",
+            axum::routing::patch(crate::scheduled::edit_scheduled)
+                .delete(crate::scheduled::cancel_scheduled),
+        )
+        .route(
             "/v1/channels/{id}/read",
             axum::routing::put(http::mark_read),
         )
@@ -675,6 +688,7 @@ async fn spawn_inner(
     crate::attachments::spawn_sweeper(state.clone());
     crate::media::spawn_revoker(state.clone());
     crate::apps::delivery::spawn(state.clone());
+    crate::scheduled::spawn_sender(state.clone());
     let recorder_stop = CancellationToken::new();
     let recorder = crate::calls::spawn_recorder(state.clone(), recorder_stop.clone());
     let stop = async move { token.cancelled().await };

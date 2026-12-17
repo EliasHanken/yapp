@@ -114,6 +114,7 @@ icons! {
     Italic => "italic",
     Code => "code",
     Link => "link",
+    Copy => "copy",
 }
 
 /// Serves the bundled icons to GPUI (`Application::with_assets`).

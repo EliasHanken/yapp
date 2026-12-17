@@ -337,6 +337,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::NoiseSuppressionChanged
                         | ClientEvent::ShareChanged
                         | ClientEvent::ShareFrame { .. }
+                        | ClientEvent::ScheduledChanged { .. }
                         | ClientEvent::RingChanged { .. }
                         | ClientEvent::DeclinesChanged { .. }
                         | ClientEvent::CustomEmojiChanged { .. }
@@ -606,6 +607,7 @@ mod tests {
             thread_seq: None,
             thread: None,
             poll: None,
+            silent: false,
         }
     }
 

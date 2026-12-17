@@ -36,7 +36,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 21;
+const SCHEMA_VERSION: i64 = 22;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -111,6 +111,8 @@ pub struct OutboxItem {
     pub attachments: Vec<AttachmentId>,
     pub reply_to: Option<MessageId>,
     pub attempts: i64,
+    /// Sent without notifying (#165).
+    pub silent: bool,
 }
 
 /// A message that mentions you, and where.
@@ -128,6 +130,8 @@ pub(crate) struct Draft {
     pub(crate) reply_to: Option<MessageId>,
     /// The thread it's a reply in.
     pub(crate) thread_root: Option<MessageId>,
+    /// Sent without notifying (#165).
+    pub(crate) silent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,6 +293,16 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        21 => {
+            // v22: sent without notifying (#165).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN silent INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 22;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         20 => {
@@ -893,6 +907,7 @@ impl Cache {
             attachments: Vec::new(),
             reply_to: None,
             thread_root: None,
+            silent: false,
         };
         self.enqueue_text(channel, client_message_id, draft, author, now_ms)
             .await
@@ -913,6 +928,7 @@ impl Cache {
             attachments: Vec::new(),
             reply_to: None,
             thread_root: Some(root),
+            silent: false,
         };
         self.enqueue_text(channel, client_message_id, draft, author, now_ms)
             .await
@@ -932,6 +948,7 @@ impl Cache {
             attachments,
             reply_to,
             thread_root,
+            silent,
         } = draft;
         self.inner
             .writer
@@ -944,9 +961,9 @@ impl Cache {
                 let thread_root = thread_root.map(|m| blob(m.as_uuid()));
                 tx.execute(
                     "INSERT INTO messages (channel_id, author_id, client_message_id, body, created_at_ms,
-                     state, attachments, reply_to, reply_to_seq, thread_root)
+                     state, attachments, reply_to, reply_to_seq, thread_root, silent)
                      VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7,
-                      (SELECT seq FROM messages WHERE id = ?7), ?8)",
+                      (SELECT seq FROM messages WHERE id = ?7), ?8, ?9)",
                     params![
                         blob(channel.as_uuid()),
                         blob(author.id.as_uuid()),
@@ -955,7 +972,8 @@ impl Cache {
                         now_ms,
                         attachments_json(&attachments),
                         reply_to.map(|m| blob(m.as_uuid())),
-                        thread_root
+                        thread_root,
+                        silent
                     ],
                 )?;
                 let local_id = tx.last_insert_rowid();
@@ -1326,7 +1344,7 @@ impl Cache {
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT o.local_id, o.channel_id, m.client_message_id, m.body, o.attempts,
-                 m.attachments, m.reply_to, o.thread_root
+                 m.attachments, m.reply_to, o.thread_root, m.silent
                  FROM outbox o JOIN messages m ON m.local_id = o.local_id
                  WHERE o.local_id IN (SELECT MIN(local_id) FROM outbox GROUP BY channel_id, thread_root)
                    AND o.next_attempt_ms <= ?1
@@ -1345,6 +1363,7 @@ impl Cache {
                     reply_to: opt_uuid_at(r, 6)?.map(MessageId::from_uuid),
                     thread_root: opt_uuid_at(r, 7)?.map(MessageId::from_uuid),
                     attempts: r.get(4)?,
+                    silent: r.get(8)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1845,7 +1864,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                  body = ?5, edited_at_ms = ?6, deleted = ?7, rev = ?8, attachments = ?9,
                  reactions = coalesce(?10, reactions), reactions_rev = ?8,
                  reply_to = ?11, reply_to_seq = ?12, gif = ?13, call = ?14,
-                 thread_root = ?15, thread_seq = ?16, components = ?17
+                 thread_root = ?15, thread_seq = ?16, components = ?17, silent = ?18
                  WHERE local_id = ?1",
                 params![
                     local_id,
@@ -1864,7 +1883,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     call_json(m.call.as_ref()),
                     m.thread_root.map(|r| blob(r.as_uuid())),
                     m.thread_seq.map(Seq::get),
-                    components_json(&m.components)
+                    components_json(&m.components),
+                    m.silent
                 ],
             )?;
             tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
@@ -1874,9 +1894,9 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 "INSERT OR IGNORE INTO messages
                  (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state,
                   edited_at_ms, deleted, rev, attachments, reactions, reactions_rev,
-                  reply_to, reply_to_seq, gif, call, thread_root, thread_seq, components)
+                  reply_to, reply_to_seq, gif, call, thread_root, thread_seq, components, silent)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9, ?10, ?11,
-                  coalesce(?12, '[]'), ?10, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                  coalesce(?12, '[]'), ?10, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                 params![
                     id,
                     blob(m.channel_id.as_uuid()),
@@ -1896,7 +1916,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     call_json(m.call.as_ref()),
                     m.thread_root.map(|r| blob(r.as_uuid())),
                     m.thread_seq.map(Seq::get),
-                    components_json(&m.components)
+                    components_json(&m.components),
+                    m.silent
                 ],
             )?;
             if n == 0 {

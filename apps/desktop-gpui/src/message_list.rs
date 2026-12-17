@@ -150,6 +150,16 @@ impl MessageList {
         self.chunks.get(&chunk)?.get(ix % CHUNK).cloned()
     }
 
+    /// The row with `local_id` among those already read (a row on screen is), without
+    /// reading more.
+    pub fn loaded_row(&self, local_id: i64) -> Option<MessageView> {
+        self.chunks
+            .values()
+            .flatten()
+            .find(|r| r.local_id == local_id)
+            .cloned()
+    }
+
     /// Re-read the channel index and tell the list which items changed, keeping the
     /// scroll position: rows loaded above are spliced in at the top, and the tail is
     /// re-measured. Reports how existing row indices moved.
@@ -242,6 +252,7 @@ mod tests {
             thread_root: None,
             thread_seq: None,
             thread: None,
+            silent: false,
         }
     }
 

@@ -77,10 +77,19 @@ impl Shell {
             // Only looked up when it matters: a conversation you haven't muted sounds
             // anyway.
             mentions_you: (direct.is_none() || muted) && self.unread_mention_in(channel),
+            silent: self.newest_is_silent(channel),
         };
         if cues::message_deserves_sound(arrival) {
             self.sounds.message(&self.client);
         }
+    }
+
+    /// Whether the newest of others' unread messages in `channel` was sent silently.
+    fn newest_is_silent(&self, channel: ChannelId) -> bool {
+        let read_to = self.client.read_up_to(channel).unwrap_or_default();
+        (self.client.others_messages_after(channel, read_to, 1).ok())
+            .and_then(|newest| newest.into_iter().next())
+            .is_some_and(|m| m.silent)
     }
 
     /// Whether the newest message mentioning you is in `channel`, unread, and newer

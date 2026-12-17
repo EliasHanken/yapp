@@ -54,6 +54,9 @@ pub struct ActionContext {
     /// The person the draft mainly goes to, if there's one: a direct conversation's
     /// other person, or the author of the message replied to.
     pub audience: Option<SeenPresence>,
+    /// The wall-clock time, for actions about when (sending later); `None` where no
+    /// clock is wanted.
+    pub now: Option<time::PrimitiveDateTime>,
 }
 
 impl ActionContext {
@@ -63,6 +66,7 @@ impl ActionContext {
             timeline,
             chip: None,
             audience: None,
+            now: None,
         }
     }
 

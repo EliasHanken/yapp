@@ -408,6 +408,10 @@ pub struct PostMessageRequest {
     /// field (`invalid_request`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll: Option<crate::polls::NewPoll>,
+    /// Send it without notifying anyone (#165): apps don't ping or count it as a
+    /// mention, but it's still unread. A server from before this refuses the field.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub silent: bool,
 }
 
 /// A GIF picked from the server's GIF provider, to send: its id, and the search that
@@ -528,6 +532,10 @@ pub struct MessageDto {
     /// frames included (there without `mine`); gone once deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll: Option<crate::polls::PollDto>,
+    /// Sent without notifying (#165): don't ping or count it as a mention. It's still
+    /// unread.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub silent: bool,
 }
 
 /// A thread's summary (ADR-0015): what the line under its root shows.

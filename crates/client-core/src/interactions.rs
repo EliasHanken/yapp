@@ -71,6 +71,9 @@ pub struct EphemeralView {
     pub message: MessageDto,
     /// What you did that it answers ("You used /poll Dinner?"), if this app still knew.
     pub cause: Option<String>,
+    /// The message whose button or select it answers: it shows under that message.
+    /// `None` for a command's answer, or if this app no longer knew.
+    pub under: Option<MessageId>,
     /// Since when it's been shown unheld: it goes [`CARD_LIFETIME`] after.
     since: Instant,
 }
@@ -168,10 +171,12 @@ impl Interactions {
         let channel = e.message.channel_id;
         let mut inner = self.lock();
         // It comes before `interaction.answered`, so what it answers is still known.
-        let cause = inner
-            .pending
-            .get(&e.interaction_id)
-            .map(|p| p.cause.clone());
+        let pending = inner.pending.get(&e.interaction_id);
+        let cause = pending.map(|p| p.cause.clone());
+        let under = pending.and_then(|p| match p.target {
+            InteractionTarget::Component { message, .. } => Some(message),
+            _ => None,
+        });
         let kept = inner.ephemeral.entry(channel).or_default();
         if kept.len() == EPHEMERAL_KEPT {
             kept.pop_front();
@@ -180,6 +185,7 @@ impl Interactions {
             interaction_id: e.interaction_id,
             message: e.message,
             cause,
+            under,
             since: now,
         });
         channel
@@ -503,6 +509,7 @@ mod tests {
                 thread: None,
                 components: Vec::new(),
                 poll: None,
+                silent: false,
             },
         }
     }
@@ -529,6 +536,23 @@ mod tests {
         }
         assert_eq!(i.lock().ephemeral[&ch].len(), EPHEMERAL_KEPT, "bounded");
         assert_eq!(bodies(i.cards(other, t0, false)), ["elsewhere"]);
+    }
+
+    #[test]
+    fn an_answer_to_a_button_knows_the_message_it_sits_under() {
+        let i = Interactions::default();
+        let t0 = Instant::now();
+        let (ch, m) = (ChannelId::new(), MessageId::new());
+        let pressed = ephemeral(ch, "pressed");
+        i.started(pressed.interaction_id, used(button(m)), ch, t0);
+        i.ephemeral(pressed, t0);
+        let typed = ephemeral(ch, "typed");
+        let command = InteractionTarget::Command { channel: ch };
+        i.started(typed.interaction_id, used(command), ch, t0);
+        i.ephemeral(typed, t0);
+        i.ephemeral(ephemeral(ch, "unknown"), t0);
+        let under: Vec<_> = i.cards(ch, t0, false).iter().map(|c| c.under).collect();
+        assert_eq!(under, [Some(m), None, None], "a command's has no message");
     }
 
     #[test]

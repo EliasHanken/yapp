@@ -56,6 +56,7 @@ fn message() -> MessageDto {
         thread_seq: None,
         thread: None,
         poll: None,
+        silent: false,
     }
 }
 
@@ -138,6 +139,7 @@ fn golden_messages() {
             gif: None,
             thread_root: None,
             poll: None,
+            silent: false,
         },
     );
     check("message", &message());
@@ -151,6 +153,7 @@ fn golden_messages() {
             gif: None,
             thread_root: None,
             poll: None,
+            silent: false,
         },
     );
     let mut reply = message();
@@ -794,6 +797,7 @@ fn attachment_types() {
             gif: None,
             thread_root: None,
             poll: None,
+            silent: false,
         },
     );
 }
@@ -1239,6 +1243,7 @@ fn gif_types() {
             }),
             thread_root: None,
             poll: None,
+            silent: false,
         },
     );
     check(
@@ -1374,6 +1379,7 @@ fn thread_types() {
             gif: None,
             thread_root: Some(MessageId::from_uuid(uid(4))),
             poll: None,
+            silent: false,
         },
     );
     check(
@@ -1536,6 +1542,7 @@ fn poll_types() {
                 choice: PollChoice::Many,
                 ends_in_secs: Some(86_400),
             }),
+            silent: false,
         },
     );
     check(
@@ -1627,4 +1634,67 @@ fn an_app_from_before_polls_reads_the_question_as_text() {
     let json = serde_json::to_value(&created).unwrap();
     assert_eq!(json["d"]["message"]["body"], "Lunch on Friday?");
     assert!(json["d"]["message"]["poll"].get("mine").is_none());
+}
+
+#[test]
+fn golden_send_later_and_silently() {
+    use yapp_domain::ScheduledMessageId;
+    use yapp_protocol::scheduled::*;
+    let waiting = ScheduledMessageDto {
+        id: ScheduledMessageId::from_uuid(uid(30)),
+        channel_id: ChannelId::from_uuid(uid(3)),
+        client_message_id: ClientMessageId::from_uuid(uid(5)),
+        body: "standup in five".into(),
+        reply_to: None,
+        thread_root: None,
+        silent: true,
+        send_at: datetime!(2026-12-17 08:00:00 UTC),
+        failed: None,
+    };
+    check(
+        "schedule_message_request",
+        &ScheduleMessageRequest {
+            client_message_id: ClientMessageId::from_uuid(uid(5)),
+            body: "standup in five".into(),
+            reply_to: None,
+            thread_root: None,
+            silent: true,
+            send_at: datetime!(2026-12-17 08:00:00 UTC),
+        },
+    );
+    check(
+        "edit_scheduled_request",
+        &EditScheduledRequest {
+            body: Some("standup now".into()),
+            send_at: None,
+            silent: None,
+        },
+    );
+    check(
+        "scheduled_list_response",
+        &ScheduledListResponse {
+            messages: vec![
+                waiting.clone(),
+                ScheduledMessageDto {
+                    id: ScheduledMessageId::from_uuid(uid(31)),
+                    silent: false,
+                    failed: Some("You can no longer post there.".into()),
+                    ..waiting.clone()
+                },
+            ],
+        },
+    );
+    check(
+        "frame_scheduled_changed",
+        &ServerFrame::ScheduledChanged(ScheduledListResponse {
+            messages: vec![waiting],
+        }),
+    );
+    check(
+        "message_silent",
+        &MessageDto {
+            silent: true,
+            ..message()
+        },
+    );
 }

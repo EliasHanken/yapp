@@ -31,6 +31,7 @@ mod presence;
 mod profiles;
 mod reads;
 mod rings;
+pub mod scheduled;
 mod search;
 mod session;
 mod sound_prefs;
@@ -44,6 +45,7 @@ pub use appearance::Appearance;
 pub use call::NoiseSuppression;
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, NewAccount,
+    SendOptions,
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::ClientError;

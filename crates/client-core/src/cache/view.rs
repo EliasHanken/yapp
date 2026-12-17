@@ -26,7 +26,7 @@ macro_rules! select_rows {
          coalesce(qu.username, ''), coalesce(qu.display_name, ''), qu.avatar_id, q.body, q.deleted, \
          q.attachments, m.channel_id, m.gif, q.gif IS NOT NULL, m.call, \
          m.thread_root, m.thread_seq, t.reply_count, t.last_reply_at_ms, t.repliers, \
-         m.components, m.poll \
+         m.components, m.poll, m.silent \
          FROM messages m \
          LEFT JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages q ON q.id = m.reply_to \
@@ -76,6 +76,8 @@ pub struct MessageView {
     /// A poll (#161), as held: its question is `body`. Show it through
     /// `ClientHandle::poll_shown`, which adds a vote of yours on its way.
     pub poll: Option<yapp_protocol::polls::PollDto>,
+    /// Sent without notifying (#165): don't ping or count it as a mention.
+    pub silent: bool,
 }
 
 /// A thread under a message, as its summary line shows it.
@@ -242,6 +244,7 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
         thread: map_thread(r)?,
         components: super::components_from(r.get(33)?),
         poll: super::polls::poll_from(r.get(34)?),
+        silent: r.get(35)?,
     })
 }
 

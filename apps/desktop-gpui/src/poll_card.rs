@@ -19,6 +19,7 @@ use yapp_client_core::polls::present::{closed_now, percent, status_line_now};
 use yapp_domain::{MessageId, PollChoice, PollOptionId};
 use yapp_protocol::polls::{OptionVoters, PollDto};
 
+use crate::command_form::FormFor;
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::message_actions::can_delete;
@@ -410,7 +411,8 @@ impl Shell {
                     return;
                 };
                 let options: Vec<String> = poll.options.iter().map(|o| o.text.clone()).collect();
-                self.open_form(pane, edit_poll_form(&row.body, &options), Some(at), cx);
+                let form = edit_poll_form(&row.body, &options);
+                self.open_form(pane, form, FormFor::EditPoll(at), cx);
                 self.focus_composer_of(pane, window, cx);
             }
             PollAction::Delete => self.delete_row(row, window, cx),

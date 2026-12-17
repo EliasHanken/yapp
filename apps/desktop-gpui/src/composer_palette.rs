@@ -13,7 +13,7 @@ use gpui::{
 use yapp_client_core::commands::args_of;
 use yapp_client_core::composer::sources::{
     ATTACH, AppCommands, Builtin, Builtins, CREATE_POLL, EDIT_LAST, GIF, INSERT_EMOJI, MENTION,
-    REPLY_LAST, STICKER,
+    REPLY_LAST, SEND_LATER, SEND_SILENTLY, STICKER,
 };
 use yapp_client_core::composer::{
     Action, Effect, ListKey, Palette, PaletteOutcome, Preview, Registry, Symbol, Visual,
@@ -123,12 +123,13 @@ impl Shell {
     }
 
     /// The app's own actions that work in `target`'s composer now. Sending later and
-    /// silently wait for step c.
+    /// silently are the channel composer's, as its Send ▾ menu is.
     fn builtins_here(&mut self, target: ComposeTarget) -> Vec<Builtin> {
         if target == ComposeTarget::Thread {
             return vec![CREATE_POLL, INSERT_EMOJI, MENTION];
         }
         let mut offered = vec![CREATE_POLL, ATTACH, INSERT_EMOJI, GIF, STICKER, MENTION];
+        offered.extend([SEND_LATER, SEND_SILENTLY]);
         if self
             .newest_rows()
             .is_some_and(|rows| last_editable(&rows, self.client.user_id()).is_some())
@@ -295,7 +296,11 @@ impl Shell {
                     .unwrap_or_default();
                 self.open_command_form(target, yapp_client_core::commands::POLL, &typed, cx);
             }
-            // Sending later and silently are a later step.
+            b if b == SEND_SILENTLY => self.submit_as(true, window, cx),
+            b if b == SEND_LATER => {
+                let page = crate::send_menu::SendPage::Later;
+                self.toggle_send_menu(page, None, window, cx);
+            }
             _ => {}
         }
     }

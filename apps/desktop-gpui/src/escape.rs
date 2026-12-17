@@ -1,5 +1,5 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (a question, a panel, the actions palette, a profile card, a menu, an enlarged share, an edit, quick reactions,
+//! press (a question, a panel, the actions palette, a profile card, a menu (status, Send ▾), an enlarged share, an edit, quick reactions,
 //! suggestions, a command's form, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
@@ -16,6 +16,8 @@ pub(crate) enum Layer {
     Actions,
     ProfileCard,
     StatusMenu,
+    /// The Send ▾ menu (#165).
+    SendMenu,
     CallDetails,
     EnlargedShare,
     Edit,
@@ -33,12 +35,13 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 17] = [
+    const TOP_FIRST: [Layer; 18] = [
         Layer::Confirm,
         Layer::Panel,
         Layer::Actions,
         Layer::ProfileCard,
         Layer::StatusMenu,
+        Layer::SendMenu,
         Layer::CallDetails,
         Layer::EnlargedShare,
         Layer::Edit,
@@ -70,6 +73,7 @@ impl Shell {
             Layer::Actions => self.close_actions(window, cx),
             Layer::ProfileCard => self.close_profile_card(window, cx),
             Layer::StatusMenu => self.status_menu.close(),
+            Layer::SendMenu => self.close_send_menu(window, cx),
             Layer::CallDetails => self.call_details.close(),
             Layer::EnlargedShare => self.enlarged_share = None,
             Layer::Edit => self.cancel_edit(window, cx),

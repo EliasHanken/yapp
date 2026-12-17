@@ -256,76 +256,49 @@ impl Shell {
         cx.notify();
     }
 
-    /// Bots' answers only you see in the open channel, above the composer: the newest
-    /// few, each saying what you did that it answers. They go by themselves after a
-    /// while, not while the pointer is on them.
+    /// Bots' answers only you see in the open channel to what wasn't a message's button
+    /// (a command), above the composer: the newest few, each saying what you did that it
+    /// answers. They go by themselves after a while, not while the pointer is on them.
     pub(crate) fn render_answer_cards(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let cards = self
+        self.render_answers(None, cx)
+    }
+
+    /// The answers only you see to `message`'s buttons and select, in the timeline under
+    /// it (#166).
+    pub(crate) fn render_answers_under(
+        &self,
+        message: MessageId,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.render_answers(Some(message), cx)
+    }
+
+    /// The answer cards that sit `under` a message (or, `None`, above the composer).
+    fn render_answers(
+        &self,
+        under: Option<MessageId>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let cards: Vec<_> = self
             .client
-            .answer_cards(self.channel?, self.answer_cards_held);
+            .answer_cards(self.channel?, self.answer_cards_held)
+            .into_iter()
+            .filter(|card| card.under == under)
+            .collect();
         if cards.is_empty() {
             return None;
         }
-        let t = self.theme;
-        let c = t.colors;
-        let cards = cards.into_iter().map(|card| {
-            let id = card.interaction_id;
-            let m = card.message;
-            let bot = if m.author.display_name.is_empty() {
-                m.author.username
-            } else {
-                m.author.display_name
-            };
-            let line = card_line(card.cause.as_deref(), &bot);
-            div()
-                .id(SharedString::from(format!("ephemeral-{id}")))
-                .role(Role::Note)
-                .aria_label(SharedString::from(format!("{line}: {}", m.body)))
-                .flex()
-                .items_start()
-                .gap(Theme::space(2))
-                .px(Theme::space(3))
-                .py(Theme::space(2))
-                .rounded(px(t.radius.md))
-                .border_1()
-                .border_color(c.line)
-                .bg(c.sidebar)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(t.size.caption))
-                                .text_color(c.muted)
-                                .truncate()
-                                .child(line),
-                        )
-                        .child(div().text_size(px(t.size.body)).line_clamp(6).child(m.body)),
-                )
-                .child(
-                    icon_button(
-                        SharedString::from(format!("ephemeral-dismiss-{id}")),
-                        Icon::Close,
-                        "Dismiss",
-                        &t,
-                    )
-                    .size(px(20.0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.client.dismiss_ephemeral(id);
-                        cx.notify();
-                    })),
-                )
-        });
+        let id = match under {
+            Some(message) => SharedString::from(format!("answer-cards-{message}")),
+            None => SharedString::from("answer-cards"),
+        };
         Some(
             div()
-                .id("answer-cards")
+                .id(id)
                 .flex()
                 .flex_col()
                 .gap(Theme::space(1))
+                .mt(px(if under.is_some() { 4.0 } else { 0.0 }))
                 .mb(Theme::space(1))
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                     this.answer_cards_held = *hovered;
@@ -334,9 +307,89 @@ impl Shell {
                     }
                     cx.notify();
                 }))
-                .children(cards)
+                .children(
+                    cards
+                        .into_iter()
+                        .map(|card| self.render_answer_card(card, cx)),
+                )
                 .into_any_element(),
         )
+    }
+
+    /// One answer only you see: what it answers, from which bot, its words, Dismiss.
+    fn render_answer_card(
+        &self,
+        card: yapp_client_core::interactions::EphemeralView,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let id = card.interaction_id;
+        let m = card.message;
+        let bot = if m.author.display_name.is_empty() {
+            m.author.username
+        } else {
+            m.author.display_name
+        };
+        let line = card_line(card.cause.as_deref(), &bot);
+        div()
+            .id(SharedString::from(format!("ephemeral-{id}")))
+            .role(Role::Note)
+            .aria_label(SharedString::from(format!("{line}: {}", m.body)))
+            .relative()
+            .flex()
+            .items_start()
+            .gap(Theme::space(2))
+            .pl(Theme::space(3))
+            .pr(Theme::space(2))
+            .py(Theme::space(2))
+            .rounded(px(t.radius.md))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.panel)
+            .overflow_hidden()
+            // A mark at its edge: this is for you alone.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(2.0))
+                    .bg(c.accent),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(Theme::space(1))
+                            .text_size(px(t.size.caption))
+                            .text_color(c.muted)
+                            .child(icon(Icon::ShowYourShare, 12.0, c.muted))
+                            .child(div().truncate().child(line)),
+                    )
+                    .child(div().text_size(px(t.size.body)).line_clamp(6).child(m.body)),
+            )
+            .child(
+                icon_button(
+                    SharedString::from(format!("ephemeral-dismiss-{id}")),
+                    Icon::Close,
+                    "Dismiss",
+                    &t,
+                )
+                .size(px(20.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.client.dismiss_ephemeral(id);
+                    cx.notify();
+                })),
+            )
     }
 
     /// Redraw when the open channel's next answer card goes by itself, until none is left.

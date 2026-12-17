@@ -39,6 +39,7 @@ pub mod profiles;
 pub mod reactions;
 pub mod reading;
 pub mod saved;
+pub mod scheduled;
 pub mod search;
 pub mod seed;
 pub mod server_keys;

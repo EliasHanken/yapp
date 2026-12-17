@@ -38,7 +38,7 @@ const END_LABELS: &[&str] = &["No end", "Ends in 1 h", "Ends in 1 day", "Ends in
 
 /// A new poll's form.
 pub const NEW_POLL: FormSpec = FormSpec {
-    command: "poll",
+    title: "/poll",
     args: &[
         QUESTION,
         OPTIONS,
@@ -58,7 +58,7 @@ pub const NEW_POLL: FormSpec = FormSpec {
 
 /// The form for editing a poll nobody has voted in yet: its choices and end stay.
 pub const EDIT_POLL: FormSpec = FormSpec {
-    command: "poll",
+    title: "/poll",
     args: &[QUESTION, OPTIONS],
     submit: "save",
 };

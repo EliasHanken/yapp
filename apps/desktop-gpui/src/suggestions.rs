@@ -12,7 +12,8 @@ use gpui::{
 use yapp_client_core::commands::BUILTIN_COMMANDS;
 use yapp_client_core::composer::sources::{AppCommands, BuiltinCommands, Emoji, People};
 use yapp_client_core::composer::{
-    Action, ActionContext, Effect, Empty, ListKey, ListOutcome, Registry, Section, Trigger, Visual,
+    Action, ActionContext, Effect, Empty, ListKey, ListOutcome, Registry, Section, SeenPresence,
+    Trigger, Visual,
 };
 
 use crate::app_commands::Chosen;
@@ -53,7 +54,23 @@ impl Shell {
     pub(crate) fn action_context(&self, target: ComposeTarget) -> Option<ActionContext> {
         let mut action_cx = ActionContext::new(self.timeline_of(target)?);
         action_cx.chip = self.composer(target)?.model().chip().cloned();
+        action_cx.now = Some(crate::local_time::now());
+        action_cx.audience = self.audience_of(action_cx.channel());
         Some(action_cx)
+    }
+
+    /// The one other person in a direct conversation, as you already see them (their
+    /// name and the status beside it): all a hint may use (#165).
+    fn audience_of(&self, channel: yapp_domain::ChannelId) -> Option<SeenPresence> {
+        let direct = self.directs.iter().find(|d| d.id == channel)?;
+        let [person] = direct.others.as_slice() else {
+            return None;
+        };
+        Some(SeenPresence {
+            name: crate::people::conversation_name(&direct.others),
+            status: self.client.status_of(person.id),
+            back_at: None,
+        })
     }
 
     /// After a change or a caret move in `target`'s composer: the list for what's being

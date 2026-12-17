@@ -293,7 +293,7 @@ impl Shell {
                     Ok(Ok(channel)) => {
                         this.reload_workspaces();
                         this.select_channel(channel, cx);
-                        this.join_voice(channel, cx);
+                        this.place_call(channel, cx);
                     }
                     Ok(Err(e)) => this.show_failure(None, &e, cx),
                     Err(e) => this.show_problem(format!("Couldn't start the call: {e}")),
