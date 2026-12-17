@@ -336,7 +336,11 @@ impl Shell {
 
     /// The local copy of `file` if it's here; otherwise start fetching it (the list
     /// redraws when it arrives).
-    fn local_file(&mut self, file: &AttachmentDto, cx: &mut Context<Self>) -> Option<PathBuf> {
+    pub(crate) fn local_file(
+        &mut self,
+        file: &AttachmentDto,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
         match self.local_files.get(&file.id) {
             Some(LocalFile::Ready(path)) => return Some(path.clone()),
             Some(_) => return None,
@@ -410,7 +414,7 @@ impl Shell {
     }
 
     /// A message's files: images inline at their fitted size (click opens them in the
-    /// system viewer), other files as a name, size and "Save…".
+    /// image viewer, `image_viewer.rs`), other files as a name, size and "Save…".
     pub(crate) fn render_attachments(
         &mut self,
         files: &[AttachmentDto],
@@ -556,14 +560,14 @@ impl Shell {
                     .bg(c.hover)
             })
             .cursor_pointer();
+        let opened = file.clone();
         match (self.local_file(file, cx), self.local_files.get(&id)) {
             // Clickable frames are buttons, so assistive technology can find and press them.
             (Some(path), _) => frame
                 .role(Role::Button)
                 .aria_label(format!("Open {}", file.name))
-                .on_click(cx.listener({
-                    let path = path.clone();
-                    move |_, _, _, cx| cx.open_with_system(&path)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_image_viewer(opened.clone(), window, cx)
                 }))
                 // An id lets an animated image play (GPUI keeps its frame there).
                 .child(

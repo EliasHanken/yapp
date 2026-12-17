@@ -296,6 +296,8 @@ pub struct Shell {
     pub(crate) share_videos: crate::share_video::ShareVideos,
     /// Whose share you enlarged to fill the main area (see `watching.rs`).
     pub(crate) enlarged_share: Option<UserId>,
+    /// The image open in the viewer over everything (see `image_viewer.rs`).
+    pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
     /// You hid your own share's tile; kept on this device.
     pub(crate) your_share_hidden: bool,
     _subs: Vec<Subscription>,
@@ -470,6 +472,7 @@ impl Shell {
             your_share: Default::default(),
             share_videos: Default::default(),
             enlarged_share: None,
+            image_viewer: None,
             your_share_hidden,
             _subs: subs,
             _tasks: Vec::new(),
@@ -930,6 +933,7 @@ impl Shell {
         use crate::escape::Layer;
         match layer {
             Layer::Panel => self.modal.is_some(),
+            Layer::ImageViewer => self.image_viewer.is_some(),
             Layer::Actions => self.actions.is_some(),
             Layer::StatusMenu => self.status_menu.is_open(),
             Layer::SendMenu => self.send_menu.is_open(),
@@ -2164,6 +2168,8 @@ impl Render for Shell {
             .children(self.render_toast(cx))
             .children(self.render_selection_bar(window, cx));
         let confirm = self.render_confirm(cx);
+        // Above the app, under a dialog opened over it (Settings, a question).
+        let root = root.children(self.render_image_viewer(window, cx));
         root.when_some(self.modal.as_ref(), |d, modal| {
             d.child(
                 div()
