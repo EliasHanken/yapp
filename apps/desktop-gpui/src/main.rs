@@ -128,7 +128,8 @@ use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, si
 use crate::root::Root;
 use crate::shell::{
     AttachFiles, CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings, PrevChannel,
-    PrevUnread, Quit, SwitchWorkspace, ToggleActions, ToggleInspector, ToggleSearch, UndoToast,
+    PrevUnread, Quit, SwitchWorkspace, ThreadOnLast, ToggleActions, ToggleInspector, ToggleSearch,
+    UndoToast,
 };
 
 fn main() {
@@ -208,6 +209,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-j", ToggleActions, shell),
         KeyBinding::new("cmd-u", AttachFiles, shell),
         KeyBinding::new("ctrl-u", AttachFiles, shell),
+        KeyBinding::new("cmd-shift-t", ThreadOnLast, shell),
+        KeyBinding::new("ctrl-shift-t", ThreadOnLast, shell),
         KeyBinding::new("alt-up", PrevChannel, shell),
         KeyBinding::new("alt-down", NextChannel, shell),
         KeyBinding::new("alt-shift-up", PrevUnread, shell),

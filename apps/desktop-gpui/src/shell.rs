@@ -62,6 +62,8 @@ actions!(
         ToggleActions,
         /// ⌘U: pick files to send with the message.
         AttachFiles,
+        /// ⇧⌘T: reply in a thread under the newest message here.
+        ThreadOnLast,
         NextChannel,
         PrevChannel,
         NextUnread,
@@ -1052,6 +1054,11 @@ impl Shell {
 
     pub(crate) fn modal_is(&self, kind: ModalKind) -> bool {
         self.modal.as_ref().is_some_and(|m| m.kind == kind)
+    }
+
+    /// Whether a panel (search, settings, a list) is open over the chat.
+    pub(crate) fn has_modal(&self) -> bool {
+        self.modal.is_some()
     }
 
     pub(crate) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2066,6 +2073,9 @@ impl Render for Shell {
             )
             .on_action(
                 cx.listener(|this, _: &AttachFiles, _, cx| this.pick_files(this.writing_in(), cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ThreadOnLast, window, cx| this.thread_on_last(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_settings(window, cx)),

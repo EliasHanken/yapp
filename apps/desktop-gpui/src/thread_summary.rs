@@ -40,6 +40,22 @@ pub fn summary_line(thread: &ThreadSummary, me: UserId, now_ms: i64, tz: &TimeZo
     }
 }
 
+/// What a screen reader says of the summary button: "3 replies, last from Carol 2 min
+/// ago, open thread".
+pub fn summary_label(thread: &ThreadSummary, me: UserId, now_ms: i64, tz: &TimeZone) -> String {
+    let count = match thread.reply_count {
+        1 => "1 reply".to_owned(),
+        n => format!("{n} replies"),
+    };
+    let last = match thread.repliers.first() {
+        Some(u) if u.id == me => "you".to_owned(),
+        Some(u) => u.display_name.clone(),
+        None => "someone".to_owned(),
+    };
+    let when = ago(thread.last_reply_at_ms, now_ms, tz);
+    format!("{count}, last from {last} {when}, open thread")
+}
+
 /// The people who replied last, newest first, without you.
 fn others(
     thread: &ThreadSummary,
@@ -66,6 +82,22 @@ pub fn replied_in_thread(row: &MessageView) -> Option<(MessageId, MessageId)> {
         (Some(root), Some(id), Some(_)) => Some((root, id)),
         _ => None,
     }
+}
+
+/// What ⇧⌘T and "Reply in thread to the last message" start a thread under: the
+/// newest of `rows` (oldest first) if it can start one, else nothing. Never an older
+/// message past a send of yours still on its way, or a reply also sent to the channel:
+/// that would open a thread you didn't mean (review of #221).
+pub fn thread_target(rows: &[MessageView], server_has_threads: bool) -> Option<&MessageView> {
+    rows.last()
+        .filter(|row| can_start_thread(row, server_has_threads))
+}
+
+/// Whether ⇧⌘T may start a thread now: only while writing in the channel, with nothing
+/// over it (a panel, the actions palette, an edit or a confirmation). Not from another
+/// thread's composer, whose reply it would replace (review of #221).
+pub fn thread_key_allowed(writing_in_channel: bool, anything_over_it: bool) -> bool {
+    writing_in_channel && !anything_over_it
 }
 
 /// Whether "Reply in thread" is offered on `row`: a message the server has, in the
@@ -97,12 +129,13 @@ impl Shell {
             .collect();
         let local_id = row.local_id;
         let opened = row.clone();
-        let label = SharedString::from(format!("Open the thread: {line}"));
+        let now = crate::message_list::now_ms();
+        let label = SharedString::from(summary_label(thread, me, now, &self.tz));
         let (count, rest) = line.split_once(" · ").unwrap_or((line.as_str(), ""));
         Some(
             div()
                 .id(("thread-summary", local_id as u64 as usize))
-                .role(Role::Link)
+                .role(Role::Button)
                 .aria_label(label)
                 .map(reachable)
                 // A chip under the message: the repliers' faces, the count, the rest
@@ -234,6 +267,22 @@ mod tests {
         );
     }
 
+    /// Threads by keyboard: the summary line is a button that says what it opens.
+    #[test]
+    fn the_summary_button_names_the_count_the_last_replier_and_when() {
+        let tz = TimeZone::UTC;
+        let (me, bob, carol) = (person("Me"), person("Bob"), person("Carol"));
+        let label = |t: &ThreadSummary| summary_label(t, me.id, NOW, &tz);
+        assert_eq!(
+            label(&thread(3, &[&carol, &bob], NOW - 2 * 60_000)),
+            "3 replies, last from Carol 2 min ago, open thread"
+        );
+        assert_eq!(
+            label(&thread(1, &[&me], NOW - 20_000)),
+            "1 reply, last from you just now, open thread"
+        );
+    }
+
     fn row(state: DeliveryState) -> MessageView {
         MessageView {
             local_id: 1,
@@ -256,6 +305,51 @@ mod tests {
             poll: None,
             silent: false,
         }
+    }
+
+    /// Review of #221: only the newest row, never one further back.
+    #[test]
+    fn the_last_message_is_the_newest_row_or_nothing() {
+        let older = MessageView {
+            local_id: 1,
+            ..row(DeliveryState::Sent)
+        };
+        let newest = MessageView {
+            local_id: 2,
+            ..row(DeliveryState::Sent)
+        };
+        let rows = [older.clone(), newest.clone()];
+        assert_eq!(thread_target(&rows, true).map(|r| r.local_id), Some(2));
+        let pending = MessageView {
+            local_id: 3,
+            ..row(DeliveryState::Pending)
+        };
+        assert_eq!(
+            thread_target(&[older.clone(), pending], true),
+            None,
+            "not past your send on its way"
+        );
+        let also_sent = MessageView {
+            local_id: 4,
+            thread_root: Some(MessageId::new()),
+            ..row(DeliveryState::Sent)
+        };
+        assert_eq!(
+            thread_target(&[older, also_sent], true),
+            None,
+            "a reply's channel copy"
+        );
+        assert_eq!(thread_target(&[], true), None);
+    }
+
+    #[test]
+    fn the_thread_key_works_only_from_the_channel_with_nothing_open() {
+        assert!(thread_key_allowed(true, false));
+        assert!(!thread_key_allowed(false, false), "writing in a thread");
+        assert!(
+            !thread_key_allowed(true, true),
+            "a panel or palette is open"
+        );
     }
 
     #[test]

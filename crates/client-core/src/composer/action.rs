@@ -101,6 +101,7 @@ pub enum Symbol {
     Mention,
     Edit,
     Reply,
+    Thread,
     Clock,
     Silent,
     Poll,
