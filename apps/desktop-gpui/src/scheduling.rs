@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui::{Context, Window};
 use time::{OffsetDateTime, PrimitiveDateTime};
 use yapp_client_core::SendOptions;
-use yapp_client_core::scheduled::form::{edit_scheduled_form, send_later_form};
+use yapp_client_core::scheduled::form::{edit_scheduled_form, later_text, send_later_form};
 use yapp_client_core::scheduled::when::describe;
 use yapp_domain::{ChannelId, MessageBody, ScheduledMessageId};
 use yapp_protocol::scheduled::ScheduledMessageDto;
@@ -36,7 +36,14 @@ impl Shell {
             self.show_problem(why);
             return cx.notify();
         }
-        let text = self.composer.input.read(cx).text().to_owned();
+        let draft = self.composer.input.read(cx).text().to_owned();
+        let text = match later_text(&draft) {
+            Ok(text) => text.to_owned(),
+            Err(why) => {
+                self.show_problem(why);
+                return cx.notify();
+            }
+        };
         if let Err(e) = MessageBody::parse(&text) {
             self.show_problem(format!("Can't schedule: {e}"));
             return cx.notify();
@@ -54,7 +61,7 @@ impl Shell {
             silent: false,
         };
         let client = self.client.clone();
-        let typed = text.clone();
+        let typed = draft;
         let job = self
             .rt
             .spawn(async move { client.schedule_message(channel, &text, at, options).await });
@@ -96,7 +103,14 @@ impl Shell {
             self.show_problem(why);
             return cx.notify();
         }
-        let text = self.composer.input.read(cx).text().to_owned();
+        let draft = self.composer.input.read(cx).text().to_owned();
+        let text = match later_text(&draft) {
+            Ok(text) => text.to_owned(),
+            Err(why) => {
+                self.show_problem(why);
+                return cx.notify();
+            }
+        };
         self.open_form(
             ComposeTarget::Channel,
             send_later_form(&text),

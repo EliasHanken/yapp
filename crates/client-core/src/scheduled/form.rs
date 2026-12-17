@@ -37,6 +37,21 @@ pub const EDIT_SCHEDULED: FormSpec = FormSpec {
 const TEXT: usize = 0;
 const AT: usize = 1;
 
+/// The text a draft sends later: as typed, `//` sending a literal slash as Enter does;
+/// or why it can't go later. A command (`/poll …`) runs now, so it can't be scheduled.
+pub fn later_text(draft: &str) -> Result<&str, &'static str> {
+    let start = draft.trim_start();
+    if let Some(literal) = start.strip_prefix("//") {
+        return Ok(&start[start.len() - literal.len() - 1..]);
+    }
+    match start.strip_prefix('/') {
+        Some(rest) if !rest.trim().is_empty() => {
+            Err("Commands run when you send them: they can't be sent later")
+        }
+        _ => Ok(draft),
+    }
+}
+
 /// The form for sending `text` later: the caret in "when" once there's text.
 pub fn send_later_form(text: &str) -> ArgForm {
     let mut form = ArgForm::new(&SEND_LATER);
@@ -97,6 +112,15 @@ mod tests {
         let mut form = send_later_form("hi");
         form.type_text("yesterday");
         assert!(read_form(&form, NOW).unwrap_err().starts_with("Say when"));
+    }
+
+    #[test]
+    fn a_command_isnt_scheduled_but_a_literal_slash_is() {
+        assert!(later_text("/poll Lunch?").is_err());
+        assert!(later_text("  /giphy cats").is_err());
+        assert_eq!(later_text("//shrug"), Ok("/shrug"));
+        assert_eq!(later_text("/"), Ok("/"));
+        assert_eq!(later_text("see you"), Ok("see you"));
     }
 
     #[test]
