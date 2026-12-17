@@ -45,7 +45,7 @@ use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
 use crate::ui::empty_state::empty_state;
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::{IconButton, danger_icon_button, icon_button};
+use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::pill;
 use crate::ui::row::Row;
 use crate::ui::section_label::section_label;

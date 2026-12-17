@@ -21,9 +21,6 @@ use yapp_protocol::http::{UserDto, VoiceStateDto};
 use crate::calls::declined_line;
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::button;
-use crate::ui::focus::reachable;
-use crate::ui::tooltip::Tooltip;
 use crate::voice::{describe, speaking_ring};
 use crate::watching::ShareTile;
 

@@ -24,7 +24,7 @@ use crate::popover;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::{danger_icon_button, icon_button};
+use crate::ui::icon_button::danger_icon_button;
 use crate::ui::tooltip::Tooltip;
 
 const ROSTER_AVATAR: f32 = 18.0;

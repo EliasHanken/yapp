@@ -316,6 +316,7 @@ mod tests {
             username: name.to_lowercase(),
             display_name: name.into(),
             avatar: None,
+            bot: false,
         }
     }
 
