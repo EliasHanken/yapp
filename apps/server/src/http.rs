@@ -1344,6 +1344,7 @@ pub async fn send_gif(
         }),
         thread_root: None,
         poll: None,
+        silent: false,
     };
     post(&state, &session, channel, message).await
 }
@@ -1394,7 +1395,8 @@ async fn post(
         }
     }
     .replying_to(req.reply_to)
-    .in_thread(req.thread_root);
+    .in_thread(req.thread_root)
+    .silently(req.silent);
     state.limit(RateLimitKind::Messages, session.user.id)?;
     let (content, chosen) = match req.gif {
         None => (content, None),

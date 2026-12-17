@@ -54,6 +54,7 @@ impl ClientHandle {
             gif: None,
             thread_root: place.thread_root,
             poll: Some(poll),
+            silent: false,
         };
         let sent = self.shared.api.post_message(channel, &req).await?;
         let delta = self.shared.cache.apply_messages(vec![sent]).await?;

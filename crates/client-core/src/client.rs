@@ -190,6 +190,23 @@ pub enum ClientEvent {
     WidgetsChanged {
         channel_id: ChannelId,
     },
+    /// Your scheduled messages changed (#165): read them with
+    /// [`ClientHandle::scheduled`]. `newly_failed` are those the server has just found it
+    /// can't send: say so once.
+    ScheduledChanged {
+        newly_failed: Vec<yapp_protocol::scheduled::ScheduledMessageDto>,
+    },
+}
+
+/// How a message goes, beyond its channel and contents.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SendOptions {
+    /// Answering this message, in the same channel (or thread).
+    pub reply_to: Option<MessageId>,
+    /// In the thread under this message.
+    pub thread_root: Option<MessageId>,
+    /// Without notifying anyone (#165): no ping or mention badge; still unread.
+    pub silent: bool,
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
@@ -440,6 +457,7 @@ impl ClientHandle {
             offline,
             presence: Default::default(),
             blocks: Default::default(),
+            scheduled: Default::default(),
             voice: Default::default(),
             rings: Default::default(),
             declines: Default::default(),
@@ -585,7 +603,7 @@ impl ClientHandle {
         text: &str,
         attachments: Vec<AttachmentDto>,
     ) -> Result<ClientMessageId> {
-        self.send_draft(channel, text, attachments, None, None)
+        self.send_with(channel, text, attachments, SendOptions::default())
             .await
     }
 
@@ -598,8 +616,11 @@ impl ClientHandle {
         text: &str,
         attachments: Vec<AttachmentDto>,
     ) -> Result<ClientMessageId> {
-        self.send_draft(channel, text, attachments, Some(to), None)
-            .await
+        let options = SendOptions {
+            reply_to: Some(to),
+            ..SendOptions::default()
+        };
+        self.send_with(channel, text, attachments, options).await
     }
 
     /// Queue a reply in the thread under `root` (a message in `channel`), quoting
@@ -612,17 +633,22 @@ impl ClientHandle {
         text: &str,
         quote: Option<MessageId>,
     ) -> Result<ClientMessageId> {
-        self.send_draft(channel, text, Vec::new(), quote, Some(root))
-            .await
+        let options = SendOptions {
+            reply_to: quote,
+            thread_root: Some(root),
+            silent: false,
+        };
+        self.send_with(channel, text, Vec::new(), options).await
     }
 
-    async fn send_draft(
+    /// Queue text, files or both in `channel`, as `options` say: the one way every send
+    /// above goes.
+    pub async fn send_with(
         &self,
         channel: ChannelId,
         text: &str,
         attachments: Vec<AttachmentDto>,
-        reply_to: Option<MessageId>,
-        thread_root: Option<MessageId>,
+        options: SendOptions,
     ) -> Result<ClientMessageId> {
         let invalid = |why: String| ClientError::InvalidMessage(why);
         let body = MessageBody::parse_optional(text).map_err(|e| invalid(e.to_string()))?;
@@ -637,8 +663,9 @@ impl ClientHandle {
         let draft = crate::cache::Draft {
             body: body.map(MessageBody::into_string).unwrap_or_default(),
             attachments,
-            reply_to,
-            thread_root,
+            reply_to: options.reply_to,
+            thread_root: options.thread_root,
+            silent: options.silent,
         };
         self.enqueue(channel, draft).await
     }
@@ -845,6 +872,7 @@ impl ClientHandle {
             attachments: Vec::new(),
             reply_to: None,
             thread_root: None,
+            silent: false,
         };
         self.enqueue(channel, draft).await
     }

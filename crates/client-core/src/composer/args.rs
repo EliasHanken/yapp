@@ -28,8 +28,9 @@ pub struct ArgSpec {
 /// A command whose arguments are a form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FormSpec {
-    /// Its name, shown in front (`poll` for `/poll`).
-    pub command: &'static str,
+    /// What the pill in front says: the command (`/poll`), or what the form does
+    /// (`Send later`).
+    pub title: &'static str,
     pub args: &'static [ArgSpec],
     /// What Enter does, in a few words ("post poll").
     pub submit: &'static str,
@@ -275,7 +276,7 @@ mod tests {
     use super::*;
 
     const ASK: FormSpec = FormSpec {
-        command: "ask",
+        title: "/ask",
         args: &[
             ArgSpec {
                 name: "Question",

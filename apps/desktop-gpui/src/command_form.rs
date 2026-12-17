@@ -3,7 +3,8 @@
 //! "Ends in ▾". Tab moves to the next field, Enter posts, Esc goes back to plain text.
 //! The form is client-core's `ArgForm` (general, any command's); this view keeps the
 //! composer's input in the field the caret is in, routes the keys, draws the chips, and
-//! sends what the form says: a new poll, or an edit of one (`polls::form`).
+//! sends what the form says ([`FormFor`]): a new poll or an edit of one (`polls::form`),
+//! or a message to send later or a change to one (`scheduled::form`, #165).
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -14,6 +15,10 @@ use yapp_client_core::commands::BuiltinCommand;
 use yapp_client_core::composer::{ArgForm, ArgKind, ArgSpec, Field, ListKey};
 use yapp_client_core::polls::form::{new_poll, new_poll_form, poll_edit};
 use yapp_client_core::polls::{PollAt, PollPlace};
+use yapp_client_core::scheduled::form::read_form;
+use yapp_client_core::{ClientError, SendOptions};
+use yapp_domain::ScheduledMessageId;
+use yapp_protocol::scheduled::{EditScheduledRequest, ScheduledMessageDto};
 
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
@@ -21,6 +26,28 @@ use crate::shell::Shell;
 use crate::text_input::MESSAGE_ROW;
 use crate::theme::Theme;
 use crate::ui::shortcut;
+
+/// What a composer's open form does when sent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum FormFor {
+    /// Posts a new poll.
+    #[default]
+    NewPoll,
+    /// Changes this poll.
+    EditPoll(PollAt),
+    /// Schedules the message (#165).
+    SendLater,
+    /// Changes this scheduled message.
+    EditScheduled(ScheduledMessageId),
+}
+
+impl FormFor {
+    /// Whether it changes something that exists, rather than sending what was typed:
+    /// then what was being written waits under it.
+    fn edits(self) -> bool {
+        matches!(self, FormFor::EditPoll(_) | FormFor::EditScheduled(_))
+    }
+}
 
 /// What a composer's input shows while it's empty and no form is open.
 fn placeholder_of(target: ComposeTarget) -> &'static str {
@@ -40,17 +67,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if builtin == yapp_client_core::commands::POLL {
-            self.open_form(target, new_poll_form(args), None, cx);
+            self.open_form(target, new_poll_form(args), FormFor::NewPoll, cx);
         }
     }
 
-    /// Fill in `form` in `target`'s composer; `edits` is the poll it changes, if it
-    /// doesn't post a new one.
+    /// Fill in `form` in `target`'s composer, to do what `purpose` says.
     pub(crate) fn open_form(
         &mut self,
         target: ComposeTarget,
         form: ArgForm,
-        edits: Option<PollAt>,
+        purpose: FormFor,
         cx: &mut Context<Self>,
     ) {
         let Some(composer) = self.composer_mut(target) else {
@@ -59,10 +85,10 @@ impl Shell {
         composer.stop_suggesting(cx);
         composer.picked_command = None;
         // An edit opens over whatever was being written: kept for after.
-        if edits.is_some() && composer.model().form().is_none() {
+        if purpose.edits() && composer.model().form().is_none() {
             composer.form_stash = Some(composer.input.read(cx).text().to_owned());
         }
-        composer.form_edits = edits;
+        composer.form_for = purpose;
         composer.form_busy = false;
         composer.model_mut().open_form(form);
         self.drop_problem_in(target);
@@ -174,7 +200,7 @@ impl Shell {
         let Some(form) = composer.model_mut().close_form() else {
             return;
         };
-        composer.form_edits = None;
+        composer.form_for = FormFor::default();
         composer.form_busy = false;
         let text = composer
             .form_stash
@@ -189,8 +215,8 @@ impl Shell {
         cx.notify();
     }
 
-    /// Enter with a form open: post the poll, or save the edit. What's wrong with it is
-    /// said under the composer, and the form stays.
+    /// Enter with a form open: do what it's for. What's wrong with it is said under the
+    /// composer, and the form stays.
     pub(crate) fn submit_form(
         &mut self,
         target: ComposeTarget,
@@ -209,28 +235,66 @@ impl Shell {
         let Some(channel) = self.timeline_of(target).map(|t| t.channel()) else {
             return;
         };
-        let edits = composer.form_edits;
-        let place = PollPlace {
-            thread_root: match target {
-                ComposeTarget::Thread => self.thread.as_ref().map(|t| t.root),
-                ComposeTarget::Channel => None,
-            },
-            reply_to: composer.replying_to().map(|r| r.id),
+        let purpose = composer.form_for;
+        let thread_root = match target {
+            ComposeTarget::Thread => self.thread.as_ref().map(|t| t.root),
+            ComposeTarget::Channel => None,
         };
+        let reply_to = composer.replying_to().map(|r| r.id);
         let client = self.client.clone();
-        let job = match edits {
-            None => match new_poll(&form) {
-                Ok(poll) => self
-                    .rt
-                    .spawn(async move { client.send_poll(channel, place, poll).await }),
+        // What it does, answering the scheduled message it made or changed, if any.
+        let job = match purpose {
+            FormFor::NewPoll => match new_poll(&form) {
+                Ok(poll) => {
+                    let place = PollPlace {
+                        thread_root,
+                        reply_to,
+                    };
+                    self.rt.spawn(async move {
+                        client.send_poll(channel, place, poll).await.map(|()| None)
+                    })
+                }
                 Err(why) => return self.form_problem(target, why, cx),
             },
-            Some(at) => match poll_edit(&form) {
-                Ok((question, options)) => self
-                    .rt
-                    .spawn(async move { client.edit_poll(at, &question, Some(options)).await }),
+            FormFor::EditPoll(at) => match poll_edit(&form) {
+                Ok((question, options)) => self.rt.spawn(async move {
+                    let edited = client.edit_poll(at, &question, Some(options)).await;
+                    edited.map(|()| None)
+                }),
                 Err(why) => return self.form_problem(target, why, cx),
             },
+            FormFor::SendLater | FormFor::EditScheduled(_) => {
+                let read = read_form(&form, crate::local_time::now()).and_then(|(text, at)| {
+                    let at =
+                        crate::local_time::instant(at).ok_or("That time doesn't exist here")?;
+                    Ok((text, at))
+                });
+                let (text, at) = match read {
+                    Ok(read) => read,
+                    Err(why) => return self.form_problem(target, why.to_string(), cx),
+                };
+                self.rt.spawn(async move {
+                    let done: Result<ScheduledMessageDto, ClientError> = match purpose {
+                        FormFor::EditScheduled(id) => {
+                            let edit = EditScheduledRequest {
+                                body: Some(text),
+                                send_at: Some(at),
+                                silent: None,
+                            };
+                            client.edit_scheduled(id, edit).await
+                        }
+                        _ => {
+                            let options = SendOptions {
+                                reply_to,
+                                thread_root,
+                                silent: false,
+                            };
+                            client.schedule_message(channel, &text, at, options).await
+                        }
+                    };
+                    done.map(Some)
+                })
+            }
         };
         if let Some(composer) = self.composer_mut(target) {
             composer.form_busy = true;
@@ -243,18 +307,24 @@ impl Shell {
                 // Still open there (moving on closes it); it couldn't change while out.
                 let same = s
                     .composer(target)
-                    .is_some_and(|c| c.form_busy && c.form_edits == edits);
+                    .is_some_and(|c| c.form_busy && c.form_for == purpose);
                 if let Some(composer) = s.composer_mut(target) {
                     composer.form_busy = false;
                 }
-                let what = if edits.is_some() {
-                    "Not saved"
-                } else {
-                    "Not posted"
+                let what = match purpose {
+                    FormFor::NewPoll => "Not posted",
+                    FormFor::SendLater => "Not scheduled",
+                    FormFor::EditPoll(_) | FormFor::EditScheduled(_) => "Not saved",
                 };
                 match result {
-                    Ok(Ok(())) if same => s.form_sent(target, window, cx),
-                    Ok(Ok(())) => {}
+                    Ok(Ok(scheduled)) => {
+                        if same {
+                            s.form_sent(target, window, cx);
+                        }
+                        if let Some(scheduled) = scheduled {
+                            s.scheduled_done(&scheduled, purpose == FormFor::SendLater, cx);
+                        }
+                    }
                     Ok(Err(e)) => s.show_failure_in(target, what, &e, cx),
                     Err(e) => s.show_problem_in(target, format!("{what}: {e}")),
                 }
@@ -270,9 +340,9 @@ impl Shell {
             return;
         };
         composer.model_mut().close_form();
-        // An edit leaves what was being written as it was; a new poll was the draft.
+        // An edit leaves what was being written as it was; anything else was the draft.
         let stash = composer.form_stash.take();
-        if composer.form_edits.take().is_none() {
+        if !std::mem::take(&mut composer.form_for).edits() {
             composer.take_reply();
         }
         composer.input.update(cx, |input, cx| {
@@ -311,7 +381,7 @@ impl Shell {
                 .bg(c.accent_pill)
                 .text_color(c.accent_text)
                 .font_weight(FontWeight::MEDIUM)
-                .child(format!("/{}", spec.command))
+                .child(spec.title)
                 .into_any_element(),
         ];
         let mut picks: Vec<AnyElement> = Vec::new();
@@ -341,7 +411,7 @@ impl Shell {
             div()
                 .id(("command-form", target as usize))
                 .role(Role::Group)
-                .aria_label(SharedString::from(format!("/{} form", spec.command)))
+                .aria_label(SharedString::from(format!("{} form", spec.title)))
                 .flex()
                 .flex_col()
                 .gap(Theme::space(2))

@@ -13,6 +13,7 @@ pub mod http;
 pub mod interactions;
 pub mod invite;
 pub mod polls;
+pub mod scheduled;
 pub mod share;
 pub mod version;
 pub mod widgets;

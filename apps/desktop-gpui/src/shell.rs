@@ -139,6 +139,10 @@ pub struct Shell {
     pub(crate) status_menu: crate::popover::PopoverToggle,
     /// The status menu's highlight and keys.
     pub(crate) status_menu_keys: crate::ui::menu::MenuState,
+    /// The Send ▾ menu (#165), its keys, and the page it shows.
+    pub(crate) send_menu: crate::popover::PopoverToggle,
+    pub(crate) send_menu_keys: crate::ui::menu::MenuState,
+    pub(crate) send_page: crate::send_menu::SendPage,
     /// A person's profile card, when one is open (#145).
     pub(crate) profile_card: crate::profile_card::ProfileCards,
     /// The poll whose author menu is open (#161).
@@ -368,6 +372,9 @@ impl Shell {
             signing_out: false,
             status_menu: Default::default(),
             status_menu_keys: crate::ui::menu::MenuState::new(cx),
+            send_menu: Default::default(),
+            send_menu_keys: crate::ui::menu::MenuState::new(cx),
+            send_page: Default::default(),
             profile_card: Default::default(),
             poll_menu: None,
             poll_menu_keys: crate::ui::menu::MenuState::new(cx),
@@ -573,6 +580,9 @@ impl Shell {
             Some(ClientEvent::PresenceChanged) => self.sounds.status_changed(&self.client),
             // Whose messages are hidden is read while rendering.
             Some(ClientEvent::BlocksChanged) => {}
+            Some(ClientEvent::ScheduledChanged { newly_failed }) => {
+                self.scheduled_changed(&newly_failed, cx)
+            }
             // Who is in voice is read while rendering; it may call for a sound. A share
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {
@@ -904,6 +914,7 @@ impl Shell {
             Layer::Panel => self.modal.is_some(),
             Layer::Actions => self.actions.is_some(),
             Layer::StatusMenu => self.status_menu.is_open(),
+            Layer::SendMenu => self.send_menu.is_open(),
             Layer::ProfileCard => self.profile_card.is_open(),
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()

@@ -118,6 +118,10 @@ id_type!(
     PollOptionId
 );
 id_type!(
+    /// A message of yours waiting to be sent at a time you picked (#165).
+    ScheduledMessageId
+);
+id_type!(
     /// Client-generated idempotency key for a message send (ADR-0004).
     ClientMessageId
 );
