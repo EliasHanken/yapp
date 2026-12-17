@@ -100,6 +100,8 @@ pub struct Config {
     /// Forum posts a user may start (replies count as messages only): each lands at the
     /// top of a forum's list for everyone.
     pub forum_posts_per_user: (usize, Duration),
+    /// Reports a user may make: each lands in moderators' queues.
+    pub reports_per_user: (usize, Duration),
     /// How long a call rings someone who doesn't answer or decline.
     pub ring_timeout: Duration,
     /// Reverse proxies whose `X-Forwarded-For` names the client (`--trusted-proxy`).
@@ -149,6 +151,7 @@ impl Default for Config {
             calls_per_user: (5, Duration::from_secs(5 * 60)),
             voice_changes_per_user: (20, Duration::from_secs(10)),
             forum_posts_per_user: (10, Duration::from_secs(60 * 60)),
+            reports_per_user: (10, Duration::from_secs(60 * 60)),
             ring_timeout: crate::calls::RING_TIMEOUT,
             trusted_proxies: Default::default(),
             per_address_ipv6: Default::default(),
@@ -179,6 +182,7 @@ pub struct AppState {
     pub call_limiter: Arc<LoginLimiter>,
     pub voice_limiter: Arc<LoginLimiter>,
     pub forum_post_limiter: Arc<LoginLimiter>,
+    pub report_limiter: Arc<LoginLimiter>,
     /// The bot API's per-installation limits.
     pub bot_limiter: Arc<crate::apps::limits::BotLimiter>,
     /// Rung after a change queues events for bots, so webhooks go out at once.
@@ -259,6 +263,10 @@ impl AppState {
             forum_post_limiter: Arc::new(LoginLimiter::new(
                 config.forum_posts_per_user.0,
                 config.forum_posts_per_user.1,
+            )),
+            report_limiter: Arc::new(LoginLimiter::new(
+                config.reports_per_user.0,
+                config.reports_per_user.1,
             )),
             bot_limiter: Arc::default(),
             events_waiting: Arc::default(),
@@ -364,6 +372,7 @@ impl AppState {
             RateLimitKind::Calls => &self.call_limiter,
             RateLimitKind::Voice => &self.voice_limiter,
             RateLimitKind::ForumPosts => &self.forum_post_limiter,
+            RateLimitKind::Reports => &self.report_limiter,
             _ => &self.send_limiter,
         };
         (
@@ -456,6 +465,16 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/workspaces/{id}/bans", get(http::list_bans))
         .route("/v1/workspaces/{id}/audit", get(http::audit_log))
+        .route(
+            "/v1/workspaces/{id}/reports",
+            get(crate::reports::workspace_reports),
+        )
+        .route("/v1/reports", post(crate::reports::file_report))
+        .route(
+            "/v1/reports/{id}/resolve",
+            post(crate::reports::resolve_report),
+        )
+        .route("/v1/admin/reports", get(crate::reports::instance_reports))
         .route(
             "/v1/account/blocks/{user}",
             axum::routing::put(http::block_user).delete(http::unblock_user),
@@ -738,6 +757,7 @@ async fn spawn_inner(
     let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     let token = state.shutdown.clone();
     crate::attachments::spawn_sweeper(state.clone());
+    crate::reports::spawn_sweeper(state.clone());
     crate::media::spawn_revoker(state.clone());
     crate::apps::delivery::spawn(state.clone());
     crate::scheduled::spawn_sender(state.clone());

@@ -143,6 +143,14 @@ pub enum ServerFrame {
     /// couldn't be sent. The whole list, soonest first. Sent only to your own devices.
     #[serde(rename = "scheduled.changed")]
     ScheduledChanged(crate::scheduled::ScheduledListResponse),
+    /// The workspace's open reports changed (beta slice 5a): `open` groups wait. Sent to
+    /// its people who work reports, on `moderation.v1` connections; fetch the queue for
+    /// what they are.
+    #[serde(rename = "reports.changed")]
+    ReportsChanged {
+        workspace_id: WorkspaceId,
+        open: u32,
+    },
     /// A workspace you're in gained or lost a custom emoji (M1.5): fetch its list again.
     #[serde(rename = "emoji.changed")]
     EmojiChanged { workspace_id: WorkspaceId },
@@ -314,6 +322,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "scheduled.changed",
     "emoji.changed",
     "stickers.changed",
+    "reports.changed",
     "call.rings",
     "call.ringing",
     "call.ring_ended",

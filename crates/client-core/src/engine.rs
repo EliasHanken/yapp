@@ -602,6 +602,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         }
         // The server closes with RESYNC_REQUIRED next; reconnecting resumes from cursors.
         ServerFrame::ResyncRequired {} => {}
+        // The moderators' queue count: shown once the app has a Reports tab (slice 5a's
+        // second part).
+        ServerFrame::ReportsChanged { .. } => {}
         ServerFrame::EmojiChanged { workspace_id } => {
             crate::custom_emoji::changed(sh, workspace_id);
         }

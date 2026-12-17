@@ -6,8 +6,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Role, Seq, UserId,
-    WorkspaceId,
+    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Power, Role, Seq,
+    UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
     AttachmentDto, AuditAction, CallRecordDto, ChannelDto, GifDto, MessageDto, ReplyRef, ThreadDto,
@@ -976,9 +976,11 @@ pub async fn delete_message(
     }
     if found.author != actor {
         let moderates = match found.workspace {
-            Some(ws) => workspaces::role_of(&mut tx, actor, ws)
-                .await?
-                .is_some_and(|r| r.manages_channels()),
+            Some(ws) => {
+                let role = workspaces::role_of(&mut tx, actor, ws).await?;
+                let author_role = workspaces::role_of(&mut tx, found.author, ws).await?;
+                role.is_some_and(|r| r.may_on(Power::DeleteOthersMessages, author_role))
+            }
             None => false, // a conversation's messages are their authors' alone
         };
         if !moderates {
@@ -989,13 +991,14 @@ pub async fn delete_message(
                 .bind(channel.as_uuid())
                 .fetch_one(&mut *tx)
                 .await?;
-            moderation::record(
+            moderation::record_in_channel(
                 &mut tx,
                 ws,
                 actor,
                 AuditAction::MessageDeleted,
                 Some(found.author),
                 &moderated_where(&name, found.thread_only),
+                channel,
             )
             .await?;
         }

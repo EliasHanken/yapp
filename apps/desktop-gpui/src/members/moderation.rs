@@ -209,6 +209,7 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::RoleChanged => {
             let role = match entry.detail.as_str() {
                 "admin" => "an admin",
+                "moderator" => "a moderator",
                 "owner" => "the owner",
                 _ => "a member",
             };
@@ -224,7 +225,9 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::StickerRemoved => format!("{actor} removed the sticker “{}”", entry.detail),
         AuditAction::InviteRevoked => match (entry.detail.as_str(), &entry.target) {
             ("demoted", _) => {
-                format!("{target}'s join links stopped working when {actor} made them a member")
+                format!(
+                    "{target}'s join links stopped working when {actor} took away their admin role"
+                )
             }
             ("removed", _) => {
                 format!("{target}'s join links stopped working when {actor} removed them")
@@ -250,6 +253,12 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::AppUninstalled => format!("{actor} uninstalled {target}"),
         AuditAction::AppKilled => format!("{actor} switched {target} off on this server"),
         AuditAction::AppUnkilled => format!("{actor} let {target} run on this server again"),
+        AuditAction::ReportResolved => match entry.detail.as_str() {
+            "message_deleted" => format!("{actor} deleted {target}'s reported message"),
+            "removed" => format!("{actor} removed {target} after a report"),
+            "banned" => format!("{actor} banned {target} after a report"),
+            _ => format!("{actor} dismissed a report about {target}"),
+        },
         AuditAction::Unknown => format!("{actor} did something this version of YAPP can't show"),
     }
 }
@@ -312,6 +321,26 @@ mod tests {
                 "Alice made Bob a member",
             ),
             (
+                entry(RoleChanged, Some("Bob"), "moderator"),
+                "Alice made Bob a moderator",
+            ),
+            (
+                entry(ReportResolved, Some("Bob"), "dismissed"),
+                "Alice dismissed a report about Bob",
+            ),
+            (
+                entry(ReportResolved, Some("Bob"), "message_deleted"),
+                "Alice deleted Bob's reported message",
+            ),
+            (
+                entry(ReportResolved, Some("Bob"), "removed"),
+                "Alice removed Bob after a report",
+            ),
+            (
+                entry(ReportResolved, Some("Bob"), "banned"),
+                "Alice banned Bob after a report",
+            ),
+            (
                 entry(MessageDeleted, Some("Bob"), "#general"),
                 "Alice deleted a message by Bob in #general",
             ),
@@ -323,7 +352,7 @@ mod tests {
             (entry(InviteRevoked, None, ""), "Alice revoked a join link"),
             (
                 entry(InviteRevoked, Some("Bob"), "demoted"),
-                "Bob's join links stopped working when Alice made them a member",
+                "Bob's join links stopped working when Alice took away their admin role",
             ),
             (
                 entry(InviteRevoked, Some("Bob"), "removed"),

@@ -13,8 +13,8 @@
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, ChannelKind, ChannelMedium, ChannelName, Known, Role, Seq, UserId, WorkspaceId,
-    WorkspaceName,
+    ChannelId, ChannelKind, ChannelMedium, ChannelName, Known, Power, Role, Seq, UserId,
+    WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::http::{AuditAction, ChannelDto, MemberDto};
 
@@ -341,12 +341,7 @@ pub async fn remove_member(
         let target_role = role_of(&mut tx, target, workspace)
             .await?
             .ok_or(AppError::NotFound)?;
-        let allowed = match actor_role {
-            Role::Owner => true,
-            Role::Admin => target_role == Role::Member,
-            Role::Member | Role::Unknown => false,
-        };
-        if !allowed {
+        if !actor_role.may_on(Power::RemoveMember, Some(target_role)) {
             return Err(AppError::Forbidden);
         }
         if crate::apps::is_bot(&mut tx, target).await? {

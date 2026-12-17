@@ -53,6 +53,11 @@ pub const ONBOARDING: &str = "onboarding.v1";
 /// forum messages, and an app reads a forum's medium as unknown and hides it.
 pub const FORUM: &str = "forum.v1";
 
+/// Moderation (beta slices 5a and 5b, docs/plans/2026-12-17-beta-slice5.md): reports
+/// and the `reports.changed` frame, the audit log's filters. The `moderator` role needs
+/// no gate: older apps read it as `Role::Unknown`, a member.
+pub const MODERATION: &str = "moderation.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -67,6 +72,7 @@ pub const FEATURES: &[&str] = &[
     THREADS_FOLLOW,
     ONBOARDING,
     FORUM,
+    MODERATION,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP

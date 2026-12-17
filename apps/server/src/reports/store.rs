@@ -1,0 +1,739 @@
+//! Reports in the database: making one (with its snapshot), reading a queue, closing a
+//! group, and forgetting snapshots 90 days after they close.
+
+use std::collections::HashMap;
+
+use sqlx::{FromRow, PgConnection, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
+use yapp_domain::{ChannelId, MessageId, Power, ReportId, Role, UserId, WorkspaceId};
+use yapp_protocol::http::AuditAction;
+use yapp_protocol::reports::{
+    MAX_REPORT_NOTE_CHARS, MAX_REPORTS_PAGE, ReportEntryDto, ReportGroupDto, ReportReason,
+    ReportRequest, ReportSnapshotDto, ReportStatus, ResolveAction, SnapshotFileDto,
+};
+
+use crate::authz;
+use crate::error::AppError;
+use crate::moderation::{self, maybe_user};
+use crate::workspaces::role_of;
+
+/// How long a snapshot is kept once its report closes.
+pub const KEEP_CLOSED: time::Duration = time::Duration::days(90);
+
+/// Whose queue a report is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Queue {
+    Workspace(WorkspaceId),
+    /// The server's admins.
+    Instance,
+}
+
+impl Queue {
+    fn workspace(self) -> Option<Uuid> {
+        match self {
+            Queue::Workspace(ws) => Some(ws.as_uuid()),
+            Queue::Instance => None,
+        }
+    }
+}
+
+/// File `req` as `reporter`'s report. Returns the queue it went into if it's new, or
+/// `None` for a duplicate of one still open, which records nothing.
+pub async fn file(
+    pool: &PgPool,
+    reporter: UserId,
+    req: &ReportRequest,
+) -> Result<Option<Queue>, AppError> {
+    let note = req.note.trim();
+    if note.chars().count() > MAX_REPORT_NOTE_CHARS {
+        return Err(AppError::InvalidRequest(format!(
+            "a note is at most {MAX_REPORT_NOTE_CHARS} characters"
+        )));
+    }
+    let mut tx = pool.begin().await?;
+    let id = ReportId::new();
+    let filed = match (&req.message, &req.user) {
+        (Some(m), None) => {
+            let found = reported_message(&mut tx, reporter, m.channel_id, m.message_id).await?;
+            if found.author == reporter.as_uuid() {
+                return Err(AppError::InvalidRequest(
+                    "you can't report your own message".into(),
+                ));
+            }
+            // A direct conversation has no moderators: its reports go to the server's.
+            let queue = match found.workspace {
+                Some(ws) if !req.to_instance => Queue::Workspace(WorkspaceId::from_uuid(ws)),
+                _ => Queue::Instance,
+            };
+            let queue = above_everyone(&mut tx, queue, UserId::from_uuid(found.author)).await?;
+            let inserted = insert(
+                &mut tx,
+                id,
+                queue,
+                reporter,
+                Some(found.author),
+                Some(m.channel_id),
+                Some(m.message_id),
+                req.reason,
+                note,
+            )
+            .await?;
+            if inserted {
+                snapshot(&mut tx, id, m.message_id, &found).await?;
+            }
+            inserted.then_some(queue)
+        }
+        (None, Some(u)) => {
+            if u.user_id == reporter {
+                return Err(AppError::InvalidRequest("you can't report yourself".into()));
+            }
+            // Only someone you share the workspace with: otherwise it isn't there.
+            if role_of(&mut tx, reporter, u.workspace_id).await?.is_none()
+                || role_of(&mut tx, u.user_id, u.workspace_id).await?.is_none()
+            {
+                return Err(AppError::NotFound);
+            }
+            let queue = if req.to_instance {
+                Queue::Instance
+            } else {
+                Queue::Workspace(u.workspace_id)
+            };
+            let queue = above_everyone(&mut tx, queue, u.user_id).await?;
+            let inserted = insert(
+                &mut tx,
+                id,
+                queue,
+                reporter,
+                Some(u.user_id.as_uuid()),
+                None,
+                None,
+                req.reason,
+                note,
+            )
+            .await?;
+            inserted.then_some(queue)
+        }
+        _ => {
+            return Err(AppError::InvalidRequest(
+                "report a message or a person: one of them".into(),
+            ));
+        }
+    };
+    tx.commit().await?;
+    Ok(filed)
+}
+
+/// `queue`, unless it is a workspace's and `target` owns it: nobody there outranks
+/// them, so the server's admins get it instead.
+async fn above_everyone(
+    db: &mut PgConnection,
+    queue: Queue,
+    target: UserId,
+) -> Result<Queue, AppError> {
+    Ok(match queue {
+        Queue::Workspace(ws) if role_of(db, target, ws).await? == Some(Role::Owner) => {
+            Queue::Instance
+        }
+        queue => queue,
+    })
+}
+
+#[derive(FromRow)]
+struct Reported {
+    author: Uuid,
+    body: String,
+    sent_at: OffsetDateTime,
+    workspace: Option<Uuid>,
+}
+
+/// The message `reporter` reports, if they can read it and it's still there: `NotFound`
+/// otherwise, never `Forbidden`, so a report can't tell what exists.
+async fn reported_message(
+    db: &mut PgConnection,
+    reporter: UserId,
+    channel: ChannelId,
+    message: MessageId,
+) -> Result<Reported, AppError> {
+    if !authz::can_read(db, reporter, channel).await? {
+        return Err(AppError::NotFound);
+    }
+    sqlx::query_as(
+        "SELECT m.author_id AS author, m.body, m.created_at AS sent_at, \
+         c.workspace_id AS workspace \
+         FROM messages m JOIN channels c ON c.id = m.channel_id \
+         WHERE m.id = $1 AND m.channel_id = $2 AND m.deleted_at IS NULL",
+    )
+    .bind(message.as_uuid())
+    .bind(channel.as_uuid())
+    .fetch_optional(db)
+    .await?
+    .ok_or(AppError::NotFound)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert(
+    db: &mut PgConnection,
+    id: ReportId,
+    queue: Queue,
+    reporter: UserId,
+    target: Option<Uuid>,
+    channel: Option<ChannelId>,
+    message: Option<MessageId>,
+    reason: ReportReason,
+    note: &str,
+) -> Result<bool, AppError> {
+    let done = sqlx::query(
+        "INSERT INTO reports (id, workspace_id, reporter_id, target_user_id, channel_id, \
+         message_id, reason, note) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(id.as_uuid())
+    .bind(queue.workspace())
+    .bind(reporter.as_uuid())
+    .bind(target)
+    .bind(channel.map(|c| c.as_uuid()))
+    .bind(message.map(|m| m.as_uuid()))
+    .bind(reason.as_str())
+    .bind(note)
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// Keep what `message` says now, and its files' names and sizes (never their bytes).
+async fn snapshot(
+    db: &mut PgConnection,
+    report: ReportId,
+    message: MessageId,
+    found: &Reported,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO report_snapshots (report_id, author_id, body, attachments, sent_at) \
+         SELECT $1, $2, $3, coalesce(jsonb_agg(jsonb_build_object('name', a.name, \
+         'size', a.size) ORDER BY a.position) FILTER (WHERE a.id IS NOT NULL), '[]'), $5 \
+         FROM (SELECT 1) one LEFT JOIN attachments a ON a.message_id = $4",
+    )
+    .bind(report.as_uuid())
+    .bind(found.author)
+    .bind(&found.body)
+    .bind(message.as_uuid())
+    .bind(found.sent_at)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Someone working a queue, and so which of its reports they see.
+#[derive(Debug, Clone, Copy)]
+pub struct Worker {
+    pub user: UserId,
+    /// An admin or the owner: they also see a message report from a channel no
+    /// moderator can read.
+    pub staff: bool,
+}
+
+/// Whether report `r`'s target is someone moderators outrank: a member, or no longer
+/// in the workspace (or their account is gone).
+macro_rules! about_a_member {
+    () => {
+        concat!(
+            "NOT EXISTS (SELECT 1 FROM memberships tm WHERE tm.workspace_id = r.workspace_id ",
+            "AND tm.user_id = r.target_user_id AND tm.role <> 'member')"
+        )
+    };
+}
+
+/// Whether report `r` is shown to the worker bound at `$v`, an admin or the owner if the
+/// boolean bound at `$s` holds. The server's own queue shows everything to its admins.
+/// In a workspace:
+/// - never a report about the worker themselves;
+/// - to moderators only reports about members (whom they outrank); the rest go to the
+///   admins and the owner;
+/// - a report about a message only to those who can read its channel, or, when no
+///   moderator is shown it, to the admins and the owner.
+macro_rules! shown_to {
+    ($v:literal, $s:literal) => {
+        concat!(
+            "(r.workspace_id IS NULL OR (r.target_user_id IS DISTINCT FROM ",
+            $v,
+            " AND (",
+            $s,
+            "::boolean OR ",
+            about_a_member!(),
+            ") AND (r.message_id IS NULL ",
+            "OR EXISTS (SELECT 1 FROM channels c WHERE c.id = r.channel_id AND ",
+            crate::authz::readable_predicate!($v),
+            ") OR (",
+            $s,
+            "::boolean AND NOT (",
+            about_a_member!(),
+            " AND EXISTS (SELECT 1 FROM memberships mo ",
+            "JOIN channels c ON c.id = r.channel_id ",
+            "WHERE mo.workspace_id = r.workspace_id AND mo.role = 'moderator' AND ",
+            crate::authz::readable_predicate!("mo.user_id"),
+            "))))))"
+        )
+    };
+}
+
+/// `actor` working `queue`, if they may: anyone else is told it isn't there.
+pub async fn ensure_works(
+    db: &mut PgConnection,
+    actor: UserId,
+    queue: Queue,
+) -> Result<Worker, AppError> {
+    match queue {
+        Queue::Workspace(ws) => {
+            let role = moderation::ensure_may(db, actor, ws, Power::WorkReports).await?;
+            Ok(worker(actor, role))
+        }
+        Queue::Instance => {
+            let admin: Option<bool> =
+                sqlx::query_scalar("SELECT instance_admin FROM users WHERE id = $1")
+                    .bind(actor.as_uuid())
+                    .fetch_optional(db)
+                    .await?;
+            if admin == Some(true) {
+                Ok(Worker {
+                    user: actor,
+                    staff: true,
+                })
+            } else {
+                Err(AppError::Forbidden)
+            }
+        }
+    }
+}
+
+#[derive(FromRow)]
+struct EntryRow {
+    id: Uuid,
+    message_id: Option<Uuid>,
+    channel_id: Option<Uuid>,
+    target_id: Option<Uuid>,
+    target_username: Option<String>,
+    target_display_name: Option<String>,
+    target_avatar: Option<Uuid>,
+    target_bot: Option<bool>,
+    reporter_id: Option<Uuid>,
+    reporter_username: Option<String>,
+    reporter_display_name: Option<String>,
+    reporter_avatar: Option<Uuid>,
+    reporter_bot: Option<bool>,
+    reason: String,
+    note: String,
+    status: String,
+    created_at: OffsetDateTime,
+}
+
+#[derive(FromRow)]
+struct SnapshotRow {
+    message_id: Uuid,
+    author_id: Option<Uuid>,
+    author_username: Option<String>,
+    author_display_name: Option<String>,
+    author_avatar: Option<Uuid>,
+    author_bot: Option<bool>,
+    body: String,
+    attachments: sqlx::types::Json<Vec<SnapshotFileDto>>,
+    sent_at: OffsetDateTime,
+    deleted_since: bool,
+}
+
+/// A page of `queue`: its open groups, or its closed ones, newest first; given `before`
+/// (the newest report of the last group shown), those whose newest report is older. `actor` must [work it](ensure_works).
+pub async fn queue(
+    pool: &PgPool,
+    actor: UserId,
+    queue: Queue,
+    open: bool,
+    before: Option<ReportId>,
+) -> Result<Vec<ReportGroupDto>, AppError> {
+    let mut conn = pool.acquire().await?;
+    let worker = ensure_works(&mut conn, actor, queue).await?;
+    let rows: Vec<EntryRow> = sqlx::query_as(concat!(
+        "WITH g AS ( \
+           SELECT r.message_id, r.target_user_id, max(r.created_at) AS latest FROM reports r \
+           WHERE r.workspace_id IS NOT DISTINCT FROM $1 AND (r.status = 'open') = $2 AND ",
+        shown_to!("$5", "$6"),
+        " GROUP BY r.message_id, r.target_user_id \
+           HAVING $3::uuid IS NULL \
+             OR max(created_at) < (SELECT created_at FROM reports WHERE id = $3) \
+           ORDER BY latest DESC LIMIT $4) \
+         SELECT r.id, r.message_id, r.channel_id, \
+           t.id AS target_id, t.username AS target_username, \
+           t.display_name AS target_display_name, t.avatar_id AS target_avatar, \
+           t.kind = 'bot' AS target_bot, \
+           u.id AS reporter_id, u.username AS reporter_username, \
+           u.display_name AS reporter_display_name, u.avatar_id AS reporter_avatar, \
+           u.kind = 'bot' AS reporter_bot, \
+           r.reason, r.note, r.status, r.created_at \
+         FROM reports r JOIN g ON r.message_id IS NOT DISTINCT FROM g.message_id \
+           AND r.target_user_id IS NOT DISTINCT FROM g.target_user_id \
+         LEFT JOIN users t ON t.id = r.target_user_id \
+         LEFT JOIN users u ON u.id = r.reporter_id \
+         WHERE r.workspace_id IS NOT DISTINCT FROM $1 AND (r.status = 'open') = $2 \
+         ORDER BY g.latest DESC, r.created_at, r.id"
+    ))
+    .bind(queue.workspace())
+    .bind(open)
+    .bind(before.map(|b| b.as_uuid()))
+    .bind(MAX_REPORTS_PAGE as i64)
+    .bind(worker.user.as_uuid())
+    .bind(worker.staff)
+    .fetch_all(&mut *conn)
+    .await?;
+    let messages: Vec<Uuid> = rows.iter().filter_map(|r| r.message_id).collect();
+    let snapshots: Vec<SnapshotRow> = sqlx::query_as(
+        "SELECT DISTINCT ON (r.message_id) r.message_id, s.author_id, \
+           a.username AS author_username, a.display_name AS author_display_name, \
+           a.avatar_id AS author_avatar, a.kind = 'bot' AS author_bot, \
+           s.body, s.attachments, s.sent_at, \
+           (m.id IS NULL OR m.deleted_at IS NOT NULL) AS deleted_since \
+         FROM report_snapshots s JOIN reports r ON r.id = s.report_id \
+         LEFT JOIN users a ON a.id = s.author_id \
+         LEFT JOIN messages m ON m.id = r.message_id \
+         WHERE r.message_id = ANY($1) AND r.workspace_id IS NOT DISTINCT FROM $2 \
+           AND (r.status = 'open') = $3 \
+         ORDER BY r.message_id, r.created_at",
+    )
+    .bind(&messages)
+    .bind(queue.workspace())
+    .bind(open)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut snapshots: HashMap<Uuid, ReportSnapshotDto> = snapshots
+        .into_iter()
+        .map(|s| {
+            let dto = ReportSnapshotDto {
+                author: s.author_id.and_then(|id| {
+                    maybe_user(
+                        Some(id),
+                        s.author_username,
+                        s.author_display_name,
+                        s.author_avatar,
+                        s.author_bot,
+                    )
+                }),
+                body: s.body,
+                files: s.attachments.0,
+                sent_at: s.sent_at,
+                deleted_since: s.deleted_since,
+            };
+            (s.message_id, dto)
+        })
+        .collect();
+    Ok(group(rows, queue, &mut snapshots))
+}
+
+/// Rows already in group order into groups.
+fn group(
+    rows: Vec<EntryRow>,
+    queue: Queue,
+    snapshots: &mut HashMap<Uuid, ReportSnapshotDto>,
+) -> Vec<ReportGroupDto> {
+    let mut groups: Vec<ReportGroupDto> = Vec::new();
+    for r in rows {
+        let key = (r.message_id.map(MessageId::from_uuid), r.target_id);
+        let same = groups
+            .last()
+            .is_some_and(|g| (g.message_id, g.target.as_ref().map(|t| t.id.as_uuid())) == key);
+        let status = match r.status.as_str() {
+            "open" => ReportStatus::Open,
+            "actioned" => ReportStatus::Actioned,
+            "dismissed" => ReportStatus::Dismissed,
+            _ => ReportStatus::Unknown,
+        };
+        let entry = ReportEntryDto {
+            id: ReportId::from_uuid(r.id),
+            reporter: maybe_user(
+                r.reporter_id,
+                r.reporter_username,
+                r.reporter_display_name,
+                r.reporter_avatar,
+                r.reporter_bot,
+            ),
+            reason: parse_reason(&r.reason),
+            note: r.note,
+            at: r.created_at,
+        };
+        if !same {
+            groups.push(ReportGroupDto {
+                workspace_id: match queue {
+                    Queue::Workspace(ws) => Some(ws),
+                    Queue::Instance => None,
+                },
+                channel_id: r.channel_id.map(ChannelId::from_uuid),
+                message_id: key.0,
+                target: maybe_user(
+                    r.target_id,
+                    r.target_username,
+                    r.target_display_name,
+                    r.target_avatar,
+                    r.target_bot,
+                ),
+                status,
+                reports: Vec::new(),
+                snapshot: r.message_id.and_then(|m| snapshots.remove(&m)),
+            });
+        }
+        if let Some(g) = groups.last_mut() {
+            // A closed group reads as its newest report's outcome.
+            g.status = status;
+            g.reports.push(entry);
+        }
+    }
+    groups
+}
+
+fn parse_reason(stored: &str) -> ReportReason {
+    serde_json::from_value(serde_json::Value::String(stored.to_owned()))
+        .unwrap_or(ReportReason::Unknown)
+}
+
+/// An open report, read to act on it.
+#[derive(Debug, Clone, Copy)]
+pub struct OpenReport {
+    pub queue: Queue,
+    pub channel: Option<ChannelId>,
+    pub message: Option<MessageId>,
+    pub target: Option<UserId>,
+}
+
+#[derive(FromRow)]
+struct OpenRow {
+    workspace_id: Option<Uuid>,
+    channel_id: Option<Uuid>,
+    message_id: Option<Uuid>,
+    target_user_id: Option<Uuid>,
+    status: String,
+}
+
+/// Report `id`, if `actor` works its queue (`NotFound` otherwise, so ids can't be
+/// probed) and it is open (`Conflict` if it closed).
+pub async fn open_report(
+    pool: &PgPool,
+    actor: UserId,
+    id: ReportId,
+) -> Result<OpenReport, AppError> {
+    let mut conn = pool.acquire().await?;
+    let row: OpenRow = sqlx::query_as(
+        "SELECT workspace_id, channel_id, message_id, target_user_id, status \
+         FROM reports WHERE id = $1",
+    )
+    .bind(id.as_uuid())
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let queue = match row.workspace_id {
+        Some(ws) => Queue::Workspace(WorkspaceId::from_uuid(ws)),
+        None => Queue::Instance,
+    };
+    let worker = ensure_works(&mut conn, actor, queue)
+        .await
+        .map_err(|_| AppError::NotFound)?;
+    if !shown(&mut conn, worker, id).await? {
+        return Err(AppError::NotFound);
+    }
+    if row.status != "open" {
+        return Err(AppError::Conflict("this report was closed already"));
+    }
+    Ok(OpenReport {
+        queue,
+        channel: row.channel_id.map(ChannelId::from_uuid),
+        message: row.message_id.map(MessageId::from_uuid),
+        target: row.target_user_id.map(UserId::from_uuid),
+    })
+}
+
+/// Succeeds if `actor` outranks whom `report` is about, as closing it needs (the
+/// server's admins close their own queue's).
+pub async fn ensure_outranks(
+    pool: &PgPool,
+    actor: UserId,
+    report: &OpenReport,
+) -> Result<(), AppError> {
+    let Queue::Workspace(workspace) = report.queue else {
+        return Ok(());
+    };
+    let mut conn = pool.acquire().await?;
+    let role = role_of(&mut conn, actor, workspace).await?;
+    let target_role = match report.target {
+        Some(target) => role_of(&mut conn, target, workspace).await?,
+        None => None,
+    };
+    if role.is_some_and(|r| r.outranks(target_role)) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
+/// What resolving did, as the audit log and the report record it.
+pub fn outcome(action: ResolveAction) -> &'static str {
+    match action {
+        ResolveAction::DeleteMessage => "message_deleted",
+        ResolveAction::Remove => "removed",
+        ResolveAction::Ban => "banned",
+        ResolveAction::Dismiss | ResolveAction::Unknown => "dismissed",
+    }
+}
+
+/// Close every open report in `report`'s group (the same message, or the same person)
+/// as `actor`'s doing, start their snapshots' 90 days, and audit it. `Conflict` if
+/// someone closed them meanwhile.
+pub async fn close(
+    pool: &PgPool,
+    actor: UserId,
+    report: &OpenReport,
+    action: ResolveAction,
+) -> Result<(), AppError> {
+    let outcome = outcome(action);
+    let status = match action {
+        ResolveAction::Dismiss | ResolveAction::Unknown => "dismissed",
+        _ => "actioned",
+    };
+    let mut tx = pool.begin().await?;
+    let closed: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE reports SET status = $5, handled_by = $6, handled_at = now(), outcome = $7 \
+         WHERE status = 'open' AND workspace_id IS NOT DISTINCT FROM $1 \
+         AND message_id IS NOT DISTINCT FROM $2 \
+         AND ($2::uuid IS NOT NULL OR target_user_id IS NOT DISTINCT FROM $3) \
+         AND ($2::uuid IS NULL OR channel_id IS NOT DISTINCT FROM $4) \
+         RETURNING id",
+    )
+    .bind(report.queue.workspace())
+    .bind(report.message.map(|m| m.as_uuid()))
+    .bind(report.target.map(|t| t.as_uuid()))
+    .bind(report.channel.map(|c| c.as_uuid()))
+    .bind(status)
+    .bind(actor.as_uuid())
+    .bind(outcome)
+    .fetch_all(&mut *tx)
+    .await?;
+    if closed.is_empty() {
+        return Err(AppError::Conflict("this report was closed already"));
+    }
+    sqlx::query("UPDATE report_snapshots SET delete_after = now() + $2 WHERE report_id = ANY($1)")
+        .bind(&closed)
+        .bind(KEEP_CLOSED)
+        .execute(&mut *tx)
+        .await?;
+    if let Queue::Workspace(ws) = report.queue {
+        match report.channel.filter(|_| report.message.is_some()) {
+            Some(channel) => {
+                moderation::record_in_channel(
+                    &mut tx,
+                    ws,
+                    actor,
+                    AuditAction::ReportResolved,
+                    report.target,
+                    outcome,
+                    channel,
+                )
+                .await?
+            }
+            None => {
+                moderation::record(
+                    &mut tx,
+                    ws,
+                    actor,
+                    AuditAction::ReportResolved,
+                    report.target,
+                    outcome,
+                )
+                .await?
+            }
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Whether report `id` is [shown to](shown_to) `worker`.
+async fn shown(db: &mut PgConnection, worker: Worker, id: ReportId) -> Result<bool, AppError> {
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM reports r WHERE r.id = $1 AND ",
+        shown_to!("$2", "$3"),
+        ")"
+    ))
+    .bind(id.as_uuid())
+    .bind(worker.user.as_uuid())
+    .bind(worker.staff)
+    .fetch_one(db)
+    .await?)
+}
+
+/// How many groups wait in `queue` that `worker` is shown.
+pub async fn open_groups(pool: &PgPool, queue: Queue, worker: Worker) -> Result<u32, AppError> {
+    let n: i64 = sqlx::query_scalar(concat!(
+        "SELECT count(*) FROM (SELECT DISTINCT r.message_id, r.target_user_id FROM reports r \
+         WHERE r.workspace_id IS NOT DISTINCT FROM $1 AND r.status = 'open' AND ",
+        shown_to!("$2", "$3"),
+        ") g"
+    ))
+    .bind(queue.workspace())
+    .bind(worker.user.as_uuid())
+    .bind(worker.staff)
+    .fetch_one(pool)
+    .await?;
+    Ok(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+fn worker(user: UserId, role: Role) -> Worker {
+    Worker {
+        user,
+        // Admins and the owner: those above the moderators.
+        staff: role.outranks(Some(Role::Moderator)),
+    }
+}
+
+/// The people who work `workspace`'s reports.
+pub async fn workers(pool: &PgPool, workspace: WorkspaceId) -> Result<Vec<Worker>, AppError> {
+    let rows: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT user_id, role FROM memberships WHERE workspace_id = $1")
+            .bind(workspace.as_uuid())
+            .fetch_all(pool)
+            .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, role)| {
+            let role = Role::parse(&role).filter(|r| r.may(Power::WorkReports))?;
+            Some(worker(UserId::from_uuid(id), role))
+        })
+        .collect())
+}
+
+/// Forget snapshots whose 90 days ran out by `now`. Returns how many.
+pub async fn sweep_snapshots(pool: &PgPool, now: OffsetDateTime) -> Result<u64, AppError> {
+    Ok(
+        sqlx::query("DELETE FROM report_snapshots WHERE delete_after <= $1")
+            .bind(now)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_reasons_round_trip() {
+        for r in [
+            ReportReason::Spam,
+            ReportReason::Harassment,
+            ReportReason::Hate,
+            ReportReason::Sexual,
+            ReportReason::Violence,
+            ReportReason::SelfHarm,
+            ReportReason::Illegal,
+            ReportReason::Other,
+        ] {
+            assert_eq!(parse_reason(r.as_str()), r);
+        }
+        assert_eq!(parse_reason("new"), ReportReason::Unknown);
+    }
+}

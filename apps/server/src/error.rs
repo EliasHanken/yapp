@@ -73,6 +73,9 @@ pub enum AppError {
     /// Someone voted, so the poll's options are fixed (#161).
     #[error("someone has voted, so the options can't change; the question can")]
     PollLocked,
+    /// It was done already, such as closing a report that's closed (beta slice 5a).
+    #[error("{0}")]
+    Conflict(&'static str),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -113,6 +116,7 @@ impl AppError {
             AppError::InteractionExpired => ErrorCode::InteractionExpired,
             AppError::PollClosed => ErrorCode::PollClosed,
             AppError::PollLocked => ErrorCode::PollLocked,
+            AppError::Conflict(_) => ErrorCode::Conflict,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -141,7 +145,9 @@ impl AppError {
             }
             AppError::BotLimited(_) => StatusCode::TOO_MANY_REQUESTS,
             AppError::InteractionExpired | AppError::RecoveryCodesExpired => StatusCode::GONE,
-            AppError::PollClosed | AppError::PollLocked => StatusCode::CONFLICT,
+            AppError::PollClosed | AppError::PollLocked | AppError::Conflict(_) => {
+                StatusCode::CONFLICT
+            }
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

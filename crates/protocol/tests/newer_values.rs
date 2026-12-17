@@ -81,13 +81,13 @@ fn a_role_from_a_newer_server_is_unknown() {
     let members: ListMembersResponse = decode(golden_with(
         "list_members_response",
         "/members/0/role",
-        "moderator".into(),
+        "steward".into(),
     ));
     assert_eq!(members.members[0].role, Role::Unknown);
     let list: ListWorkspacesResponse = decode(golden_with(
         "list_workspaces_response",
         "/workspaces/0/role",
-        "moderator".into(),
+        "steward".into(),
     ));
     assert_eq!(list.workspaces[0].role, Role::Unknown);
 }
@@ -226,7 +226,7 @@ fn an_option_value_kind_from_a_newer_server_is_unknown() {
 fn an_error_code_and_limit_from_a_newer_server_are_unknown() {
     let mut v = golden("error_rate_limited");
     v["error"]["code"] = "slow_mode".into();
-    v["error"]["limit"] = "reports".into();
+    v["error"]["limit"] = "word_filter".into();
     let e: ErrorBody = decode(v);
     assert_eq!(e.error.code, ErrorCode::Unknown);
     assert_eq!(e.error.limit, Some(RateLimitKind::Unknown));
@@ -252,7 +252,7 @@ fn refused<T: DeserializeOwned + std::fmt::Debug>(v: Value) {
 
 #[test]
 fn requests_refuse_values_the_server_does_not_know() {
-    refused::<SetRoleRequest>(golden_with("set_role_request", "/role", "moderator".into()));
+    refused::<SetRoleRequest>(golden_with("set_role_request", "/role", "steward".into()));
     refused::<SetRoleRequest>(golden_with("set_role_request", "/role", "unknown".into()));
     refused::<CreateChannelRequest>(golden_with(
         "create_voice_channel_request",

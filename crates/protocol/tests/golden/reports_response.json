@@ -1,0 +1,40 @@
+{
+  "groups": [
+    {
+      "channel_id": "01900000-0000-7000-8000-000000000003",
+      "message_id": "01900000-0000-7000-8000-000000000004",
+      "reports": [
+        {
+          "at": "2026-12-18T09:00:00Z",
+          "id": "01900000-0000-7000-8000-000000000009",
+          "note": "worried",
+          "reason": "self_harm",
+          "reporter": null
+        }
+      ],
+      "snapshot": {
+        "author": {
+          "display_name": "Alice",
+          "id": "01900000-0000-7000-8000-000000000001",
+          "username": "alice"
+        },
+        "body": "hello 👋",
+        "deleted_since": true,
+        "files": [
+          {
+            "name": "a.png",
+            "size": 1024
+          }
+        ],
+        "sent_at": "2026-12-13T10:24:00Z"
+      },
+      "status": "open",
+      "target": {
+        "display_name": "Alice",
+        "id": "01900000-0000-7000-8000-000000000001",
+        "username": "alice"
+      },
+      "workspace_id": "01900000-0000-7000-8000-000000000002"
+    }
+  ]
+}
