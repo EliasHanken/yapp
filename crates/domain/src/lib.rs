@@ -25,7 +25,7 @@ pub use forum::{MAX_POST_TITLE_CHARS, PostTitle, PostTitleError};
 pub use ids::{
     AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId, IdParseError,
     InstallationId, InteractionId, InviteId, MessageId, PollOptionId, ProfileImageId,
-    ScheduledMessageId, SessionId, StickerId, UserId, WorkspaceId,
+    RecoveryBatchId, ScheduledMessageId, SessionId, StickerId, UserId, WorkspaceId,
 };
 pub use known::Known;
 pub use mention::{

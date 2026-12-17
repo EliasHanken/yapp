@@ -1,6 +1,11 @@
 //! Recovery codes (beta slice 4, decision 16): ten per account, shown once, stored only
 //! as SHA-256 hashes, each usable once to set a new password. Using one signs out every
-//! session of the account and signs in one new session. A wrong, used or unknown code
+//! session of the account and signs in one new session.
+//!
+//! New codes, at sign-up or later, are one batch that waits [`PENDING`] for the app to
+//! confirm the person saved them; only the latest batch waits. Confirming makes them work
+//! and ends the earlier unused ones, so an account never swaps codes it has for ones
+//! nobody kept. A wrong, used or unknown code
 //! and an unknown user all get the same `InvalidRecovery`. Codes never reach a log; a use
 //! is logged with the account only, and the code's row keeps when and from where.
 //!
@@ -12,7 +17,7 @@
 use anyhow::Context as _;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
-use yapp_domain::{NewPassword, SessionId, UserId};
+use yapp_domain::{NewPassword, RecoveryBatchId, SessionId, UserId};
 use yapp_protocol::http::UserDto;
 use yapp_protocol::recovery;
 
@@ -20,34 +25,50 @@ use crate::auth::{self, SessionMeta, SessionRow};
 use crate::error::AppError;
 use crate::profiles::user_dto;
 
-/// Ten new codes for `user`, as people read them, replacing any not yet used (used ones
-/// stay, as the record of their use). In the caller's transaction.
-pub(crate) async fn replace_codes(
+/// How long new codes wait to be confirmed.
+pub const PENDING: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// New codes as people read them, and the batch that confirms them. No `Debug`: they're
+/// secrets.
+pub struct NewCodes {
+    pub batch: RecoveryBatchId,
+    pub shown: Vec<String>,
+}
+
+/// Ten new codes for `user`, waiting to be confirmed; they replace any earlier batch still
+/// waiting. In the caller's transaction.
+pub(crate) async fn make_pending(
     conn: &mut PgConnection,
     user: UserId,
-) -> Result<Vec<String>, AppError> {
-    sqlx::query("DELETE FROM recovery_codes WHERE user_id = $1 AND used_at IS NULL")
+) -> Result<NewCodes, AppError> {
+    sqlx::query("DELETE FROM recovery_codes WHERE user_id = $1 AND pending_until IS NOT NULL")
         .bind(user.as_uuid())
         .execute(&mut *conn)
         .await?;
+    let batch = RecoveryBatchId::new();
     let mut shown = Vec::with_capacity(recovery::COUNT);
     for _ in 0..recovery::COUNT {
         let mut bytes = [0u8; 10];
         getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("os rng failed: {e}"))?;
         let code = recovery::from_bytes(bytes);
-        sqlx::query("INSERT INTO recovery_codes (id, user_id, code_hash) VALUES ($1, $2, $3)")
-            .bind(Uuid::now_v7())
-            .bind(user.as_uuid())
-            .bind(auth::token_hash(&code))
-            .execute(&mut *conn)
-            .await?;
+        sqlx::query(
+            "INSERT INTO recovery_codes (id, user_id, batch, code_hash, pending_until) \
+             VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))",
+        )
+        .bind(Uuid::now_v7())
+        .bind(user.as_uuid())
+        .bind(batch.as_uuid())
+        .bind(auth::token_hash(&code))
+        .bind(PENDING.as_secs_f64())
+        .execute(&mut *conn)
+        .await?;
         shown.push(recovery::shown(&code));
     }
-    Ok(shown)
+    Ok(NewCodes { batch, shown })
 }
 
-/// Ten new codes for `user`, if `password` is theirs.
-pub async fn renew(pool: &PgPool, user: UserId, password: &str) -> Result<Vec<String>, AppError> {
+/// Ten new codes for `user`, waiting to be confirmed, if `password` is theirs.
+pub async fn renew(pool: &PgPool, user: UserId, password: &str) -> Result<NewCodes, AppError> {
     let mut tx = pool.begin().await?;
     let (phc,): (String,) =
         sqlx::query_as("SELECT password_hash FROM users WHERE id = $1 FOR UPDATE")
@@ -61,16 +82,60 @@ pub async fn renew(pool: &PgPool, user: UserId, password: &str) -> Result<Vec<St
     if !ok {
         return Err(AppError::WrongPassword);
     }
-    let codes = replace_codes(&mut tx, user).await?;
+    let codes = make_pending(&mut tx, user).await?;
     tx.commit().await?;
-    tracing::info!(user = %user, "recovery codes replaced");
+    tracing::info!(user = %user, "new recovery codes made, waiting to be saved");
     Ok(codes)
+}
+
+/// The person saved `batch`: its codes work from now on, and `user`'s earlier unused ones
+/// end. Confirming a batch again is fine; one that waited too long, was replaced or isn't
+/// `user`'s is `RecoveryCodesExpired`.
+pub async fn confirm(pool: &PgPool, user: UserId, batch: RecoveryBatchId) -> Result<(), AppError> {
+    let mut tx = pool.begin().await?;
+    // One change to an account's codes at a time.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+        .bind(user.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    let (waiting, confirmed): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE pending_until > now()), \
+                count(*) FILTER (WHERE pending_until IS NULL) \
+         FROM recovery_codes WHERE user_id = $1 AND batch = $2",
+    )
+    .bind(user.as_uuid())
+    .bind(batch.as_uuid())
+    .fetch_one(&mut *tx)
+    .await?;
+    if waiting == 0 {
+        return match confirmed {
+            0 => Err(AppError::RecoveryCodesExpired),
+            _ => Ok(()),
+        };
+    }
+    sqlx::query(
+        "DELETE FROM recovery_codes WHERE user_id = $1 AND used_at IS NULL \
+         AND (pending_until IS NULL OR batch <> $2)",
+    )
+    .bind(user.as_uuid())
+    .bind(batch.as_uuid())
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE recovery_codes SET pending_until = NULL WHERE user_id = $1 AND batch = $2")
+        .bind(user.as_uuid())
+        .bind(batch.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    tracing::info!(user = %user, "recovery codes saved and in use");
+    Ok(())
 }
 
 /// How many of `user`'s codes are left.
 pub async fn codes_left(pool: &PgPool, user: UserId) -> Result<u8, AppError> {
     let n: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM recovery_codes WHERE user_id = $1 AND used_at IS NULL",
+        "SELECT count(*) FROM recovery_codes \
+         WHERE user_id = $1 AND used_at IS NULL AND pending_until IS NULL",
     )
     .bind(user.as_uuid())
     .fetch_one(pool)
@@ -101,7 +166,7 @@ pub async fn recover(
     // Found by its hash first, so a wrong code costs no password hashing.
     const FIND: &str = "SELECT rc.id, u.id, u.username, u.display_name, u.avatar_id \
         FROM recovery_codes rc JOIN users u ON u.id = rc.user_id \
-        WHERE rc.code_hash = $1 AND rc.used_at IS NULL \
+        WHERE rc.code_hash = $1 AND rc.used_at IS NULL AND rc.pending_until IS NULL \
         AND lower(u.username) = lower($2) AND u.kind = 'person'";
     let found: Option<(Uuid, Uuid, String, String, Option<Uuid>)> = sqlx::query_as(FIND)
         .bind(&hash)
@@ -120,7 +185,7 @@ pub async fn recover(
     // Used once: of two at the same time, one finds it already used.
     let claimed = sqlx::query(
         "UPDATE recovery_codes SET used_at = now(), used_from = $2 \
-         WHERE id = $1 AND used_at IS NULL",
+         WHERE id = $1 AND used_at IS NULL AND pending_until IS NULL",
     )
     .bind(code_id)
     .bind(from)

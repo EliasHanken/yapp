@@ -1,7 +1,8 @@
 //! Beta slice 4: recovery codes. Ten per account, made at sign-up only for apps that show
 //! them, stored only as hashes, each usable once to set a new password; a use signs out
-//! every session. A wrong, used or unknown recovery gets one answer, and attempts are
-//! limited per address and per username. No code is ever logged.
+//! every session. New codes count only once the app confirms they were saved, and until
+//! then the old ones keep working. A wrong, used or unknown recovery gets one answer, and
+//! attempts are limited per address and per username. No code is ever logged.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;
@@ -14,6 +15,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, error_code};
+use yapp_domain::RecoveryBatchId;
 use yapp_protocol::http::{AccountDto, LoginResponse, RecoveryCodesResponse};
 use yapp_protocol::recovery;
 use yapp_protocol::version::{FEATURES_HEADER, ONBOARDING};
@@ -22,6 +24,12 @@ use yapp_server::client_addr::TrustedProxies;
 use yapp_server::invites;
 
 const PW: &str = "dana's long password";
+
+/// A new account and the codes it saved.
+struct Account {
+    token: String,
+    codes: Vec<String>,
+}
 const NEW_PW: &str = "a brand new long password";
 
 impl Ctx {
@@ -38,8 +46,26 @@ impl Ctx {
         invites::create(&self.pool, None, &new).await.unwrap().0
     }
 
-    /// Sign `username` up, as an app with or without `onboarding.v1`.
-    async fn sign_up(&self, username: &str, onboarding: bool) -> LoginResponse {
+    /// Sign `username` up, as an app with or without `onboarding.v1`; an app with it
+    /// confirms the codes were saved.
+    async fn sign_up(&self, username: &str, onboarding: bool) -> Account {
+        let r = self.sign_up_unconfirmed(username, onboarding).await;
+        let Some(codes) = r.recovery_codes else {
+            return Account {
+                token: r.token,
+                codes: Vec::new(),
+            };
+        };
+        let confirmed = self.confirm(&r.token, codes.batch).await;
+        assert_eq!(confirmed.status(), StatusCode::NO_CONTENT);
+        Account {
+            token: r.token,
+            codes: codes.recovery_codes,
+        }
+    }
+
+    /// Sign `username` up and leave the codes unconfirmed.
+    async fn sign_up_unconfirmed(&self, username: &str, onboarding: bool) -> LoginResponse {
         let code = self.invite_code().await;
         let mut req = self.http.post(self.url("/v1/accounts")).json(&json!({
             "invite": code,
@@ -115,6 +141,17 @@ impl Ctx {
             .unwrap()
     }
 
+    async fn confirm(&self, token: &str, batch: RecoveryBatchId) -> reqwest::Response {
+        self.http
+            .post(self.url("/v1/account/recovery-codes/confirm"))
+            .bearer_auth(token)
+            .header(FEATURES_HEADER, ONBOARDING)
+            .json(&json!({ "batch": batch }))
+            .send()
+            .await
+            .unwrap()
+    }
+
     async fn rows(&self) -> i64 {
         sqlx::query_scalar("SELECT count(*) FROM recovery_codes")
             .fetch_one(&self.pool)
@@ -127,15 +164,15 @@ impl Ctx {
 async fn recovery_codes_are_made_only_for_apps_that_show_them(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let older = c.sign_up("erin", false).await;
-    assert!(older.recovery_codes.is_empty());
+    assert!(older.codes.is_empty());
     assert_eq!(c.rows().await, 0, "no codes nobody saw");
 
     let dana = c.sign_up("dana", true).await;
-    assert_eq!(dana.recovery_codes.len(), recovery::COUNT);
-    for code in &dana.recovery_codes {
+    assert_eq!(dana.codes.len(), recovery::COUNT);
+    for code in &dana.codes {
         assert!(recovery::canonical(code).is_some(), "{code}");
     }
-    let distinct: std::collections::HashSet<_> = dana.recovery_codes.iter().collect();
+    let distinct: std::collections::HashSet<_> = dana.codes.iter().collect();
     assert_eq!(distinct.len(), recovery::COUNT);
     assert_eq!(c.codes_left(&dana.token).await, Some(10));
 }
@@ -150,7 +187,7 @@ async fn recovery_codes_are_stored_only_as_hashes(pool: PgPool) {
         .unwrap();
     assert_eq!(dump.len(), recovery::COUNT);
     let dump = dump.join("\n").to_ascii_uppercase();
-    for code in &dana.recovery_codes {
+    for code in &dana.codes {
         let bare = code.trim_start_matches(recovery::PREFIX).replace('-', "");
         assert!(!dump.contains(&bare), "{code} stored as itself");
     }
@@ -161,12 +198,12 @@ async fn a_recovery_code_works_once_and_signs_out_every_session(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let dana = c.sign_up("dana", true).await;
     let other = c.login_as("dana", PW).await;
-    let code = recovery::shown(&dana.recovery_codes[3]);
+    let code = recovery::shown(&dana.codes[3]);
 
     let r = c.recover("dana", &code.to_lowercase(), NEW_PW).await;
     assert_eq!(r.status(), StatusCode::OK);
     let recovered: LoginResponse = r.json().await.unwrap();
-    assert!(recovered.recovery_codes.is_empty(), "no codes said again");
+    assert!(recovered.recovery_codes.is_none(), "no codes said again");
     for old in [&dana.token, &other] {
         assert_eq!(
             c.get(old, "/v1/account").await.status(),
@@ -201,7 +238,7 @@ async fn a_wrong_used_or_unknown_recovery_gets_one_answer(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let dana = c.sign_up("dana", true).await;
     let erin = c.sign_up("erin", true).await;
-    let used = dana.recovery_codes[0].clone();
+    let used = dana.codes[0].clone();
     assert_eq!(
         c.recover("dana", &used, NEW_PW).await.status(),
         StatusCode::OK
@@ -217,8 +254,8 @@ async fn a_wrong_used_or_unknown_recovery_gets_one_answer(pool: PgPool) {
     assert_eq!(first.1["error"]["code"], "invalid_recovery");
     for (who, code) in [
         ("dana", "yapp_r_0000-0000-0000-0000"),
-        ("dana", erin.recovery_codes[0].as_str()),
-        ("nobody", dana.recovery_codes[1].as_str()),
+        ("dana", erin.codes[0].as_str()),
+        ("nobody", dana.codes[1].as_str()),
         ("dana", "not a code"),
     ] {
         assert_eq!(
@@ -235,7 +272,7 @@ async fn a_wrong_used_or_unknown_recovery_gets_one_answer(pool: PgPool) {
 async fn a_weak_new_password_uses_no_code(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let dana = c.sign_up("dana", true).await;
-    let r = c.recover("dana", &dana.recovery_codes[0], "short").await;
+    let r = c.recover("dana", &dana.codes[0], "short").await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     assert_eq!(c.codes_left(&dana.token).await, Some(10));
 }
@@ -285,9 +322,7 @@ async fn recovery_is_rate_limited_per_address(pool: PgPool) {
     let r = c.recover_from("203.0.113.9", "gina", WRONG).await;
     assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
     // Another address isn't held up.
-    let r = c
-        .recover_from("198.51.100.7", "dana", &dana.recovery_codes[0])
-        .await;
+    let r = c.recover_from("198.51.100.7", "dana", &dana.codes[0]).await;
     assert_eq!(r.status(), StatusCode::OK);
 }
 
@@ -314,9 +349,7 @@ async fn failures_from_elsewhere_dont_block_the_owners_code(pool: PgPool) {
         StatusCode::TOO_MANY_REQUESTS,
         "the attacker is held"
     );
-    let r = c
-        .recover_from("198.51.100.7", "dana", &dana.recovery_codes[0])
-        .await;
+    let r = c.recover_from("198.51.100.7", "dana", &dana.codes[0]).await;
     assert_eq!(r.status(), StatusCode::OK, "the owner isn't");
 }
 
@@ -352,7 +385,7 @@ async fn recovering_forgets_every_trusted_network_and_the_sign_in_delay(pool: Pg
             .unwrap();
     }
     let recovered: LoginResponse = c
-        .recover("dana", &dana.recovery_codes[0], NEW_PW)
+        .recover("dana", &dana.codes[0], NEW_PW)
         .await
         .json()
         .await
@@ -382,7 +415,7 @@ async fn recovering_forgets_every_trusted_network_and_the_sign_in_delay(pool: Pg
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn new_recovery_codes_replace_the_old_ones(pool: PgPool) {
+async fn new_recovery_codes_replace_the_old_ones_once_confirmed(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let dana = c.sign_up("dana", true).await;
     let r = c.new_codes(&dana.token, "not my password at all").await;
@@ -393,15 +426,86 @@ async fn new_recovery_codes_replace_the_old_ones(pool: PgPool) {
     assert_eq!(r.status(), StatusCode::OK);
     let fresh: RecoveryCodesResponse = r.json().await.unwrap();
     assert_eq!(fresh.recovery_codes.len(), recovery::COUNT);
-    assert!(
-        fresh
-            .recovery_codes
-            .iter()
-            .all(|n| !dana.recovery_codes.contains(n))
+    assert!(fresh.recovery_codes.iter().all(|n| !dana.codes.contains(n)));
+    // Not saved yet: they don't count and don't work, and the old ones still do.
+    assert_eq!(c.codes_left(&dana.token).await, Some(10));
+    let r = c.recover("dana", &fresh.recovery_codes[0], NEW_PW).await;
+    assert_eq!(
+        error_code(r).await,
+        "invalid_recovery",
+        "not until confirmed"
     );
-    let r = c.recover("dana", &dana.recovery_codes[0], NEW_PW).await;
+
+    let r = c.confirm(&dana.token, fresh.batch).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = c.confirm(&dana.token, fresh.batch).await;
+    assert_eq!(
+        r.status(),
+        StatusCode::NO_CONTENT,
+        "confirming again is fine"
+    );
+    assert_eq!(c.codes_left(&dana.token).await, Some(10));
+    let r = c.recover("dana", &dana.codes[0], NEW_PW).await;
     assert_eq!(error_code(r).await, "invalid_recovery", "the old ones stop");
     let r = c.recover("dana", &fresh.recovery_codes[0], NEW_PW).await;
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unconfirmed_new_codes_leave_the_old_ones_working(pool: PgPool) {
+    // Quitting before saving new codes must not leave the account with none.
+    let c = Ctx::new(pool).await;
+    let dana = c.sign_up("dana", true).await;
+    let r = c.new_codes(&dana.token, PW).await;
+    let _unsaved: RecoveryCodesResponse = r.json().await.unwrap();
+    let r = c.recover("dana", &dana.codes[0], NEW_PW).await;
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn new_codes_wait_only_so_long_and_only_the_latest(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let dana = c.sign_up("dana", true).await;
+    let erin = c.sign_up("erin", true).await;
+    let first: RecoveryCodesResponse = c.new_codes(&dana.token, PW).await.json().await.unwrap();
+    let second: RecoveryCodesResponse = c.new_codes(&dana.token, PW).await.json().await.unwrap();
+    let r = c.confirm(&dana.token, first.batch).await;
+    assert_eq!(r.status(), StatusCode::GONE);
+    assert_eq!(error_code(r).await, "recovery_codes_expired", "replaced");
+    let r = c.confirm(&erin.token, second.batch).await;
+    assert_eq!(
+        error_code(r).await,
+        "recovery_codes_expired",
+        "not erin's to confirm"
+    );
+
+    sqlx::query(
+        "UPDATE recovery_codes SET pending_until = now() - interval '1 second' \
+         WHERE pending_until IS NOT NULL",
+    )
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    let r = c.confirm(&dana.token, second.batch).await;
+    assert_eq!(error_code(r).await, "recovery_codes_expired", "too late");
+    assert_eq!(c.codes_left(&dana.token).await, Some(10));
+    let r = c.recover("dana", &dana.codes[0], NEW_PW).await;
+    assert_eq!(r.status(), StatusCode::OK, "the old ones still work");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn sign_up_codes_count_once_confirmed(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let dana = c.sign_up_unconfirmed("dana", true).await;
+    let codes = dana.recovery_codes.unwrap();
+    assert_eq!(c.codes_left(&dana.token).await, Some(0), "none saved yet");
+    let r = c.recover("dana", &codes.recovery_codes[0], NEW_PW).await;
+    assert_eq!(error_code(r).await, "invalid_recovery");
+
+    let r = c.confirm(&dana.token, codes.batch).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(c.codes_left(&dana.token).await, Some(10));
+    let r = c.recover("dana", &codes.recovery_codes[0], NEW_PW).await;
     assert_eq!(r.status(), StatusCode::OK);
 }
 
@@ -472,11 +576,15 @@ async fn recovery_codes_are_never_logged(pool: PgPool) {
     )
     .await
     .unwrap();
+    let codes = registered.recovery_codes.unwrap();
+    yapp_server::recovery::confirm(&pool, registered.user.id, codes.batch)
+        .await
+        .unwrap();
     let new_pw = NewPassword::parse(NEW_PW).unwrap();
     yapp_server::recovery::recover(
         &pool,
         "dana",
-        &registered.recovery_codes[0],
+        &codes.shown[0],
         &new_pw,
         SessionMeta::default(),
         "203.0.113.9",
@@ -502,7 +610,7 @@ async fn recovery_codes_are_never_logged(pool: PgPool) {
         logs.contains("recovery code used"),
         "the use is on record: {logs}"
     );
-    for code in registered.recovery_codes.iter().chain(&fresh) {
+    for code in codes.shown.iter().chain(&fresh.shown) {
         let bare = code.trim_start_matches(recovery::PREFIX);
         assert!(!logs.contains(bare), "{code} logged");
     }

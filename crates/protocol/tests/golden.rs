@@ -13,7 +13,8 @@ use uuid::Uuid;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
     CustomEmojiName, InviteId, MessageId, PollChoice, PollOptionId, Presence, ProfileImageId,
-    ReactionEmoji, Role, Seq, SessionId, Status, StickerId, StickerName, UserId, WorkspaceId,
+    ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, Status, StickerId, StickerName, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::gateway::{
     ClientFrame, Hello, PresenceEntry, ReactionChange, Ready, ServerFrame,
@@ -94,7 +95,7 @@ fn golden_login() {
             expires_at: datetime!(2026-12-20 10:00:00 UTC),
             user: user(),
             landing_channel_id: None,
-            recovery_codes: vec![],
+            recovery_codes: None,
         },
     );
     check(
@@ -104,7 +105,10 @@ fn golden_login() {
             expires_at: datetime!(2026-12-20 10:00:00 UTC),
             user: user(),
             landing_channel_id: Some(ChannelId::from_uuid(uid(3))),
-            recovery_codes: vec!["yapp_r_0000-0000-0000-0001".into()],
+            recovery_codes: Some(RecoveryCodesResponse {
+                batch: RecoveryBatchId::from_uuid(uid(9)),
+                recovery_codes: vec!["yapp_r_0000-0000-0000-0001".into()],
+            }),
         },
     );
     check(
@@ -124,7 +128,14 @@ fn golden_login() {
     check(
         "recovery_codes_response",
         &RecoveryCodesResponse {
+            batch: RecoveryBatchId::from_uuid(uid(9)),
             recovery_codes: vec!["yapp_r_0000-0000-0000-0001".into()],
+        },
+    );
+    check(
+        "confirm_recovery_codes_request",
+        &ConfirmRecoveryCodesRequest {
+            batch: RecoveryBatchId::from_uuid(uid(9)),
         },
     );
 }
@@ -569,6 +580,11 @@ fn golden_invites_and_registration() {
             "that username and recovery code don't work",
         ),
         (
+            "error_recovery_codes_expired",
+            ErrorCode::RecoveryCodesExpired,
+            "those recovery codes are no longer waiting to be saved",
+        ),
+        (
             "error_username_taken",
             ErrorCode::UsernameTaken,
             "username is taken",
@@ -603,7 +619,10 @@ fn secrets_never_appear_in_debug_output() {
         expires_at: datetime!(2026-12-20 10:00:00 UTC),
         user: user(),
         landing_channel_id: None,
-        recovery_codes: vec!["yapp_r_LOGIN-SECRET".into()],
+        recovery_codes: Some(RecoveryCodesResponse {
+            batch: RecoveryBatchId::from_uuid(uid(9)),
+            recovery_codes: vec!["yapp_r_LOGIN-SECRET".into()],
+        }),
     };
     let recover = RecoverRequest {
         username: "alice".into(),
@@ -614,6 +633,7 @@ fn secrets_never_appear_in_debug_output() {
         password: "renew-pw-secret".into(),
     };
     let codes = RecoveryCodesResponse {
+        batch: RecoveryBatchId::from_uuid(uid(9)),
         recovery_codes: vec!["yapp_r_CODES-SECRET".into()],
     };
     let register = RegisterRequest {

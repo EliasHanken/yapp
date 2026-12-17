@@ -1,7 +1,8 @@
 //! Sign-in screen: sign in to an account, create one with an invite link, or set a new
 //! password with a recovery code ("Forgot password?"). On success it hands the
 //! signed-in client to the root view (`SignedIn`), which opens the chat. A new account's
-//! recovery codes are shown first (`recovery_sheet`), and dropped once saved.
+//! recovery codes are shown first (`recovery_sheet`), and dropped once saved. If they
+//! weren't (they waited too long), the client says so and the root asks for new ones.
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -14,7 +15,7 @@ use yapp_client_core::{ClientConfig, ClientHandle, NewAccount, SignedUp};
 
 use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
-use crate::recovery_sheet::{CodesSaved, RecoverySheet};
+use crate::recovery_sheet::{CodesDone, RecoverySheet};
 use crate::shell::input_colors;
 use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
@@ -311,20 +312,22 @@ impl SignIn {
                 client,
                 recovery_codes,
             })) => {
-                if recovery_codes.is_empty() {
+                match recovery_codes {
                     // A server that makes none.
-                    cx.emit(SignedIn(client));
-                } else {
-                    let theme = self.theme;
-                    let sheet = cx.new(|cx| RecoverySheet::new(recovery_codes, theme, cx));
-                    let sub = cx.subscribe(&sheet, |this, _, _: &CodesSaved, cx| {
-                        // The sheet dropped the codes; now the chat.
-                        if let Some((_, client, _)) = this.codes.take() {
-                            cx.emit(SignedIn(client));
-                        }
-                    });
-                    window.focus(&sheet.focus_handle(cx), cx);
-                    self.codes = Some((sheet, client, sub));
+                    None => cx.emit(SignedIn(client)),
+                    Some(codes) => {
+                        let (theme, rt, owner) = (self.theme, self.rt.clone(), client.clone());
+                        let sheet = cx.new(|cx| RecoverySheet::new(codes, owner, rt, theme, cx));
+                        let sub = cx.subscribe(&sheet, |this, _, _: &CodesDone, cx| {
+                            // The sheet dropped the codes; now the chat (or, if they
+                            // weren't saved in time, the root asks for new ones).
+                            if let Some((_, client, _)) = this.codes.take() {
+                                cx.emit(SignedIn(client));
+                            }
+                        });
+                        window.focus(&sheet.focus_handle(cx), cx);
+                        self.codes = Some((sheet, client, sub));
+                    }
                 }
             }
             Err(e) => {

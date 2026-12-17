@@ -388,6 +388,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/account", get(http::account))
         .route("/v1/account/recover", post(http::recover))
         .route("/v1/account/recovery-codes", post(http::new_recovery_codes))
+        .route(
+            "/v1/account/recovery-codes/confirm",
+            post(http::confirm_recovery_codes),
+        )
         .route("/v1/account/threads", get(http::followed_threads))
         .route("/v1/account/password", post(http::change_password))
         .route(

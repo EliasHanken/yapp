@@ -12,23 +12,24 @@ use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, CustomEmojiId, CustomEmojiName, InviteId,
-    MessageId, ProfileImageId, ReactionEmoji, Role, Seq, SessionId, StickerId, StickerName, UserId,
-    WorkspaceId,
+    MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, StickerId,
+    StickerName, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanDto, BanRequest, ChangePasswordRequest,
-    CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
-    CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse, CustomEmojiDto,
-    CustomEmojiListResponse, EditMessageRequest, ErrorBody, ErrorCode, GifChange, GifPageDto,
-    HistoryResponse, InviteDto, JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest,
-    JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse, ListChannelMembersResponse,
-    ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
-    ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MemberDto,
-    MessageDto, NewRecoveryCodesRequest, OpenDirectRequest, OpenDirectResponse, PostMessageRequest,
-    ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind, ReactionsResponse,
-    RecoverRequest, RecoveryCodesResponse, RegisterRequest, SearchResponse, SessionDto,
-    SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse,
-    ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto, WorkspaceDto,
+    ConfirmRecoveryCodesRequest, CreateChannelRequest, CreateChannelResponse, CreateInviteRequest,
+    CreateInviteResponse, CreateWorkspaceInviteRequest, CreateWorkspaceRequest,
+    CreateWorkspaceResponse, CustomEmojiDto, CustomEmojiListResponse, EditMessageRequest,
+    ErrorBody, ErrorCode, GifChange, GifPageDto, HistoryResponse, InviteDto, JoinVoiceRequest,
+    JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse,
+    ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
+    ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
+    MarkReadRequest, MediaGrantDto, MemberDto, MessageDto, NewRecoveryCodesRequest,
+    OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto,
+    RateLimitHitsResponse, RateLimitKind, ReactionsResponse, RecoverRequest, RecoveryCodesResponse,
+    RegisterRequest, SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest,
+    SetRoleRequest, StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest,
+    UpdateVoiceRequest, UserDto, WorkspaceDto,
 };
 use yapp_protocol::share::StartShareRequest;
 use yapp_protocol::version::FEATURES_HEADER;
@@ -1049,6 +1050,21 @@ impl Api {
             .await
             .map_err(transport)?;
         check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn confirm_recovery_codes(
+        &self,
+        batch: RecoveryBatchId,
+    ) -> Result<(), ApiError> {
+        let resp = self
+            .http
+            .post(join(&self.base, "/v1/account/recovery-codes/confirm"))
+            .bearer_auth(self.token.expose())
+            .json(&ConfirmRecoveryCodesRequest { batch })
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await.map(drop)
     }
 
     pub(crate) async fn change_password(&self, current: &str, new: &str) -> Result<(), ApiError> {

@@ -1,6 +1,7 @@
 //! "Save your recovery codes" (beta slice 4): the codes, shown once after signing up or
-//! making new ones, with Copy and Save as file…, and "I saved them" to go on. The codes
-//! are held only while this is shown: going on drops them, and they're never logged.
+//! making new ones, with Copy and Save as file…, and "I saved them" to go on, which tells
+//! the server they're saved: only then do they work, and the old ones end. The codes are
+//! held only while this is shown: going on drops them, and they're never logged.
 
 use std::path::{Path, PathBuf};
 
@@ -9,45 +10,76 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use yapp_client_core::RecoveryCodes;
+use yapp_client_core::{ClientError, ClientHandle, RecoveryCodes};
+use yapp_domain::RecoveryBatchId;
 
+use crate::errors;
 use crate::theme::Theme;
 use crate::ui::button;
 
-/// "I saved them": the codes are gone from here.
-pub struct CodesSaved;
+/// The sheet is done, and the codes are gone from here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodesDone {
+    /// Saved and confirmed: they work, and the account's earlier ones ended.
+    Saved,
+    /// They waited too long or newer ones replaced them: they'll never work, and the
+    /// account's earlier codes (if any) still do.
+    Expired,
+}
 
-/// The codes while they're shown; `finish` drops them.
-pub(crate) struct HeldCodes(Option<RecoveryCodes>);
+/// The codes while they're shown; dropped once the server has its answer.
+pub(crate) struct HeldCodes {
+    codes: Option<RecoveryCodes>,
+    batch: RecoveryBatchId,
+}
 
 impl HeldCodes {
     pub(crate) fn new(codes: RecoveryCodes) -> HeldCodes {
-        HeldCodes(Some(codes))
+        HeldCodes {
+            batch: codes.batch(),
+            codes: Some(codes),
+        }
     }
 
     pub(crate) fn shown(&self) -> &[String] {
-        self.0.as_ref().map_or(&[], |c| c.shown())
+        self.codes.as_ref().map_or(&[], |c| c.shown())
     }
 
     /// The codes one per line, to copy or save; none once finished.
     pub(crate) fn text(&self) -> Option<String> {
-        self.0.as_ref().map(RecoveryCodes::as_text)
+        self.codes.as_ref().map(RecoveryCodes::as_text)
     }
 
-    pub(crate) fn finish(&mut self) {
-        self.0 = None;
+    pub(crate) fn batch(&self) -> RecoveryBatchId {
+        self.batch
+    }
+
+    /// What confirming them came to: done (and the codes dropped), or `None` to show the
+    /// codes still and let the person try again.
+    pub(crate) fn confirmed(&mut self, result: Result<(), ClientError>) -> Option<CodesDone> {
+        let done = match result {
+            Ok(()) => CodesDone::Saved,
+            Err(ClientError::RecoveryCodesExpired) => CodesDone::Expired,
+            Err(_) => return None,
+        };
+        self.codes = None;
+        Some(done)
     }
 }
 
 pub struct RecoverySheet {
+    rt: tokio::runtime::Handle,
+    client: ClientHandle,
     theme: Theme,
     codes: HeldCodes,
+    /// "I saved them" is on its way to the server.
+    confirming: bool,
     /// What Copy or Save did.
     note: Option<Result<String, String>>,
     focus: FocusHandle,
 }
 
-impl EventEmitter<CodesSaved> for RecoverySheet {}
+impl EventEmitter<CodesDone> for RecoverySheet {}
 
 impl Focusable for RecoverySheet {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -56,10 +88,20 @@ impl Focusable for RecoverySheet {
 }
 
 impl RecoverySheet {
-    pub fn new(codes: RecoveryCodes, theme: Theme, cx: &mut Context<Self>) -> RecoverySheet {
+    /// `client` is the account the codes are for; it confirms them.
+    pub fn new(
+        codes: RecoveryCodes,
+        client: ClientHandle,
+        rt: tokio::runtime::Handle,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> RecoverySheet {
         RecoverySheet {
+            rt,
+            client,
             theme,
             codes: HeldCodes::new(codes),
+            confirming: false,
             note: None,
             focus: cx.focus_handle(),
         }
@@ -99,8 +141,37 @@ impl RecoverySheet {
     }
 
     fn done(&mut self, cx: &mut Context<Self>) {
-        self.codes.finish();
-        cx.emit(CodesSaved);
+        if self.confirming {
+            return;
+        }
+        self.confirming = true;
+        self.note = None;
+        let (client, batch) = (self.client.clone(), self.codes.batch());
+        let job = self
+            .rt
+            .spawn(async move { client.confirm_recovery_codes(batch).await });
+        cx.spawn(async move |this, cx| {
+            let result = job.await.unwrap_or(Err(ClientError::Closed));
+            let _ = this.update(cx, |this, cx| {
+                this.confirming = false;
+                let problem = result
+                    .as_ref()
+                    .err()
+                    .map(|e| errors::user_message(e, "the server"));
+                match this.codes.confirmed(result) {
+                    Some(done) => cx.emit(done),
+                    None => {
+                        this.note = Some(Err(format!(
+                            "Couldn't tell the server they're saved, so they don't work yet. \
+                             {} Try again.",
+                            problem.unwrap_or_default()
+                        )))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 }
@@ -189,8 +260,17 @@ impl Render for RecoverySheet {
             )
             .child(
                 div().flex().child(
-                    button::primary_button("recovery-done", "I saved them", true, &t)
-                        .on_click(cx.listener(|this, _, _, cx| this.done(cx))),
+                    button::primary_button(
+                        "recovery-done",
+                        if self.confirming {
+                            "Saving…"
+                        } else {
+                            "I saved them"
+                        },
+                        !self.confirming,
+                        &t,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.done(cx))),
                 ),
             )
     }
@@ -202,6 +282,7 @@ mod tests {
 
     fn codes() -> RecoveryCodes {
         RecoveryCodes::new(
+            RecoveryBatchId::new(),
             (0..10)
                 .map(|i| format!("yapp_r_AAAA-BBBB-CCCC-000{i}"))
                 .collect(),
@@ -213,9 +294,27 @@ mod tests {
         let mut held = HeldCodes::new(codes());
         assert_eq!(held.shown().len(), 10);
         assert_eq!(held.text().unwrap().lines().count(), 10);
-        held.finish();
+        assert_eq!(held.confirmed(Ok(())), Some(CodesDone::Saved));
         assert!(held.shown().is_empty());
         assert_eq!(held.text(), None, "nothing left to copy or save");
+    }
+
+    #[test]
+    fn codes_that_waited_too_long_are_dropped_and_said() {
+        let mut held = HeldCodes::new(codes());
+        let done = held.confirmed(Err(ClientError::RecoveryCodesExpired));
+        assert_eq!(done, Some(CodesDone::Expired));
+        assert!(held.shown().is_empty(), "they'll never work");
+    }
+
+    #[test]
+    fn codes_stay_shown_when_confirming_fails_otherwise() {
+        // Offline, say: the person may have saved them, and can try again.
+        let mut held = HeldCodes::new(codes());
+        let batch = held.batch();
+        assert_eq!(held.confirmed(Err(ClientError::Closed)), None);
+        assert_eq!(held.shown().len(), 10);
+        assert_eq!(held.batch(), batch);
     }
 
     #[test]

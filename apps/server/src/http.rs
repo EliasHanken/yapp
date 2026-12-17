@@ -20,19 +20,19 @@ use yapp_protocol::forum::{CreatePostRequest, ForumPageResponse, ForumSort, MAX_
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanRequest, ChangePasswordRequest,
-    CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
-    CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse, CustomEmojiDto,
-    CustomEmojiListResponse, EditMessageRequest, FollowedThreadsResponse, GifChange, GifChoice,
-    GifPageDto, HistoryResponse, InviteDto, JoinVoiceRequest, JoinVoiceResponse,
-    JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse,
-    ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
-    ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
-    MediaGrantDto, MessageDto, NewRecoveryCodesRequest, OpenDirectRequest, OpenDirectResponse,
-    PinsResponse, PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse,
-    RateLimitKind, ReactionsResponse, RecoverRequest, RecoveryCodesResponse, RegisterRequest,
-    SavedResponse, SearchResponse, SendGifRequest, SetActivityRequest, SetPresenceRequest,
-    SetRoleRequest, StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest,
-    UpdateVoiceRequest,
+    ConfirmRecoveryCodesRequest, CreateChannelRequest, CreateChannelResponse, CreateInviteRequest,
+    CreateInviteResponse, CreateWorkspaceInviteRequest, CreateWorkspaceRequest,
+    CreateWorkspaceResponse, CustomEmojiDto, CustomEmojiListResponse, EditMessageRequest,
+    FollowedThreadsResponse, GifChange, GifChoice, GifPageDto, HistoryResponse, InviteDto,
+    JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse,
+    ListBansResponse, ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse,
+    ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
+    LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MessageDto,
+    NewRecoveryCodesRequest, OpenDirectRequest, OpenDirectResponse, PinsResponse,
+    PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind,
+    ReactionsResponse, RecoverRequest, RecoveryCodesResponse, RegisterRequest, SavedResponse,
+    SearchResponse, SendGifRequest, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
+    StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest,
 };
 use yapp_protocol::share::StartShareRequest;
 
@@ -146,7 +146,7 @@ pub async fn login(
         expires_at: session.expires_at,
         user,
         landing_channel_id: None,
-        recovery_codes: Vec::new(),
+        recovery_codes: None,
     }))
 }
 
@@ -439,7 +439,7 @@ pub async fn register(
         expires_at: registered.session.expires_at,
         user: registered.user,
         landing_channel_id: registered.landing.filter(|_| features.onboarding),
-        recovery_codes: registered.recovery_codes,
+        recovery_codes: registered.recovery_codes.map(codes_response),
     }))
 }
 
@@ -501,11 +501,18 @@ pub async fn recover(
         expires_at: recovered.session.expires_at,
         user: recovered.user,
         landing_channel_id: None,
-        recovery_codes: Vec::new(),
+        recovery_codes: None,
     }))
 }
 
-/// Ten new recovery codes for the caller, replacing those not yet used.
+fn codes_response(codes: crate::recovery::NewCodes) -> RecoveryCodesResponse {
+    RecoveryCodesResponse {
+        batch: codes.batch,
+        recovery_codes: codes.shown,
+    }
+}
+
+/// Ten new recovery codes for the caller, working once confirmed.
 pub async fn new_recovery_codes(
     State(state): State<AppState>,
     session: AuthedSession,
@@ -520,9 +527,19 @@ pub async fn new_recovery_codes(
             retry_after_s: r.0,
             limit: None,
         })?;
-    let recovery_codes =
-        crate::recovery::renew(&state.pool, session.user.id, &req.password).await?;
-    Ok(Json(RecoveryCodesResponse { recovery_codes }))
+    let codes = crate::recovery::renew(&state.pool, session.user.id, &req.password).await?;
+    Ok(Json(codes_response(codes)))
+}
+
+/// The caller saved their new recovery codes: they work, and the earlier ones end.
+pub async fn confirm_recovery_codes(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<ConfirmRecoveryCodesRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    crate::recovery::confirm(&state.pool, session.user.id, req.batch).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn list_workspaces(

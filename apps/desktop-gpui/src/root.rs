@@ -1,5 +1,6 @@
 //! The window's root view: opens the client, then shows the sign-in screen or the chat,
-//! and switches between them on sign-in and sign-out. It also owns the paint probe that
+//! and switches between them on sign-in and sign-out. An account whose sign-up recovery
+//! codes were never saved gets "Make your recovery codes" (`codes_step`) first. It also owns the paint probe that
 //! startup marks and benchmarks read.
 
 use std::cell::Cell;
@@ -15,6 +16,7 @@ use yapp_client_core::{ClientConfig, ClientHandle};
 use crate::appearance::{self, Chosen};
 use crate::bench::{self, PaintProbe};
 use crate::bridge::{self, Opened, Source};
+use crate::codes_step::{CodesStep, CodesStepDone};
 use crate::shell::{Shell, SignedOut, centered, mark_at, when_painted};
 use crate::sign_in::{SignIn, SignedIn};
 
@@ -23,6 +25,11 @@ enum Screen {
     Failed(String),
     SignIn {
         view: Entity<SignIn>,
+        _sub: Subscription,
+    },
+    /// Before the chat: the account's recovery codes weren't saved.
+    Codes {
+        view: Entity<CodesStep>,
         _sub: Subscription,
     },
     Chat {
@@ -100,9 +107,28 @@ impl Root {
                 self.screen = Screen::Failed(e);
                 cx.notify();
             }
-            Ok(Opened::Ready(client)) => self.show_chat(client, window, cx),
+            Ok(Opened::Ready(client)) => self.signed_in(client, window, cx),
             Ok(Opened::SignedOut) => self.show_sign_in(None, None, window, cx),
         }
+    }
+
+    /// The chat, or first the codes step if the account's recovery codes weren't saved.
+    fn signed_in(&mut self, client: ClientHandle, window: &mut Window, cx: &mut Context<Self>) {
+        if !client.recovery_codes_unsaved() {
+            return self.show_chat(client, window, cx);
+        }
+        let rt = self.rt.clone();
+        let for_chat = client.clone();
+        let view = cx.new(|cx| CodesStep::new(rt, client, window, cx));
+        let sub = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, _: &CodesStepDone, window, cx| {
+                this.show_chat(for_chat.clone(), window, cx)
+            },
+        );
+        self.screen = Screen::Codes { view, _sub: sub };
+        cx.notify();
     }
 
     fn show_chat(&mut self, client: ClientHandle, window: &mut Window, cx: &mut Context<Self>) {
@@ -135,7 +161,7 @@ impl Root {
         let rt = self.rt.clone();
         let view = cx.new(|cx| SignIn::new(rt, config, username, notice, window, cx));
         let sub = cx.subscribe_in(&view, window, |this, _, e: &SignedIn, window, cx| {
-            this.show_chat(e.0.clone(), window, cx)
+            this.signed_in(e.0.clone(), window, cx)
         });
         self.screen = Screen::SignIn { view, _sub: sub };
         cx.notify();
@@ -149,6 +175,7 @@ impl Render for Root {
             Screen::Opening => centered(&t, "Opening…".into()).into_any_element(),
             Screen::Failed(e) => centered(&t, e.clone()).into_any_element(),
             Screen::SignIn { view, .. } => view.clone().into_any_element(),
+            Screen::Codes { view, .. } => view.clone().into_any_element(),
             Screen::Chat { view, .. } => view.clone().into_any_element(),
         };
         div()

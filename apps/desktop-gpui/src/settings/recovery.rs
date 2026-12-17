@@ -1,6 +1,7 @@
 //! Settings › Account › Recovery codes (beta slice 4): how many are left, and "Make new
-//! codes" (with the password), which shows the new ones once (`recovery_sheet`) and
-//! replaces those not yet used.
+//! codes" (with the password), which shows the new ones once (`recovery_sheet`). They
+//! replace the old ones only once "I saved them" reaches the server; until then, and if
+//! the app quits first, the old ones keep working.
 
 use gpui::{
     AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
@@ -11,7 +12,7 @@ use gpui::{
 use super::{SettingsPanel, section};
 use crate::errors;
 use crate::form;
-use crate::recovery_sheet::{CodesSaved, RecoverySheet};
+use crate::recovery_sheet::{CodesDone, RecoverySheet};
 use crate::remote::Remote;
 use crate::shell::input_colors;
 use crate::text_input::TextInput;
@@ -38,6 +39,18 @@ impl RecoveryCodesState {
             note: None,
             sheet: None,
         }
+    }
+}
+
+/// What Settings says once the new codes' sheet is done.
+fn codes_done_note(done: CodesDone) -> Result<String, String> {
+    match done {
+        CodesDone::Saved => Ok("New codes saved. The old ones no longer work.".into()),
+        CodesDone::Expired => Err(
+            "Those codes weren't saved in time, so they don't work; your old ones still \
+             do. Make new ones to try again."
+                .into(),
+        ),
     }
 }
 
@@ -82,12 +95,12 @@ impl SettingsPanel {
                     .update(cx, |p, cx| p.clear(window, cx));
                 match result {
                     Ok(codes) => {
-                        let theme = this.theme;
-                        let sheet = cx.new(|cx| RecoverySheet::new(codes, theme, cx));
-                        let sub = cx.subscribe(&sheet, |this, _, _: &CodesSaved, cx| {
+                        let (theme, rt, client) =
+                            (this.theme, this.rt.clone(), this.client.clone());
+                        let sheet = cx.new(|cx| RecoverySheet::new(codes, client, rt, theme, cx));
+                        let sub = cx.subscribe(&sheet, |this, _, done: &CodesDone, cx| {
                             this.recovery.sheet = None;
-                            this.recovery.note =
-                                Some(Ok("New codes made. The old ones no longer work.".into()));
+                            this.recovery.note = Some(codes_done_note(*done));
                             this.load_codes_left(cx);
                             cx.notify();
                         });

@@ -1,6 +1,7 @@
 //! Recovery codes in the app's core (beta slice 4): handed over once at sign-up in a
 //! value that can't be copied or printed, used to set a new password when it's
-//! forgotten, and replaced with the password.
+//! forgotten, and replaced with the password. New codes work once confirmed as saved,
+//! and an account whose sign-up codes weren't saved is remembered as such across restarts.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;
@@ -48,6 +49,7 @@ async fn recovery_codes_are_shown_once_and_dropped(pool: PgPool) {
         client,
         recovery_codes,
     } = signed_up;
+    let recovery_codes = recovery_codes.expect("codes for an app that shows them");
     let codes = recovery_codes.shown().to_vec();
     assert_eq!(codes.len(), 10);
     for code in &codes {
@@ -56,11 +58,56 @@ async fn recovery_codes_are_shown_once_and_dropped(pool: PgPool) {
     assert!(!format!("{recovery_codes:?}").contains("yapp_r_"));
     // As text to copy or save: one per line.
     assert_eq!(recovery_codes.as_text().lines().count(), 10);
+    let batch = recovery_codes.batch();
     drop(recovery_codes);
+    assert_eq!(
+        client.account().await.unwrap().recovery_codes_left,
+        Some(0),
+        "not until saved"
+    );
+    client.confirm_recovery_codes(batch).await.unwrap();
     assert_eq!(
         client.account().await.unwrap().recovery_codes_left,
         Some(10)
     );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn codes_not_yet_saved_are_remembered_across_restarts(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let SignedUp {
+        client,
+        recovery_codes,
+    } = sign_up(&env).await;
+    assert!(recovery_codes.is_some());
+    assert!(client.recovery_codes_unsaved());
+    // Quit before "I saved them": the codes are gone with the app.
+    drop(recovery_codes);
+    client.shutdown().await;
+
+    let restored = ClientHandle::restore(env.config(env.origin(), "dana"))
+        .await
+        .unwrap()
+        .expect("restored");
+    assert!(restored.recovery_codes_unsaved(), "still to make and save");
+    let fresh = restored.new_recovery_codes(PW).await.unwrap();
+    assert!(restored.recovery_codes_unsaved(), "not until confirmed");
+    restored
+        .confirm_recovery_codes(fresh.batch())
+        .await
+        .unwrap();
+    assert!(!restored.recovery_codes_unsaved());
+    assert_eq!(
+        restored.account().await.unwrap().recovery_codes_left,
+        Some(10)
+    );
+    restored.shutdown().await;
+
+    let again = ClientHandle::restore(env.config(env.origin(), "dana"))
+        .await
+        .unwrap()
+        .expect("restored");
+    assert!(!again.recovery_codes_unsaved(), "saved, and remembered so");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -70,7 +117,12 @@ async fn forgot_password_signs_in_with_a_code(pool: PgPool) {
         client: before,
         recovery_codes,
     } = sign_up(&env).await;
+    let recovery_codes = recovery_codes.unwrap();
     let code = recovery_codes.shown()[0].to_lowercase();
+    before
+        .confirm_recovery_codes(recovery_codes.batch())
+        .await
+        .unwrap();
     drop(recovery_codes);
 
     let e = ClientHandle::recover(
@@ -116,7 +168,12 @@ async fn new_recovery_codes_need_the_password(pool: PgPool) {
         client,
         recovery_codes,
     } = sign_up(&env).await;
+    let recovery_codes = recovery_codes.unwrap();
     let old = recovery_codes.shown().to_vec();
+    client
+        .confirm_recovery_codes(recovery_codes.batch())
+        .await
+        .unwrap();
     let e = client
         .new_recovery_codes("not my password at all")
         .await
@@ -125,4 +182,20 @@ async fn new_recovery_codes_need_the_password(pool: PgPool) {
     let fresh = client.new_recovery_codes(PW).await.unwrap();
     assert_eq!(fresh.shown().len(), 10);
     assert!(fresh.shown().iter().all(|c| !old.contains(c)));
+    // A newer set replaces one still waiting: confirming the older one is too late.
+    let newer = client.new_recovery_codes(PW).await.unwrap();
+    let e = client
+        .confirm_recovery_codes(fresh.batch())
+        .await
+        .unwrap_err();
+    assert!(matches!(e, ClientError::RecoveryCodesExpired), "{e:?}");
+    client.confirm_recovery_codes(newer.batch()).await.unwrap();
+    let e = ClientHandle::recover(env.config(env.origin(), "dana"), "dana", &old[0], NEW_PW)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(e, ClientError::InvalidRecovery),
+        "old ones end: {e:?}"
+    );
 }

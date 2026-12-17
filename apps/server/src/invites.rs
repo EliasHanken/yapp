@@ -338,8 +338,8 @@ pub struct Registered {
     pub user: UserDto,
     /// Where to open first, if the invite names a channel that's still there and public.
     pub landing: Option<ChannelId>,
-    /// The account's recovery codes, as people read them; none unless asked for.
-    pub recovery_codes: Vec<String>,
+    /// The account's recovery codes, waiting to be confirmed; none unless asked for.
+    pub recovery_codes: Option<crate::recovery::NewCodes>,
 }
 
 /// Create an account with an invite and sign it in. The invite use, the account, its
@@ -438,8 +438,8 @@ pub async fn register(
     }
     let (token, session) = auth::insert_session(&mut *tx, id, meta).await?;
     let recovery_codes = match recovery_codes {
-        true => crate::recovery::replace_codes(&mut tx, id).await?,
-        false => Vec::new(),
+        true => Some(crate::recovery::make_pending(&mut tx, id).await?),
+        false => None,
     };
     tx.commit().await?;
     if let Some(places) = places {

@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
-    CustomEmojiName, InviteId, MessageId, Presence, ProfileImageId, ReactionEmoji, Role, Seq,
-    SessionId, StickerId, StickerName, UserId, WorkspaceId,
+    CustomEmojiName, InviteId, MessageId, Presence, ProfileImageId, ReactionEmoji, RecoveryBatchId,
+    Role, Seq, SessionId, StickerId, StickerName, UserId, WorkspaceId,
 };
 
 /// Writes `<redacted>` in place of a secret field in `Debug` output.
@@ -44,9 +44,10 @@ pub struct LoginResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landing_channel_id: Option<ChannelId>,
     /// After signing up: the account's ten recovery codes, said this once and never
-    /// again. Made only for apps with `onboarding.v1`, which show them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub recovery_codes: Vec<String>,
+    /// again, waiting to be confirmed like any new ones ([`ConfirmRecoveryCodesRequest`]).
+    /// Made only for apps with `onboarding.v1`, which show them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_codes: Option<RecoveryCodesResponse>,
 }
 
 impl std::fmt::Debug for LoginResponse {
@@ -81,8 +82,9 @@ impl std::fmt::Debug for RecoverRequest {
     }
 }
 
-/// `POST /v1/account/recovery-codes`: ten new recovery codes for the caller, replacing
-/// those not yet used. Needs the current password.
+/// `POST /v1/account/recovery-codes`: ten new recovery codes for the caller. Needs the
+/// current password. They work only once confirmed, which also ends the old ones; until
+/// then the old ones keep working.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewRecoveryCodesRequest {
@@ -97,18 +99,32 @@ impl std::fmt::Debug for NewRecoveryCodesRequest {
     }
 }
 
-/// The answer to [`NewRecoveryCodesRequest`]: said this once and never again.
+/// New recovery codes, said this once and never again: the answer to
+/// [`NewRecoveryCodesRequest`], and part of a sign-up's [`LoginResponse`].
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryCodesResponse {
+    /// Names these codes for [`ConfirmRecoveryCodesRequest`]; not a secret.
+    pub batch: RecoveryBatchId,
     pub recovery_codes: Vec<String>,
 }
 
 impl std::fmt::Debug for RecoveryCodesResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RecoveryCodesResponse")
+            .field("batch", &self.batch)
             .field("recovery_codes", &Redacted)
             .finish()
     }
+}
+
+/// `POST /v1/account/recovery-codes/confirm`, answered 204: the person saved these codes,
+/// so they now work and the account's earlier unused ones end. Confirming them again is
+/// fine. New codes wait 15 minutes, and only the latest; after that this is
+/// [`ErrorCode::RecoveryCodesExpired`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmRecoveryCodesRequest {
+    pub batch: RecoveryBatchId,
 }
 
 /// One of the caller's own live sessions (`GET /v1/sessions`).
@@ -924,6 +940,9 @@ pub enum ErrorCode {
     SignUpOff,
     /// A recovery didn't work: the same for an unknown user, a wrong code or a used one.
     InvalidRecovery,
+    /// New recovery codes weren't confirmed in time, or newer ones replaced them: the
+    /// account's earlier codes still work, and the app makes new ones.
+    RecoveryCodesExpired,
     UsernameTaken,
     /// A workspace already has a channel with that name.
     NameTaken,
