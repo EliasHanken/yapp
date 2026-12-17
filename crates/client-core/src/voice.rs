@@ -148,6 +148,13 @@ impl ClientHandle {
     /// An unmute or undeafen here never reached the server (see
     /// [`Self::retell_voice_choice`]): you're still muted, or deafened. Returns the
     /// choice that wasn't told.
+    /// What this device holds of your mute and deafen and the server's word on them,
+    /// for a failing test to print. Nothing secret: choices, seats and counters.
+    #[doc(hidden)]
+    pub fn voice_debug(&self) -> String {
+        self.shared.voice.debug()
+    }
+
     pub fn voice_louder_not_told(&self) -> Option<VoiceChoice> {
         self.shared.voice.louder_not_told()
     }
@@ -544,7 +551,7 @@ struct State {
 
 /// Your own mute and deafen: what you chose, what the server says, and what's on its
 /// way between them. Changes reach the server one at a time ([`Voices::turn`]).
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Mine {
     /// You: whose seat is shown with this device's choice.
     me: Option<UserId>,
@@ -1112,6 +1119,18 @@ impl Voices {
     /// (this device stays out of the call, see `State::left`).
     pub(crate) fn leave_failed(&self) {
         self.lock().leaving = None;
+    }
+
+    pub(crate) fn debug(&self) -> String {
+        let state = self.lock();
+        format!(
+            "choice {:?} here {:?} joining {:?} leaving {:?} {:?}",
+            state.choice(),
+            state.here,
+            state.joining,
+            state.leaving,
+            state.mine
+        )
     }
 
     /// Held through each join, leave, and telling of your choice

@@ -1032,7 +1032,15 @@ async fn the_last_of_quick_changes_wins(pool: PgPool) {
         seen_by(&bob, &alice, lounge) == Some((false, false))
             && alice.voice_choice() == VoiceChoice::default()
     };
-    assert!(eventually(T, unmuted).await, "where you ended");
+    assert!(
+        eventually(T, unmuted).await,
+        "where you ended: bob sees {:?} (bob {:?}, seats known {}); alice {:?}: {}",
+        seen_by(&bob, &alice, lounge),
+        bob.connection(),
+        bob.voice_known(),
+        alice.connection(),
+        alice.voice_debug()
+    );
 }
 
 /// Whether no call `engine` placed ever sent from the microphone.
