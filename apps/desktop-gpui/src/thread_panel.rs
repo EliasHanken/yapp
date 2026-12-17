@@ -168,6 +168,7 @@ impl Shell {
         let input = cx.new(|cx| {
             TextInput::new("Reply in the thread", input_colors(&theme), cx)
                 .multiline(10)
+                .of_kind(crate::message_row::COMPOSER_KIND)
                 .formatted(crate::shell::rich_colors(&theme))
         });
         let list_focus = cx.focus_handle();
@@ -463,6 +464,7 @@ impl Shell {
             Ok(None) => {}
             Err(e) => log::warn!("reading a thread's root: {e}"),
         }
+        self.settle_cursor(ComposeTarget::Thread, 0);
     }
 
     pub(crate) fn render_thread_panel(
@@ -564,7 +566,9 @@ impl Shell {
                                 .track_focus(&list_focus)
                                 .on_action(cx.listener(
                                     |this, _: &crate::shell::CopyMessage, _, cx| {
-                                        this.copy_cursor_row(ComposeTarget::Thread, cx)
+                                        if !this.copy_cursor_row(ComposeTarget::Thread, cx) {
+                                            cx.propagate()
+                                        }
                                     },
                                 )),
                             ComposeTarget::Thread,

@@ -40,7 +40,7 @@ hovered one:
 
 - ⇧Tab in a composer (or "Go to the messages" in ⌘J) puts the keyboard on its list's
   newest row, or back on the row it was on. ↑ ↓ Home End move; ↑ at the top loads older
-  messages. Escape or Tab goes back to the composer.
+  messages. Escape goes back to the composer; Tab and ⇧Tab move focus as anywhere.
 - That row shows its bar and is lit; while it does, the row under a resting pointer
   doesn't show its own too (one bar, the one the keys act on). The pointer on a bar
   still wins. A click on a row hands the keys back to the pointer.
@@ -48,6 +48,9 @@ hovered one:
   it, M opens More, ⌘C copies its words when no text is selected.
 - Focus stays on the list; the row is the list's active descendant, so a screen reader
   reads it as the focused item. The list describes its keys.
+- A row that goes (deleted) leaves the keyboard on its neighbour.
+- ⇧Tab goes to the list only from a composer, and moves focus back where there's no
+  list to go to.
 - Keys act only while the list itself has focus: in a box inside it (an edit) they're
   handed back and type.
 

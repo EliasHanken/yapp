@@ -20,7 +20,7 @@ use yapp_client_core::format;
 use yapp_protocol::forward::ForwardedDto;
 
 pub(crate) use cursor::RowCursor;
-pub(crate) use keyboard::{FocusRows, KEYS_HINT};
+pub(crate) use keyboard::{COMPOSER_KIND, FocusRows, KEYS_HINT};
 pub(crate) use model::RowActions;
 pub(crate) use toolbar::RowMenu;
 

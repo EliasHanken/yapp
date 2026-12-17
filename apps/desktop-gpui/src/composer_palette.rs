@@ -345,7 +345,10 @@ impl Shell {
                 }
             }
             b if b == THREAD_LAST => self.thread_on_last(window, cx),
-            b if b == GO_TO_MESSAGES => self.go_to_rows(target, window, cx),
+            // After the palette's close has put the caret back in the composer.
+            b if b == GO_TO_MESSAGES => cx.defer_in(window, move |this, window, cx| {
+                this.go_to_rows(target, window, cx);
+            }),
             b if b == OPEN_LATEST_THREAD => {
                 if let Some(root) = self.latest_thread() {
                     self.open_thread(&root, window, cx);

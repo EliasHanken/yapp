@@ -350,6 +350,7 @@ impl Shell {
         let composer = cx.new(|cx| {
             TextInput::new("Message", input_colors(&theme), cx)
                 .multiline(10)
+                .of_kind(crate::message_row::COMPOSER_KIND)
                 .accepts_files()
                 .formatted(rich_colors(&theme))
         });
@@ -960,8 +961,12 @@ impl Shell {
                 if let Some(sel) = &mut self.text_selection {
                     sel.shift_rows(prepended);
                 }
+                self.settle_cursor(ComposeTarget::Channel, prepended);
             }
-            Ok(Refreshed::Reset) => self.text_selection = None,
+            Ok(Refreshed::Reset) => {
+                self.text_selection = None;
+                self.settle_cursor(ComposeTarget::Channel, 0);
+            }
             Err(e) => self.list_error = Some(format!("Could not refresh messages: {e}")),
         }
     }
@@ -1550,7 +1555,8 @@ impl Shell {
     /// text (#238).
     fn copy_selection(&mut self, cx: &mut Context<Self>) {
         if self.text_selection.is_none() {
-            return self.copy_cursor_row(ComposeTarget::Channel, cx);
+            self.copy_cursor_row(ComposeTarget::Channel, cx);
+            return;
         }
         let (Some(sel), Some(list)) = (&self.text_selection, &mut self.list) else {
             return;

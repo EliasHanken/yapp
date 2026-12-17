@@ -1,7 +1,7 @@
 //! Moving through a message list by keyboard (#238). ⇧Tab in a composer puts the
 //! keyboard on its list's newest row; ↑ ↓ Home End move; the row reached shows its bar
 //! and the bar's keys act on it (`toolbar.rs`); Enter opens its thread, ⌘E edits it, M
-//! opens More, and Escape or Tab goes back to the composer. Focus stays on the list, and
+//! opens More, and Escape goes back to the composer (Tab moves focus on). Focus stays on the list, and
 //! the row is reported to screen readers as the focused item (`aria_active_descendant`).
 
 use gpui::{
@@ -35,14 +35,20 @@ pub const KEYS_HINT: &str = "Up and Down move through messages. Enter opens a th
      E reacts, R replies, T replies in a thread, S saves, P pins, Command E edits, \
      M opens more, Backspace deletes. Escape goes back to writing.";
 
+/// The key context word a message composer's input carries ([`TextInput::of_kind`]).
+///
+/// [`TextInput::of_kind`]: crate::text_input::TextInput::of_kind
+pub const COMPOSER_KIND: &str = "Composer";
+
 pub fn bind_keys(cx: &mut App) {
     let list = Some(LIST_CONTEXT);
     cx.bind_keys([
-        // From a composer (a command's chip takes ⇧Tab itself, `text_input.rs`).
+        // From a composer only (a command's chip takes ⇧Tab itself, `text_input.rs`);
+        // every other box keeps ⇧Tab moving focus back.
         KeyBinding::new(
             "shift-tab",
             FocusRows,
-            Some("TextInput && multiline && !reports_start"),
+            Some("TextInput && Composer && !reports_start"),
         ),
         KeyBinding::new("up", RowUp, list),
         KeyBinding::new("down", RowDown, list),
@@ -52,8 +58,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-e", EditRow, list),
         KeyBinding::new("ctrl-e", EditRow, list),
         KeyBinding::new("m", RowMore, list),
+        // Tab and ⇧Tab move focus as anywhere else.
         KeyBinding::new("escape", LeaveRows, list),
-        KeyBinding::new("tab", LeaveRows, list),
     ]);
 }
 
@@ -172,41 +178,61 @@ impl Shell {
                 self.composer(p)
                     .is_some_and(|c| c.input.focus_handle(cx).is_focused(window))
             });
-        match pane {
-            Some(pane) => self.go_to_rows(pane, window, cx),
-            // Another box (an edit's): not ours.
-            None => cx.propagate(),
+        // No list to go to (an empty channel): ⇧Tab moves focus back, as anywhere.
+        if !pane.is_some_and(|p| self.go_to_rows(p, window, cx)) {
+            window.focus_prev(cx);
         }
     }
 
     /// Onto `pane`'s list, at the row the keyboard was on if it's still there, else the
     /// newest (⇧Tab, or "Go to the messages" in ⌘J).
+    /// Whether it went: not when the list is missing or empty.
     pub(crate) fn go_to_rows(
         &mut self,
         pane: ComposeTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(handle) = self.rows_focus(pane).cloned() else {
-            return;
+            return false;
         };
         let at = self.cursor_position(pane);
         let count = self.list_of(pane).map_or(0, |l| l.len());
         // Held still: stay on it; else land on the newest.
-        let land = at.or_else(|| cursor::moved(None, count, Move::Last));
-        self.put_cursor(pane, land);
+        let Some(land) = at.or_else(|| cursor::moved(None, count, Move::Last)) else {
+            return false;
+        };
+        self.put_cursor(pane, Some(land));
         window.focus(&handle, cx);
         cx.notify();
+        true
     }
 
-    /// Where the keyboard's row in `pane` is in its list, if it's still held.
+    /// Where the keyboard's row in `pane` is in its list. A row that went leaves it on
+    /// its neighbour ([`cursor::settle`]), which it then points at.
     fn cursor_position(&mut self, pane: ComposeTarget) -> Option<usize> {
-        let local_id = self.cursor_in(pane)?;
-        self.list_of(pane)?
-            .view
-            .position_of(local_id)
-            .ok()
-            .flatten()
+        let c = self.row_cursor.filter(|c| c.pane == pane)?;
+        let list = self.list_of(pane)?;
+        let found = list.view.position_of(c.local_id).ok().flatten();
+        let Some(ix) = cursor::settle(found, c.ix, list.len()) else {
+            self.row_cursor = None;
+            return None;
+        };
+        let local_id = match found {
+            Some(_) => c.local_id,
+            None => list.row(ix)?.local_id,
+        };
+        self.row_cursor = Some(RowCursor { pane, local_id, ix });
+        Some(ix)
+    }
+
+    /// After `pane`'s list changed: the keyboard's row settles where it is now (on a
+    /// neighbour if it went), so it stays drawn; `prepended` older rows moved it down.
+    pub(crate) fn settle_cursor(&mut self, pane: ComposeTarget, prepended: usize) {
+        if let Some(c) = self.row_cursor.as_mut().filter(|c| c.pane == pane) {
+            c.ix += prepended;
+        }
+        self.cursor_position(pane);
     }
 
     /// Put the keyboard on row `ix` of `pane`'s list and scroll it into view.
@@ -222,6 +248,7 @@ impl Shell {
         self.row_cursor = Some(RowCursor {
             pane,
             local_id: row.local_id,
+            ix,
         });
     }
 
@@ -295,13 +322,15 @@ impl Shell {
     }
 
     /// ⌘C with no text selected: the keyboard's row's words (not a folded one's).
-    pub(crate) fn copy_cursor_row(&mut self, pane: ComposeTarget, cx: &mut Context<Self>) {
-        if let Some(row) = self.cursor_row(pane)
-            && !row.body.is_empty()
-            && !self.is_collapsed(&row)
-        {
+    /// Whether it copied: with no keyboard row, ⌘C is left to whatever else takes it.
+    pub(crate) fn copy_cursor_row(&mut self, pane: ComposeTarget, cx: &mut Context<Self>) -> bool {
+        let Some(row) = self.cursor_row(pane) else {
+            return false;
+        };
+        if !row.body.is_empty() && !self.is_collapsed(&row) {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(row.body));
         }
+        true
     }
 
     /// The keyboard's row in `pane`, as held.
@@ -394,7 +423,11 @@ mod tests {
         cx.add_window_view(|_, cx| Pane {
             list: cx.focus_handle(),
             edit_box: cx.new(|cx| TextInput::new("Edit", colors, cx).multiline(5)),
-            composer: cx.new(|cx| TextInput::new("Message", colors, cx).multiline(10)),
+            composer: cx.new(|cx| {
+                TextInput::new("Message", colors, cx)
+                    .multiline(10)
+                    .of_kind(COMPOSER_KIND)
+            }),
             heard: Rc::default(),
         })
     }
@@ -417,6 +450,11 @@ mod tests {
         });
         cx.simulate_keystrokes("shift-tab");
         assert!(heard(&pane, cx).is_empty(), "the chip's ⇧Tab");
+        // #245 review: any other box, multi-line or not, keeps ⇧Tab for moving focus.
+        let edit_box = pane.read_with(cx, |p, _| p.edit_box.clone());
+        cx.update(|window, cx| window.focus(&edit_box.focus_handle(cx), cx));
+        cx.simulate_keystrokes("shift-tab");
+        assert!(heard(&pane, cx).is_empty(), "an edit box's ⇧Tab");
     }
 
     /// #238: the list's keys reach it while it has focus, and not while a box inside it
@@ -428,6 +466,10 @@ mod tests {
         cx.update(|window, cx| window.focus(&list, cx));
         cx.simulate_keystrokes("up enter m escape");
         assert_eq!(heard(&pane, cx), ["up", "enter", "more", "leave"]);
+        // #245 review: Tab moves focus on, as anywhere; only Escape leaves.
+        cx.update(|window, cx| window.focus(&list, cx));
+        cx.simulate_keystrokes("tab");
+        assert!(heard(&pane, cx).is_empty(), "Tab isn't the list's");
         let edit_box = pane.read_with(cx, |p, _| p.edit_box.clone());
         cx.update(|window, cx| window.focus(&edit_box.focus_handle(cx), cx));
         // The box takes ↑ Enter and Escape itself. (Letters reach the list's keys,

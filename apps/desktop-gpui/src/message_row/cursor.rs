@@ -9,6 +9,9 @@ use crate::composer::ComposeTarget;
 pub struct RowCursor {
     pub pane: ComposeTarget,
     pub local_id: i64,
+    /// Its place when last seen, for when the row goes (deleted): the keyboard stays
+    /// there, on its neighbour.
+    pub ix: usize,
 }
 
 /// A key that moves through the rows.
@@ -36,6 +39,15 @@ pub fn moved(at: Option<usize>, count: usize, step: Move) -> Option<usize> {
         Move::First => 0,
         Move::Last => last,
     })
+}
+
+/// Where the keyboard's row is now, in a list of `count`: where its row is `found`, else
+/// (the row went) whichever row is now at its last place `last_ix`, or the newest if the
+/// list got shorter. `None` once the list is empty.
+pub fn settle(found: Option<usize>, last_ix: usize, count: usize) -> Option<usize> {
+    found
+        .filter(|&ix| ix < count)
+        .or_else(|| count.checked_sub(1).map(|last| last_ix.min(last)))
 }
 
 /// Whether ↑ at row `at` should fetch older messages: it's at the top of what's held.
@@ -68,6 +80,19 @@ mod tests {
             Some(3),
             "a row past the end (rows went) counts from the newest"
         );
+    }
+
+    /// #245 review: deleting the keyboard's row leaves it on a neighbour, not nowhere.
+    #[test]
+    fn a_row_that_goes_leaves_the_keyboard_on_its_neighbour() {
+        assert_eq!(settle(Some(7), 3, 10), Some(7), "found where it moved to");
+        assert_eq!(settle(None, 3, 10), Some(3), "the row now in its place");
+        assert_eq!(
+            settle(None, 9, 9),
+            Some(8),
+            "it was the newest: now the newest"
+        );
+        assert_eq!(settle(None, 0, 0), None, "nothing left");
     }
 
     #[test]
