@@ -92,13 +92,12 @@ impl std::fmt::Debug for Sha256 {
     }
 }
 
-impl<'de> Deserialize<'de> for Sha256 {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(d)?;
-        let bad = || serde::de::Error::custom("a SHA-256 is 64 lowercase hex digits");
+impl Sha256 {
+    /// A digest written as 64 lowercase hex digits, as manifests carry it.
+    pub fn from_hex(text: &str) -> Option<Sha256> {
         let digits = text.as_bytes();
         if digits.len() != 64 {
-            return Err(bad());
+            return None;
         }
         let nibble = |c: u8| match c {
             b'0'..=b'9' => Some(c - b'0'),
@@ -107,9 +106,17 @@ impl<'de> Deserialize<'de> for Sha256 {
         };
         let mut out = [0u8; 32];
         for (byte, [high, low]) in out.iter_mut().zip(digits.as_chunks::<2>().0) {
-            *byte = (nibble(*high).ok_or_else(bad)? << 4) | nibble(*low).ok_or_else(bad)?;
+            *byte = (nibble(*high)? << 4) | nibble(*low)?;
         }
-        Ok(Sha256(out))
+        Some(Sha256(out))
+    }
+}
+
+impl<'de> Deserialize<'de> for Sha256 {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        Sha256::from_hex(&text)
+            .ok_or_else(|| serde::de::Error::custom("a SHA-256 is 64 lowercase hex digits"))
     }
 }
 

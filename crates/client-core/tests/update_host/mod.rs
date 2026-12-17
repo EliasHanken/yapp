@@ -17,12 +17,13 @@ pub type Routes = BTreeMap<String, Reply>;
 pub type Script = BTreeMap<String, Vec<Reply>>;
 
 /// One answer: a status, a body, and the length it claims (more than the body: the
-/// connection drops partway).
+/// connection drops partway; `None`: no `content-length`, the body ends when the
+/// connection closes).
 #[derive(Debug, Clone)]
 pub struct Reply {
     pub status: u16,
     pub body: Vec<u8>,
-    pub claims: usize,
+    pub claims: Option<usize>,
 }
 
 impl Reply {
@@ -30,7 +31,7 @@ impl Reply {
         let body = body.into();
         Reply {
             status: 200,
-            claims: body.len(),
+            claims: Some(body.len()),
             body,
         }
     }
@@ -39,7 +40,7 @@ impl Reply {
         Reply {
             status,
             body: Vec::new(),
-            claims: 0,
+            claims: Some(0),
         }
     }
 
@@ -48,7 +49,16 @@ impl Reply {
         Reply {
             status: 200,
             body: body.into(),
-            claims,
+            claims: Some(claims),
+        }
+    }
+
+    /// `body` with no length said up front: it ends when the connection closes.
+    pub fn until_close(body: impl Into<Vec<u8>>) -> Reply {
+        Reply {
+            status: 200,
+            body: body.into(),
+            claims: None,
         }
     }
 }
@@ -149,8 +159,11 @@ pub fn host_script(script: Script, silent: bool) -> Host {
                         None => Reply::status(404),
                     }
                 };
+                let length = claims
+                    .map(|n| format!("content-length: {n}\r\n"))
+                    .unwrap_or_default();
                 let head = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-length: {claims}\r\nlocation: https://elsewhere.example/\r\nconnection: close\r\n\r\n"
+                    "HTTP/1.1 {status} X\r\n{length}location: https://elsewhere.example/\r\nconnection: close\r\n\r\n"
                 );
                 let _ = tls.write_all(head.as_bytes());
                 let _ = tls.write_all(&body);
