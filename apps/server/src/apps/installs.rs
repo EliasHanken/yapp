@@ -110,14 +110,16 @@ pub async fn install(
         .await?;
     let id = InstallationId::new();
     let inserted = sqlx::query(
-        "INSERT INTO app_installations (id, app_id, workspace_id, bot_id, version_id) \
-         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (app_id, workspace_id) DO NOTHING",
+        "INSERT INTO app_installations \
+           (id, app_id, workspace_id, bot_id, version_id, installed_by) \
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (app_id, workspace_id) DO NOTHING",
     )
     .bind(id.as_uuid())
     .bind(request.app_id.as_uuid())
     .bind(workspace.as_uuid())
     .bind(bot.as_uuid())
     .bind(latest.id)
+    .bind(actor.as_uuid())
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {

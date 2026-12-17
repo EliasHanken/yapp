@@ -1,6 +1,6 @@
 //! The details panel beside a channel: its facts as key and value (type, topic,
-//! members, notifications), then who can read it, with their status; pressing a person
-//! opens their profile card.
+//! members, notifications), then who can read it: people with their status, then the
+//! apps (`apps`). Pressing a person opens their profile card, an app its app card.
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -22,6 +22,8 @@ use crate::ui::avatar::{self, AvatarSize};
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
 use crate::voice;
+
+mod apps;
 
 /// Who can read the open channel: fetched the first time the panel asks, and forgotten
 /// when channels or people change so the next ask fetches again.
@@ -109,6 +111,11 @@ fn present_first(members: &mut [UserDto], status: impl Fn(&UserDto) -> Status) {
         Status::Offline => 3,
     };
     members.sort_by_cached_key(|u| (rank(status(u)), u.display_name.to_lowercase()));
+}
+
+/// `list` as people, then apps' bots.
+fn people_and_bots(list: Vec<UserDto>) -> (Vec<UserDto>, Vec<UserDto>) {
+    list.into_iter().partition(|u| !u.bot)
 }
 
 /// What notifications you get from a channel, in words.
@@ -280,9 +287,22 @@ impl Shell {
             .into_any_element()
     }
 
-    /// "Members · N": everyone who can read the open channel or conversation, people
-    /// who are here first, with their status on their picture.
-    fn render_people(&mut self, mut list: Vec<UserDto>, cx: &mut Context<Self>) -> AnyElement {
+    /// Everyone who can read the open channel or conversation: the people, then the
+    /// apps, each group under its own count.
+    fn render_people(&mut self, list: Vec<UserDto>, cx: &mut Context<Self>) -> AnyElement {
+        let (people, bots) = people_and_bots(list);
+        let people = self.render_persons(people, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(4))
+            .child(people)
+            .children(self.render_apps(bots, cx))
+            .into_any_element()
+    }
+
+    /// "Members · N": the people, here first, with their status on their picture.
+    fn render_persons(&mut self, mut list: Vec<UserDto>, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let size = AvatarSize::List;
@@ -332,7 +352,6 @@ impl Shell {
                     .when(shown == Status::Offline, |d| d.opacity(0.6))
                     .child(avatar::with_status(picture, size, shown, c.bg, &t))
                     .child(div().min_w_0().truncate().child(u.display_name.clone()))
-                    .when(u.bot, |d| d.child(crate::ui::pill::bot_tag(&t)))
                     .into_any_element()
             })
             .collect();
@@ -398,6 +417,17 @@ mod tests {
             describe(ChannelKind::Private, ChannelMedium::Voice),
             "Private voice channel"
         );
+    }
+
+    #[test]
+    fn apps_are_listed_apart_from_people() {
+        let mut dice = user("Dice");
+        dice.bot = true;
+        let (people, bots) = people_and_bots(vec![user("Bob"), dice.clone(), user("Ann")]);
+        let names = |v: &[UserDto]| v.iter().map(|u| u.display_name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&people), ["Bob", "Ann"]);
+        assert_eq!(bots, [dice]);
+        assert!(people_and_bots(vec![user("Bob")]).1.is_empty());
     }
 
     #[test]

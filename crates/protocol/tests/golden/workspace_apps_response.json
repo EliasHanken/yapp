@@ -1,0 +1,30 @@
+{
+  "apps": [
+    {
+      "added_at": "2026-12-16T10:00:00Z",
+      "added_by": {
+        "display_name": "Alice",
+        "id": "01900000-0000-7000-8000-000000000001",
+        "username": "alice"
+      },
+      "bot": {
+        "bot": true,
+        "display_name": "Poll",
+        "id": "01900000-0000-7000-8000-000000000014",
+        "username": "poll-bot"
+      },
+      "commands": [
+        {
+          "description": "Start a poll",
+          "name": "poll"
+        }
+      ],
+      "description": "Quick polls",
+      "name": "Poll",
+      "scopes": [
+        "commands",
+        "messages:write"
+      ]
+    }
+  ]
+}
