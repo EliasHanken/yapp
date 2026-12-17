@@ -138,6 +138,19 @@ impl ClientHandle {
         mic_open_now(&self.shared)
     }
 
+    /// Your mute or deafen here never reached the server (see
+    /// [`Self::retell_voice_choice`]): others may see you unmuted, or not deafened,
+    /// though this device sends nothing.
+    pub fn voice_out_of_step(&self) -> bool {
+        self.shared.voice.out_of_step()
+    }
+
+    /// Tell the server your mute and deafen as this device has them, again, after
+    /// [`Self::voice_out_of_step`].
+    pub async fn retell_voice_choice(&self) -> Result<(), ClientError> {
+        self.set_choice(self.voice_choice()).await
+    }
+
     pub fn voice_choice(&self) -> VoiceChoice {
         self.shared.voice.choice()
     }
@@ -685,9 +698,10 @@ impl Voices {
     }
 
     /// Holds whose echo didn't come in time end: the server's words count fully again
-    /// from the next one. Ending them opens nothing by itself (a quieter choice stays
-    /// even if the server couldn't be told), but makes you quieter if the server's last
-    /// word is. Returns whether the choice changed.
+    /// from the next one. Ending them opens nothing by itself (a mute fails closed: it
+    /// stays even if the server couldn't be told), but makes you quieter if the server's
+    /// last word is; [`Self::out_of_step`] then says if others may see you louder.
+    /// Returns whether any hold ended.
     pub(crate) fn expire_holds(&self, now: Instant) -> bool {
         let mut state = self.lock();
         let held = state.holds.len();
@@ -700,7 +714,20 @@ impl Voices {
         quieter.self_mute |= was.self_mute;
         quieter.self_deaf |= was.self_deaf;
         state.choice = quieter;
-        quieter != was
+        true
+    }
+
+    /// You're quieter here than the server says, with nothing held: a mute it was never
+    /// told of (its request failed and its hold ended). Others may see you unmuted, or
+    /// not deafened, though nothing is sent.
+    pub(crate) fn out_of_step(&self) -> bool {
+        let state = self.lock();
+        let Some((mute, deaf)) = state.server_mine else {
+            return false;
+        };
+        let choice = state.choice;
+        state.holds.is_empty()
+            && ((choice.self_mute || choice.self_deaf) && !mute || choice.self_deaf && !deaf)
     }
 
     /// What this device chose, shown at once.
@@ -998,13 +1025,15 @@ mod tests {
         voices.joined(me, seat(me, room, false, false));
         assert_eq!(voices.choice(), MUTED);
 
-        assert!(
-            !voices.expire_holds(t0 + HOLD_QUIET_FOR),
-            "nothing louder by itself"
-        );
-        assert_eq!(voices.choice(), MUTED);
+        assert!(!voices.out_of_step(), "still held");
+        assert!(voices.expire_holds(t0 + HOLD_QUIET_FOR), "the hold ended");
+        assert_eq!(voices.choice(), MUTED, "nothing louder by itself");
+        assert!(voices.out_of_step(), "others may see you unmuted: said so");
+        voices.joined(me, seat(me, room, true, false));
+        assert!(!voices.out_of_step(), "the server has the mute now");
         voices.joined(me, seat(me, room, false, false));
         assert_eq!(voices.choice(), OPEN, "the server's word again");
+        assert!(!voices.out_of_step());
     }
 
     #[test]
