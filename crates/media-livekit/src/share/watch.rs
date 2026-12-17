@@ -178,9 +178,12 @@ fn read(
     let (track, publication) = (track.clone(), publication.clone());
     tokio::spawn(async move {
         let mut stall = Stall::default();
-        // None to start with (a setting kept from an earlier subscription included).
+        // No repairs to start with (a setting kept from an earlier subscription
+        // included), and received: a pause an earlier reader left may still stand on
+        // the media server.
         let mut repairs = Repairs::default();
         publication.set_fec_protection(FecProtection::DISABLED);
+        receive(&publication);
         let mut check = tokio::time::interval(stall::CHECK_EVERY);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -221,7 +224,7 @@ async fn totals(track: &RemoteVideoTrack) -> Option<Totals> {
             frames_decoded: u64::from(seen.inbound.frames_decoded),
             bytes_received: seen.inbound.bytes_received,
             packets_received: seen.received.packets_received,
-            packets_lost: u64::try_from(seen.received.packets_lost).unwrap_or(0),
+            packets_lost: seen.received.packets_lost,
         }),
         _ => None,
     })
@@ -235,8 +238,19 @@ async fn ask_keyframe(share: &RemoteTrackPublication) {
     tokio::time::sleep(PAUSE).await;
 }
 
+/// Receive `share`, and tell the media server so even if nothing changes here.
+/// `set_enabled` tells it only when the track it has now changes: a track that replaced
+/// a paused one (resubscribed, or reconnected) is enabled already, while the server may
+/// still hold the pause. Restating the size sends the whole setting, enabled included;
+/// the server keeps the repairs as they were.
+fn receive(share: &RemoteTrackPublication) {
+    share.set_enabled(true);
+    share.update_video_dimensions(share.dimension());
+}
+
 /// A share's subscription paused: it resumes when this is dropped, also if the reader is
-/// aborted meanwhile (unwatched, or the track replaced).
+/// aborted meanwhile (unwatched, or the track replaced; the new track's reader resumes
+/// it too, see [`receive`]).
 struct Paused<'a>(&'a RemoteTrackPublication);
 
 impl<'a> Paused<'a> {
@@ -248,7 +262,7 @@ impl<'a> Paused<'a> {
 
 impl Drop for Paused<'_> {
     fn drop(&mut self) {
-        self.0.set_enabled(true);
+        receive(self.0);
     }
 }
 

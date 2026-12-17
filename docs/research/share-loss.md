@@ -63,7 +63,11 @@ chosen so that text stays sharp. The loss that hurts is usually on one watcher's
   LiveKit for FlexFEC at `FecProtection::minimum(Medium)` (a repair packet per four
   packets at least, more when loss is high) once more than 2% of the share's packets
   were lost over the last 3 s, measured over at least 50 packets, or at once when the
-  picture stalls. It stops asking after 30 s with loss under 0.5%. The gap between the
+  picture stalls. It stops asking after 30 s with loss measured under 0.5%; too few
+  packets to measure (a still screen) counts as unknown, never as quiet. Loss is
+  libwebrtc's: packets expected less packets received, which goes down when a
+  retransmission or late packet arrives, so only the expected or received count going
+  down means the stream started over. The gap between the
   two thresholds and the 30 s wait keep it from turning on and off around a threshold
   (`crates/media-livekit/src/share/repairs.rs`, a pure function with unit tests; wired
   in `share/watch.rs`). LiveKit sends repairs only with
@@ -75,7 +79,12 @@ chosen so that text stays sharp. The loss that hurts is usually on one watcher's
   is paused for 100 ms and resumed, and the SFU then asks the sharer for a keyframe. This
   happens at most once every 2 s (`crates/media-livekit/src/share/stall.rs`, a pure
   function with unit tests). A still screen sends next to nothing, so it never counts
-  as stalled.
+  as stalled. The SDK tells the media server of `set_enabled` only when the track it
+  holds changes state, so a track that replaced a paused one (resubscribed, or
+  reconnected) would leave the server's pause standing. Every new reader, and the end
+  of every pause, restates the subscription (its size, which carries "enabled" and
+  keeps the repairs). `share_impaired` watches again six times during 35% loss and
+  checks the share comes back.
 - **The test's budget**: from the moment the network turns bad, no more than 3 s in a row
   without a frame, and at least 5 fps on average at 20% loss (it was 2). The per-second
   lines now also show the repair packets, and each row shows what they cost.
@@ -87,7 +96,7 @@ the 6 s sampled after 4 s of settling:
 
 | | Before | Backstop only | Repairs always, and backstop | Repairs under loss, and backstop |
 |---|---|---|---|---|
-| 35% loss, fps (runs) | 0.2 (8 s without a frame) | 5.3, 6.1, 8.5, 15.3, 19.6 | 11.8, 12.1, 19.8, 29.9 | 11.8, 15.3, 21.6 |
+| 35% loss, fps (runs) | 0.2 (8 s without a frame) | 5.3, 6.1, 8.5, 15.3, 19.6 | 11.8, 12.1, 19.8, 29.9 | 11.8, 15.3, 20.6, 21.6, 22.8 |
 | 35% loss, seconds without a frame, of 10 | 8 | 2 to 5 | 1 to 3 | 0 to 4 (never more than 2 in a row) |
 | 20% loss, fps | 30.6 (didn't stall on the Mac) | | 22.8, 28.6 | 31.0 |
 | 20% loss, NACKs a second | 7 to 25 | | 4 to 12 (outside a stall) | 5 to 14 |

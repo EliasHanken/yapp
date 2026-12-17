@@ -22,7 +22,8 @@ pub(crate) struct Totals {
     pub(crate) frames_decoded: u64,
     pub(crate) bytes_received: u64,
     pub(crate) packets_received: u64,
-    pub(crate) packets_lost: u64,
+    /// Expected less received: a retransmission or late packet makes it go down.
+    pub(crate) packets_lost: i64,
 }
 
 /// Whether a watched share is stalled, from its totals at each check.

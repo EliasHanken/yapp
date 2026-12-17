@@ -334,6 +334,23 @@ async fn a_watched_share_keeps_its_size_and_the_voice_over_lossy_and_slow_networ
             bob.client.call_stats()
         );
     }
+
+    // Watching again and again while a lossy share stalls: a reader replaced in the
+    // middle of a keyframe ask (its pause) mustn't leave the new subscription paused on
+    // the media server.
+    let impaired = netem.impair(&["loss", "35%"]);
+    for _ in 0..6 {
+        tokio::time::sleep(Duration::from_millis(1_300)).await;
+        bob.client.unwatch_share(alice.id);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        bob.client.watch_share(alice.id);
+    }
+    drop(impaired);
+    assert!(
+        heard_eventually(flowing(20.0)).await,
+        "watched again, the share comes back: {:?}",
+        bob.client.call_stats()
+    );
     assert!(
         eventually(|| async { alice.client.screen_share().target().is_some() }).await,
         "alice still shares"
