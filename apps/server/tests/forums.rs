@@ -14,8 +14,10 @@ use sqlx::PgPool;
 use support::{Ctx, error_code};
 use yapp_domain::{ChannelId, ClientMessageId, MessageId, WorkspaceId};
 use yapp_protocol::forum::ForumPageResponse;
+use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
-    CreateChannelResponse, MessageDto, PinsResponse, SavedResponse, SearchResponse,
+    CreateChannelResponse, FollowedThreadsResponse, MessageDto, PinsResponse, SavedResponse,
+    SearchResponse,
 };
 use yapp_protocol::version::{FEATURES_HEADER, FORUM, THREADS, THREADS_FOLLOW};
 
@@ -395,4 +397,84 @@ async fn search_pins_and_saved_leave_out_forum_messages_without_forum_v1(pool: P
             .unwrap();
         assert_eq!(saved.messages.len(), expect, "saved with {features:?}");
     }
+}
+
+/// Review of #248: an app without forums mustn't be told of forum threads either, in
+/// its Threads list or by `thread.state`: it has no such channel to open them in.
+#[sqlx::test(migrations = "./migrations")]
+async fn followed_forum_threads_reach_only_apps_with_forums(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let help = c.forum(&alice, c.s.ws_a, "help", "public").await;
+    let post = c.new_post(&alice, help, "Q", "?").await;
+    let mut older = c.gateway_with(&alice, &[THREADS, THREADS_FOLLOW]).await;
+    let mut newer = c
+        .gateway_with(&alice, &[THREADS, THREADS_FOLLOW, FORUM])
+        .await;
+    // bob's reply makes alice, who posted, follow it.
+    let r = c.reply_in(&bob, help, post.id, "me too").await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let state = support::next_matching(&mut newer, "thread.state", |f| match f {
+        ServerFrame::ThreadState(s) => Some(s),
+        _ => None,
+    })
+    .await;
+    assert_eq!((state.root_id, state.following), (post.id, true));
+    // Then a message in #general: by the time the older app has it, it would have had
+    // the state before it.
+    let hello = json!({ "client_message_id": ClientMessageId::new(), "body": "later" });
+    assert!(
+        c.post(&bob, c.s.a_general, hello)
+            .await
+            .status()
+            .is_success()
+    );
+    let saw_state = support::next_matching(&mut older, "the later message", |f| match f {
+        ServerFrame::ThreadState(_) => Some(true),
+        ServerFrame::MessageCreated { .. } => Some(false),
+        _ => None,
+    })
+    .await;
+    assert!(!saw_state, "no thread.state about a forum post");
+    // And the Threads list.
+    let followed = |features: String| {
+        c.http
+            .get(c.url("/v1/account/threads"))
+            .bearer_auth(&alice)
+            .header(FEATURES_HEADER, features)
+            .send()
+    };
+    let with: FollowedThreadsResponse = followed(forum_app()).await.unwrap().json().await.unwrap();
+    assert_eq!(with.threads.len(), 1);
+    assert_eq!(with.threads[0].root.id, post.id);
+    let older_app = [THREADS, THREADS_FOLLOW].join(", ");
+    let without: FollowedThreadsResponse = followed(older_app).await.unwrap().json().await.unwrap();
+    assert!(without.threads.is_empty(), "{:?}", without.threads);
+}
+
+/// Review of #248: a scheduled message in a forum would have no title when it's due, so
+/// it's refused when scheduled; a scheduled reply in a post is fine.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_post_cant_be_scheduled_but_a_reply_can(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let help = c.forum(&alice, c.s.ws_a, "help", "public").await;
+    let post = c.new_post(&alice, help, "Q", "?").await;
+    let at = (time::OffsetDateTime::now_utc() + time::Duration::hours(1))
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let path = format!("/v1/channels/{help}/scheduled");
+    let root = json!({ "client_message_id": ClientMessageId::new(), "body": "hi", "send_at": at });
+    let r = c.post_json(&alice, &path, &root).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(error_code(r).await, "invalid_request");
+    let reply = json!({
+        "client_message_id": ClientMessageId::new(),
+        "body": "later",
+        "thread_root": post.id,
+        "send_at": at,
+    });
+    let r = c.post_json(&alice, &path, &reply).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
 }

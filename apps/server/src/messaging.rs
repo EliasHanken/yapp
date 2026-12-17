@@ -543,11 +543,17 @@ async fn post_within(
         _ => {}
     }
     let follows = match (content.thread_root, thread_seq) {
-        (Some(root), Some(n)) => {
-            crate::thread_follows::after_reply(&mut *tx, channel, root, author, n, &content.body)
-                .await
-                .map_err(PostError::App)?
-        }
+        (Some(root), Some(n)) => crate::thread_follows::after_reply(
+            &mut *tx,
+            channel,
+            root,
+            author,
+            n,
+            &content.body,
+            forum,
+        )
+        .await
+        .map_err(PostError::App)?,
         _ => Vec::new(),
     };
     if let Some(poll) = &content.poll {

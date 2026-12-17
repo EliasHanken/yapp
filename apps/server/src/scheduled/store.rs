@@ -88,6 +88,19 @@ pub async fn create(
     if !authz::can_post(&mut tx, author, channel).await? {
         return Err(AppError::NotFound);
     }
+    // A new post needs a title, which a scheduled message hasn't: refused now rather
+    // than failing when it's due. A reply in a post is fine.
+    if draft.thread_root.is_none() {
+        let medium: String = sqlx::query_scalar("SELECT medium FROM channels WHERE id = $1")
+            .bind(channel.as_uuid())
+            .fetch_one(&mut *tx)
+            .await?;
+        if medium == yapp_domain::ChannelMedium::Forum.as_str() {
+            return Err(AppError::InvalidRequest(
+                "a new post in a forum can't be scheduled".into(),
+            ));
+        }
+    }
     // One author's schedules in turn, so the count below holds.
     sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
         .bind(author.as_uuid())

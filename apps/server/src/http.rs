@@ -1357,8 +1357,9 @@ pub async fn mark_thread_read(
 pub async fn followed_threads(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
 ) -> Result<Json<FollowedThreadsResponse>, AppError> {
-    let threads = crate::thread_follows::list(&state.pool, session.user.id).await?;
+    let threads = crate::thread_follows::list(&state.pool, session.user.id, features.forum).await?;
     Ok(Json(FollowedThreadsResponse { threads }))
 }
 

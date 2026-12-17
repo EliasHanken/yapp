@@ -20,14 +20,22 @@ use crate::messaging::{MessageRow, select_messages};
 pub struct Changed {
     pub user: UserId,
     pub state: ThreadStateDto,
+    /// The thread is a forum post: only apps that show forums may hear of it.
+    pub in_forum: bool,
 }
 
 /// A row as `RETURNING user_id, following, read_seq` gives it.
 type StateRow = (Uuid, bool, i64);
 
-fn changed(channel: ChannelId, root: MessageId, row: StateRow) -> Result<Changed, AppError> {
+fn changed(
+    channel: ChannelId,
+    root: MessageId,
+    in_forum: bool,
+    row: StateRow,
+) -> Result<Changed, AppError> {
     let (user, following, read_seq) = row;
     Ok(Changed {
+        in_forum,
         user: UserId::from_uuid(user),
         state: ThreadStateDto {
             channel_id: channel,
@@ -38,8 +46,8 @@ fn changed(channel: ChannelId, root: MessageId, row: StateRow) -> Result<Changed
     })
 }
 
-/// After `author`'s reply `thread_seq` with `body` under `root` in `channel`, inside the
-/// post's transaction: the author follows and has read up to it; the root's author
+/// After `author`'s reply `thread_seq` with `body` under `root` in `channel` (a forum if
+/// `in_forum`), inside the post's transaction: the author follows and has read up to it; the root's author
 /// follows unless they unfollowed; and those it mentions follow if they can read the
 /// channel. Returns whose state changed.
 pub(crate) async fn after_reply(
@@ -49,6 +57,7 @@ pub(crate) async fn after_reply(
     author: UserId,
     thread_seq: i64,
     body: &str,
+    in_forum: bool,
 ) -> Result<Vec<Changed>, AppError> {
     let mut rows: Vec<StateRow> = sqlx::query_as(
         "INSERT INTO thread_follows (user_id, root_id, channel_id, following, read_seq) \
@@ -104,34 +113,31 @@ pub(crate) async fn after_reply(
         rows.extend(mentioned);
     }
     rows.into_iter()
-        .map(|row| changed(channel, root, row))
+        .map(|row| changed(channel, root, in_forum, row))
         .collect()
 }
 
 /// Check that `user` can read `channel` and that `root` is a message there that can
-/// have a thread; otherwise there is no such thread (`not_found`).
+/// have a thread; otherwise there is no such thread (`not_found`). Returns whether
+/// `channel` is a forum.
 async fn check_thread(
     conn: &mut PgConnection,
     user: UserId,
     channel: ChannelId,
     root: MessageId,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     if !authz::can_read(&mut *conn, user, channel).await? {
         return Err(AppError::NotFound);
     }
-    let is_root: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND channel_id = $2 \
-         AND thread_root IS NULL AND call IS NULL)",
+    let in_forum: Option<bool> = sqlx::query_scalar(
+        "SELECT c.medium = 'forum' FROM messages m JOIN channels c ON c.id = m.channel_id \
+         WHERE m.id = $1 AND m.channel_id = $2 AND m.thread_root IS NULL AND m.call IS NULL",
     )
     .bind(root.as_uuid())
     .bind(channel.as_uuid())
-    .fetch_one(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await?;
-    if is_root {
-        Ok(())
-    } else {
-        Err(AppError::NotFound)
-    }
+    in_forum.ok_or(AppError::NotFound)
 }
 
 /// `user` follows (`on`) or unfollows the thread under `root` in `channel`. Returns the
@@ -144,7 +150,7 @@ pub async fn set_following(
     on: bool,
 ) -> Result<Option<Changed>, AppError> {
     let mut conn = pool.acquire().await?;
-    check_thread(&mut conn, user, channel, root).await?;
+    let in_forum = check_thread(&mut conn, user, channel, root).await?;
     let row: Option<StateRow> = sqlx::query_as(
         "INSERT INTO thread_follows (user_id, root_id, channel_id, following, unfollowed) \
          VALUES ($1, $2, $3, $4, NOT $4) \
@@ -161,7 +167,8 @@ pub async fn set_following(
     .bind(on)
     .fetch_optional(&mut *conn)
     .await?;
-    row.map(|row| changed(channel, root, row)).transpose()
+    row.map(|row| changed(channel, root, in_forum, row))
+        .transpose()
 }
 
 /// `user` has read the thread under `root` in `channel` up to `seq`: forward only, never
@@ -174,7 +181,7 @@ pub async fn mark_read(
     seq: Seq,
 ) -> Result<Option<Changed>, AppError> {
     let mut conn = pool.acquire().await?;
-    check_thread(&mut conn, user, channel, root).await?;
+    let in_forum = check_thread(&mut conn, user, channel, root).await?;
     let row: Option<StateRow> = sqlx::query_as(
         "INSERT INTO thread_follows (user_id, root_id, channel_id, following, read_seq) \
          SELECT $1, t.root_id, t.channel_id, false, LEAST($3, t.last_seq) \
@@ -189,22 +196,29 @@ pub async fn mark_read(
     .bind(seq.get())
     .fetch_optional(&mut *conn)
     .await?;
-    row.map(|row| changed(channel, root, row)).transpose()
+    row.map(|row| changed(channel, root, in_forum, row))
+        .transpose()
 }
 
 /// The threads `user` follows in channels they can read, the most recently active first:
-/// each root with its summary, and how far they've read it.
-pub async fn list(pool: &PgPool, user: UserId) -> Result<Vec<FollowedThreadDto>, AppError> {
+/// each root with its summary, and how far they've read it. Forum posts only with
+/// `forums` (an app with `forum.v1`): an older app has no forum to open them in.
+pub async fn list(
+    pool: &PgPool,
+    user: UserId,
+    forums: bool,
+) -> Result<Vec<FollowedThreadDto>, AppError> {
     let mut conn = pool.acquire().await?;
     let followed: Vec<(Uuid, i64)> = sqlx::query_as(concat!(
         "SELECT f.root_id, f.read_seq FROM thread_follows f \
          JOIN threads t ON t.root_id = f.root_id JOIN channels c ON c.id = f.channel_id \
-         WHERE f.user_id = $1 AND f.following AND ",
+         WHERE f.user_id = $1 AND f.following AND ($3 OR c.medium <> 'forum') AND ",
         readable_predicate!("$1"),
         " ORDER BY t.last_reply_at DESC, f.root_id LIMIT $2"
     ))
     .bind(user.as_uuid())
     .bind(MAX_FOLLOWED_LISTED as i64)
+    .bind(forums)
     .fetch_all(&mut *conn)
     .await?;
     let ids: Vec<Uuid> = followed.iter().map(|(id, _)| *id).collect();
