@@ -280,8 +280,12 @@ Every webhook is a `POST` of the envelope as `application/json` with these heade
   dead-lettered 24 hours after it was queued, so a lane never drains day-old events.
   Dead letters are kept 7 days, for the admin page, then deleted.
 - **The WebSocket** (`/v1/bot/gateway`, for apps with no webhook address, M3 slice 4b):
-  the bot sends `{"type":"hello","token":"…"}` as its first frame, within 5 s, and gets
-  `{"type":"ready",…}` naming its installation, app and workspace; then the server sends
+  the bot opens it with its token in the `Authorization: Bearer` header, never in a frame
+  (M3 slice 9; slice 4b sent it in a first `hello` frame, which a library logging frames
+  could log, and every client could send the header, so it simply switched). An unknown
+  or missing token is `401` and one that stopped working `403`, before any WebSocket
+  exists. The server's first frame is `{"type":"ready",…}`, naming the installation, app
+  and workspace; then the server sends
   `{"type":"event","event":<envelope>}` and the bot answers
   `{"type":"ack","delivery_id":"…"}`. Each lane's next event waits for the ack of the one
   before, and at most 4 lanes wait for an ack at once. An event not acked within 30 s
@@ -290,8 +294,8 @@ Every webhook is a `POST` of the envelope as `application/json` with these heade
   as for webhooks, and the same re-check runs just before each send. One open connection
   per installation; a new one replaces the old (close `4010`). The token is checked
   again at each poll (every second): once it stops working (disabled, removed, rotated,
-  or the app switched off) the connection closes with `4004`; an unknown token gets
-  `4000`, any frame but `hello` and `ack` `4002`. A bot sends at most 4 KiB a frame.
+  or the app switched off) the connection closes with `4004`; any frame but `ack` gets
+  `4002`. A bot sends at most 4 KiB a frame.
 - **An app uses one way**: webhooks when it has a webhook address, otherwise the
   WebSocket. An app with an address that connects to the gateway gets nothing there, and
   loses nothing: its events wait for the webhook. `app.uninstalled` is queued only for
@@ -317,6 +321,110 @@ Every webhook is a `POST` of the envelope as `application/json` with these heade
 - **Bot API limits** (M3 slice 3): per installation, writes at 30 a minute and one a
   second per channel, reads at 120 a minute, 5,000 writes a day; a manifest's `[limits]`
   may ask for less, never more. Refusals are `429` with `Retry-After`.
+
+### 7. Interactions (M3 slice 5)
+
+An interaction is a person using an app: a slash command from its manifest, or a button
+or the select on one of its bot's messages. The bot gets it as an `interaction` event
+and answers it once, within 3 seconds.
+
+- **Which commands a person sees**: `GET /v1/channels/{id}/commands` lists the commands
+  of installations in that channel's workspace that are enabled, not killed, approved
+  with the `commands` scope, and whose bot may read the channel, each with its bot. A
+  person must be able to read the channel. Two apps may declare the same name: a use
+  always names its installation, and the server sends it to that one alone. Clients
+  never guess: a name several apps have goes nowhere until the person picks one, and
+  suggestions show each bot's unique username, so an app can't claim a popular name to
+  read what people type for another.
+- **Using one**: `POST /v1/channels/{id}/interactions` with
+  `{"type":"command","installation_id","name","text"}`,
+  `{"type":"button","message_id","custom_id"}` or
+  `{"type":"select","message_id","custom_id","value"}`. The person must be able to post in
+  the channel; the command must be one the installation's approved manifest declares
+  (the same rule as the list above); a button or option must be on a message of that
+  installation's bot in that channel, not deleted. Anything else is `404`. `text` follows
+  the message body rules. Each person may use apps as often as they may send messages
+  (20 in 10 seconds by default), counted apart (`429`, limit `interaction`). The answer
+  is `202` with the interaction id and when it expires.
+- **The event**: `data` has `interaction_id`, `channel_id`, `user` (id, username, display
+  name), `expires_at`, and the action: `kind` `command` (`name`, `text`), `button`
+  (`message_id`, `custom_id`) or `select` (the same, and `value`). The interaction id is
+  the delivery id. The interaction is stored (installation, person, channel, scope,
+  expiry) in the same transaction as its event.
+- **Delivery**: each interaction is its own lane and is sent before any other event of
+  the installation; it is re-checked like any event, and also dropped once answered or
+  expired. It is tried once: a failed attempt (or an unacked one on the gateway) deletes
+  it, and one not sent by its expiry is deleted. Stored interactions are deleted 10
+  minutes after they expire.
+- **In the composer**: Enter on an unfinished `/name` takes the first suggestion, as Tab
+  does, unless another app has its name: then neither key picks one, the apps sharing
+  it are offered, and nothing runs until the person picks one. A `/name` no app in the channel has is not posted (the app says so); `//text`
+  posts `/text`.
+- **Answering**: `POST /v1/bot/interactions/{id}/answer` with the bot's token, within 3 s
+  of the use. Only the installation the interaction was for can answer (anything else is
+  `404`), it needs the scope the interaction came under, and it counts against the
+  installation's writes a minute and a day. An answer is once: a second, or one after
+  expiry, is `410 interaction_expired`. An answer whose message fails to post gives its
+  claim back, so the bot may try again before expiry (the interaction's id is the post's
+  idempotency key, so a post that did land is not doubled).
+  - `{}` acknowledges without a word.
+  - `{"body": "…", "components": [...]}` posts a message in the channel as the bot.
+    Posting is posting: it needs `messages:write` (and components `commands`) whatever
+    the interaction came under, and the bot must be able to post there.
+  - `{"body": "…", "ephemeral": true}` is only for the person: sent over the person's own
+    connections as `message.ephemeral`, never stored and never sent to anyone else, and
+    only while the person can still read the channel. It is text alone (no components).
+    It comes before `interaction.answered`, so the app can say what it answers ("You
+    used /poll Dinner?"); the desktop shows the newest 3 above the composer, each for a
+    minute (longer while the pointer is on them), until dismissed or Escape.
+  - The person's connections get `interaction.answered` either way, so the app stops
+    waiting. A client that hasn't heard back in about 4 s shows the use failed.
+- **Components**: a bot's message (posted, edited, or an answer) may carry at most 5
+  buttons and one select of 1 to 25 options, and only with the `commands` scope. Labels
+  and the placeholder are at most 40 characters, one line, no leading or trailing
+  space, and no hidden characters; `custom_id`s are 1 to 100 visible ASCII characters,
+  unique within the message; option values follow the same rule and are unique within
+  the select. Button styles are `primary`, `secondary` and `danger`. Unknown kinds or
+  styles are refused; unknown fields are ignored. Clients draw them in their own style,
+  as text: never markup. Editing a message with `components` replaces them (`[]`
+  removes them); leaving `components` out keeps them. Deleting a message removes them.
+- **Widget buttons** (M3 slice 6, section 8) are interactions too:
+  `{"type":"widget_button","installation_id","widget_id","custom_id"}`, under the
+  `widgets` scope; the event's action is `kind` `widget_button` (`widget_id`,
+  `custom_id`). The button must be in that widget's content as set in that channel. A
+  widgets-only app answers only to the person or with a bare acknowledgement: an
+  answer in the channel needs `messages:write`, and its components `commands`.
+
+### 8. Widgets (M3 slice 6)
+
+A widget is a section an app adds to a channel's Details panel, declared in its manifest
+(`[[widgets]]`, `slot = "channel.details"`, a title). Its bot sets what it shows per
+channel; the app draws it natively, in its own style.
+
+- **Setting it**: `PUT /v1/bot/channels/{id}/widgets/{widget_id}` with
+  `{"content": [...]}` replaces what it shows there (its `rev` goes up by one), and
+  `DELETE` the same path clears it. Checked in the bot API's order: a write against the
+  installation's limits (as a post in that channel), the `widgets` scope, the bot may
+  post in the channel, then the widget is declared in the approved manifest (else `404`).
+- **Content** is a list of host components, each `{"type": …}`:
+  - `heading` (`text`, one line, up to 80 characters)
+  - `text` (`text`, up to 1,000 characters on up to 10 lines)
+  - `list` (`items`: nodes; lists nest at most two deep)
+  - `key_value` (`rows` of `key`, up to 80 characters, and `value`, up to 200)
+  - `progress` (`value` of `max`, `max` from 1 to 1,000,000, an optional `label`)
+  - `button` (as a message's: `custom_id`, `label`, `style`; at most 5, ids unique)
+  - `divider`
+
+  At most 64 nodes in all (rows and items count) and 4,000 characters of text. No hidden
+  characters anywhere (line breaks only in `text`). Unknown kinds or styles are refused;
+  unknown fields are ignored. There is no markup, no link or image, nothing a client
+  would fetch: clients draw text as text.
+- **Seeing it**: `GET /v1/channels/{id}/widgets` (anyone who can read the channel) lists
+  the widgets set there by installations that are enabled, not killed, approved for
+  `widgets`, whose bot can read the channel and whose approved manifest still declares
+  the widget, with its title and bot. Setting or clearing one sends `widgets.changed`
+  (the channel id) to the channel's readers, who fetch again. Widgets go with their
+  installation or channel.
 
 ## Alternatives considered
 

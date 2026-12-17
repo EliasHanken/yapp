@@ -7,10 +7,9 @@ use std::collections::HashMap;
 use std::future::Future;
 
 use gpui::{
-    Anchor, AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement as _,
-    IntoElement as _, MouseDownEvent, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, anchored, deferred, div, point,
-    prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, anchored,
+    deferred, div, point, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::ChannelSummary;
 use yapp_client_core::call::{CallQuality, CallState};
@@ -20,10 +19,12 @@ use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::share::ShareKind;
 
 use crate::form;
-use crate::icons::{Icon, Tooltip, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::popover;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::icon_button::danger_icon_button;
+use crate::ui::tooltip::Tooltip;
 
 const ROSTER_AVATAR: f32 = 18.0;
 
@@ -126,8 +127,8 @@ pub(crate) fn signal(quality: CallQuality) -> Signal {
 
 fn tone_color(tone: Tone, c: &crate::theme::ThemeColors) -> gpui::Hsla {
     match tone {
-        Tone::Good => c.accent,
-        Tone::Quiet => c.ink_muted,
+        Tone::Good => c.success,
+        Tone::Quiet => c.muted,
         Tone::Warn => c.warning,
         Tone::Bad => c.danger,
     }
@@ -248,6 +249,7 @@ impl Shell {
             username: String::new(),
             display_name: "…".into(),
             avatar: None,
+            bot: false,
         });
         let level = self.speaking_level(state.user_id);
         let speaking = level.is_some();
@@ -277,7 +279,7 @@ impl Shell {
             .gap(Theme::space(2))
             .py(px(2.0))
             .text_size(px(t.size.small))
-            .text_color(c.ink_muted)
+            .text_color(c.muted)
             .child(picture)
             .child(
                 div()
@@ -286,7 +288,7 @@ impl Shell {
                     .truncate()
                     .child(person.display_name),
             )
-            .children(marker.map(|m| icon(m, 13.0, c.ink_muted)))
+            .children(marker.map(|m| icon(m, 13.0, c.muted)))
             .into_any_element()
     }
 
@@ -328,7 +330,6 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let name = self.call_name(channel);
-        let choice = self.client.voice_choice();
         let here = self.client.voice_here() == Some(channel);
         let call = self.client.call_state();
         let CallLine {
@@ -350,14 +351,6 @@ impl Shell {
         // A call that isn't going well says why in full: its lines wrap instead of being
         // cut short in the narrow sidebar.
         let explain = matches!(tone, Tone::Warn | Tone::Bad);
-        let (mic, mic_label) = match choice.self_mute {
-            true => (Icon::Muted, "Unmute"),
-            false => (Icon::Mic, "Mute"),
-        };
-        let (ears, ears_label) = match choice.self_deaf {
-            true => (Icon::Deafen, "Undeafen"),
-            false => (Icon::Listening, "Deafen"),
-        };
         Some(
             div()
                 .id("voice-bar")
@@ -388,38 +381,17 @@ impl Shell {
                         .child(
                             div()
                                 .text_size(px(t.size.caption))
-                                .text_color(c.ink_muted)
+                                .text_color(c.muted)
                                 .when(!explain, |d| d.truncate())
                                 .child(detail),
                         )
                         .when(no_devices, |d| d.child(self.render_no_devices_actions(cx))),
                 )
                 .children(quality.map(|q| self.render_signal(signal(q), cx)))
+                .children(self.render_mic_and_ears("voice-bar", cx))
                 .child(
-                    icon_button("voice-mute", mic, mic_label, &t).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            let client = this.client.clone();
-                            let mute = !choice.self_mute;
-                            this.voice_job(async move { client.set_self_mute(mute).await }, cx)
-                        },
-                    )),
-                )
-                .child(
-                    icon_button("voice-deafen", ears, ears_label, &t).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            let client = this.client.clone();
-                            let deaf = !choice.self_deaf;
-                            this.voice_job(async move { client.set_self_deaf(deaf).await }, cx)
-                        },
-                    )),
-                )
-                .child(
-                    icon_button("voice-leave", Icon::LeaveVoice, "Leave voice", &t).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            let client = this.client.clone();
-                            this.voice_job(async move { client.leave_voice().await }, cx)
-                        }),
-                    ),
+                    danger_icon_button("voice-leave", Icon::LeaveVoice, "Leave voice", &t)
+                        .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
                 )
                 .into_any_element(),
         )
@@ -456,9 +428,9 @@ impl Shell {
                     .pb(px(8.0))
                     .rounded(px(t.radius.sm))
                     .cursor_pointer()
-                    .when(open, |d| d.bg(c.surface_hover))
-                    .hover(|st| st.bg(c.surface_hover))
-                    .focus_visible(|st| st.bg(c.surface_hover))
+                    .when(open, |d| d.bg(c.hover))
+                    .hover(|st| st.bg(c.hover))
+                    .focus_visible(|st| st.bg(c.hover))
                     .on_click(cx.listener(|this, click, _, cx| {
                         this.call_details.clicked(popover::pressed_at(click));
                         this.call_report_copied = false;
@@ -483,60 +455,6 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The call's report, shown as it would be copied, and a way to copy it.
-    fn render_call_details(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let c = t.colors;
-        let report = self.client.call_report();
-        let copy_label = if self.call_report_copied {
-            "Copied"
-        } else {
-            "Copy report"
-        };
-        div()
-            .id("call-details")
-            .role(Role::Dialog)
-            .aria_label("Call details")
-            .w(px(300.0))
-            .p(Theme::space(3))
-            .flex()
-            .flex_col()
-            .gap(Theme::space(2))
-            .bg(c.surface_base)
-            .border_1()
-            .border_color(c.line)
-            .rounded(px(t.radius.md))
-            .shadow_md()
-            .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, _, cx| {
-                this.call_details.pressed_outside(press.position);
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .text_size(px(t.size.small))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Call details"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .text_size(px(t.size.caption))
-                    .text_color(c.ink_muted)
-                    .children(report.lines().map(|l| div().child(l.to_owned()))),
-            )
-            .child(
-                form::link("call-report-copy", copy_label, c.accent, &t).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(report.clone()));
-                        this.call_report_copied = true;
-                        cx.notify();
-                    },
-                )),
-            )
-            .into_any_element()
-    }
-
     /// Under "Microphone unavailable": try again, and on macOS, where to allow it.
     fn render_no_devices_actions(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
@@ -547,7 +465,7 @@ impl Shell {
             .pt(px(2.0))
             .text_size(px(t.size.caption))
             .child(
-                form::link("voice-retry", "Try again", c.accent, &t).on_click(cx.listener(
+                form::link("voice-retry", "Try again", c.accent_text, &t).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.client.retry_call();
                         cx.notify();
@@ -556,7 +474,7 @@ impl Shell {
             )
             .when(cfg!(target_os = "macos"), |d| {
                 d.child(
-                    form::link("voice-privacy", "Microphone settings", c.accent, &t).on_click(
+                    form::link("voice-privacy", "Microphone settings", c.accent_text, &t).on_click(
                         |_, _, cx| {
                             cx.open_url(
                                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",

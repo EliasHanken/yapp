@@ -15,8 +15,11 @@ use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{ShareSource, ShareTarget};
 
 use crate::form;
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::theme::Theme;
+use crate::ui::button;
+use crate::ui::icon_button::icon_button;
+use crate::ui::section_label::section_label;
 
 /// What there is to share, screens first (there are few, and they're shared most), then
 /// windows; and which one is picked.
@@ -200,19 +203,15 @@ fn source_sections<V: 'static>(
                 .py(px(6.0))
                 .rounded(px(t.radius.sm))
                 .border_1()
-                .border_color(if picked { c.accent } else { c.surface_base })
-                .when(picked, |d| d.bg(c.surface_hover))
-                .hover(|s| s.bg(c.surface_hover))
+                .border_color(if picked { c.accent } else { c.bg })
+                .when(picked, |d| d.bg(c.selected))
+                .hover(|s| s.bg(c.hover))
                 .focus_visible(|s| s.border_color(c.focus_ring))
                 .cursor_pointer()
                 .on_click(cx.listener(move |view, click: &ClickEvent, _, cx| {
                     clicked(view, ix, click.click_count() >= 2, cx)
                 }))
-                .child(icon(
-                    glyph,
-                    15.0,
-                    if picked { c.accent } else { c.ink_muted },
-                ))
+                .child(icon(glyph, 15.0, if picked { c.accent } else { c.muted }))
                 .child(
                     div()
                         .flex_1()
@@ -229,11 +228,7 @@ fn source_sections<V: 'static>(
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
-                .child(
-                    form::section_heading(title, t)
-                        .px(Theme::space(2))
-                        .pb(px(2.0)),
-                )
+                .child(section_label(title, t).px(Theme::space(2)).pb(px(2.0)))
                 .children(rows)
                 .into_any_element(),
         )
@@ -256,16 +251,14 @@ impl Render for SharePickerDialog {
         let note = |text: String, color| div().py(Theme::space(2)).text_color(color).child(text);
         let (list, can_share) = match &self.listing {
             Listing::Loading => (
-                vec![
-                    note("Looking for screens and windows…".into(), c.ink_muted).into_any_element(),
-                ],
+                vec![note("Looking for screens and windows…".into(), c.muted).into_any_element()],
                 false,
             ),
             Listing::Failed(why) => (
                 vec![
                     note(format!("Couldn't list what to share: {why}"), c.danger)
                         .into_any_element(),
-                    form::link("share-picker-retry", "Try again", c.accent, &t)
+                    form::link("share-picker-retry", "Try again", c.accent_text, &t)
                         .on_click(cx.listener(|this, _, _, cx| this.load(cx)))
                         .into_any_element(),
                 ],
@@ -273,7 +266,7 @@ impl Render for SharePickerDialog {
             ),
             Listing::Listed(choices) if choices.picked().is_none() => (
                 vec![
-                    note("There's no screen or window to share.".into(), c.ink_muted)
+                    note("There's no screen or window to share.".into(), c.muted)
                         .into_any_element(),
                 ],
                 false,
@@ -302,8 +295,8 @@ impl Render for SharePickerDialog {
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
-            .bg(c.surface_base)
-            .text_color(c.ink)
+            .bg(c.bg)
+            .text_color(c.text)
             .text_size(px(t.size.small))
             .child(form::dialog_header(
                 "Share your screen",
@@ -330,12 +323,12 @@ impl Render for SharePickerDialog {
                     .justify_end()
                     .gap(Theme::space(2))
                     .child(
-                        form::secondary_button("share-picker-cancel", "Cancel", &t).on_click(
+                        button::secondary_button("share-picker-cancel", "Cancel", &t).on_click(
                             cx.listener(|_, _, _, cx| cx.emit(SharePickerEvent::Dismiss)),
                         ),
                     )
                     .child(
-                        form::primary_button("share-picker-share", "Share", can_share, &t)
+                        button::primary_button("share-picker-share", "Share", can_share, &t)
                             .on_click(cx.listener(|this, _, _, cx| this.share(cx))),
                     ),
             )

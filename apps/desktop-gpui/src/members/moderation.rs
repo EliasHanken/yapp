@@ -8,7 +8,9 @@ use gpui::{
 use yapp_domain::UserId;
 use yapp_protocol::http::{AuditAction, AuditEntryDto, UserDto};
 
-use super::{After, Confirm, MembersPanel, person_row, section};
+use super::{After, MembersPanel, person_row, section};
+use crate::blocking::shown_name;
+use crate::confirm::asks;
 use crate::errors;
 use crate::form;
 use crate::message_list::moment_label;
@@ -16,16 +18,18 @@ use crate::remote::Remote;
 use crate::theme::Theme;
 
 impl MembersPanel {
-    /// Remove `user` and keep them out; asks for a second click.
-    pub(super) fn ban(&mut self, user: UserId, cx: &mut Context<Self>) {
-        if self.confirmed(Confirm::Ban(user), cx) {
-            let (client, ws) = (self.client.clone(), self.target.workspace);
-            self.act(
+    /// Remove `user` and keep them out, once you've said yes.
+    pub(super) fn ban(&mut self, user: &UserDto, cx: &mut Context<Self>) {
+        let ask = asks::ban(shown_name(user), &self.target.workspace_name);
+        let user = user.id;
+        self.ask(ask, cx, move |this, _, cx| {
+            let (client, ws) = (this.client.clone(), this.target.workspace);
+            this.act(
                 async move { client.ban(ws, user, "").await },
                 After::Reload,
                 cx,
             );
-        }
+        });
     }
 
     fn unban(&mut self, user: UserId, cx: &mut Context<Self>) {
@@ -37,14 +41,23 @@ impl MembersPanel {
         );
     }
 
-    pub(super) fn toggle_block(&mut self, user: UserId, cx: &mut Context<Self>) {
+    /// Unblock `user` at once, or block them once you've said yes.
+    pub(super) fn toggle_block(&mut self, user: &UserDto, cx: &mut Context<Self>) {
+        if self.client.is_blocked(user.id) {
+            return self.set_blocked(user.id, false, cx);
+        }
+        let ask = asks::block(shown_name(user));
+        let user = user.id;
+        self.ask(ask, cx, move |this, _, cx| this.set_blocked(user, true, cx));
+    }
+
+    fn set_blocked(&mut self, user: UserId, block: bool, cx: &mut Context<Self>) {
         let client = self.client.clone();
-        let blocked = client.is_blocked(user);
         self.act(
             async move {
-                match blocked {
-                    true => client.unblock(user).await,
-                    false => client.block(user).await,
+                match block {
+                    true => client.block(user).await,
+                    false => client.unblock(user).await,
                 }
             },
             After::Stay,
@@ -91,10 +104,10 @@ impl MembersPanel {
         let t = self.theme;
         let c = t.colors;
         let body = match bans {
-            Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+            Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
             Remote::Loaded(list) if list.is_empty() => {
-                div().text_color(c.ink_muted).child("No one is banned.")
+                div().text_color(c.muted).child("No one is banned.")
             }
             Remote::Loaded(list) => {
                 let rows: Vec<_> = list
@@ -121,15 +134,13 @@ impl MembersPanel {
                                     &t,
                                 )
                                 .child(
-                                    form::link(("unban", i), "Unban", c.accent, &t).on_click(
+                                    form::link(("unban", i), "Unban", c.accent_text, &t).on_click(
                                         cx.listener(move |this, _, _, cx| this.unban(id, cx)),
                                     ),
                                 ),
                             )
                             .when(!why.is_empty(), |d| {
-                                d.child(
-                                    div().pl(Theme::space(8)).text_color(c.ink_muted).child(why),
-                                )
+                                d.child(div().pl(Theme::space(8)).text_color(c.muted).child(why))
                             })
                             .into_any_element()
                     })
@@ -145,10 +156,10 @@ impl MembersPanel {
         let t = self.theme;
         let c = t.colors;
         let body = match log {
-            Remote::Loading => div().text_color(c.ink_muted).child("Loading…"),
+            Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
             Remote::Loaded(log) if log.entries.is_empty() => div()
-                .text_color(c.ink_muted)
+                .text_color(c.muted)
                 .child("Nothing yet. Removals, bans, role changes, deleted messages and join links show up here."),
             Remote::Loaded(log) => {
                 let rows: Vec<_> = log
@@ -161,7 +172,7 @@ impl MembersPanel {
                             .justify_between()
                             .gap(Theme::space(3))
                             .child(div().flex_1().child(describe(e)))
-                            .child(div().flex_none().text_color(c.ink_muted).child(when))
+                            .child(div().flex_none().text_color(c.muted).child(when))
                             .into_any_element()
                     })
                     .collect();
@@ -172,7 +183,7 @@ impl MembersPanel {
                     .children(rows)
                     .when(log.has_more, |d| {
                         d.child(
-                            form::link("log-older", "Show older", c.accent, &t)
+                            form::link("log-older", "Show older", c.accent_text, &t)
                                 .on_click(cx.listener(|this, _, _, cx| this.show_older(cx))),
                         )
                     })
@@ -263,6 +274,7 @@ mod tests {
             username: name.to_lowercase(),
             display_name: name.into(),
             avatar: None,
+            bot: false,
         }
     }
 

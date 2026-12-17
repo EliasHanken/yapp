@@ -7,15 +7,19 @@ use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
+use std::time::Instant;
+
 use yapp_client_core::cache::{DirectView, MessageView};
 use yapp_domain::ChannelId;
 use yapp_protocol::http::{CallRecordDto, UserDto};
 
-use crate::form;
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::people::conversation_name;
 use crate::shell::Shell;
+use crate::stage::RING_FOR;
 use crate::theme::Theme;
+use crate::ui::button;
+use crate::ui::icon_button::icon_button;
 
 /// What a call record says in the conversation; `mine` when you started the call (a
 /// call nobody answered wasn't missed by its caller).
@@ -130,9 +134,24 @@ impl Shell {
         };
         Some(
             icon_button("call-start", Icon::Call, label, &t)
-                .on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.place_call(channel, cx)))
                 .into_any_element(),
         )
+    }
+
+    /// Start the call in the conversation `channel`, which rings the others, or join it
+    /// if one is going. The stage counts the ring from a call you start.
+    pub(crate) fn place_call(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        if self.client.voice_in(channel).is_empty() {
+            self.ring_clock.started(channel, Instant::now());
+            // Redraw when it rings out, so its tiles say No answer.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(RING_FOR).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        self.join_voice(channel, cx);
     }
 
     /// Calls ringing you, one card each, over the top right of the window: who's calling,
@@ -170,7 +189,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap(Theme::space(2))
-                .bg(c.surface_base)
+                .bg(c.panel)
                 .border_1()
                 .border_color(c.accent)
                 .rounded(px(t.radius.md))
@@ -196,7 +215,7 @@ impl Shell {
                                 .children(place.map(|p| {
                                     div()
                                         .text_size(px(t.size.caption))
-                                        .text_color(c.ink_muted)
+                                        .text_color(c.muted)
                                         .truncate()
                                         .child(p)
                                 })),
@@ -208,12 +227,12 @@ impl Shell {
                         .gap(Theme::space(2))
                         .child(
                             // Ids are scoped by the card's own id.
-                            form::primary_button("ring-accept", accept, true, &t).on_click(
+                            button::primary_button("ring-accept", accept, true, &t).on_click(
                                 cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)),
                             ),
                         )
                         .child(
-                            form::secondary_button("ring-decline", "Decline", &t).on_click(
+                            button::secondary_button("ring-decline", "Decline", &t).on_click(
                                 cx.listener(move |this, _, _, cx| {
                                     let client = this.client.clone();
                                     this.voice_job(
@@ -228,7 +247,7 @@ impl Shell {
         Some(
             div()
                 .absolute()
-                .top(px(56.0))
+                .top(px(t.layout.header_height + 12.0))
                 .right(Theme::space(4))
                 .flex()
                 .flex_col()
@@ -250,8 +269,8 @@ impl Shell {
         let mine = row.author.id == self.client.user_id();
         let (glyph, tint) = match (call.missed, mine) {
             (true, false) => (Icon::LeaveVoice, c.danger),
-            (true, true) => (Icon::LeaveVoice, c.ink_muted),
-            (false, _) => (Icon::Call, c.ink_muted),
+            (true, true) => (Icon::LeaveVoice, c.muted),
+            (false, _) => (Icon::Call, c.muted),
         };
         let line = record_line(call, mine);
         div()
@@ -268,7 +287,7 @@ impl Shell {
             .child(
                 div()
                     .text_size(px(t.size.caption))
-                    .text_color(c.ink_muted)
+                    .text_color(c.muted)
                     .child(time),
             )
             .into_any_element()
@@ -372,6 +391,7 @@ mod tests {
             username: name.into(),
             display_name: display.into(),
             avatar: None,
+            bot: false,
         };
         assert_eq!(person_name(Some(&user("bob", "Bob"))), "Bob");
         assert_eq!(person_name(Some(&user("bob", " "))), "bob");

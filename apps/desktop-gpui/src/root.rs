@@ -12,11 +12,11 @@ use gpui::{
 };
 use yapp_client_core::{ClientConfig, ClientHandle};
 
+use crate::appearance::{self, Chosen};
 use crate::bench::{self, PaintProbe};
 use crate::bridge::{self, Opened, Source};
 use crate::shell::{Shell, SignedOut, centered, mark_at, when_painted};
 use crate::sign_in::{SignIn, SignedIn};
-use crate::theme::Theme;
 
 enum Screen {
     Opening,
@@ -39,6 +39,7 @@ pub struct Root {
     probe: Rc<Cell<Option<Instant>>>,
     screen: Screen,
     _appearance: Subscription,
+    _chosen_appearance: Subscription,
     _visibility: Subscription,
     _open: Task<()>,
 }
@@ -74,6 +75,7 @@ impl Root {
             probe,
             screen: Screen::Opening,
             _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+            _chosen_appearance: cx.observe_global_in::<Chosen>(window, |_, _, cx| cx.notify()),
             // macOS draws only windows it reports visible; this shows when that changes.
             _visibility: window.observe_window_visibility(|visibility, _, _| {
                 log::info!("window visibility: {visibility:?}")
@@ -106,6 +108,7 @@ impl Root {
     fn show_chat(&mut self, client: ClientHandle, window: &mut Window, cx: &mut Context<Self>) {
         let (rt, bench, probe) = (self.rt.clone(), self.bench, self.probe.clone());
         let fixture = self.config.is_none();
+        appearance::choose(client.appearance(), cx);
         let shell = cx.new(|cx| Shell::new(rt, client, fixture, bench, probe, window, cx));
         let sub = cx.subscribe_in(&shell, window, |this, _, e: &SignedOut, window, cx| {
             this.show_sign_in(Some(e.username.clone()), e.notice.clone(), window, cx)
@@ -140,8 +143,8 @@ impl Root {
 }
 
 impl Render for Root {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let t = Theme::for_appearance(window.appearance());
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = appearance::theme(window, cx);
         let content: AnyElement = match &self.screen {
             Screen::Opening => centered(&t, "Opening…".into()).into_any_element(),
             Screen::Failed(e) => centered(&t, e.clone()).into_any_element(),
@@ -150,8 +153,8 @@ impl Render for Root {
         };
         div()
             .size_full()
-            .bg(t.colors.surface_base)
-            .text_color(t.colors.ink)
+            .bg(t.colors.bg)
+            .text_color(t.colors.text)
             .font_family(".SystemUIFont")
             .text_size(px(t.size.body))
             .child(content)

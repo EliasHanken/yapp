@@ -52,7 +52,14 @@ Settings → This device → Voice, in five sections, top to bottom:
   HDMI, DisplayPort) play nothing, with the note "Use headphones to hear yourself". A name
   that says neither (a USB headset, an interface) plays at a fifth of the volume, with the
   note.
-- The meter shows what you hear while the test runs.
+- **The meter shows what others would hear** (issue #150), test or not: the level after
+  the same chain, through the preset you picked (`yapp_media_livekit::meter`, the
+  monitor's chain without speakers), switched as you pick another. What the microphone
+  itself hears is drawn faintly behind it, so you see how much the suppression takes
+  out. The input sensitivity line is read against what others would hear. The chain
+  costs as much as in a call, and runs only while the page is open. If it can't be made
+  (a microphone at a rate that isn't whole 10 ms frames), the meter shows the microphone
+  as it is.
 - The audio callbacks never lock or allocate (a test counts the microphone's side): the
   level goes out through atomics, and the monitor's two sides meet in a lock-free queue.
   Any sample format cpal offers is converted to `f32`.

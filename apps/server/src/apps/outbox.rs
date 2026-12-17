@@ -19,6 +19,7 @@ use yapp_protocol::events::{
     MessageEventData, ReactionAddedData,
 };
 use yapp_protocol::http::MessageDto;
+use yapp_protocol::interactions::InteractionData;
 
 use crate::apps::api::bot_message;
 use crate::authz::readable_predicate;
@@ -343,4 +344,44 @@ pub async fn app_uninstalled(
     let to = recipients(conn, Scope::Leaving(installation), kind, None).await?;
     let event = Event::AppUninstalled(AppUninstalledData {});
     enqueue(conn, &to, None, None, &event).await
+}
+
+/// An `interaction`, to the one installation whose command or button it was. Its
+/// delivery id is the interaction's id; it has a lane of its own, so it never waits
+/// behind the channel's other events, and it is never retried ([`super::queue`]). The
+/// caller checked who may send it and that the bot may receive it; both are checked
+/// again when it's sent.
+pub async fn interaction(
+    conn: &mut PgConnection,
+    to: Interacted,
+    data: &InteractionData,
+) -> Result<(), AppError> {
+    let event = Event::Interaction(data.clone());
+    let mut tagged = serde_json::to_value(&event).map_err(anyhow::Error::from)?;
+    let data_json = tagged
+        .get_mut("data")
+        .map(serde_json::Value::take)
+        .unwrap_or_default();
+    sqlx::query(
+        "INSERT INTO app_events (id, installation_id, app_id, workspace_id, channel_id, type, data) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(data.interaction_id.as_uuid())
+    .bind(to.installation.as_uuid())
+    .bind(to.app.as_uuid())
+    .bind(to.workspace.as_uuid())
+    .bind(data.channel_id.as_uuid())
+    .bind(event.type_name())
+    .bind(&data_json)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// The installation an interaction goes to.
+#[derive(Debug, Clone, Copy)]
+pub struct Interacted {
+    pub installation: InstallationId,
+    pub app: yapp_domain::AppId,
+    pub workspace: WorkspaceId,
 }

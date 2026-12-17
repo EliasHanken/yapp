@@ -4,13 +4,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{
-    AnyView, App, AppContext as _, AssetSource, Context, Div, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Render, Result, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Svg, Window, div, px, svg,
-};
-
-use crate::theme::Theme;
+use gpui::{AssetSource, Hsla, Result, SharedString, Styled, Svg, px, svg};
 
 /// Lists every icon once: its name in code and its file in assets/icons.
 macro_rules! icons {
@@ -50,8 +44,17 @@ icons! {
     Account => "key-round",
     Add => "plus",
     AtSign => "at-sign",
+    Actions => "sparkles",
+    Info => "info",
     Attach => "paperclip",
-    Blocked => "ban",
+    Appearance => "sun-moon",
+    Apps => "blocks",
+    Ban => "ban",
+    Block => "user-x",
+    Unblock => "user-check",
+    RemovePerson => "user-minus",
+    MakeAdmin => "shield-plus",
+    MakeMember => "shield-minus",
     Save => "bookmark",
     Saved => "bookmark-check",
     Pin => "pin",
@@ -76,6 +79,7 @@ icons! {
     LeaveVoice => "phone-off",
     Listening => "headphones",
     Members => "users",
+    Details => "panel-right",
     Mic => "mic",
     Muted => "mic-off",
     NewMessage => "message-circle-plus",
@@ -105,6 +109,13 @@ icons! {
     ShowYourShare => "eye",
     Window => "app-window",
     Screen => "monitor",
+    Poll => "chart-no-axes-column",
+    More => "ellipsis",
+    Bold => "bold",
+    Italic => "italic",
+    Code => "code",
+    Link => "link",
+    Copy => "copy",
 }
 
 /// Serves the bundled icons to GPUI (`Application::with_assets`).
@@ -131,79 +142,6 @@ pub fn icon(icon: Icon, size: f32, color: Hsla) -> Svg {
         .flex_none()
         .size(px(size))
         .text_color(color)
-}
-
-/// An SVG takes its own colour, not its parent's: the button brightens it on hover
-/// through this group.
-const BUTTON_GROUP: &str = "icon-button";
-
-/// A square button showing only an icon: `label` names it for screen readers and in a
-/// tooltip. Quiet until hovered; add `.on_click`.
-pub fn icon_button(
-    id: impl Into<gpui::ElementId>,
-    glyph: Icon,
-    label: &'static str,
-    t: &Theme,
-) -> Stateful<Div> {
-    let c = t.colors;
-    div()
-        .id(id)
-        .role(gpui::Role::Button)
-        .aria_label(label)
-        .tab_stop(true)
-        .size(px(28.0))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(t.radius.sm))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .group(BUTTON_GROUP)
-        .hover(|s| s.bg(c.surface_hover))
-        .focus_visible(|s| s.border_color(c.focus_ring))
-        .cursor_pointer()
-        .tooltip(Tooltip::builder(label, *t))
-        .child(icon(glyph, 16.0, c.ink_muted).group_hover(BUTTON_GROUP, |s| s.text_color(c.ink)))
-}
-
-/// A small dark label that appears on hover.
-pub struct Tooltip {
-    text: SharedString,
-    theme: Theme,
-}
-
-impl Tooltip {
-    /// What `.tooltip(..)` takes: builds the tooltip view when it's shown.
-    pub fn builder(
-        text: impl Into<SharedString>,
-        theme: Theme,
-    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-        let text = text.into();
-        move |_, cx| {
-            let text = text.clone();
-            cx.new(|_| Tooltip { text, theme }).into()
-        }
-    }
-}
-
-impl Render for Tooltip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let c = t.colors;
-        div()
-            .px(Theme::space(2))
-            .py(px(3.0))
-            .rounded(px(t.radius.sm))
-            .border_1()
-            .border_color(c.line)
-            .bg(c.surface_rail)
-            .text_size(px(t.size.caption))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(c.ink)
-            .shadow_md()
-            .child(self.text.clone())
-    }
 }
 
 #[cfg(test)]

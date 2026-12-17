@@ -3,6 +3,7 @@
 //! Each command is one short-lived process over the same local cache that a desktop
 //! client would use, so it exercises the real sync engine (ADR-0005).
 
+mod app;
 mod netsim;
 
 use std::collections::HashSet;
@@ -64,6 +65,9 @@ enum Cmd {
     /// Development tools.
     #[command(subcommand)]
     Dev(DevCmd),
+    /// Make, install and run bots.
+    #[command(subcommand)]
+    App(app::AppCmd),
 }
 
 #[derive(Subcommand)]
@@ -333,11 +337,14 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::NoiseSuppressionChanged
                         | ClientEvent::ShareChanged
                         | ClientEvent::ShareFrame { .. }
+                        | ClientEvent::ScheduledChanged { .. }
                         | ClientEvent::RingChanged { .. }
                         | ClientEvent::DeclinesChanged { .. }
                         | ClientEvent::CustomEmojiChanged { .. }
                         | ClientEvent::StickersChanged(_)
                         | ClientEvent::TypingChanged { .. }
+                        | ClientEvent::InteractionsChanged { .. }
+                        | ClientEvent::WidgetsChanged { .. }
                         // The channel's own messages only: replies in threads aren't tailed.
                         | ClientEvent::ThreadChanged { .. },
                     ) => false,
@@ -386,6 +393,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Dev(DevCmd::Netsim { listen, preset }) => {
             netsim_prompt(&cli.server, *listen, preset).await?
         }
+        Cmd::App(cmd) => return run_app(&cli, cmd, wait).await,
         Cmd::Logout => match ClientHandle::restore(config(&cli)?).await? {
             Some(c) => {
                 c.logout().await?;
@@ -393,6 +401,41 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             }
             None => println!("not logged in"),
         },
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn run_app(cli: &Cli, cmd: &app::AppCmd, wait: Duration) -> Result<ExitCode> {
+    match cmd {
+        app::AppCmd::New { name, dir, sdk } => {
+            let dir = dir.clone().unwrap_or_else(|| PathBuf::from(name));
+            let sdk = match sdk {
+                Some(path) => app::scaffold::Sdk::Path(
+                    path.canonicalize()
+                        .with_context(|| format!("no SDK at {}", path.display()))?,
+                ),
+                None => app::scaffold::Sdk::default_for_this_build(),
+            };
+            app::scaffold::new_project(&dir, name, &sdk)?;
+            println!("made {} in {}", name, dir.display());
+            println!(
+                "next: cd {} && yapp-cli app install \"<workspace>\"",
+                dir.display()
+            );
+        }
+        app::AppCmd::Install { workspace, dir } => {
+            let c = restore(cli).await?;
+            if !wait_synced(&c, wait).await? {
+                bail!("couldn't reach {}; is the server running?", cli.server);
+            }
+            let done = app::install::install(&c, dir, workspace).await;
+            c.shutdown().await;
+            for line in done? {
+                println!("{}", terminal_safe(&line));
+            }
+            println!("next: yapp-cli app dev");
+        }
+        app::AppCmd::Dev { dir } => return app::dev::run(dir, &cli.server).await,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -541,6 +584,7 @@ mod tests {
 
     fn row(seq: i64) -> MessageView {
         MessageView {
+            components: Vec::new(),
             local_id: seq,
             id: None,
             seq: Some(Seq::try_from(seq).unwrap()),
@@ -549,6 +593,7 @@ mod tests {
                 username: "a".into(),
                 display_name: "A".into(),
                 avatar: None,
+                bot: false,
             },
             body: format!("m{seq}"),
             created_at_ms: 0,
@@ -562,6 +607,8 @@ mod tests {
             thread_root: None,
             thread_seq: None,
             thread: None,
+            poll: None,
+            silent: false,
         }
     }
 

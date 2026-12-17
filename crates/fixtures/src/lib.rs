@@ -418,6 +418,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                 LAST[(i / FIRST.len()) % LAST.len()]
             ),
             avatar: None,
+            bot: false,
         })
         .collect();
 
@@ -445,6 +446,8 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                 }
                 let ms = unix_ms(at);
                 messages.push(MessageDto {
+                    components: Vec::new(),
+                    silent: false,
                     id: MessageId::from_uuid(g.uuid_v7(ms)),
                     channel_id: ch_id,
                     seq: Some(Seq::try_from(seq).unwrap_or(Seq::ZERO)),
@@ -463,6 +466,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                     thread_root: None,
                     thread_seq: None,
                     thread: None,
+                    poll: None,
                 });
             }
             channels.push(ChannelDto {
@@ -538,6 +542,8 @@ fn add_threads(
             at += time::Duration::seconds(gap_seconds(g));
             let ms = unix_ms(at);
             messages.push(MessageDto {
+                components: Vec::new(),
+                silent: false,
                 id: MessageId::from_uuid(g.uuid_v7(ms)),
                 channel_id: channel,
                 seq: None,
@@ -556,6 +562,7 @@ fn add_threads(
                 thread_root: Some(root_id),
                 thread_seq: Some(Seq::try_from(thread_seq).unwrap_or(Seq::ZERO)),
                 thread: None,
+                poll: None,
             });
             repliers.retain(|u| u.id != author.id);
             repliers.insert(0, author.clone());

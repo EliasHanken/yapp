@@ -51,6 +51,11 @@ impl DraftStore {
         })
     }
 
+    /// Whether `text` is what's kept as `timeline`'s draft.
+    pub(crate) fn is_saved(&self, timeline: Timeline, text: &str) -> bool {
+        self.known.get(&timeline).is_some_and(|known| known == text)
+    }
+
     fn put(&mut self, timeline: Timeline, text: String) {
         if self.known.get(&timeline) == Some(&text) {
             return;
@@ -88,21 +93,33 @@ impl Shell {
         let text = text.to_owned();
         composer.draft_save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
-            let _ = this.update(cx, |this, _| this.drafts.put(timeline, text));
+            let _ = this.update(cx, |this, cx| {
+                this.drafts.put(timeline, text);
+                // "Draft saved" shows.
+                cx.notify();
+            });
         }));
         true
     }
 
-    /// Leaving `from` for `to`: save what's typed for `from`, and put `to`'s draft in the
-    /// composer.
+    /// Leaving `from` for `to`: keep `from`'s draft (its text saved, its reply and files
+    /// parked), and put `to`'s in the composer.
     pub(crate) fn swap_drafts(
         &mut self,
         from: Option<ChannelId>,
         to: ChannelId,
         cx: &mut Context<Self>,
     ) {
+        // A half-filled form goes back to text first, so its question is what's kept.
+        self.close_form(ComposeTarget::Channel, cx);
         self.composer.draft_save = None;
         self.composer.restored_draft = None;
+        if let Some(from) = from {
+            let (from, to) = (Timeline::Channel(from), Timeline::Channel(to));
+            (self.composer.model_mut()).switch(&mut self.parked_drafts, from, to);
+        }
+        // A list for what was typed there doesn't belong here.
+        self.composer.stop_suggesting(cx);
         let typed = self.composer.input.read(cx).text().to_owned();
         if let Some(from) = from {
             self.drafts.put(Timeline::Channel(from), typed.clone());
@@ -125,6 +142,7 @@ impl Shell {
         let Some(timeline) = self.timeline_of(ComposeTarget::Thread) else {
             return;
         };
+        self.close_form(ComposeTarget::Thread, cx);
         if let Some(panel) = self.thread.as_mut() {
             panel.composer.draft_save = None;
             let typed = panel.composer.input.read(cx).text().to_owned();

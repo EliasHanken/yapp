@@ -13,10 +13,12 @@ use yapp_domain::{ChannelId, ChannelName};
 
 use crate::errors;
 use crate::form;
-use crate::icons::{Icon, icon_button};
+use crate::icons::Icon;
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
+use crate::ui::button;
+use crate::ui::icon_button::icon_button;
 
 /// The longest topic, in characters (the server's limit).
 pub const MAX_TOPIC_CHARS: usize = 250;
@@ -208,8 +210,8 @@ impl Render for ChannelEditor {
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
-            .bg(c.surface_base)
-            .text_color(c.ink)
+            .bg(c.bg)
+            .text_color(c.text)
             .text_size(px(t.size.small))
             .child(form::dialog_header(
                 title,
@@ -226,7 +228,7 @@ impl Render for ChannelEditor {
             .when_some(hint, |d, (text, over)| {
                 d.child(
                     div()
-                        .text_color(if over { c.danger } else { c.ink_muted })
+                        .text_color(if over { c.danger } else { c.muted })
                         .child(text),
                 )
             })
@@ -247,12 +249,12 @@ impl Render for ChannelEditor {
                     .justify_end()
                     .gap(Theme::space(2))
                     .child(
-                        form::secondary_button("channel-editor-cancel", "Cancel", &t).on_click(
+                        button::secondary_button("channel-editor-cancel", "Cancel", &t).on_click(
                             cx.listener(|_, _, _, cx| cx.emit(ChannelEditorEvent::Dismiss)),
                         ),
                     )
                     .child(
-                        form::primary_button("channel-editor-save", button, can_save, &t)
+                        button::primary_button("channel-editor-save", button, can_save, &t)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )

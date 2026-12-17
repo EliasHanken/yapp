@@ -1,0 +1,241 @@
+//! The handler API: a [`Bot`] is a client and a table of handlers, one per command,
+//! button route and select route, plus one for every other event.
+//!
+//! ```no_run
+//! use yapp_bot::{Bot, Client, Message};
+//!
+//! # async fn run() -> yapp_bot::Result<()> {
+//! Bot::new(Client::from_env()?)
+//!     .command("hello", |i| async move {
+//!         let name = i.user().display_name.clone();
+//!         i.reply(Message::text(format!("Hello, {name}!")).button("wave", "Wave back"))
+//!             .await?;
+//!         Ok(())
+//!     })
+//!     .button("wave", |i| async move { i.reply_private("👋").await })
+//!     .run()
+//!     .await
+//! # }
+//! ```
+//!
+//! Events arrive at least once, so [`Bot::dispatch`] runs each `delivery_id` once
+//! (remembered for ten minutes) and forgets it again if its handler fails, so the
+//! server's retry runs it. An interaction nothing handles is answered privately with a
+//! short notice, so the person isn't left waiting for nothing.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
+
+use yapp_protocol::events::{Event, EventEnvelope};
+use yapp_protocol::interactions::InteractionAction;
+
+use crate::api::Client;
+use crate::dedup::Seen;
+use crate::error::Result;
+use crate::interaction::Interaction;
+use crate::message::split_custom_id;
+use crate::webhook::{WebhookRequest, WebhookVerifier};
+
+type BoxFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+type InteractionHandler = Arc<dyn Fn(Interaction) -> BoxFuture + Send + Sync>;
+type EventHandler = Arc<dyn Fn(Client, EventEnvelope) -> BoxFuture + Send + Sync>;
+
+/// What the bot answers to an interaction no handler takes.
+pub const UNHANDLED: &str = "Sorry, this bot doesn't know how to do that.";
+
+/// A bot: its client and its handlers.
+pub struct Bot {
+    client: Client,
+    commands: HashMap<String, InteractionHandler>,
+    buttons: HashMap<String, InteractionHandler>,
+    selects: HashMap<String, InteractionHandler>,
+    events: Option<EventHandler>,
+    seen: Mutex<Seen>,
+}
+
+/// What [`Bot::dispatch`] did with an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dispatched {
+    /// A handler ran (or the default answer was sent).
+    Handled,
+    /// Its `delivery_id` was handled already: a retry or a re-send after a reconnect.
+    Duplicate,
+    /// No handler wanted it.
+    Ignored,
+}
+
+impl Bot {
+    /// A bot with no handlers yet.
+    pub fn new(client: Client) -> Bot {
+        Bot {
+            client,
+            commands: HashMap::new(),
+            buttons: HashMap::new(),
+            selects: HashMap::new(),
+            events: None,
+            seen: Mutex::new(Seen::default()),
+        }
+    }
+
+    /// Handle `/name` (declared in the manifest's `[[commands]]`).
+    pub fn command<F, Fut>(mut self, name: &str, handler: F) -> Bot
+    where
+        F: Fn(Interaction) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.commands.insert(name.to_owned(), boxed(handler));
+        self
+    }
+
+    /// Handle buttons whose `custom_id` is `route` or `route:data`, on the bot's messages
+    /// and in its widgets alike.
+    pub fn button<F, Fut>(mut self, route: &str, handler: F) -> Bot
+    where
+        F: Fn(Interaction) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.buttons.insert(route.to_owned(), boxed(handler));
+        self
+    }
+
+    /// Handle selects whose `custom_id` is `route` or `route:data`.
+    pub fn select<F, Fut>(mut self, route: &str, handler: F) -> Bot
+    where
+        F: Fn(Interaction) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.selects.insert(route.to_owned(), boxed(handler));
+        self
+    }
+
+    /// Handle every other event: messages, reactions, members joining, the app being
+    /// installed, and interactions no route above takes (answer those through
+    /// [`Client::answer`]).
+    pub fn on_event<F, Fut>(mut self, handler: F) -> Bot
+    where
+        F: Fn(Client, EventEnvelope) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.events = Some(Arc::new(move |c, e| Box::pin(handler(c, e))));
+        self
+    }
+
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// Run the bot on the bot gateway until its token stops working. See
+    /// [`crate::gateway`].
+    pub async fn run(self) -> Result<()> {
+        crate::gateway::run(Arc::new(self), crate::gateway::Options::default()).await
+    }
+
+    /// Give `event` to its handler, once per `delivery_id`.
+    pub async fn dispatch(&self, event: EventEnvelope) -> Result<Dispatched> {
+        let id = event.delivery_id;
+        if !self.seen().first_time(id, Instant::now()) {
+            return Ok(Dispatched::Duplicate);
+        }
+        let result = self.route(event).await;
+        if result.is_err() {
+            self.seen().forget(id);
+        }
+        result
+    }
+
+    /// Check a webhook, then dispatch its event. The answer is the HTTP status to reply
+    /// with: `200` once handled (or a duplicate), `401` or `400` when it isn't genuine,
+    /// `500` when its handler failed, so the server tries again later.
+    pub async fn handle_webhook(
+        &self,
+        verifier: &WebhookVerifier,
+        request: &WebhookRequest<'_>,
+    ) -> u16 {
+        let event = match verifier.verify(request) {
+            Ok(event) => event,
+            Err(e) => {
+                tracing::warn!(error = %e, "refused a webhook");
+                return e.status();
+            }
+        };
+        let (id, kind) = (event.delivery_id, event.event.type_name());
+        match self.dispatch(event).await {
+            Ok(_) => 200,
+            Err(e) => {
+                tracing::warn!(delivery = %id, kind, error = %e, "a handler failed");
+                500
+            }
+        }
+    }
+
+    async fn route(&self, event: EventEnvelope) -> Result<Dispatched> {
+        let Event::Interaction(data) = &event.event else {
+            return self.fallback(event).await;
+        };
+        let handler = match &data.action {
+            InteractionAction::Command { name, .. } => self.commands.get(name),
+            InteractionAction::Button { custom_id, .. }
+            | InteractionAction::WidgetButton { custom_id, .. } => {
+                self.buttons.get(split_custom_id(custom_id).0)
+            }
+            InteractionAction::Select { custom_id, .. } => {
+                self.selects.get(split_custom_id(custom_id).0)
+            }
+        };
+        match handler {
+            Some(handler) => {
+                let Event::Interaction(data) = event.event else {
+                    unreachable!("matched above")
+                };
+                handler(Interaction::new(data, self.client.clone())).await?;
+                Ok(Dispatched::Handled)
+            }
+            None if self.events.is_some() => self.fallback(event).await,
+            None => {
+                let Event::Interaction(data) = event.event else {
+                    unreachable!("matched above")
+                };
+                Interaction::new(data, self.client.clone())
+                    .reply_private(UNHANDLED)
+                    .await?;
+                Ok(Dispatched::Handled)
+            }
+        }
+    }
+
+    async fn fallback(&self, event: EventEnvelope) -> Result<Dispatched> {
+        match &self.events {
+            Some(handler) => {
+                handler(self.client.clone(), event).await?;
+                Ok(Dispatched::Handled)
+            }
+            None => Ok(Dispatched::Ignored),
+        }
+    }
+
+    fn seen(&self) -> std::sync::MutexGuard<'_, Seen> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl std::fmt::Debug for Bot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Bot")
+            .field("client", &self.client)
+            .field("commands", &self.commands.keys().collect::<Vec<_>>())
+            .field("buttons", &self.buttons.keys().collect::<Vec<_>>())
+            .field("selects", &self.selects.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+fn boxed<F, Fut>(handler: F) -> InteractionHandler
+where
+    F: Fn(Interaction) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<()>> + Send + 'static,
+{
+    Arc::new(move |i| Box::pin(handler(i)))
+}

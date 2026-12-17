@@ -1,0 +1,19 @@
+{
+  "d": {
+    "interaction_id": "01900000-0000-7000-8000-000000000046",
+    "message": {
+      "author": {
+        "bot": true,
+        "display_name": "Poll",
+        "id": "01900000-0000-7000-8000-00000000001e",
+        "username": "poll-bot"
+      },
+      "body": "Only you can see this",
+      "channel_id": "01900000-0000-7000-8000-00000000000a",
+      "client_message_id": "01900000-0000-7000-8000-000000000046",
+      "created_at": "2026-12-16T10:15:31Z",
+      "id": "01900000-0000-7000-8000-000000000028"
+    }
+  },
+  "t": "message.ephemeral"
+}

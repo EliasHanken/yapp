@@ -10,15 +10,16 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
     prelude::FluentBuilder as _, px,
 };
+use yapp_client_core::composer::{Attached, Attachment};
 use yapp_client_core::error::ClientError;
 use yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE;
 use yapp_protocol::http::AttachmentDto;
 
-use crate::form;
-use crate::icons::{Icon, icon, icon_button};
+use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::text_input::PastedFile;
 use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
 
 /// The largest an inline image is drawn; smaller images keep their size.
 pub const IMAGE_MAX_W: f32 = 360.0;
@@ -101,17 +102,16 @@ fn web_ready(image: &Image) -> (ImageFormat, Cow<'_, [u8]>) {
     }
 }
 
-/// A file waiting to go with the next message. A pasted image is written to a
-/// temporary folder of its own, removed when this is dropped (sent, removed from the
-/// composer, or abandoned).
+/// A file on its way into the draft. A pasted image is written to a temporary folder
+/// of its own, kept (in the shell's `pasted`) until it's sent or taken off the draft.
 pub struct PendingFile {
     pub path: PathBuf,
-    _temp: Option<tempfile::TempDir>,
+    temp: Option<tempfile::TempDir>,
 }
 
 impl PendingFile {
     fn on_disk(path: PathBuf) -> Self {
-        PendingFile { path, _temp: None }
+        PendingFile { path, temp: None }
     }
 
     /// Write pasted image data to a temporary file named like a screenshot.
@@ -122,7 +122,7 @@ impl PendingFile {
         std::fs::write(&path, &bytes)?;
         Ok(PendingFile {
             path,
-            _temp: Some(dir),
+            temp: Some(dir),
         })
     }
 
@@ -131,6 +131,17 @@ impl PendingFile {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default()
+    }
+
+    /// As the draft holds it.
+    fn attachment(&self) -> Attachment {
+        let name = self.name();
+        Attachment {
+            path: self.path.clone(),
+            bytes: std::fs::metadata(&self.path).map_or(0, |m| m.len()),
+            image: looks_like_image(&name),
+            name,
+        }
     }
 }
 
@@ -222,17 +233,41 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         for file in files {
-            if self.pending_files.len() >= MAX_ATTACHMENTS_PER_MESSAGE {
-                self.show_problem(format!(
-                    "A message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
-                ));
-                break;
-            }
-            if !self.pending_files.iter().any(|f| f.path == file.path) {
-                self.pending_files.push(file);
+            let draft = self.composer.model_mut();
+            match draft.attach(file.attachment(), MAX_ATTACHMENTS_PER_MESSAGE) {
+                Attached::Added => {
+                    if let Some(temp) = file.temp {
+                        self.pasted.insert(file.path, temp);
+                    }
+                }
+                Attached::AlreadyThere => {}
+                Attached::Full => {
+                    self.show_problem(format!(
+                        "A message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
+                    ));
+                    break;
+                }
             }
         }
         cx.notify();
+    }
+
+    /// Take the draft's file at `index` off it.
+    pub(crate) fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.sending {
+            return;
+        }
+        if let Some(file) = self.composer.model_mut().detach(index) {
+            self.forget_pasted(&[file.path]);
+            cx.notify();
+        }
+    }
+
+    /// These files are gone from their draft (sent): a pasted one's copy goes too.
+    pub(crate) fn forget_pasted(&mut self, paths: &[PathBuf]) {
+        for path in paths {
+            self.pasted.remove(path);
+        }
     }
 
     fn show_composer_error(&mut self, message: String, cx: &mut Context<Self>) {
@@ -355,7 +390,7 @@ impl Shell {
                     .child(
                         div().absolute().top(px(6.0)).left(px(6.0)).child(
                             icon_button(("remove-file", i), Icon::Delete, "Remove file", &t)
-                                .bg(c.surface_base)
+                                .bg(c.bg)
                                 .border_color(c.line)
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.toggle_removed(id, cx)),
@@ -385,14 +420,14 @@ impl Shell {
                         .flex()
                         .gap(px(3.0))
                         .text_size(px(t.size.caption))
-                        .text_color(c.ink_muted)
+                        .text_color(c.muted)
                         .child(format!("{what} will be removed when you save ·"))
                         .child(
                             div()
                                 .id("undo-remove")
                                 .role(Role::Button)
                                 .tab_stop(true)
-                                .text_color(c.accent)
+                                .text_color(c.accent_text)
                                 .cursor_pointer()
                                 .hover(|s| s.underline())
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -444,10 +479,13 @@ impl Shell {
             .id(SharedString::from(format!("att-{id}")))
             .w(px(w))
             .h(px(h))
+            // A preview card: rounded, a hairline frame, a backdrop while it loads.
             .when(framed, |d| {
                 d.rounded(px(t.radius.md))
                     .overflow_hidden()
-                    .bg(c.surface_hover)
+                    .border_1()
+                    .border_color(c.line)
+                    .bg(c.hover)
             })
             .cursor_pointer();
         match (self.local_file(file, cx), self.local_files.get(&id)) {
@@ -473,7 +511,7 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .text_size(px(t.size.caption))
-                .text_color(c.ink_muted)
+                .text_color(c.muted)
                 .child("Couldn't load · click to retry")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.local_files.remove(&id);
@@ -497,7 +535,18 @@ impl Shell {
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
-            .child(icon(Icon::File, 24.0, c.ink_muted))
+            .bg(c.panel)
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(36.0))
+                    .rounded(px(t.radius.sm))
+                    .bg(c.hover)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(Icon::File, 18.0, c.muted)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -513,7 +562,7 @@ impl Shell {
                     .child(
                         div()
                             .text_size(px(t.size.caption))
-                            .text_color(c.ink_muted)
+                            .text_color(c.muted)
                             .child(format_size(file.size)),
                     ),
             )
@@ -529,53 +578,109 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The files waiting to go with the next message, each removable.
+    /// The draft's files as cards: a thumbnail (or a file icon), the name and size, and
+    /// a way to take each off.
     pub(crate) fn render_pending_files(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
         let sending = self.sending;
         div()
+            .id("draft-files")
+            .role(Role::List)
+            .aria_label("Files to send")
             .flex()
             .flex_wrap()
+            .items_center()
             .gap(Theme::space(2))
-            .pb(Theme::space(2))
-            .children(self.pending_files.iter().enumerate().map(|(i, file)| {
-                let name = file.name();
-                let thumbnail = looks_like_image(&name).then(|| {
-                    img(file.path.clone())
-                        .size(px(28.0))
-                        .rounded(px(t.radius.sm))
-                        .object_fit(ObjectFit::Cover)
-                });
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(2))
-                    .px(Theme::space(2))
-                    .py(px(2.0))
-                    .rounded(px(t.radius.sm))
-                    .bg(c.surface_hover)
-                    .text_size(px(t.size.small))
-                    .children(thumbnail)
-                    .child(div().max_w(px(220.0)).truncate().child(name))
-                    .when(!sending, |d| {
-                        d.child(
-                            form::link(("pending-remove", i), "×", c.ink_muted, &t)
-                                .aria_label("Remove file")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if i < this.pending_files.len() {
-                                        this.pending_files.remove(i);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                    })
-            }))
+            .px(Theme::space(3))
+            .pb(px(10.0))
+            .children(
+                self.composer
+                    .model()
+                    .attachments()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, file)| {
+                        let picture = if file.image {
+                            img(file.path.clone())
+                                .size(px(34.0))
+                                .rounded(px(t.radius.sm))
+                                .object_fit(ObjectFit::Cover)
+                                .into_any_element()
+                        } else {
+                            div()
+                                .size(px(34.0))
+                                .flex_none()
+                                .rounded(px(t.radius.sm))
+                                .bg(c.hover)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon(Icon::File, 16.0, c.soft))
+                                .into_any_element()
+                        };
+                        div()
+                            .id(("draft-file", i))
+                            .role(Role::ListItem)
+                            .aria_label(SharedString::from(format!(
+                                "{}, {}",
+                                file.name,
+                                format_size(file.bytes)
+                            )))
+                            .group("draft-file")
+                            .w(px(196.0))
+                            .flex()
+                            .items_center()
+                            .gap(Theme::space(2))
+                            .pl(px(5.0))
+                            .pr(px(4.0))
+                            .py(px(5.0))
+                            .rounded(px(t.radius.md))
+                            .border_1()
+                            .border_color(c.line)
+                            .bg(c.bg)
+                            .child(picture)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(t.size.small))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(file.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(t.size.caption - 0.5))
+                                            .text_color(c.muted)
+                                            .child(format_size(file.bytes)),
+                                    ),
+                            )
+                            .when(!sending, |d| {
+                                d.child(
+                                    icon_button(
+                                        ("draft-file-remove", i),
+                                        Icon::Close,
+                                        "Remove file",
+                                        &t,
+                                    )
+                                    .size(px(22.0))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| this.remove_attachment(i, cx),
+                                    )),
+                                )
+                            })
+                    }),
+            )
             .when(sending, |d| {
                 d.child(
                     div()
                         .text_size(px(t.size.small))
-                        .text_color(c.ink_muted)
+                        .text_color(c.muted)
                         .child("Sending…"),
                 )
             })

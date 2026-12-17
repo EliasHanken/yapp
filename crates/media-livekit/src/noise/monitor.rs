@@ -18,6 +18,9 @@
 //! audio threads. Playback keeps it short ([`MAX_BEHIND_MS`]), so you hear yourself
 //! about when you speak: a monitor, not an echo. Neither audio side allocates or locks.
 //!
+//! [`meter`] is the same chain without speakers: the Voice page's level meter, which
+//! shows what others would hear (issue #150).
+//!
 //! The added delay is: up to a frame (10 ms) gathered before the chain runs, the
 //! chain's own, and the queue. Strong's own is 40 ms: DFN3's 30 ms and a frame on its
 //! thread, which a call adds too. `the_added_delay_stays_low` measures it.
@@ -155,6 +158,23 @@ fn build(
         max_behind: (speaker_rate * MAX_BEHIND_MS / 1_000) as usize,
     };
     Ok((monitor, feed, playback))
+}
+
+/// The chain for a level meter alone: what a call would send from a microphone at
+/// `mic_rate`, starting with `preset`, without speakers. The feed's
+/// [`MonitorFeed::hear`] gives the level; what it would play is dropped.
+pub fn meter(preset: NoiseSuppression, mic_rate: u32) -> Result<(Monitor, MonitorFeed), String> {
+    meter_from(preset, mic_rate, CaptureNoise::new(true))
+}
+
+fn meter_from(
+    preset: NoiseSuppression,
+    mic_rate: u32,
+    pair: (CaptureNoise, NoiseControl),
+) -> Result<(Monitor, MonitorFeed), String> {
+    // Nothing takes from the queue, so once full what comes out of the chain is dropped.
+    let (monitor, feed, _nothing_plays) = build(preset, mic_rate, mic_rate, pair)?;
+    Ok((monitor, feed))
 }
 
 impl Monitor {
@@ -487,6 +507,71 @@ mod tests {
         assert!(
             loudest_heard < loudest_said / 4.0,
             "{loudest_heard} vs {loudest_said}"
+        );
+    }
+
+    /// Stationary noise, the same every run: `seconds` at `rate`, peaking at `peak`
+    /// (0 to 1), as a microphone gives it.
+    fn hiss(seconds: f32, rate: u32, peak: f32) -> Vec<f32> {
+        let mut state: u32 = 0x2545_f491;
+        (0..(seconds * rate as f32) as usize)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 8) as f32 / (1u32 << 24) as f32 * 2.0 * peak - peak
+            })
+            .collect()
+    }
+
+    /// The loudest level `feed` shows for `audio` after its first `settle` seconds, fed
+    /// in 10 ms blocks at `rate`.
+    fn shown_after(feed: &mut MonitorFeed, audio: &[f32], rate: u32, settle: f32) -> f32 {
+        let block = (rate / 100) as usize;
+        let skip = (settle * 100.0) as usize;
+        audio
+            .chunks(block)
+            .enumerate()
+            .map(|(k, chunk)| (k, feed.hear(chunk, 1)))
+            .filter(|(k, _)| *k >= skip)
+            .fold(0.0, |m, (_, level)| m.max(level))
+    }
+
+    #[test]
+    fn a_meter_shows_what_the_chain_leaves_of_steady_noise() {
+        // A microphone at the rate the test prefers, and a headset's.
+        for rate in [48_000, 16_000] {
+            let noise = hiss(3.0, rate, 0.03);
+            let shown_db = |preset| {
+                let clock = TestClock::still();
+                let (processor, control) = CaptureNoise::with_clock(true, clock.clone());
+                control.offer_dfn3(Ok(offloaded_dfn3(clock)));
+                let (_monitor, mut feed) = meter_from(preset, rate, (processor, control)).unwrap();
+                // After the suppressors have learnt the noise, as in a quiet room.
+                let shown = shown_after(&mut feed, &noise, rate, 2.0);
+                20.0 * (shown / 0.03).log10()
+            };
+            let (off, standard, strong) = (shown_db(Off), shown_db(Standard), shown_db(Strong));
+            eprintln!(
+                "{rate} Hz, steady noise: Off {off:.1} dB, Standard {standard:.1} dB, Strong {strong:.1} dB"
+            );
+            assert!(
+                standard <= -3.0,
+                "Standard takes some out: {standard:.1} dB"
+            );
+            assert!(strong <= -15.0, "Strong takes most out: {strong:.1} dB");
+            assert!(strong < standard && standard < off);
+        }
+    }
+
+    #[test]
+    fn a_meter_needs_no_speakers_at_any_rate_a_microphone_runs_at() {
+        for rate in [8_000, 16_000, 44_100, 48_000, 96_000] {
+            let pair = CaptureNoise::with_clock(true, TestClock::still());
+            assert!(meter_from(Off, rate, pair).is_ok(), "{rate} Hz");
+        }
+        let pair = CaptureNoise::with_clock(true, TestClock::still());
+        assert!(
+            meter_from(Off, 22_050, pair).is_err(),
+            "not whole 10 ms frames"
         );
     }
 

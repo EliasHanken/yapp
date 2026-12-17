@@ -28,6 +28,7 @@ fn user(name: &str) -> UserDto {
         username: name.into(),
         display_name: name.into(),
         avatar: None,
+        bot: false,
     }
 }
 
@@ -37,6 +38,7 @@ fn seq(n: i64) -> Seq {
 
 fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
     MessageDto {
+        components: Vec::new(),
         id: MessageId::new(),
         channel_id: ch,
         seq: Some(seq(n)),
@@ -55,6 +57,8 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
         thread_root: None,
         thread_seq: None,
         thread: None,
+        poll: None,
+        silent: false,
     }
 }
 
@@ -108,6 +112,33 @@ async fn apply_is_idempotent() {
     assert_eq!(d1.inserted, 10);
     assert_eq!(d2.inserted, 0);
     assert_eq!(f.cache.open_channel(f.x).unwrap().len(), 10);
+}
+
+#[tokio::test]
+async fn a_bot_stays_a_bot_in_the_cache() {
+    let f = fixture().await;
+    let bot = UserDto {
+        bot: true,
+        ..user("poll-bot")
+    };
+    let person = user("a");
+    let asked = msg(f.x, 1, &bot, "Lunch? Pizza or sushi");
+    let mut answer = msg(f.x, 2, &person, "pizza");
+    answer.reply_to = Some(yapp_protocol::http::ReplyRef {
+        id: asked.id,
+        seq: asked.seq,
+        thread_seq: None,
+    });
+    f.cache.apply_messages(vec![asked, answer]).await.unwrap();
+    let rows = f.cache.open_channel(f.x).unwrap().rows(0..2).unwrap();
+    assert_eq!(
+        rows.iter().map(|m| m.author.bot).collect::<Vec<_>>(),
+        [true, false]
+    );
+    let quoted = rows[1].reply_to.as_ref().unwrap().held.as_ref().unwrap();
+    assert!(quoted.author.bot, "quoted, still a bot");
+    assert_eq!(f.cache.user(bot.id).unwrap().unwrap(), bot);
+    assert!(!f.cache.user(person.id).unwrap().unwrap().bot);
 }
 
 #[tokio::test]
@@ -590,6 +621,11 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              ALTER TABLE messages DROP COLUMN thread_root;
              ALTER TABLE messages DROP COLUMN thread_seq;
              ALTER TABLE outbox DROP COLUMN thread_root;
+             ALTER TABLE messages DROP COLUMN components;
+             ALTER TABLE messages DROP COLUMN poll;
+             ALTER TABLE messages DROP COLUMN poll_rev;
+             ALTER TABLE messages DROP COLUMN silent;
+             ALTER TABLE users DROP COLUMN bot;
              PRAGMA user_version = 16;",
         )
         .unwrap();
@@ -696,7 +732,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 19);
+    assert_eq!(version, 23);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -829,7 +865,12 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              ALTER TABLE messages DROP COLUMN reply_to_seq;
              ALTER TABLE messages DROP COLUMN gif;
              ALTER TABLE messages DROP COLUMN call;
+             ALTER TABLE messages DROP COLUMN components;
+             ALTER TABLE messages DROP COLUMN poll;
+             ALTER TABLE messages DROP COLUMN poll_rev;
+             ALTER TABLE messages DROP COLUMN silent;
              DROP TABLE prefs;
+             ALTER TABLE users DROP COLUMN bot;
              ALTER TABLE users DROP COLUMN avatar_id;
              ALTER TABLE messages DROP COLUMN edited_at_ms;
              ALTER TABLE messages DROP COLUMN deleted;
@@ -957,6 +998,7 @@ async fn an_older_reaction_frame_cant_undo_a_newer_one_and_edits_keep_reactions(
     assert_eq!(shown(&f.cache), vec![(2, true)]);
 
     let edited = MessageDto {
+        components: Vec::new(),
         body: "pizza!".into(),
         rev: 3,
         edited_at: Some(datetime!(2026-12-14 05:00:00 UTC)),
@@ -993,6 +1035,7 @@ async fn reactions_and_edits_arriving_out_of_order_both_land() {
         added: true,
     };
     let edit = |rev, body: &str| MessageDto {
+        components: Vec::new(),
         body: body.into(),
         rev,
         edited_at: Some(datetime!(2026-12-14 05:00:00 UTC)),
@@ -1050,12 +1093,14 @@ async fn a_newer_copy_with_no_reactions_clears_held_ones() {
         me: false,
     };
     let held = MessageDto {
+        components: Vec::new(),
         rev: 2,
         reactions: Some(vec![wave]),
         ..m.clone()
     };
     f.cache.apply_messages(vec![held]).await.unwrap();
     let newer = MessageDto {
+        components: Vec::new(),
         rev: 3,
         reactions: Some(Vec::new()),
         ..m.clone()
@@ -1162,4 +1207,103 @@ async fn mentions_sent_in_the_same_millisecond_keep_the_order_they_were_sent() {
         .map(|m| m.message.body)
         .collect();
     assert_eq!(newest_first, ["@me, look", "hey @me"]);
+}
+
+/// Polls (#161) are versioned apart from the text; a shared copy keeps your picks; a
+/// late, older change is ignored; a deleted message's poll goes.
+#[tokio::test]
+async fn a_poll_keeps_your_picks_and_its_newest_counts() {
+    use yapp_domain::{PollChoice, PollOptionId};
+    use yapp_protocol::polls::{PollChange, PollDto, PollOptionDto, VoteDto};
+    let f = fixture().await;
+    let (pizza, sushi) = (PollOptionId::new(), PollOptionId::new());
+    let poll = |votes: [u32; 2], mine: Option<Vec<PollOptionId>>| PollDto {
+        options: [pizza, sushi]
+            .iter()
+            .zip(votes)
+            .map(|(id, votes)| PollOptionDto {
+                id: *id,
+                text: "o".into(),
+                votes,
+            })
+            .collect(),
+        choice: PollChoice::One,
+        ends_at: None,
+        closed: false,
+        voters: votes.iter().sum(),
+        mine,
+    };
+    let m = MessageDto {
+        poll: Some(poll([0, 0], None)),
+        ..msg(f.x, 1, &f.me, "Lunch?")
+    };
+    f.cache.apply_messages(vec![m.clone()]).await.unwrap();
+    let shown = |cache: &Cache| {
+        let v = cache.open_channel(f.x).unwrap();
+        let p = v.rows(0..1).unwrap()[0].poll.clone().unwrap();
+        (
+            p.options.iter().map(|o| o.votes).collect::<Vec<_>>(),
+            p.mine,
+        )
+    };
+    assert_eq!(
+        shown(&f.cache),
+        (vec![0, 0], Some(vec![])),
+        "none of yours yet"
+    );
+
+    let change = |rev, votes, vote: Option<VoteDto>| PollChange {
+        channel_id: f.x,
+        message_id: m.id,
+        rev,
+        poll: poll(votes, None),
+        vote,
+    };
+    let mine = VoteDto {
+        user_id: f.me.id,
+        choices: vec![sushi],
+    };
+    let changed = f
+        .cache
+        .apply_poll_change(change(3, [0, 1], Some(mine)), f.me.id);
+    assert!(changed.await.unwrap().is_some());
+    assert_eq!(shown(&f.cache), (vec![0, 1], Some(vec![sushi])));
+    let theirs = VoteDto {
+        user_id: UserId::new(),
+        choices: vec![pizza],
+    };
+    f.cache
+        .apply_poll_change(change(4, [1, 1], Some(theirs.clone())), f.me.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        shown(&f.cache),
+        (vec![1, 1], Some(vec![sushi])),
+        "still yours"
+    );
+    let late = f
+        .cache
+        .apply_poll_change(change(2, [9, 9], Some(theirs)), f.me.id);
+    assert!(late.await.unwrap().is_none(), "late and older: ignored");
+
+    // An edit of the text at rev 5, shared (no picks): the picks stay.
+    let edited = MessageDto {
+        body: "Lunch at 1?".into(),
+        rev: 5,
+        poll: Some(poll([1, 1], None)),
+        ..m.clone()
+    };
+    f.cache.apply_messages(vec![edited]).await.unwrap();
+    assert_eq!(shown(&f.cache), (vec![1, 1], Some(vec![sushi])));
+
+    let deleted = MessageDto {
+        body: String::new(),
+        deleted: true,
+        rev: 6,
+        poll: None,
+        ..m
+    };
+    f.cache.apply_messages(vec![deleted]).await.unwrap();
+    let v = f.cache.open_channel(f.x).unwrap();
+    assert!(v.is_empty() || v.rows(0..1).unwrap()[0].poll.is_none());
 }
