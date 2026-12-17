@@ -184,10 +184,14 @@ async fn ten_thousand_events_for_a_dead_bot_stay_bounded_and_hold_up_no_one(pool
         dead_letters, 3,
         "each new event went straight to dead letters"
     );
-    let tried = c.installation(&alice, dead.installation.id).await;
-    assert_eq!(
-        tried.last_delivery.and_then(|d| d.error).as_deref(),
-        Some("couldn't connect"),
-        "its admins can see why"
-    );
+    let deadline = Instant::now() + hooks::PATIENCE;
+    let why = loop {
+        let tried = c.installation(&alice, dead.installation.id).await;
+        if let Some(why) = tried.last_delivery.and_then(|d| d.error) {
+            break why;
+        }
+        assert!(Instant::now() < deadline, "a failed attempt recorded");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(why, "couldn't connect", "its admins can see why");
 }

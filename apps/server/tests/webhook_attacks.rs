@@ -205,11 +205,10 @@ async fn a_webhook_to_a_local_private_or_metadata_address_is_never_connected_to(
     }
     for (address, id) in installations {
         let tried = c.last_delivery(&alice, id).await;
+        // The guard's own words: an address that merely failed to connect would say
+        // "couldn't connect" or "timed out".
         let why = tried.error.unwrap_or_default();
-        assert!(
-            why.starts_with("refused") || why == "couldn't connect",
-            "{address}: {why}"
-        );
+        assert!(why.starts_with("refused: "), "{address}: {why}");
     }
     assert_eq!(*connections.lock().unwrap(), 0, "nothing reached 127.0.0.1");
 }
