@@ -30,5 +30,15 @@ pg_dump --format=custom --compress=0 --no-owner --no-privileges --dbname="$db" \
     > "$stage/db.dump"
 
 cd "$stage"
-borg create --compression zstd,6 --stats \
-    "::yapp-{utcnow:%Y-%m-%dT%H%M}" db.dump "$data"
+# objects/incoming holds uploads still arriving (the server's storage.rs stages them
+# there): not files yet, so left out. Borg exits 1 for warnings, such as a file that
+# changed while it was read, and still commits the archive; 2 and up are errors
+# (https://borgbackup.readthedocs.io/en/stable/usage/general.html, "Return codes").
+rc=0
+borg create --compression zstd,6 --stats --exclude "$data/objects/incoming" \
+    "::yapp-{utcnow:%Y-%m-%dT%H%M}" db.dump "$data" || rc=$?
+if [ "$rc" = 1 ]; then
+    echo "warning: borg finished with warnings (above); the archive is kept" >&2
+elif [ "$rc" != 0 ]; then
+    exit "$rc"
+fi

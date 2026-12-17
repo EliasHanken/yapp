@@ -129,11 +129,37 @@ for name, text in (("deploy", deploy), ("rollback", rollback)):
         f"{name}: pre-deploy backups only in root's checked directory (T50)"
 assert "predeploy_has_no_links" in deploy and "predeploy_has_no_links" in rollback, \
     "root never trusts a pre-deploy backup with links in it"
-assert "install -o root -g root -m 0600 /dev/stdin \"$work/RELEASE\"" in deploy, "RELEASE is written by install"
+assert "install -o root -g root -m 0600 /dev/stdin \"$new_backup/RELEASE\"" in deploy, "RELEASE is written by install"
 assert "runuser -u yapp --" not in deploy, "the pre-deploy backup runs as yapp-backup, not the server's user"
+# The old pre-deploy copy goes only once the new one is complete; a re-deploy of the
+# current release keeps it; copies are kept per release, the previous one's included.
+made = deploy.index('"$scripts/backup.sh"')
+assert deploy.index('rm -rf -- "${predeploy:?}/$under"') > made and deploy.index('mv "$new_backup" "$predeploy/$under"') > made, \
+    "the old pre-deploy backup is replaced only after the new one is complete"
+for line in deploy[:made].splitlines():
+    if "rm -rf" in line and not line.lstrip().startswith("trap "):
+        assert "-name '.new.*'" in line, f"before the backup, only unfinished .new.* copies are deleted: {line.strip()}"
+assert '[ "$current" = "$dest" ]' in deploy and '! -name "$keep_previous"' in deploy, \
+    "a re-deploy keeps the backup; the previous release's copy is kept"
+assert 'backup="$predeploy/$(basename "$previous")"' in rollback, "rollback takes the copy made under the release it goes back to"
+# rollback --restore: nobody else connected, and no backup running, before anything stops.
+stop_server = rollback.index("systemctl stop yapp-server")
+assert rollback.index("pg_stat_activity") < stop_server and rollback.index("systemctl stop yapp-backup.timer yapp-backup.service") < stop_server, \
+    "rollback checks sessions and stops backups before stopping the server"
+assert "systemctl start yapp-backup.timer" in rollback, "rollback starts the backup timer again"
+# Uploads still arriving are no backup's business, and a changed file is a warning.
+backup_sh = code("../../scripts/backup.sh")
+assert "--exclude=./objects/incoming" in backup_sh and '--exclude "$data/objects/incoming"' in code("box/backup-nightly.sh"), \
+    "objects/incoming (storage.rs's staging) stays out of backups"
+assert re.search(r'root\.join\("incoming"\)', open("../../apps/server/src/storage.rs").read()) \
+    and 'data_dir.join("objects")' in open("../../apps/server/src/main.rs").read(), \
+    "the server stages uploads in <data>/objects/incoming, as the backups assume"
 release = open("../../.github/workflows/server-release.yml").read()
 assert 'chmod 0755 "$stage"' in release and "--owner=0 --group=0 --numeric-owner" in release, \
     "the release archive is root's and readable"
+# One asset per architecture setup.sh and deploy.sh support.
+for arch, runner in (("x86_64", "ubuntu-24.04"), ("aarch64", "ubuntu-24.04-arm")):
+    assert re.search(rf"- arch: {arch}\n\s+runner: {runner}\n", release), f"the release builds {arch} on {runner}"
 print("  deploy, rollback, restore, release: ok")
 
 caddy = "\n".join(l for l in open("Caddyfile").read().splitlines() if not l.lstrip().startswith("#"))

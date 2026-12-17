@@ -9,11 +9,12 @@ calls="$scratch/calls"
 : > "$calls"
 mkdir "$scratch/bin"
 # fake NAME: a command on PATH that appends its name, arguments and the Borg variables
-# it was given to $calls, and succeeds.
+# it was given to $calls, and exits with $FAKE_EXIT_<NAME> (default 0).
 fake() {
     cat > "$scratch/bin/$1" <<FAKE
 #!/usr/bin/env bash
 printf '%s|%s|rsh=%s|remote=%s|pass=%s\n' "$1" "\$*" "\${BORG_RSH:-}" "\${BORG_REMOTE_PATH:-}" "\${BORG_PASSCOMMAND:-}" >> "$calls"
+exit "\${FAKE_EXIT_$1:-0}"
 FAKE
     chmod +x "$scratch/bin/$1"
 }

@@ -3,8 +3,14 @@
 # deployment/hetzner/box/deploy.sh checks that SHA-256, copied by a person from this
 # summary, so a file swapped on the release page later doesn't deploy.
 #
+# One asset per architecture deploy.sh may ask for (`uname -m`): x86_64 for the CX23,
+# aarch64 for the ARM fallback (ADR-0017). A draft release is made first, each build
+# uploads its own asset and writes its own SHA-256 to its summary, and the release is
+# published only when every build succeeded. If a build fails, delete the draft
+# (`gh release delete server-v<version>`) before running it again.
+#
 # Started by hand only (Actions → server-release → Run workflow). Untested until its
-# first run: check the summary and the asset's name against box/deploy.sh then.
+# first run: check the summaries and the assets' names against box/deploy.sh then.
 name: server-release
 
 on:
@@ -22,10 +28,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build and publish the server
-    # The same Ubuntu as the server (ADR-0017), so the binary links the same glibc.
+  draft:
+    name: Draft the release
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Check the version, and make a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
+            || { echo "a version looks like 0.0.2" >&2; exit 1; }
+          gh release create "server-v$VERSION" --draft --prerelease \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Server $VERSION" \
+            --notes "The YAPP server for deployment/hetzner. Each asset's SHA-256 is in its build's summary in the workflow run: copy it from there, not from this page."
+
+  build:
+    name: Build (${{ matrix.arch }})
+    needs: draft
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # The same Ubuntu as the server (ADR-0017), so the binary links the same glibc.
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     permissions:
       contents: write
@@ -33,12 +68,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the version
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
-            || { echo "a version looks like 0.0.2" >&2; exit 1; }
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup toolchain install
       - name: Build
@@ -46,12 +75,15 @@ jobs:
           # Read by the server at compile time for Settings → About (#214).
           YAPP_BUILD_COMMIT: ${{ github.sha }}
         run: cargo build --release --locked -p yapp-server
-      - name: Package
+      - name: Package and upload
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          asset="yapp-server-$VERSION-$(uname -m)-linux.tar.gz"
+          [ "$(uname -m)" = "$ARCH" ] || { echo "built on $(uname -m), expected $ARCH" >&2; exit 1; }
+          asset="yapp-server-$VERSION-$ARCH-linux.tar.gz"
           stage=$(mktemp -d)
           # mktemp makes it 0700; the archive's top directory must be readable by all.
           chmod 0755 "$stage"
@@ -64,10 +96,9 @@ jobs:
           chmod -R u=rwX,go=rX "$stage"
           tar -C "$stage" --owner=0 --group=0 --numeric-owner -czf "$asset" .
           sha=$(sha256sum "$asset" | cut -d' ' -f1)
-          echo "ASSET=$asset" >> "$GITHUB_ENV"
-          echo "SHA=$sha" >> "$GITHUB_ENV"
+          gh release upload "server-v$VERSION" "$asset" --repo "$GITHUB_REPOSITORY"
           {
-            echo "### server-v$VERSION"
+            echo "### server-v$VERSION ($ARCH)"
             echo
             echo "| Asset | SHA-256 |"
             echo "|---|---|"
@@ -75,12 +106,17 @@ jobs:
             echo
             echo "Deploy: \`sudo /opt/yapp/current/deployment/hetzner/box/deploy.sh server-v$VERSION $sha\`"
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Publish
+
+  publish:
+    name: Publish the release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Publish (still a pre-release)
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
-        run: |
-          gh release create "server-v$VERSION" "$ASSET" \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Server $VERSION" \
-            --notes "The YAPP server for deployment/hetzner. SHA-256 of $ASSET: $SHA (also in the workflow run's summary)."
+        run: gh release edit "server-v$VERSION" --draft=false --repo "$GITHUB_REPOSITORY"

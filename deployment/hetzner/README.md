@@ -320,7 +320,10 @@ database. The team's data must go in **before** that, while the database is stil
   `deploy.sh` took just before. That backup records which release it was made under,
   and the rollback refuses one that doesn't match the release it goes back to.
   Messages sent between the deploy and the rollback are only in the kept copies.
-  Pre-deploy backups live in `/var/lib/yapp-predeploy/` (root's only).
+  Pre-deploy backups live in `/var/lib/yapp-predeploy/<release they were made under>` (root's
+  only); the newest and the previous release's are kept, and a re-deploy of the current
+  release keeps them as they are. The rollback refuses while anyone but the server or the
+  backup is connected to the database, and pauses the nightly backup while it runs.
 - **The server is gone:** create a new one (steps 3–5), give it a backup key added
   append-only (8.3, with the new server's key in place of `yapp-restore`'s), and restore
   last night's archive (8.4). Up to a day of messages is lost (T49).
@@ -377,5 +380,9 @@ Each of these is an assumption in the files above, not a checked fact:
    the packaged unit; the `{args[0]}` snippet syntax; that the `regexp` log filter also
    covers request URIs in Caddy's error logs (the default logger);
    `caddy validate` on the Caddyfile (`check.sh` runs it where Caddy is installed).
-8. GitHub: on the release workflow's first run, that its asset name matches `deploy.sh`
-   (`yapp-server-<version>-x86_64-linux.tar.gz`).
+8. GitHub: on the release workflow's first run, that its asset names match `deploy.sh`
+   (`yapp-server-<version>-x86_64-linux.tar.gz` and `…-aarch64-linux.tar.gz`), and that
+   the server builds on the `ubuntu-24.04-arm` runner.
+9. systemd: that units in `/etc/systemd/system` can't be masked (so `rollback.sh` stops
+   the backup timer instead). Borg: `--exclude` on an absolute path matches the archived
+   path without its leading `/`.

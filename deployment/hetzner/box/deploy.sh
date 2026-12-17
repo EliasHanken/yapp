@@ -27,6 +27,8 @@ arch=$(uname -m)
 asset="yapp-server-${tag#server-v}-$arch-linux.tar.gz"
 dest="$releases/$tag"
 current=$(readlink /opt/yapp/current 2>/dev/null || true)
+tmp='' new_backup=''
+trap 'rm -rf ${tmp:+"$tmp"} ${new_backup:+"$new_backup"}' EXIT
 
 if [ -d "$dest" ]; then
     # Already here from an earlier run: only if it was unpacked from the same bytes.
@@ -37,7 +39,6 @@ else
     # Unpacked next to its final place and moved in only when complete, so a failed
     # run never leaves a half-unpacked release that a later run would trust.
     tmp=$(mktemp -d "$releases/.incoming.XXXXXX")
-    trap 'rm -rf "$tmp"' EXIT
     echo "==> download $asset"
     curl -fsSL -o "$tmp/$asset" "https://github.com/$repo/releases/download/$tag/$asset"
     echo "$want  $tmp/$asset" | sha256sum -c --quiet \
@@ -57,14 +58,21 @@ fi
 # rollback never restores an older copy. A failed backup stops the deploy.
 tables=$(runuser -u postgres -- psql -d yapp -tAc \
     "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'")
-if [ "$tables" != 0 ]; then
+if [ -n "$current" ] && [ "$current" = "$dest" ]; then
+    # Deploying the release that is already current (after a failed start, say): the
+    # database may already be migrated, so a backup now would hold the new schema.
+    # The backup from before it, made under the previous release, is kept as it is.
+    echo "==> $tag is already current: keeping the existing pre-deploy backup"
+elif [ "$tables" != 0 ]; then
     stamp=$(date -u +%Y%m%dT%H%M%SZ)
     under=${current:+$(basename "$current")}
     under=${under:-none}
+    [[ $under =~ ^(none|server-v[0-9A-Za-z.-]+)$ ]] || { echo "odd release name: $under" >&2; exit 1; }
     echo "==> backup before deploying ($stamp, made under $under)"
-    # A plain local copy on this server (the database is here anyway), kept until the
-    # next deploy: what a rollback across a migration restores. RELEASE says which
-    # release's schema it holds; box/rollback.sh restores it only into that release.
+    # A plain local copy on this server (the database is here anyway): what a rollback
+    # across a migration restores. Kept per release, in $predeploy/<release it was made
+    # under>; box/rollback.sh restores only the one named for the release it goes back
+    # to. The old copy stays until the new one is complete.
     #
     # In root's directory, which the server's process can't see or write (T50): root
     # never deletes or writes where `yapp` could plant a link. The backup itself runs as
@@ -73,16 +81,26 @@ if [ "$tables" != 0 ]; then
     # shellcheck source=predeploy.sh
     . "$(dirname "$0")/predeploy.sh"
     predeploy_dir_is_roots
-    find "$predeploy" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-    work=$(mktemp -d "$predeploy/$stamp.XXXXXX")
-    chown yapp-backup:yapp-backup "$work"
+    # Left over from an interrupted run: never a finished backup.
+    find "$predeploy" -mindepth 1 -maxdepth 1 -name '.new.*' -exec rm -rf -- {} +
+    new_backup=$(mktemp -d "$predeploy/.new.XXXXXX")
+    chown yapp-backup:yapp-backup "$new_backup"
     scripts=${current:-$dest}/scripts
     (cd / && runuser -u yapp-backup -- env DATABASE_URL='postgres:///yapp?host=/var/run/postgresql' \
-        YAPP_DATA_DIR=/var/lib/yapp/data "$scripts/backup.sh" "$work/backup")
-    chown -R root:root "$work"
-    chmod -R go-rwx "$work"
-    predeploy_has_no_links "$work"
-    printf '%s\n' "$under" | install -o root -g root -m 0600 /dev/stdin "$work/RELEASE"
+        YAPP_DATA_DIR=/var/lib/yapp/data "$scripts/backup.sh" "$new_backup/backup")
+    chown -R root:root "$new_backup"
+    chmod -R go-rwx "$new_backup"
+    predeploy_has_no_links "$new_backup"
+    printf '%s\n' "$under" | install -o root -g root -m 0600 /dev/stdin "$new_backup/RELEASE"
+    printf '%s\n' "$stamp" | install -o root -g root -m 0600 /dev/stdin "$new_backup/MADE"
+    # Complete: it replaces the old copy for the same release.
+    rm -rf -- "${predeploy:?}/$under"
+    mv "$new_backup" "$predeploy/$under"
+    new_backup=''
+    # Keep the copies a rollback could still use: this one, and the previous release's.
+    keep_previous=$(basename "$(readlink /opt/yapp/previous 2>/dev/null || echo none)")
+    find "$predeploy" -mindepth 1 -maxdepth 1 ! -name "$under" ! -name "$keep_previous" \
+        -exec rm -rf -- {} +
 fi
 
 echo "==> switch to $tag"

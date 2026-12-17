@@ -21,7 +21,7 @@ log=$(cat "$calls")
 expect_has "an uncompressed custom dump, without owners" \
     "pg_dump|--format=custom --compress=0 --no-owner --no-privileges --dbname=postgresql:///test|" "$log"
 expect_has "one archive a run, named for the time" \
-    "borg|create --compression zstd,6 --stats ::yapp-{utcnow:%Y-%m-%dT%H%M} db.dump $data|" "$log"
+    "borg|create --compression zstd,6 --stats --exclude $data/objects/incoming ::yapp-{utcnow:%Y-%m-%dT%H%M} db.dump $data|" "$log"
 expect_has "through this server's key, checking the host" \
     "rsh=ssh -i $conf/storagebox_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" "$log"
 expect_has "the Storage Box's Borg" "remote=borg-1.2|" "$log"
@@ -35,6 +35,11 @@ expect "the stage is gone" "" "$(find "$work" -mindepth 1 -maxdepth 1 ! -name bo
 chmod 644 "$conf/storagebox_ed25519"
 if run >/dev/null 2>&1; then expect "a readable key is refused" refused ran; fi
 expect "nothing ran with a readable key" "" "$(cat "$calls")"
+
+chmod 600 "$conf/storagebox_ed25519"
+# Borg's warnings (exit 1) keep the night's archive; its errors (2) fail the run.
+if ! FAKE_EXIT_borg=1 run >/dev/null 2>&1; then expect "a borg warning passes" passed failed; fi
+if FAKE_EXIT_borg=2 run >/dev/null 2>&1; then expect "a borg error fails" failed passed; fi
 
 [ "$fail" = 0 ] && echo "backup-nightly: ok"
 exit "$fail"
