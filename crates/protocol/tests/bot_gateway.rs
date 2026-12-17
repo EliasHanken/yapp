@@ -38,12 +38,6 @@ fn check<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(name: &s
 #[test]
 fn golden_frames() {
     check(
-        "bot_gateway_hello",
-        &BotClientFrame::Hello {
-            token: "yapp_bot_not-a-real-token".into(),
-        },
-    );
-    check(
         "bot_gateway_ack",
         &BotClientFrame::Ack {
             delivery_id: DeliveryId::from_uuid(uid(60)),
@@ -77,17 +71,11 @@ fn golden_frames() {
 }
 
 #[test]
-fn a_hello_never_shows_its_token_in_debug_output() {
-    let hello = BotClientFrame::Hello {
-        token: "yapp_bot_secret".into(),
-    };
-    assert!(!format!("{hello:?}").contains("secret"));
-}
-
-#[test]
 fn anything_else_from_a_bot_is_refused() {
     for text in [
         r#"{"type":"subscribe"}"#,
+        // The token goes in the opening request's header since slice 9, never a frame.
+        r#"{"type":"hello","token":"yapp_b_x"}"#,
         r#"{"type":"ack"}"#,
         r#"{"type":"ack","delivery_id":"nope"}"#,
         "not json",

@@ -9,20 +9,23 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::composer::sources::{AppCommands, Emoji, People};
+use yapp_client_core::commands::BUILTIN_COMMANDS;
+use yapp_client_core::composer::sources::{AppCommands, BuiltinCommands, Emoji, People};
 use yapp_client_core::composer::{
-    Action, ActionContext, Chip, Effect, ListKey, ListOutcome, Registry, Suggesting, Trigger,
-    Visual,
+    Action, ActionContext, Effect, Empty, ListKey, ListOutcome, Registry, Section, SeenPresence,
+    Trigger, Visual,
 };
 
+use crate::app_commands::Chosen;
 use crate::composer::{ComposeTarget, ComposerState};
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::shortcut;
 
 impl Shell {
     /// The sources the composers' lists draw on: who can read the open channel, emoji
-    /// (the workspace's own too), and the channel's apps' commands.
-    fn suggestion_sources(&self) -> Registry<'_> {
+    /// (the workspace's own too), the app's own commands, and the channel's apps'.
+    pub(crate) fn suggestion_sources(&self) -> Registry<'_> {
         let mut registry = Registry::new();
         if let Some(people) = self.channel.and_then(|c| self.channel_people.get(&c)) {
             registry = registry.with(People {
@@ -38,21 +41,36 @@ impl Shell {
             custom,
             tone: self.client.skin_tone(),
         });
+        registry = registry.with(BuiltinCommands {
+            commands: BUILTIN_COMMANDS,
+        });
         if let Some(commands) = self.commands_here() {
-            registry = registry.with(AppCommands { commands });
+            registry = registry.with(AppCommands::new(commands));
         }
         registry
     }
 
     /// Where `target`'s composer writes, as the sources see it.
-    fn action_context(&self, target: ComposeTarget) -> Option<ActionContext> {
+    pub(crate) fn action_context(&self, target: ComposeTarget) -> Option<ActionContext> {
         let mut action_cx = ActionContext::new(self.timeline_of(target)?);
-        action_cx.chip = self
-            .composer(target)?
-            .replying_to
-            .as_ref()
-            .map(|r| Chip::Reply(r.id));
+        action_cx.chip = self.composer(target)?.model().chip().cloned();
+        action_cx.now = Some(crate::local_time::now());
+        action_cx.audience = self.audience_of(action_cx.channel());
         Some(action_cx)
+    }
+
+    /// The one other person in a direct conversation, as you already see them (their
+    /// name and the status beside it): all a hint may use (#165).
+    fn audience_of(&self, channel: yapp_domain::ChannelId) -> Option<SeenPresence> {
+        let direct = self.directs.iter().find(|d| d.id == channel)?;
+        let [person] = direct.others.as_slice() else {
+            return None;
+        };
+        Some(SeenPresence {
+            name: crate::people::conversation_name(&direct.others),
+            status: self.client.status_of(person.id),
+            back_at: None,
+        })
     }
 
     /// After a change or a caret move in `target`'s composer: the list for what's being
@@ -67,24 +85,20 @@ impl Shell {
         let Some(action_cx) = self.action_context(target) else {
             return;
         };
-        let Some(before) = self
-            .composer_mut(target)
-            .map(ComposerState::take_suggestions)
-        else {
+        let Some(mut model) = self.composer_mut(target).map(ComposerState::take_model) else {
             return;
         };
-        let was_open = before.is_some();
-        let list = Suggesting::update(
-            before,
+        let was_open = model.suggesting().is_some();
+        model.edit(
             text,
             cursor,
             &self.suggestion_sources(),
             &action_cx,
             &self.suggestion_recents,
         );
-        let open = list.is_some();
+        let open = model.suggesting().is_some();
         if let Some(composer) = self.composer_mut(target) {
-            composer.show(list, cx);
+            composer.put_model(model, cx);
         }
         if was_open || open {
             cx.notify();
@@ -99,17 +113,24 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A command's form takes Tab, and ↑ ↓ on a pick.
+        if self.form_key(target, key, window, cx) {
+            return;
+        }
         let Some(list) = self
             .composer_mut(target)
             .and_then(ComposerState::suggestions_mut)
         else {
             return;
         };
-        // What Tab and Enter do with commands is #163's: they may ask which app.
+        // What Tab and Enter do with commands is #163's: they may ask which one.
         if list.session().trigger == Trigger::Command {
-            match key {
-                ListKey::Enter => return self.submit(window, cx),
-                ListKey::Tab => return self.complete_command(cx),
+            match (key, target) {
+                (ListKey::Enter, ComposeTarget::Channel) => return self.submit(window, cx),
+                (ListKey::Enter, ComposeTarget::Thread) => {
+                    return self.submit_in_thread(window, cx);
+                }
+                (ListKey::Tab, _) => return self.complete_command(target, cx),
                 _ => {}
             }
         }
@@ -136,7 +157,7 @@ impl Shell {
         let Some(composer) = self.composer_mut(target) else {
             return;
         };
-        let Some(list) = composer.take_suggestions() else {
+        let Some(list) = composer.suggestions().cloned() else {
             return;
         };
         composer.stop_suggesting(cx);
@@ -152,9 +173,9 @@ impl Shell {
                 self.suggestion_recents.note(action.key);
             }
             Effect::UseCommand(picked) => {
-                let commands = self.commands_here().unwrap_or_default();
-                if let Some(command) = picked.find_in(commands).cloned() {
-                    self.use_command_match(&command, cx);
+                let found = Chosen::find(&picked, self.commands_in(target));
+                if let Some(command) = found {
+                    self.use_command(target, command, cx);
                 }
             }
             // Nothing these lists offer runs on its own yet (the palette is next).
@@ -186,6 +207,16 @@ impl Shell {
         let c = t.colors;
         let trigger = list.session().trigger;
         let highlighted = list.highlighted();
+        let sections: Vec<Option<Section>> = list
+            .suggestions()
+            .iter()
+            .scan(None, |last, action| {
+                let starts = *last != Some(action.section);
+                *last = Some(action.section);
+                Some(starts.then_some(action.section))
+            })
+            .collect();
+        let headed = trigger == Trigger::Command && !list.choosing();
         let rows = list.suggestions().iter().enumerate().map(|(i, action)| {
             let lit = highlighted == Some(i);
             let row = div()
@@ -223,6 +254,9 @@ impl Shell {
                     ),
                 Trigger::Mention | Trigger::Command | Trigger::Palette => row
                     .gap(Theme::space(2))
+                    .when(trigger == Trigger::Command, |d| {
+                        d.child(crate::composer_palette::action_visual(&action.visual, &t))
+                    })
                     .child(div().text_size(px(t.size.body)).child(action.label.clone()))
                     .children(action.detail.clone().map(|detail| {
                         div()
@@ -241,10 +275,24 @@ impl Shell {
                     })),
             }
         });
+        // Commands are grouped under their headings: "Built in", then each app's.
+        let rows: Vec<AnyElement> = rows
+            .zip(sections)
+            .flat_map(|(row, starts)| {
+                let heading = starts.filter(|_| headed).map(|section| {
+                    crate::ui::section_label::section_label(section.title(), &t)
+                        .px(Theme::space(2))
+                        .pt(px(4.0))
+                        .into_any_element()
+                });
+                heading.into_iter().chain([row.into_any_element()])
+            })
+            .collect();
+        let empty = list.empty().map(|why| self.render_no_commands(why));
         let (name, bg) = match trigger {
             Trigger::Mention => ("Matching people", c.bg),
             Trigger::Emoji => ("Matching emoji", c.bg),
-            Trigger::Command if list.choosing() => ("Apps with this command", c.panel),
+            Trigger::Command if list.choosing() => ("Commands with this name", c.panel),
             Trigger::Command => ("Matching commands", c.panel),
             Trigger::Palette => ("Actions", c.bg),
         };
@@ -267,8 +315,34 @@ impl Shell {
                 .border_color(c.line)
                 .bg(bg)
                 .children(rows)
+                .children(empty)
                 .into_any_element(),
         )
+    }
+
+    /// The row a `/` list shows when no command matches, so commands never seem broken:
+    /// where to look instead, or how to post a slash.
+    fn render_no_commands(&self, why: Empty) -> AnyElement {
+        let t = self.theme;
+        let line = match why {
+            Empty::NoCommands => {
+                format!(
+                    "No commands here yet · {} for actions",
+                    shortcut::label("mod-j")
+                )
+            }
+            Empty::NoSuchCommand(name) => format!("No command /{name} · // sends a slash"),
+        };
+        div()
+            .id("no-commands")
+            .role(Role::Status)
+            .aria_label(SharedString::from(line.clone()))
+            .px(Theme::space(2))
+            .py(px(4.0))
+            .text_size(px(t.size.caption))
+            .text_color(t.colors.muted)
+            .child(line)
+            .into_any_element()
     }
 
     /// The picture for `action`, where the list shows one (emoji).
@@ -280,7 +354,9 @@ impl Shell {
                 Some(path) => img(path).size(px(t.size.body * 1.3)).into_any_element(),
                 None => div().into_any_element(),
             },
-            Visual::Person(_) | Visual::None => div().into_any_element(),
+            Visual::Person(_) | Visual::Symbol(_) | Visual::App(_) | Visual::None => {
+                div().into_any_element()
+            }
         }
     }
 }

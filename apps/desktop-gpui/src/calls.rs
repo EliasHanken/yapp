@@ -7,6 +7,8 @@ use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
+use std::time::Instant;
+
 use yapp_client_core::cache::{DirectView, MessageView};
 use yapp_domain::ChannelId;
 use yapp_protocol::http::{CallRecordDto, UserDto};
@@ -14,6 +16,7 @@ use yapp_protocol::http::{CallRecordDto, UserDto};
 use crate::icons::{Icon, icon};
 use crate::people::conversation_name;
 use crate::shell::Shell;
+use crate::stage::RING_FOR;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
@@ -131,9 +134,24 @@ impl Shell {
         };
         Some(
             icon_button("call-start", Icon::Call, label, &t)
-                .on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.place_call(channel, cx)))
                 .into_any_element(),
         )
+    }
+
+    /// Start the call in the conversation `channel`, which rings the others, or join it
+    /// if one is going. The stage counts the ring from a call you start.
+    pub(crate) fn place_call(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        if self.client.voice_in(channel).is_empty() {
+            self.ring_clock.started(channel, Instant::now());
+            // Redraw when it rings out, so its tiles say No answer.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(RING_FOR).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        self.join_voice(channel, cx);
     }
 
     /// Calls ringing you, one card each, over the top right of the window: who's calling,
@@ -373,6 +391,7 @@ mod tests {
             username: name.into(),
             display_name: display.into(),
             avatar: None,
+            bot: false,
         };
         assert_eq!(person_name(Some(&user("bob", "Bob"))), "Bob");
         assert_eq!(person_name(Some(&user("bob", " "))), "bob");

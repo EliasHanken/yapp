@@ -37,6 +37,7 @@ fn person(p: &UserDto) -> Action {
         trailing: None,
         visual: Visual::Person(p.id),
         spoken: format!("{} (@{})", p.display_name, p.username),
+        keys: None,
         // The username first: it's unique, a display name may not be.
         terms: vec![p.username.clone(), p.display_name.clone()],
         effect: Effect::Insert(format!("@{} ", p.username)),
@@ -55,6 +56,7 @@ mod tests {
             username: username.into(),
             display_name: display.into(),
             avatar: None,
+            bot: false,
         }
     }
 
