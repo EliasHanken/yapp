@@ -997,7 +997,7 @@ mod tests {
     }
 
     fn server_groups(invites: &Option<Remote<Vec<InviteDto>>>) -> usize {
-        SettingsTab::groups(invites.is_some())
+        SettingsTab::groups(invites.is_some(), false)
             .iter()
             .filter(|g| g.title == "This server")
             .count()
