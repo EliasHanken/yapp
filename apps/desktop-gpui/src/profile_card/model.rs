@@ -78,6 +78,8 @@ pub enum Opener {
     DetailsPanel,
     /// A mention in a message: the card drops below it.
     Mention,
+    /// A message's author (picture or name): the card sits to the right of the press.
+    Author,
 }
 
 /// The gap between a card and what opened it.
@@ -90,6 +92,7 @@ impl Opener {
             Opener::ProfileBar => (Anchor::BottomLeft, point(px(0.0), px(-GAP))),
             Opener::DetailsPanel => (Anchor::TopRight, point(px(-GAP), px(0.0))),
             Opener::Mention => (Anchor::TopLeft, point(px(0.0), px(GAP))),
+            Opener::Author => (Anchor::TopLeft, point(px(GAP), px(0.0))),
         }
     }
 }
@@ -204,6 +207,11 @@ mod tests {
         assert!(
             Opener::Mention.placement().1.y > px(0.0),
             "below the mention"
+        );
+        assert_eq!(Opener::Author.placement().0, Anchor::TopLeft);
+        assert!(
+            Opener::Author.placement().1.x > px(0.0),
+            "right of the author"
         );
     }
 
