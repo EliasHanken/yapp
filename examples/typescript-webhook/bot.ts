@@ -1,7 +1,8 @@
 // A YAPP bot that takes its events by webhook, in TypeScript with nothing but Node
 // (22.18 or newer runs .ts as it is). It checks each webhook's signature and answers
 // `/roll 2d6` in the channel with "Roll again" and "Only me" buttons, as the Rust demo
-// bot does (examples/demo-bot).
+// bot does (examples/demo-bot): Roll again changes its own message in place, with a
+// quiet note of the rolls before; Only me answers just the person who pressed.
 //
 // Settings come from the environment, never from flags (flags show up in `ps`):
 //   YAPP_SERVER              the server, e.g. http://127.0.0.1:7171
@@ -30,6 +31,7 @@ const seen = new Seen();
 // The parts of the event envelope this bot reads (crates/protocol/src/events.rs).
 type Interaction = {
   interaction_id: string;
+  channel_id: string;
   expires_at: string;
   user: { display_name: string };
 } & (
@@ -71,14 +73,21 @@ async function interaction(i: Interaction): Promise<void> {
   if (i.kind === "command" && i.name === "roll") {
     const dice = parse(i.text);
     if (!dice) return answer(i, { body: "I roll dice like 2d6: up to 20 dice of 2 to 1000 sides.", ephemeral: true });
-    return answer(i, rollMessage(`${who} rolled`, dice));
+    return answer(i, rollMessage(who, dice, { count: 0, totals: [] }));
   }
   if (i.kind === "button") {
-    const [route, spec] = i.custom_id.split(":", 2);
+    const [route, data] = i.custom_id.split(":", 2);
+    // `2d6`, or `2d6/3/7,12,2`: the dice, rolls so far, the latest totals (newest first).
+    const [spec, count, totals] = (data ?? "").split("/", 3);
     const dice = parse(spec ?? "");
     if (!dice) return answer(i, {});
-    if (route === "roll-again") return answer(i, rollMessage(`${who} rolled`, dice));
-    if (route === "roll-me") return answer(i, { body: `You rolled ${roll(dice)}`, ephemeral: true });
+    if (route === "roll-again") {
+      const before = { count: Number(count ?? 1) || 1, totals: (totals ?? "").split(",").filter(Boolean).map(Number) };
+      // Change the message the button is on, then acknowledge without a word.
+      await edit(i.channel_id, i.message_id, rollMessage(who, dice, before));
+      return answer(i, {});
+    }
+    if (route === "roll-me") return answer(i, { body: `You rolled ${roll(dice).text}`, ephemeral: true });
   }
   return answer(i, { body: "Sorry, this bot doesn't know how to do that.", ephemeral: true });
 }
@@ -96,22 +105,41 @@ function parse(text: string): Dice | null {
   return count >= 1 && count <= 20 && sides >= 2 && sides <= 1000 ? { count, sides } : null;
 }
 
-/** `2d6: 3 + 5 = 8`, or `1d20: 17`. */
-function roll({ count, sides }: Dice): string {
+/** `2d6: 3 + 5 = 8`, or `1d20: 17`, and the total. */
+function roll({ count, sides }: Dice): { text: string; total: number } {
   const faces = Array.from({ length: count }, () => 1 + Math.floor(Math.random() * sides));
   const total = faces.reduce((a, b) => a + b, 0);
-  return `${count}d${sides}: ` + (count === 1 ? `${total}` : `${faces.join(" + ")} = ${total}`);
+  const text = `${count}d${sides}: ` + (count === 1 ? `${total}` : `${faces.join(" + ")} = ${total}`);
+  return { text, total };
 }
 
-function rollMessage(prefix: string, dice: Dice) {
+/** A new roll by `who`, after `before` (the rolls so far on this message). */
+function rollMessage(who: string, dice: Dice, before: { count: number; totals: number[] }) {
   const spec = `${dice.count}d${dice.sides}`;
+  const { text, total } = roll(dice);
+  const count = before.count + 1;
+  const earlier = before.totals.slice(0, 3);
+  const totals = [total, ...earlier].join(",");
+  const note = earlier.length > 0 ? [{ type: "note", text: `Rolled ${count} times · earlier ${earlier.join(", ")}` }] : [];
   return {
-    body: `${prefix} ${roll(dice)}`,
+    body: `${who} rolled ${text}`,
     components: [
-      { type: "button", custom_id: `roll-again:${spec}`, label: "Roll again", style: "primary" },
+      ...note,
+      { type: "button", custom_id: `roll-again:${spec}/${count}/${totals}`, label: "Roll again", style: "primary" },
       { type: "button", custom_id: `roll-me:${spec}`, label: "Only me" },
     ],
   };
+}
+
+/** Replace one of the bot's own messages' text and components (`messages:write`). */
+async function edit(channel: string, message: string, next: object): Promise<void> {
+  const r = await fetch(`${server}/v1/bot/channels/${channel}/messages/${message}`, {
+    method: "PATCH",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(next),
+    signal: AbortSignal.timeout(2000),
+  });
+  if (!r.ok) throw new Error(`edit refused: HTTP ${r.status}`);
 }
 
 /** Answer once, before the interaction expires (3 s after it was used). */
