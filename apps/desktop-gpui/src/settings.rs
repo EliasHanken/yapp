@@ -784,6 +784,16 @@ impl SettingsPanel {
             )
     }
 
+    /// The Apps page, on the app whose bot is `bot` (an app card's Manage in Settings).
+    /// Nothing changes for someone who doesn't manage apps here.
+    pub(crate) fn show_app(&mut self, bot: yapp_domain::UserId, cx: &mut Context<Self>) {
+        let Some(apps) = self.apps.clone() else {
+            return;
+        };
+        apps.update(cx, |a, cx| a.point_at(bot, cx));
+        self.select_tab(SettingsTab::Apps, cx);
+    }
+
     fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         if tab == self.tab {
             return;
