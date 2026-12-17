@@ -1,4 +1,4 @@
-//! What a bot says: text and, optionally, up to five buttons and a select
+//! What a bot says: text and, optionally, a note, up to five buttons and a select
 //! (ADR-0016 section 7). One builder for posting, editing and answering, so a message
 //! looks the same wherever it's sent.
 //!
@@ -6,7 +6,7 @@
 //! `route` or `route:data` (`roll-again:2d6`), so one handler serves every button of a
 //! kind and the data says which one.
 
-use yapp_protocol::interactions::{ButtonDto, ButtonStyle, ComponentDto, SelectDto};
+use yapp_protocol::interactions::{ButtonDto, ButtonStyle, ComponentDto, NoteDto, SelectDto};
 
 /// A message to send.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -37,6 +37,13 @@ impl Message {
     /// Add a button for something that can't be undone.
     pub fn danger(self, custom_id: impl Into<String>, label: impl Into<String>) -> Message {
         self.styled_button(custom_id, label, ButtonStyle::Danger)
+    }
+
+    /// Add a quiet line under the text (one a message, up to 100 characters).
+    pub fn note(mut self, text: impl Into<String>) -> Message {
+        self.components
+            .push(ComponentDto::Note(NoteDto { text: text.into() }));
+        self
     }
 
     /// Add a select.

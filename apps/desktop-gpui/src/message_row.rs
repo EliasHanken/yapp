@@ -31,6 +31,7 @@ use crate::selectable_text::SelectableText;
 use crate::shell::{Shell, input_colors};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
+use crate::ui::tooltip::Tooltip;
 use crate::unread;
 
 /// The hover group a row's gutter time follows.
@@ -146,9 +147,10 @@ impl Shell {
         let shown = format::rendered(&row.body);
         let highlight = selection.and_then(|sel| sel.range_in_row(ix, shown.text.len()));
         let drag_active = selection.is_some_and(|sel| sel.dragging);
+        let edited = edited_mark(row.edited, row.author.bot);
         let gutter = match layout.header {
             true => self.render_author_picture(&row, cx),
-            false => gutter_time(&time, &t),
+            false => gutter_time(&time, local_id, edited, &t),
         };
         let delivery = self.render_delivery(&state, local_id, cx);
         let text = div()
@@ -179,14 +181,17 @@ impl Shell {
                     .on_link(self.link_opener(cx)),
                 )
             })
-            .when(row.edited, |d| {
-                d.child(
-                    div()
-                        .text_size(px(t.size.caption))
-                        .text_color(c.muted)
-                        .child("(edited)"),
-                )
-            });
+            .when(
+                edited_mark(row.edited, row.author.bot) == Some(Edited::Inline),
+                |d| {
+                    d.child(
+                        div()
+                            .text_size(px(t.size.caption))
+                            .text_color(c.muted)
+                            .child("(edited)"),
+                    )
+                },
+            );
         let bar_shown = !being_edited
             && can.any()
             && (crate::message_actions::toolbar_shown(
@@ -377,8 +382,13 @@ impl Shell {
             })
             .child(
                 div()
+                    .id(("msg-time", row.local_id as u64 as usize))
                     .text_size(px(t.size.caption))
                     .text_color(c.muted)
+                    .when(
+                        edited_mark(row.edited, row.author.bot) == Some(Edited::InTime),
+                        |d| d.tooltip(Tooltip::builder("Edited", t)),
+                    )
                     .child(time.to_owned()),
             )
     }
@@ -471,6 +481,11 @@ fn shown_name(user: &yapp_protocol::http::UserDto) -> &str {
 fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool) -> String {
     let bot = if row.author.bot { " (bot)" } else { "" };
     let name = format!("{name}{bot}");
+    // Said for a bot's edits too, where "(edited)" isn't drawn.
+    let time = match row.edited {
+        true => format!("{time}, edited"),
+        false => time.to_owned(),
+    };
     if collapsed {
         return format!("{name}, {time}: message from someone you blocked");
     }
@@ -490,9 +505,33 @@ fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool) -> Stri
     )
 }
 
-/// A continuation's gutter: its time, shown only while the pointer is on the row.
-fn gutter_time(time: &str, t: &Theme) -> AnyElement {
+/// How a row says it was edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edited {
+    /// "(edited)" under a person's text.
+    Inline,
+    /// "Edited" in its time's tooltip: a bot updating its own message in place (a new
+    /// roll, a count) is what it's for, so it isn't flagged in the text.
+    InTime,
+}
+
+/// How a row that's `edited`, by a person or a `bot`, says so (if it was).
+fn edited_mark(edited: bool, bot: bool) -> Option<Edited> {
+    match (edited, bot) {
+        (false, _) => None,
+        (true, false) => Some(Edited::Inline),
+        (true, true) => Some(Edited::InTime),
+    }
+}
+
+/// A continuation's gutter: its time, shown only while the pointer is on the row (with
+/// "Edited" in its tooltip for a bot's updated message).
+fn gutter_time(time: &str, local_id: i64, edited: Option<Edited>, t: &Theme) -> AnyElement {
     div()
+        .id(("gutter-time", local_id as u64 as usize))
+        .when(edited == Some(Edited::InTime), |d| {
+            d.tooltip(Tooltip::builder("Edited", *t))
+        })
         .flex_none()
         .w(px(t.layout.avatar_size))
         .pt(px(3.0))
@@ -539,4 +578,17 @@ fn day_divider(day: String, t: &Theme) -> Div {
 fn new_divider(t: &Theme) -> Div {
     let c = t.colors;
     divider("New messages".to_owned(), c.accent, c.accent_text, t).pt(Theme::space(2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bots_edit_is_in_its_time_tooltip_and_a_persons_under_the_text() {
+        assert_eq!(edited_mark(false, false), None);
+        assert_eq!(edited_mark(false, true), None);
+        assert_eq!(edited_mark(true, false), Some(Edited::Inline));
+        assert_eq!(edited_mark(true, true), Some(Edited::InTime));
+    }
 }

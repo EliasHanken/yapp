@@ -3,7 +3,7 @@
 //! SDK's gateway client, and people use it through the HTTP API, as the app does.
 //!
 //! - `/roll 2d6` gets an answer in the channel with **Roll again** and **Only me**; Roll
-//!   again rolls once more, as whoever pressed it.
+//!   again rolls once more, as whoever pressed it, changing that message in place.
 //! - `/standup` sets the Details widget; **Check in** adds the person and redraws it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -236,20 +236,39 @@ async fn the_demo_bot_answers_roll_in_the_channel_with_its_buttons(pool: PgPool)
         "{}",
         answer.body
     );
-    assert_eq!(button_ids(&answer), ["roll-again:2d6", "roll-me:2d6"]);
+    let again_id = button_ids(&answer)[0].to_owned();
+    assert!(again_id.starts_with("roll-again:2d6/1/"), "{again_id}");
+    assert_eq!(button_ids(&answer)[1], "roll-me:2d6");
 
-    // Roll again, as bob: a new roll in the channel, in bob's name.
+    // Roll again, as bob: the same message now shows bob's roll, with a quiet line of
+    // the one before, and nothing new is posted.
     let bob = w.login("bob").await;
-    let body = json!({ "type": "button", "message_id": answer.id, "custom_id": "roll-again:2d6" });
+    let posted = w.bot_messages(&alice).await.len();
+    let body = json!({ "type": "button", "message_id": answer.id, "custom_id": again_id });
     w.interact(&bob, body).await;
     let again = eventually(Duration::from_secs(4), || async {
         w.bot_messages(&alice)
             .await
             .into_iter()
-            .find(|m| m.body.starts_with("Bob rolled 2d6: "))
+            .find(|m| m.id == answer.id && m.body.starts_with("Bob rolled 2d6: "))
     })
-    .await;
-    assert!(again.is_some(), "Roll again rolled for bob");
+    .await
+    .expect("Roll again rolled for bob in place");
+    assert_eq!(
+        w.bot_messages(&alice).await.len(),
+        posted,
+        "nothing new posted"
+    );
+    let note = again.components.iter().find_map(|c| match c {
+        ComponentDto::Note(n) => Some(n.text.clone()),
+        _ => None,
+    });
+    let first_total = again_id.rsplit('/').next().unwrap().to_owned();
+    assert_eq!(
+        note,
+        Some(format!("Rolled 2 times · earlier {first_total}"))
+    );
+    assert!(button_ids(&again)[0].starts_with("roll-again:2d6/2/"));
 
     // Not dice: only the person hears about it, nothing new in the channel.
     let before = w.bot_messages(&alice).await.len();

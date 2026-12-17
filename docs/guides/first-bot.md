@@ -162,6 +162,12 @@ didn't answer.
   9:00 stretch`) still works: it fills the pills in order. Without `options`, a command
   keeps its single line, and its `usage` is what the box shows. The demo bot's
   `/remind` is this example.
+- **Replies that update in place.** A button's handler can change the message it is
+  on instead of posting another: `i.update(message)`. Add `.note("Rolled 3 times ·
+  earlier 12, 2")` for a quiet line above the buttons (one a message, up to 100
+  characters). `i.reply_private(text)` answers only the person who pressed, as a quiet
+  line under the message they can dismiss. The demo bot's **Roll again** and **Only
+  me** do both.
 - **The widget.** A bot can keep a small panel in a channel's Details column: ask for
   the `widgets` scope, declare a `[[widgets]]` in the manifest, and set its content with
   `client.set_widget(channel, "my-widget", nodes)`, a list of headings, text, lists,

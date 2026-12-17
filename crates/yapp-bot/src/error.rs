@@ -34,6 +34,10 @@ pub enum Error {
     /// An interaction's time to answer ran out before the answer could be sent.
     #[error("too late to answer: the interaction expired")]
     Expired,
+    /// `Interaction::update` on a command: only a message's button or select has a
+    /// message to change.
+    #[error("only a message's button or select can update its message")]
+    NotOnAMessage,
     /// The server sent something this SDK can't read.
     #[error("unexpected answer from the server: {0}")]
     Decode(String),

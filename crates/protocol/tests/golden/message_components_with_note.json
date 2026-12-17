@@ -1,0 +1,12 @@
+[
+  {
+    "text": "Rolled 3 times · earlier 12, 2",
+    "type": "note"
+  },
+  {
+    "custom_id": "roll-again:2d6/3/7,12,2",
+    "label": "Roll again",
+    "style": "primary",
+    "type": "button"
+  }
+]
