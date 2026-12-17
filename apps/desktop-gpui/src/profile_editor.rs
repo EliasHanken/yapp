@@ -1,15 +1,21 @@
 //! The Profile tab of Settings (M1 slice 7b): how others see you, edited in place.
 //! A preview card on top (banner, picture, name, bio) shows changes as they're saved.
+//!
+//! Save is offered only once the name or bio changed. An unsaved change outlives
+//! Settings closing: it's kept for this run of the app ([`Drafts`]) and shown again
+//! when Settings next opens, until it's saved or typed back.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement, ObjectFit,
-    ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled, StyledImage as _, Subscription, Task, Window, div, hsla, img,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, Global,
+    IntoElement, ObjectFit, ParentElement, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Task, Window, div,
+    hsla, img, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle, ProfileImage};
+use yapp_domain::UserId;
 use yapp_protocol::http::ProfileDto;
 
 use crate::avatar::{self, ProfileImages, corner, hue};
@@ -17,7 +23,7 @@ use crate::errors;
 use crate::form;
 use crate::remote::Remote;
 use crate::shell::input_colors;
-use crate::text_input::{Cancel, Submit, TextInput};
+use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 
@@ -25,6 +31,65 @@ use crate::ui::button;
 pub struct Dismiss;
 
 impl EventEmitter<Dismiss> for ProfileEditor {}
+
+/// What would be saved: the name and bio that differ from the saved ones, trimmed.
+#[derive(Debug, Default, PartialEq)]
+struct Edits {
+    name: Option<String>,
+    bio: Option<String>,
+}
+
+impl Edits {
+    fn is_empty(&self) -> bool {
+        self.name.is_none() && self.bio.is_none()
+    }
+}
+
+/// The changes in `name` and `bio` from the saved `saved_name` and `saved_bio`.
+fn edits(saved_name: &str, saved_bio: &str, name: &str, bio: &str) -> Edits {
+    let (name, bio) = (name.trim(), bio.trim());
+    Edits {
+        name: (name != saved_name).then(|| name.to_owned()),
+        bio: (bio != saved_bio).then(|| bio.to_owned()),
+    }
+}
+
+/// The name and bio as typed, not saved.
+#[derive(Debug, Clone, PartialEq)]
+struct Draft {
+    name: String,
+    bio: String,
+}
+
+impl Draft {
+    fn new(name: impl Into<String>, bio: impl Into<String>) -> Self {
+        Draft {
+            name: name.into(),
+            bio: bio.into(),
+        }
+    }
+}
+
+/// Unsaved profile edits by account, for this run of the app: Settings is made anew
+/// each time it opens, so they're kept here (in memory only, never written down).
+#[derive(Default)]
+struct Drafts(HashMap<UserId, Draft>);
+
+impl Global for Drafts {}
+
+impl Drafts {
+    fn keep(&mut self, user: UserId, draft: Draft) {
+        self.0.insert(user, draft);
+    }
+
+    fn get(&self, user: UserId) -> Option<&Draft> {
+        self.0.get(&user)
+    }
+
+    fn forget(&mut self, user: UserId) {
+        self.0.remove(&user);
+    }
+}
 
 const AVATAR: f32 = 64.0;
 const BANNER_HEIGHT: f32 = 96.0;
@@ -63,6 +128,7 @@ impl ProfileEditor {
         ];
         for input in [&name, &bio] {
             subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| cx.emit(Dismiss)));
+            subs.push(cx.subscribe(input, |this, _, _: &Changed, cx| this.edited(cx)));
         }
         // Tab out of the bio to the next control, as from every other field (#118).
         subs.push(form::tab_moves_on_from(&bio, window, cx));
@@ -90,10 +156,16 @@ impl ProfileEditor {
         self._tasks.push(cx.spawn(async move |this, cx| {
             let profile = Remote::from_result(job.await);
             let _ = this.update(cx, |this, cx| {
-                if let Remote::Loaded(p) = &profile {
-                    this.fill(p, cx);
-                }
                 this.profile = profile;
+                if let Remote::Loaded(p) = &this.profile {
+                    let p = p.clone();
+                    // What you typed last time Settings was open, if you didn't save it.
+                    let me = p.user.id;
+                    match cx.try_global::<Drafts>().and_then(|d| d.get(me)).cloned() {
+                        Some(draft) => this.fill_with(draft.name, draft.bio, cx),
+                        None => this.fill(&p, cx),
+                    }
+                }
                 cx.notify();
             });
         }));
@@ -102,25 +174,52 @@ impl ProfileEditor {
     /// Show `profile` in the fields.
     fn fill(&mut self, profile: &ProfileDto, cx: &mut Context<Self>) {
         let (name, bio) = (profile.user.display_name.clone(), profile.bio.clone());
+        self.fill_with(name, bio, cx);
+    }
+
+    fn fill_with(&mut self, name: String, bio: String, cx: &mut Context<Self>) {
         self.name.update(cx, |i, cx| i.set_text(name, cx));
         self.bio.update(cx, |i, cx| i.set_text(bio, cx));
     }
 
-    /// Save the name and bio if they changed.
-    fn save(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    /// What Save would save now; nothing until the profile has loaded.
+    fn edits(&self, cx: &App) -> Edits {
+        let Remote::Loaded(current) = &self.profile else {
+            return Edits::default();
+        };
+        edits(
+            &current.user.display_name,
+            &current.bio,
+            self.name.read(cx).text(),
+            self.bio.read(cx).text(),
+        )
+    }
+
+    /// The name or bio was typed in, or filled: keep it as a draft while it differs
+    /// from what's saved, and let Save follow.
+    fn edited(&mut self, cx: &mut Context<Self>) {
         let Remote::Loaded(current) = &self.profile else {
             return;
         };
+        let me = current.user.id;
+        let unsaved = !self.edits(cx).is_empty();
+        let draft = Draft::new(self.name.read(cx).text(), self.bio.read(cx).text());
+        let drafts = cx.default_global::<Drafts>();
+        if unsaved {
+            drafts.keep(me, draft);
+        } else {
+            drafts.forget(me);
+        }
+        cx.notify();
+    }
+
+    /// Save the name and bio if they changed.
+    fn save(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
-        let name = self.name.read(cx).text().trim().to_owned();
-        let bio = self.bio.read(cx).text().trim().to_owned();
-        let name = (name != current.user.display_name).then_some(name);
-        let bio = (bio != current.bio).then_some(bio);
+        let Edits { name, bio } = self.edits(cx);
         if name.is_none() && bio.is_none() {
-            self.result = Some(Ok("Nothing to save".into()));
-            cx.notify();
             return;
         }
         let client = self.client.clone();
@@ -182,8 +281,10 @@ impl ProfileEditor {
                 this.busy = false;
                 match outcome {
                     Ok(Ok(profile)) => {
-                        this.fill(&profile, cx);
                         this.profile = Remote::Loaded(profile);
+                        // The fields keep what's typed: saved, it's no longer a draft,
+                        // and a name or bio not yet saved survives a new picture.
+                        this.edited(cx);
                         this.result = Some(Ok(done.into()));
                     }
                     Ok(Err(e)) => this.result = Some(Err(errors::user_message(&e, "the server"))),
@@ -366,6 +467,7 @@ impl Render for ProfileEditor {
         } else {
             "Save".into()
         };
+        let unsaved = !self.edits(cx).is_empty();
         div()
             .flex()
             .flex_col()
@@ -387,11 +489,63 @@ impl Render for ProfileEditor {
             .child(form::field("Bio", &self.bio, &t, window, cx))
             .children(result)
             .child(
-                div().flex().child(
-                    button::primary_button("save-profile", button, !self.busy, &t)
-                        .focusable()
-                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(3))
+                    .child(
+                        button::primary_button("save-profile", button, unsaved && !self.busy, &t)
+                            .focusable()
+                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    )
+                    .when(unsaved && !self.busy, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(t.size.caption))
+                                .text_color(c.muted)
+                                .child("Not saved yet"),
+                        )
+                    }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_changed_means_nothing_to_save() {
+        let none = edits("Ada", "Hi", "Ada", "Hi");
+        assert!(none.is_empty());
+        assert!(
+            edits("Ada", "Hi", " Ada ", "Hi\n").is_empty(),
+            "spaces around the words aren't a change"
+        );
+    }
+
+    #[test]
+    fn only_what_changed_is_saved() {
+        let e = edits("Ada", "Hi", "Ada", "Hello");
+        assert_eq!(e.name, None);
+        assert_eq!(e.bio.as_deref(), Some("Hello"));
+        assert!(!e.is_empty());
+        let e = edits("Ada", "Hi", "Ada L.", "Hi");
+        assert_eq!(e.name.as_deref(), Some("Ada L."));
+        assert_eq!(e.bio, None);
+    }
+
+    #[test]
+    fn an_unsaved_draft_is_kept_for_its_account_until_saved_or_undone() {
+        let (ada, bob) = (UserId::new(), UserId::new());
+        let mut drafts = Drafts::default();
+        drafts.keep(ada, Draft::new("Ada", "Typed but not saved"));
+        assert_eq!(
+            drafts.get(ada),
+            Some(&Draft::new("Ada", "Typed but not saved"))
+        );
+        assert_eq!(drafts.get(bob), None, "another account's draft isn't shown");
+        drafts.forget(ada);
+        assert_eq!(drafts.get(ada), None);
     }
 }

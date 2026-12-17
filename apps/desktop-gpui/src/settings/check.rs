@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use super::SettingsPanel;
+use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 
 /// A setting that is on or off.
@@ -67,8 +68,15 @@ impl SettingsPanel {
                     .size(px(14.0))
                     .rounded(px(3.0))
                     .border_1()
-                    .border_color(if checked { c.accent } else { c.muted })
-                    .when(checked, |d| d.bg(c.accent)),
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_color(if checked { c.accent_strong } else { c.muted })
+                    // A tick on the fill, so on reads as on alone and greyed out (#119).
+                    .when(checked, |d| {
+                        d.bg(c.accent_strong)
+                            .child(icon(Icon::Check, 12.0, c.on_strong))
+                    }),
             )
             .child(
                 div()
