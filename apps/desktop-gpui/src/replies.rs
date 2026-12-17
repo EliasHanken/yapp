@@ -15,7 +15,7 @@ use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::keycap::keycap;
+use crate::ui::icon_button::icon_button;
 
 /// How much of the original a quote shows.
 const EXCERPT_CHARS: usize = 90;
@@ -125,15 +125,9 @@ impl Shell {
                         .child(target.snippet.clone()),
                 )
                 .child(
-                    div()
-                        .id("reply-cancel")
-                        .role(Role::Button)
-                        .aria_label("Don't reply (Esc)")
-                        .cursor_pointer()
-                        .child(keycap("escape", &t))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.cancel_reply(composer, cx);
-                        })),
+                    reply_cancel(&t).on_click(cx.listener(move |this, _, _, cx| {
+                        this.cancel_reply(composer, cx);
+                    })),
                 )
                 .into_any_element(),
         )
@@ -211,6 +205,12 @@ pub fn excerpt(body: &str) -> String {
     }
 }
 
+/// Stop replying, by pointer: a small ×. The tool row already says Esc does it, so
+/// the key isn't drawn twice.
+fn reply_cancel(t: &Theme) -> gpui::Stateful<gpui::Div> {
+    icon_button("reply-cancel", Icon::Close, "Don't reply", t).size(px(20.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +241,23 @@ mod tests {
                 gif,
             }),
         }
+    }
+
+    struct Cancel;
+
+    impl gpui::Render for Cancel {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(reply_cancel(&Theme::load(false)))
+        }
+    }
+
+    #[gpui::test]
+    fn the_reply_line_stops_with_a_close_button_not_a_second_esc(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Cancel);
+        let tree = crate::a11y_tree::tree(cx);
+        let button = tree.one("Button");
+        assert_eq!(button.label.as_deref(), Some("Don't reply"));
+        assert!(tree.with_role("Button").len() == 1, "nothing else drawn");
     }
 
     #[test]
