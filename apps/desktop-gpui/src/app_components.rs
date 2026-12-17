@@ -70,14 +70,11 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap(Theme::space(1))
-                .pt(Theme::space(1))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(Theme::space(1))
-                        .children(buttons),
-                )
+                // Air above the buttons and below them, so a run of bot messages with
+                // buttons doesn't read as one wall.
+                .pt(px(6.0))
+                .pb(Theme::space(2))
+                .child(div().flex().flex_wrap().gap(px(6.0)).children(buttons))
                 .children(selects)
                 .into_any_element(),
         )
@@ -479,9 +476,9 @@ pub(crate) fn chip(
         .flex()
         .items_center()
         .gap(px(4.0))
-        .px(Theme::space(3))
-        .py(px(4.0))
-        .rounded(px(t.radius.md))
+        .h(px(28.0))
+        .px(px(10.0))
+        .rounded(px(t.radius.sm))
         .border_1()
         .border_color(edge)
         .bg(fill)

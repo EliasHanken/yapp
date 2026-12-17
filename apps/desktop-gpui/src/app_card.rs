@@ -156,7 +156,14 @@ fn identity(content: &AppCardContent, t: &Theme) -> Div {
                 ),
         )
         .when_some(app.description.clone(), |d, text| {
-            d.child(div().whitespace_normal().text_color(c.soft).child(text))
+            d.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(c.soft)
+                    .child(text),
+            )
         })
 }
 
