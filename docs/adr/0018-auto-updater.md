@@ -1,6 +1,6 @@
 # ADR-0018: The auto-updater
 
-- Status: proposed (beta slice 3 spike, 2026-12-17). It waits for the founder's review.
+- Status: accepted (2026-12-17, on the beta slice 3 spike; the founder delegated forks like this one, roadmap decision log).
 - Date: 2026-12-17
 - Deciders: founder, founding engineer
 

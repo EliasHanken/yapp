@@ -1,6 +1,6 @@
 # Auto-updater: which one (beta slice 3 spike)
 
-Beta plan decision 12 and slice 3; ADR-0018 (proposed). This is a written spike: nothing
+Beta plan decision 12 and slice 3; ADR-0018 (accepted 2026-12-17). This is a written spike: nothing
 was downloaded, installed or built. Vendor facts are cited from the vendors' own docs and
 repositories, read on 2026-12-17. Anything not confirmed there is marked *to verify*.
 

@@ -24,6 +24,6 @@ evidence), **deferred** (direction recorded, decided at a later milestone),
 | [0015](0015-threads.md) | Threads | accepted (founder, 2026-12-15) |
 | [0016](0016-extensions.md) | The extension model | accepted (founder, 2026-12-16) |
 | [0017](0017-public-server-operations.md) | Operating the public server | proposed (host approved by the founder, 2026-12-17) |
-| [0018](0018-auto-updater.md) | The auto-updater: our own, signed manifest, rollback and freeze protection | proposed (beta slice 3 spike, 2026-12-17) |
+| [0018](0018-auto-updater.md) | The auto-updater: our own, signed manifest, rollback and freeze protection | accepted (2026-12-17) |
 
 Template: [0000-template.md](0000-template.md).
