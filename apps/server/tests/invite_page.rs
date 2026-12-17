@@ -131,14 +131,31 @@ async fn the_invite_page_shows_only_name_and_icon(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn open_in_yapp_opens_the_app_link(pool: PgPool) {
+async fn open_in_yapp_is_offered_where_the_app_takes_links(pool: PgPool) {
     let c = ctx(pool).await;
     let alice = c.login("alice").await;
     let link = c.invite(&alice, c.s.ws_a, true).await;
-    let page = c.page(&link.code).await;
+    let mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15";
+    let page = c.page_as(&link.code, mac).await;
     assert!(page.body.contains("Open in YAPP"), "{}", page.body);
     let app = format!("href=\"yapp://invite/chat.example.org/{}\"", link.code);
     assert!(page.body.contains(&app), "{}", page.body);
+    // Not yet where a second click would start a second copy of the app (no hand-over
+    // to the running one yet), nor where the system is unknown.
+    for agent in [
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15",
+        "test",
+    ] {
+        let page = c.page_as(&link.code, agent).await;
+        assert!(!page.body.contains("yapp://"), "{agent}: {}", page.body);
+        assert!(!page.body.contains("Open in YAPP"), "{agent}");
+        assert!(
+            page.body.contains(&format!("{PUBLIC}/i/{}", link.code)),
+            "the link to copy stays"
+        );
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]

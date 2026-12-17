@@ -14,6 +14,8 @@ use url::Url;
 use yapp_client_core::{ClientConfig, ClientHandle, NewAccount, SignedUp};
 use yapp_protocol::invite::AppInvite;
 
+use crate::invite_offer::FormFill;
+
 use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::recovery_sheet::{CodesDone, RecoverySheet};
@@ -222,32 +224,25 @@ impl SignIn {
         self.set_mode(to, window, cx);
     }
 
-    /// An invite link the person chose to use (`invite_offer`): its server goes in, and
-    /// then either the sign-up form with the invite, or, for a link that makes no
-    /// accounts, signing in, after which it's asked about again ([`Self::take_follow_up`]).
-    pub fn use_invite(
-        &mut self,
-        invite: &AppInvite,
-        creates_accounts: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// An invite link the person chose to use (`invite_offer::form_fill`): its server,
+    /// said plainly, then the sign-up form with the invite, or (for the usual server
+    /// only) signing in, after which it's asked about again ([`Self::take_follow_up`]).
+    pub fn use_invite(&mut self, fill: &FormFill, window: &mut Window, cx: &mut Context<Self>) {
         self.server
-            .update(cx, |i, cx| i.set_text(invite.origin.clone(), cx));
-        let mode = match creates_accounts {
-            true => {
-                let link = yapp_protocol::invite::link(&invite.origin, &invite.code);
-                self.invite.update(cx, |i, cx| i.set_text(link, cx));
-                self.follow_up = None;
+            .update(cx, |i, cx| i.set_text(fill.server.clone(), cx));
+        if fill.clear_username {
+            self.username.update(cx, |i, cx| i.clear(window, cx));
+        }
+        let mode = match &fill.register_with {
+            Some(link) => {
+                self.invite.update(cx, |i, cx| i.set_text(link.clone(), cx));
                 Mode::Register
             }
-            false => {
-                self.follow_up = Some(invite.clone());
-                Mode::SignIn
-            }
+            None => Mode::SignIn,
         };
+        self.follow_up = fill.then_ask.clone();
         self.set_mode(mode, window, cx);
-        self.notice = Some(format!("This invite is for {}.", invite.host));
+        self.notice = Some(fill.notice.clone());
         // The server and invite are in; what's left is the person's own.
         let first = match mode {
             Mode::Register => self.display_name.clone(),

@@ -225,6 +225,7 @@ something new:
      `Program Files (x86)\Inno Setup 6`), that `ArchitecturesAllowed=x64compatible` is
      accepted by its version, that `{autopf}` lands in `%LocalAppData%\Programs\YAPP`,
      and that a link reaches the app as its argument. A link while YAPP already runs
-     starts a second copy: there is no single-instance hand-over yet;
+     starts a second copy until the single-instance hand-over lands, so the invite page
+     offers "Open in YAPP" only to macOS visitors until then;
    - Linux: that a desktop that integrates the AppImage picks up `MimeType`, and the
      same second-copy caveat.

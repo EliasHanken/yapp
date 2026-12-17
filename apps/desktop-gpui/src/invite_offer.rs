@@ -1,21 +1,26 @@
-//! "Join <workspace> on <host>?" (beta slice 4): what a `yapp://invite/…` link opens. A
-//! link comes from anywhere, so it never acts by itself:
-//! - the host is the largest thing on the card, and the workspace's name (which the
-//!   inviting server chose) is shown as its words only, cut short, never styled as ours;
-//! - a host this app doesn't use is said plainly first, and nothing is asked of it until
-//!   "Continue to <host>";
-//! - then the server is asked what the invite is for (nothing is used), and only then
-//!   comes the one button that acts: Join, or filling in the sign-up form;
+//! The card a `yapp://invite/…` link opens (beta slice 4). A link comes from anywhere,
+//! so it never acts by itself:
+//! - the host is the largest line on the card and the only one naming a server. The
+//!   workspace's name, which the inviting server chose, sits on its own labelled line as
+//!   plain words: no quote marks, invisible fillers, control or direction marks, cut short;
+//! - a host this app doesn't use is named against the one it does, and nothing is asked
+//!   of it until "Continue to <host>";
+//! - then that server says what the invite is for (nothing is used), and only then comes
+//!   the one button that acts: Join, or filling in the sign-up form. A server the app
+//!   doesn't use is never offered "sign in": a link must not lead anyone to type the
+//!   password they use elsewhere;
 //! - signed in to another server, it only says so (one server per app for now).
 //!
-//! `Offer` is the decision, kept apart from the view so it's tested on its own.
+//! `Offer` is the decision and `form_fill` what the sign-in form gets, apart from the
+//! view so they're tested on their own. Joining is the root view's, which keeps a card
+//! that's joining until the answer comes.
 
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::{ClientConfig, ClientError, ClientHandle, JoinedWorkspace};
+use yapp_client_core::{ClientConfig, ClientError, ClientHandle};
 use yapp_protocol::http::InvitePreviewResponse;
 use yapp_protocol::invite::AppInvite;
 
@@ -29,8 +34,9 @@ const NAME_CHARS: usize = 60;
 /// Where the app is when a link arrives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Here {
-    /// Signed out; `known` says whether the link's server is the one this app uses.
-    Out { known: bool },
+    /// Signed out; `current` is the host this app uses, and `known` whether it's the
+    /// link's.
+    Out { current: String, known: bool },
     /// Signed in to the link's server.
     OnItsServer,
     /// Signed in to another server, `host`.
@@ -47,7 +53,7 @@ pub(crate) enum Stage {
     Ask { creates_accounts: bool },
     /// The click came; joining.
     Acting,
-    /// The link doesn't work, or something went wrong; nothing to do.
+    /// The link can't be used here, or something went wrong; nothing to do.
     Failed(String),
     /// Signed in to another server: nothing to do here.
     Elsewhere { host: String },
@@ -56,6 +62,10 @@ pub(crate) enum Stage {
 pub(crate) struct Offer {
     pub(crate) invite: AppInvite,
     signed_in: bool,
+    /// The link's server is the one this app uses.
+    known: bool,
+    /// Signed out: the host this app uses.
+    current: Option<String>,
     pub(crate) stage: Stage,
     /// The workspace's name as the server said it, made plain ([`shown_name`]).
     workspace: Option<String>,
@@ -63,15 +73,23 @@ pub(crate) struct Offer {
 
 impl Offer {
     pub(crate) fn new(invite: AppInvite, here: Here) -> Offer {
-        let (signed_in, stage) = match here {
-            Here::Out { known: true } => (false, Stage::Checking),
-            Here::Out { known: false } => (false, Stage::Unknown),
-            Here::OnItsServer => (true, Stage::Checking),
-            Here::OnAnotherServer { host } => (true, Stage::Elsewhere { host }),
+        let (signed_in, known, current, stage) = match here {
+            Here::Out {
+                current,
+                known: true,
+            } => (false, true, Some(current), Stage::Checking),
+            Here::Out {
+                current,
+                known: false,
+            } => (false, false, Some(current), Stage::Unknown),
+            Here::OnItsServer => (true, true, None, Stage::Checking),
+            Here::OnAnotherServer { host } => (true, false, None, Stage::Elsewhere { host }),
         };
         Offer {
             invite,
             signed_in,
+            known,
+            current,
             stage,
             workspace: None,
         }
@@ -93,7 +111,16 @@ impl Offer {
         if self.stage != Stage::Checking {
             return;
         }
+        let host = &self.invite.host;
         self.stage = match result {
+            // Only for people with an account there, on a server this app doesn't use:
+            // signing in is never offered from a link.
+            Ok(Some(p)) if !p.creates_accounts && !self.signed_in && !self.known => {
+                Stage::Failed(format!(
+                    "This invite is only for people who already have an account on {host}. \
+                     YAPP doesn’t offer signing in to a server from a link."
+                ))
+            }
             Ok(Some(p)) => {
                 self.workspace = p.workspace_name.as_deref().map(shown_name);
                 Stage::Ask {
@@ -109,7 +136,7 @@ impl Offer {
                  Ask for a new one."
                     .into(),
             ),
-            Err(e) => Stage::Failed(errors::user_message(&e, &self.invite.host)),
+            Err(e) => Stage::Failed(errors::user_message(&e, host)),
         };
     }
 
@@ -129,36 +156,50 @@ impl Offer {
         true
     }
 
+    /// Whether another link may take this card's place: not while it's joining, so the
+    /// join's answer isn't lost.
+    pub(crate) fn replaceable(&self) -> bool {
+        self.stage != Stage::Acting
+    }
+
     /// Joining didn't work.
     pub(crate) fn failed(&mut self, message: String) {
         self.stage = Stage::Failed(message);
     }
 
-    /// The question, with the workspace's name as words only.
-    pub(crate) fn question(&self) -> String {
-        let host = &self.invite.host;
+    /// The question. It never holds the workspace's name, which has its own line, and
+    /// names no server: the host line does.
+    pub(crate) fn question(&self) -> &'static str {
         match (&self.stage, &self.workspace) {
-            (Stage::Unknown, _) => format!("Open an invite from {host}?"),
-            (Stage::Elsewhere { .. }, _) => format!("This invite is for {host}"),
-            (Stage::Failed(_), _) => "This invite can’t be used".into(),
-            (_, Some(name)) => format!("Join “{name}” on {host}?"),
-            (_, None) => format!("Join a workspace on {host}?"),
+            (Stage::Unknown, _) => "Open an invite for another server?",
+            (Stage::Elsewhere { .. }, _) => "This invite is for another server",
+            (Stage::Failed(_), _) => "This invite can’t be used",
+            (_, Some(_)) => "Join this workspace?",
+            (_, None) => "Join a workspace on this server?",
+        }
+    }
+
+    /// The workspace's name, for its own line, once the server said it.
+    pub(crate) fn workspace(&self) -> Option<&str> {
+        match self.stage {
+            Stage::Ask { .. } | Stage::Acting => self.workspace.as_deref(),
+            _ => None,
         }
     }
 
     /// The acting button's words.
-    pub(crate) fn action(&self) -> &'static str {
+    pub(crate) fn action(&self) -> String {
         match (&self.stage, self.signed_in) {
-            (Stage::Acting, _) => "Joining…",
-            (_, true) => "Join",
+            (Stage::Acting, _) => "Joining…".into(),
+            (_, true) => "Join".into(),
             (
                 Stage::Ask {
                     creates_accounts: false,
-                    ..
                 },
                 false,
-            ) => "Sign in to join",
-            (_, false) => "Create an account",
+            ) => "Sign in to join".into(),
+            _ if self.known => "Create an account".into(),
+            _ => format!("Create an account on {}", self.invite.host),
         }
     }
 
@@ -166,31 +207,38 @@ impl Offer {
     pub(crate) fn detail(&self) -> String {
         let host = &self.invite.host;
         match &self.stage {
-            Stage::Unknown => format!(
-                "This app doesn’t use {host} yet. Only go on if you trust whoever sent you \
-                 this link: that server will see that you opened it."
-            ),
-            Stage::Checking => format!("Asking {host} about this invite…"),
-            Stage::Ask { .. } | Stage::Acting => format!(
-                "The workspace’s name comes from {host}. Make sure that’s the server you \
-                 expect."
-            ),
+            Stage::Unknown => {
+                let not = match &self.current {
+                    Some(current) => format!("This invite is for {host}, not {current}. "),
+                    None => format!("This app doesn’t use {host}. "),
+                };
+                format!(
+                    "{not}Only go on if you trust whoever sent you this link: that server \
+                     will see that you opened it."
+                )
+            }
+            Stage::Checking => "Asking that server about this invite…".into(),
+            Stage::Ask { .. } | Stage::Acting => {
+                "The workspace’s name comes from that server. Make sure the server above is \
+                 the one you expect."
+                    .into()
+            }
             Stage::Failed(why) => why.clone(),
             Stage::Elsewhere { host: current } => format!(
-                "You’re signed in to {current}. This app uses one server at a time for now: \
-                 sign out first to use {host}."
+                "You’re signed in to {current}. This app uses one server at a time for now."
             ),
         }
     }
 }
 
-/// A server-chosen name as plain words: no control, formatting or direction marks (which
-/// could make it read as something else), spaces collapsed, and cut short.
+/// A server-chosen name as plain words: no quote marks (which could close a sentence
+/// around it), no control, formatting, direction or blank-looking filler characters
+/// (which could hide or reorder text), spaces collapsed, and cut short.
 pub(crate) fn shown_name(name: &str) -> String {
     let words: String = name
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control() && !is_format_mark(*c))
+        .filter(|c| !c.is_control() && !is_hidden(*c) && !is_quote(*c))
         .collect();
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
     match words.chars().count() > NAME_CHARS {
@@ -202,42 +250,114 @@ pub(crate) fn shown_name(name: &str) -> String {
     }
 }
 
-/// Invisible marks that change how text around them reads: direction overrides and
-/// isolates, zero-width characters and the like (Unicode's "Cf" ones people meet).
-fn is_format_mark(c: char) -> bool {
+/// Characters that show nothing, or change how text around them reads: direction
+/// overrides and isolates, zero-width characters, variation selectors, tag characters,
+/// and letters that draw as blanks (Hangul fillers, the braille blank).
+fn is_hidden(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
-            | '\u{180E}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
+}
+
+/// Quotation marks, ASCII and typographic, in every script people meet.
+fn is_quote(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\''
+            | '`'
+            | '\u{00AB}'
+            | '\u{00B4}'
+            | '\u{00BB}'
+            | '\u{2018}'..='\u{201F}'
+            | '\u{2032}'..='\u{2037}'
+            | '\u{2039}'
+            | '\u{203A}'
+            | '\u{275B}'..='\u{2760}'
+            | '\u{2E42}'
+            | '\u{300C}'..='\u{300F}'
+            | '\u{301D}'..='\u{301F}'
+            | '\u{FE41}'..='\u{FE44}'
+            | '\u{FF02}'
+            | '\u{FF07}'
+            | '\u{FF62}'
+            | '\u{FF63}'
+    )
+}
+
+/// What the sign-in form gets for an invite the person chose to use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FormFill {
+    pub(crate) server: String,
+    /// The sign-up form with this invite link; else signing in.
+    pub(crate) register_with: Option<String>,
+    /// A server the app doesn't use: the username typed for the usual one goes.
+    pub(crate) clear_username: bool,
+    /// Signing in to join: the invite to ask about again once signed in.
+    pub(crate) then_ask: Option<AppInvite>,
+    pub(crate) notice: String,
+}
+
+/// The form for `invite`, or `None` when there's nothing to fill: signing in is offered
+/// only for the server this app uses (`known`), never one a link brought.
+pub(crate) fn form_fill(
+    invite: &AppInvite,
+    creates_accounts: bool,
+    known: bool,
+    current: &str,
+) -> Option<FormFill> {
+    let host = &invite.host;
+    let register_with =
+        creates_accounts.then(|| yapp_protocol::invite::link(&invite.origin, &invite.code));
+    if register_with.is_none() && !known {
+        return None;
+    }
+    let notice = match known {
+        true => format!("This invite is for {host}."),
+        false => format!("This invite is for {host}, not {current}: a new account there."),
+    };
+    Some(FormFill {
+        server: invite.origin.clone(),
+        then_ask: register_with.is_none().then(|| invite.clone()),
+        register_with,
+        clear_username: !known,
+        notice,
+    })
 }
 
 /// What the person chose.
 pub enum OfferEvent {
     Dismiss,
-    /// Signed out: fill in the form for this invite (sign-up, or sign-in for a link that
-    /// makes no accounts).
-    Fill {
-        invite: AppInvite,
-        creates_accounts: bool,
-    },
-    /// Signed in: joined.
-    Joined(JoinedWorkspace),
+    /// Signed out: fill in the form.
+    Fill(FormFill),
+    /// Signed in: join with this invite (the root view does, and answers the card).
+    Join(AppInvite),
 }
 
-/// The card. Signed in, `client` joins; either way `config` (pointed at the link's
-/// server) asks what the invite is for.
+/// The card. `config` (pointed at the link's server) asks what the invite is for.
 pub struct InviteOffer {
     offer: Offer,
     rt: tokio::runtime::Handle,
     config: ClientConfig,
-    client: Option<ClientHandle>,
     theme: Theme,
     focus: FocusHandle,
 }
@@ -255,7 +375,6 @@ impl InviteOffer {
         offer: Offer,
         rt: tokio::runtime::Handle,
         config: ClientConfig,
-        client: Option<ClientHandle>,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> InviteOffer {
@@ -263,7 +382,6 @@ impl InviteOffer {
             offer,
             rt,
             config,
-            client,
             theme,
             focus: cx.focus_handle(),
         };
@@ -273,6 +391,16 @@ impl InviteOffer {
 
     pub(crate) fn invite(&self) -> &AppInvite {
         &self.offer.invite
+    }
+
+    pub(crate) fn replaceable(&self) -> bool {
+        self.offer.replaceable()
+    }
+
+    /// Joining didn't work: say why.
+    pub(crate) fn join_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        self.offer.failed(message);
+        cx.notify();
     }
 
     fn preview_if_due(&mut self, cx: &mut Context<Self>) {
@@ -315,29 +443,16 @@ impl InviteOffer {
         if !self.offer.act() {
             return;
         }
-        let Some(client) = self.client.clone() else {
-            cx.emit(OfferEvent::Fill {
-                invite: self.offer.invite.clone(),
-                creates_accounts,
-            });
-            return;
-        };
-        let link = yapp_protocol::invite::link(&self.offer.invite.origin, &self.offer.invite.code);
-        let job = self
-            .rt
-            .spawn(async move { client.join_workspace(&link).await });
-        let host = self.offer.invite.host.clone();
-        cx.spawn(async move |this, cx| {
-            let result = job.await.unwrap_or(Err(ClientError::Closed));
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(joined) => cx.emit(OfferEvent::Joined(joined)),
-                    Err(e) => this.offer.failed(errors::user_message(&e, &host)),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        let invite = self.offer.invite.clone();
+        if self.offer.signed_in {
+            cx.emit(OfferEvent::Join(invite));
+        } else {
+            let current = self.offer.current.clone().unwrap_or_default();
+            match form_fill(&invite, creates_accounts, self.offer.known, &current) {
+                Some(fill) => cx.emit(OfferEvent::Fill(fill)),
+                None => cx.emit(OfferEvent::Dismiss),
+            }
+        }
         cx.notify();
     }
 }
@@ -376,6 +491,12 @@ impl Render for InviteOffer {
                 div().flex().child(cancel(&t, cx)).into_any_element()
             }
         };
+        let label = |text: &'static str| {
+            div()
+                .text_size(px(t.size.small))
+                .text_color(c.muted)
+                .child(text)
+        };
         div()
             .id("invite-offer")
             .track_focus(&self.focus)
@@ -390,13 +511,9 @@ impl Render for InviteOffer {
             .flex()
             .flex_col()
             .gap(Theme::space(3))
-            // The host first and largest: it's the part the link can't fake.
-            .child(
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.muted)
-                    .child("Invite link for the server"),
-            )
+            // The host first and largest, and the only line naming a server: it's the
+            // part the link can't fake.
+            .child(label("Invite link for the server"))
             .child(
                 div()
                     .id("invite-offer-host")
@@ -406,6 +523,15 @@ impl Render for InviteOffer {
                     .font_family(crate::rich_text::MONO)
                     .child(host),
             )
+            // The server's own words for its workspace, on a line of their own.
+            .when_some(offer.workspace().map(str::to_owned), |d, name| {
+                d.child(label("Workspace, as that server names it")).child(
+                    div()
+                        .id("invite-offer-workspace")
+                        .aria_label(name.clone())
+                        .child(name),
+                )
+            })
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -430,6 +556,13 @@ mod tests {
         parse_app_link("yapp://invite/chat.example.org/yapp_i_abc").unwrap()
     }
 
+    fn out(known: bool) -> Here {
+        Here::Out {
+            current: "home.example.net".into(),
+            known,
+        }
+    }
+
     fn said(
         workspace: &str,
         creates_accounts: bool,
@@ -442,11 +575,17 @@ mod tests {
 
     #[test]
     fn a_link_to_a_server_this_app_doesnt_use_asks_before_contacting_it() {
-        let mut offer = Offer::new(invite(), Here::Out { known: false });
+        let mut offer = Offer::new(invite(), out(false));
         assert_eq!(offer.stage, Stage::Unknown);
         assert!(!offer.needs_preview(), "the server isn't asked yet");
         assert!(!offer.act(), "and nothing acts");
-        assert!(offer.question().contains("chat.example.org"));
+        assert!(
+            offer
+                .detail()
+                .contains("This invite is for chat.example.org, not home.example.net"),
+            "{}",
+            offer.detail()
+        );
         // A preview that somehow arrives early changes nothing.
         offer.previewed(said("Lobby", true));
         assert_eq!(offer.stage, Stage::Unknown);
@@ -455,8 +594,52 @@ mod tests {
         assert!(offer.needs_preview());
         offer.previewed(said("Lobby", true));
         assert!(offer.may_act());
-        assert_eq!(offer.question(), "Join “Lobby” on chat.example.org?");
-        assert_eq!(offer.action(), "Create an account");
+        assert_eq!(offer.workspace(), Some("Lobby"));
+        assert_eq!(offer.question(), "Join this workspace?");
+        assert_eq!(offer.action(), "Create an account on chat.example.org");
+    }
+
+    #[test]
+    fn a_server_this_app_doesnt_use_is_never_offered_sign_in() {
+        // A link to evil.example asking you to "sign in to join" would ask for the
+        // password you use elsewhere.
+        let mut offer = Offer::new(invite(), out(false));
+        offer.trust();
+        offer.previewed(said("Lobby", false));
+        assert!(!offer.may_act());
+        assert!(!offer.act());
+        assert!(
+            offer
+                .detail()
+                .contains("only for people who already have an account")
+        );
+        // And the form is never set up for it either.
+        assert_eq!(form_fill(&invite(), false, false, "home.example.net"), None);
+    }
+
+    #[test]
+    fn the_form_says_plainly_whose_server_it_is() {
+        let fill = form_fill(&invite(), true, false, "home.example.net").unwrap();
+        assert_eq!(fill.server, "https://chat.example.org");
+        assert_eq!(
+            fill.register_with.as_deref(),
+            Some("https://chat.example.org/i/yapp_i_abc")
+        );
+        assert!(
+            fill.clear_username,
+            "no username meant for the usual server"
+        );
+        assert!(
+            fill.notice
+                .contains("This invite is for chat.example.org, not home.example.net"),
+            "{}",
+            fill.notice
+        );
+        // The usual server: signing in to join is fine, and the username stays.
+        let fill = form_fill(&invite(), false, true, "chat.example.org").unwrap();
+        assert_eq!(fill.register_with, None);
+        assert!(!fill.clear_username);
+        assert_eq!(fill.then_ask, Some(invite()), "asked again once signed in");
     }
 
     #[test]
@@ -466,15 +649,25 @@ mod tests {
         assert!(!offer.may_act(), "not before the server said what it is");
         offer.previewed(said("Lobby", false));
         assert_eq!(offer.action(), "Join");
+        assert!(offer.replaceable());
         assert!(offer.act());
         assert_eq!(offer.stage, Stage::Acting);
+        assert!(
+            !offer.replaceable(),
+            "a join's answer isn't dropped for another link"
+        );
         assert!(!offer.act(), "one click joins once");
         assert_eq!(offer.action(), "Joining…");
+        assert_eq!(
+            offer.workspace(),
+            Some("Lobby"),
+            "still named while joining"
+        );
     }
 
     #[test]
-    fn a_join_only_link_while_signed_out_signs_in() {
-        let mut offer = Offer::new(invite(), Here::Out { known: true });
+    fn a_join_only_link_for_the_usual_server_while_signed_out_signs_in() {
+        let mut offer = Offer::new(invite(), out(true));
         offer.previewed(said("Lobby", false));
         assert_eq!(offer.action(), "Sign in to join");
     }
@@ -490,7 +683,6 @@ mod tests {
         assert!(!offer.needs_preview());
         assert!(!offer.act());
         assert!(offer.detail().contains("home.example.net"));
-        assert!(offer.detail().contains("chat.example.org"));
     }
 
     #[test]
@@ -507,22 +699,40 @@ mod tests {
         let mut offer = Offer::new(invite(), Here::OnItsServer);
         offer.previewed(Ok(None));
         assert!(offer.may_act());
-        assert_eq!(offer.question(), "Join a workspace on chat.example.org?");
+        assert_eq!(offer.workspace(), None);
+        assert_eq!(offer.question(), "Join a workspace on this server?");
     }
 
     #[test]
-    fn the_workspace_name_cant_pass_for_something_else() {
-        // A right-to-left override could make a name read as a host; newlines could
-        // push the real host off the card.
+    fn the_workspace_name_cant_pass_for_the_host() {
+        // A name that, inside "Join “X” on <host>?", would end the quote and name a
+        // server of its own.
+        let hostile = "Team” on chat.trusted.org? (";
+        let shown = shown_name(hostile);
+        assert_eq!(shown, "Team on chat.trusted.org? (");
+        let mut offer = Offer::new(invite(), Here::OnItsServer);
+        offer.previewed(said(hostile, true));
+        assert_eq!(offer.workspace(), Some(shown.as_str()), "on its own line");
+        assert!(!offer.question().contains("chat"), "{}", offer.question());
+        assert!(!offer.detail().contains("trusted"));
+        assert!(!offer.action().contains("trusted"));
+
+        // Quotes of every kind, blank-looking letters and direction marks go.
         assert_eq!(
-            shown_name("Lobby\u{202e} on real.example\n\nreally\u{200b}"),
+            shown_name("«A» „B“ 「C」 ＂D＂ ‹E› 'F' `G`"),
+            "A B C D E F G"
+        );
+        assert_eq!(
+            shown_name("x\u{3164}\u{115F}\u{1160}\u{FFA0}\u{2800}y"),
+            "xy",
+            "fillers that draw as blanks"
+        );
+        assert_eq!(
+            shown_name("Lobby\u{202e} on real.example\n\nreally\u{200b}\u{FE0F}\u{E0041}"),
             "Lobby on real.example really"
         );
         let long = shown_name(&"a".repeat(500));
         assert_eq!(long.chars().count(), NAME_CHARS);
         assert!(long.ends_with('…'));
-        let mut offer = Offer::new(invite(), Here::OnItsServer);
-        offer.previewed(said("Team\u{202e}gro.live", true));
-        assert_eq!(offer.question(), "Join “Teamgro.live” on chat.example.org?");
     }
 }

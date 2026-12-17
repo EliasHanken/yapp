@@ -157,15 +157,29 @@ impl System {
     }
 }
 
+/// The visitor's system as the User-Agent says, if it plainly does.
+fn visitor(agent: &str) -> Option<System> {
+    if agent.contains("Windows") {
+        Some(System::Windows)
+    } else if agent.contains("Linux") && !agent.contains("Android") {
+        Some(System::Linux)
+    } else if agent.contains("Macintosh") {
+        Some(System::MacOs)
+    } else {
+        None
+    }
+}
+
+/// Whether "Open in YAPP" works there: on macOS a link reaches the running app. On
+/// Windows and Linux it starts a second copy until the app hands links over to the one
+/// running; that change turns them on here.
+fn opens_app_links(system: Option<System>) -> bool {
+    system == Some(System::MacOs)
+}
+
 /// The three systems, the visitor's first, guessed from the User-Agent.
 fn systems(agent: &str) -> [System; 3] {
-    let first = if agent.contains("Windows") {
-        System::Windows
-    } else if agent.contains("Linux") && !agent.contains("Android") {
-        System::Linux
-    } else {
-        System::MacOs
-    };
+    let first = visitor(agent).unwrap_or(System::MacOs);
     let mut all = [System::MacOs, System::Windows, System::Linux];
     if let Some(i) = all.iter().position(|s| *s == first) {
         all[..=i].rotate_right(1);
@@ -202,7 +216,9 @@ fn invite_body(
         out.push_str("</ul>");
     }
     if let Some(origin) = origin {
-        if let Some(app) = yapp_protocol::invite::app_link(origin, code) {
+        if opens_app_links(visitor(agent))
+            && let Some(app) = yapp_protocol::invite::app_link(origin, code)
+        {
             out.push_str(&format!(
                 "<p><a class=\"open\" href=\"{}\">Open in YAPP</a></p>",
                 escape(&app)
