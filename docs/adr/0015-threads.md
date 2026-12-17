@@ -152,9 +152,11 @@ feature negotiation.
   connection starts, not scanned for; the hole filler takes a few per tick, the shown
   one first, and backs off from failures. Others stay behind until opened.
 - Following (slice 6) is one row per person and thread on the server (`thread_follows`:
-  `following`, `read_seq`). Starting a thread (the root's author, on its first reply),
-  replying or being mentioned by someone who can read the channel follows you; unfollowing
-  sticks until you reply or are mentioned again. Read marks move forward only and never
+  `following`, `read_seq`, `unfollowed`). Replying or being mentioned by someone who can
+  read the channel follows you, and so does a reply under your own message unless you
+  unfollowed (an Unfollow sticks until you reply or are mentioned again). Threads from
+  before this were backfilled (migration 0040): their root's author and repliers follow
+  them, read up to where they stood. Read marks move forward only and never
   past `last_seq`; reading doesn't follow. Changes go as `thread.state` to your own
   `threads.v1` connections, and `GET /v1/account/threads` lists the threads you follow
   in channels you can read (the newest 200 by activity), each root with its summary and

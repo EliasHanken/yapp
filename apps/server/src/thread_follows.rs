@@ -39,8 +39,8 @@ fn changed(channel: ChannelId, root: MessageId, row: StateRow) -> Result<Changed
 }
 
 /// After `author`'s reply `thread_seq` with `body` under `root` in `channel`, inside the
-/// post's transaction: the author follows and has read up to it; on the thread's first
-/// reply the root's author follows; and those it mentions follow if they can read the
+/// post's transaction: the author follows and has read up to it; the root's author
+/// follows unless they unfollowed; and those it mentions follow if they can read the
 /// channel. Returns whose state changed.
 pub(crate) async fn after_reply(
     tx: &mut PgConnection,
@@ -54,8 +54,8 @@ pub(crate) async fn after_reply(
         "INSERT INTO thread_follows (user_id, root_id, channel_id, following, read_seq) \
          VALUES ($1, $2, $3, true, $4) \
          ON CONFLICT (user_id, root_id) DO UPDATE \
-             SET following = true, read_seq = GREATEST(thread_follows.read_seq, EXCLUDED.read_seq), \
-                 updated_at = now() \
+             SET following = true, unfollowed = false, \
+                 read_seq = GREATEST(thread_follows.read_seq, EXCLUDED.read_seq), updated_at = now() \
              WHERE NOT thread_follows.following OR thread_follows.read_seq < EXCLUDED.read_seq \
          RETURNING user_id, following, read_seq",
     )
@@ -65,23 +65,24 @@ pub(crate) async fn after_reply(
     .bind(thread_seq)
     .fetch_all(&mut *tx)
     .await?;
-    if thread_seq == 1 {
-        let started: Vec<StateRow> = sqlx::query_as(concat!(
-            // `root`, not `m`: the predicate names its memberships `m`.
-            "INSERT INTO thread_follows (user_id, root_id, channel_id, following) \
-             SELECT root.author_id, root.id, root.channel_id, true \
-             FROM messages root JOIN channels c ON c.id = root.channel_id \
-             WHERE root.id = $1 AND root.author_id <> $2 AND ",
-            readable_predicate!("root.author_id"),
-            " ON CONFLICT (user_id, root_id) DO NOTHING \
-             RETURNING user_id, following, read_seq"
-        ))
-        .bind(root.as_uuid())
-        .bind(author.as_uuid())
-        .fetch_all(&mut *tx)
-        .await?;
-        rows.extend(started);
-    }
+    // The root's author, on any reply, unless they unfollowed: a thread from before
+    // following, or one they only read, still reaches them.
+    let started: Vec<StateRow> = sqlx::query_as(concat!(
+        // `root`, not `m`: the predicate names its memberships `m`.
+        "INSERT INTO thread_follows (user_id, root_id, channel_id, following) \
+         SELECT root.author_id, root.id, root.channel_id, true \
+         FROM messages root JOIN channels c ON c.id = root.channel_id \
+         WHERE root.id = $1 AND root.author_id <> $2 AND ",
+        readable_predicate!("root.author_id"),
+        " ON CONFLICT (user_id, root_id) DO UPDATE SET following = true, updated_at = now() \
+             WHERE NOT thread_follows.following AND NOT thread_follows.unfollowed \
+         RETURNING user_id, following, read_seq"
+    ))
+    .bind(root.as_uuid())
+    .bind(author.as_uuid())
+    .fetch_all(&mut *tx)
+    .await?;
+    rows.extend(started);
     let names = mentioned_names(body);
     if !names.is_empty() {
         let mentioned: Vec<StateRow> = sqlx::query_as(concat!(
@@ -90,7 +91,8 @@ pub(crate) async fn after_reply(
              WHERE u.username = ANY($1) AND u.id <> $4 AND ",
             readable_predicate!("u.id"),
             " ON CONFLICT (user_id, root_id) DO UPDATE \
-                 SET following = true, updated_at = now() WHERE NOT thread_follows.following \
+                 SET following = true, unfollowed = false, updated_at = now() \
+                 WHERE NOT thread_follows.following \
              RETURNING user_id, following, read_seq"
         ))
         .bind(&names)
@@ -144,11 +146,13 @@ pub async fn set_following(
     let mut conn = pool.acquire().await?;
     check_thread(&mut conn, user, channel, root).await?;
     let row: Option<StateRow> = sqlx::query_as(
-        "INSERT INTO thread_follows (user_id, root_id, channel_id, following) \
-         VALUES ($1, $2, $3, $4) \
+        "INSERT INTO thread_follows (user_id, root_id, channel_id, following, unfollowed) \
+         VALUES ($1, $2, $3, $4, NOT $4) \
          ON CONFLICT (user_id, root_id) DO UPDATE \
-             SET following = EXCLUDED.following, updated_at = now() \
+             SET following = EXCLUDED.following, unfollowed = EXCLUDED.unfollowed, \
+                 updated_at = now() \
              WHERE thread_follows.following <> EXCLUDED.following \
+                OR thread_follows.unfollowed <> EXCLUDED.unfollowed \
          RETURNING user_id, following, read_seq",
     )
     .bind(user.as_uuid())

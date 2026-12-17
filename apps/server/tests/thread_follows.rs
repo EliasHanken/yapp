@@ -298,3 +298,73 @@ async fn account_threads_lists_only_readable_followed_threads(pool: PgPool) {
     );
     assert_eq!(c.followed(&bob).await, [pair("open", 0)]);
 }
+
+/// Review of #218: threads from before following existed are followed by their people
+/// once the backfill runs (as on deploy), each read up to where the thread stood, so
+/// nothing old lights up as unread.
+#[sqlx::test(migrations = "./migrations")]
+async fn threads_from_before_following_are_followed_by_their_people(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let root = c.say(&alice, ch, "old root").await;
+    c.replied(&bob, ch, root.id, "old reply").await;
+    c.replied(&bob, ch, root.id, "another").await;
+    // As before the table existed: nobody follows anything.
+    sqlx::query("DELETE FROM thread_follows")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(c.followed(&alice).await, []);
+
+    sqlx::raw_sql(include_str!(
+        "../migrations/0040_thread_follows_backfill.sql"
+    ))
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        c.followed(&alice).await,
+        [pair("old root", 2)],
+        "its author"
+    );
+    assert_eq!(c.followed(&bob).await, [pair("old root", 2)], "a replier");
+}
+
+/// Review of #218: the root's author follows on any reply while they haven't unfollowed,
+/// not only on the first one; an explicit Unfollow is kept.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_later_reply_follows_the_author_unless_they_unfollowed(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let root = c.say(&alice, ch, "root").await;
+    c.replied(&bob, ch, root.id, "one").await;
+    // Alice's follow lost (a thread from before following, never backfilled for her).
+    sqlx::query("DELETE FROM thread_follows WHERE user_id = $1")
+        .bind(c.s.alice.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    // Reading it alone doesn't count as unfollowing.
+    assert_eq!(c.read(&alice, ch, root.id, 1).await, StatusCode::NO_CONTENT);
+    c.replied(&bob, ch, root.id, "two").await;
+    assert_eq!(
+        c.followed(&alice).await,
+        [pair("root", 1)],
+        "followed again"
+    );
+
+    assert_eq!(
+        c.follow(&alice, ch, root.id, false).await,
+        StatusCode::NO_CONTENT
+    );
+    c.replied(&bob, ch, root.id, "three").await;
+    assert_eq!(c.followed(&alice).await, [], "her Unfollow holds");
+    // Following again by hand clears it.
+    assert_eq!(
+        c.follow(&alice, ch, root.id, true).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(c.followed(&alice).await.len(), 1);
+}
