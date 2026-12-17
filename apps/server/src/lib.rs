@@ -43,6 +43,7 @@ pub mod scheduled;
 pub mod search;
 pub mod seed;
 pub mod server_keys;
+pub mod sign_up_ceiling;
 pub mod stickers;
 pub mod storage;
 #[cfg(feature = "testing")]

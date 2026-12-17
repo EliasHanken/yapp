@@ -122,6 +122,7 @@ async fn fixture() -> Fx {
                 id: ws,
                 name: "W".into(),
                 role: Role::Member,
+                sign_up_allowed: false,
                 channels: vec![chan(x, "x"), chan(y, "y")],
             }],
             vec![],

@@ -115,6 +115,7 @@ mod tests {
                 id: WorkspaceId::from_uuid(uuid::Uuid::from_u128(100)),
                 name: "w".into(),
                 role: Role::Unknown,
+                sign_up_allowed: false,
                 channels: vec![
                     channel(1, ChannelKind::Public, ChannelMedium::Text),
                     channel(2, ChannelKind::Public, ChannelMedium::Unknown),

@@ -26,6 +26,8 @@ pub enum AppError {
     Forbidden,
     #[error("invite is invalid, used or expired")]
     InvalidInvite,
+    #[error("sign-up links aren't allowed in this workspace")]
+    SignUpOff,
     #[error("username is taken")]
     UsernameTaken,
     #[error("a channel with that name exists")]
@@ -87,6 +89,7 @@ impl AppError {
             AppError::WrongPassword => ErrorCode::WrongPassword,
             AppError::Forbidden => ErrorCode::Forbidden,
             AppError::InvalidInvite => ErrorCode::InvalidInvite,
+            AppError::SignUpOff => ErrorCode::SignUpOff,
             AppError::UsernameTaken => ErrorCode::UsernameTaken,
             AppError::NameTaken => ErrorCode::NameTaken,
             AppError::UnknownEndpoint => ErrorCode::UnknownEndpoint,
@@ -116,6 +119,7 @@ impl AppError {
             AppError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             AppError::WrongPassword | AppError::Forbidden => StatusCode::FORBIDDEN,
             AppError::InvalidInvite => StatusCode::BAD_REQUEST,
+            AppError::SignUpOff => StatusCode::FORBIDDEN,
             AppError::UsernameTaken | AppError::NameTaken => StatusCode::CONFLICT,
             AppError::UnknownEndpoint => StatusCode::NOT_FOUND,
             AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,

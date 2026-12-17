@@ -92,6 +92,16 @@ fn golden_login() {
             token: "yapp_s_example".into(),
             expires_at: datetime!(2026-12-20 10:00:00 UTC),
             user: user(),
+            landing_channel_id: None,
+        },
+    );
+    check(
+        "login_response_onboarding",
+        &LoginResponse {
+            token: "yapp_s_example".into(),
+            expires_at: datetime!(2026-12-20 10:00:00 UTC),
+            user: user(),
+            landing_channel_id: Some(ChannelId::from_uuid(uid(3))),
         },
     );
 }
@@ -105,6 +115,7 @@ fn golden_workspaces() {
                 id: WorkspaceId::from_uuid(uid(2)),
                 name: "Dev Collective".into(),
                 role: Role::Member,
+                sign_up_allowed: false,
                 channels: vec![ChannelDto {
                     id: ChannelId::from_uuid(uid(3)),
                     workspace_id: WorkspaceId::from_uuid(uid(2)),
@@ -417,12 +428,20 @@ fn golden_invites_and_registration() {
         created_at: datetime!(2026-12-13 10:00:00 UTC),
         expires_at: datetime!(2026-12-20 10:00:00 UTC),
         created_by: None,
+        landing_channel_id: None,
     };
     check(
         "invite_with_maker",
         &InviteDto {
             created_by: Some(user()),
             creates_accounts: false,
+            ..invite.clone()
+        },
+    );
+    check(
+        "invite_onboarding",
+        &InviteDto {
+            landing_channel_id: Some(ChannelId::from_uuid(uid(3))),
             ..invite.clone()
         },
     );
@@ -503,6 +522,7 @@ fn secrets_never_appear_in_debug_output() {
         token: "yapp_s_secret".into(),
         expires_at: datetime!(2026-12-20 10:00:00 UTC),
         user: user(),
+        landing_channel_id: None,
     };
     let register = RegisterRequest {
         invite: "yapp_i_invite-secret".into(),
@@ -521,6 +541,7 @@ fn secrets_never_appear_in_debug_output() {
             created_at: datetime!(2026-12-13 10:00:00 UTC),
             expires_at: datetime!(2026-12-20 10:00:00 UTC),
             created_by: None,
+            landing_channel_id: None,
         },
         code: "yapp_i_created-secret".into(),
     };
@@ -573,7 +594,18 @@ fn workspace_management_types() {
                 name: "Board Games".into(),
                 role: Role::Owner,
                 channels: vec![channel.clone()],
+                sign_up_allowed: false,
             },
+        },
+    );
+    check(
+        "workspace_onboarding",
+        &WorkspaceDto {
+            id: WorkspaceId::from_uuid(uid(2)),
+            name: "Board Games".into(),
+            role: Role::Owner,
+            channels: vec![],
+            sign_up_allowed: true,
         },
     );
     check(
@@ -641,6 +673,18 @@ fn workspace_invite_types() {
         &CreateWorkspaceInviteRequest {
             max_uses: Some(25),
             expires_in_hours: Some(168),
+            creates_accounts: false,
+            landing_channel_id: None,
+        },
+    );
+    // Beta slice 4 (`onboarding.v1`): a sign-up link that lands in a channel.
+    check(
+        "create_workspace_invite_request_onboarding",
+        &CreateWorkspaceInviteRequest {
+            max_uses: Some(25),
+            expires_in_hours: Some(168),
+            creates_accounts: true,
+            landing_channel_id: Some(ChannelId::from_uuid(uid(3))),
         },
     );
     check(
@@ -653,6 +697,14 @@ fn workspace_invite_types() {
         "join_workspace_response",
         &JoinWorkspaceResponse {
             workspace_id: WorkspaceId::from_uuid(uid(2)),
+            landing_channel_id: None,
+        },
+    );
+    check(
+        "join_workspace_response_onboarding",
+        &JoinWorkspaceResponse {
+            workspace_id: WorkspaceId::from_uuid(uid(2)),
+            landing_channel_id: Some(ChannelId::from_uuid(uid(3))),
         },
     );
 }
