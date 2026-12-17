@@ -278,7 +278,10 @@ impl AppsPage {
         };
         let id = i.id;
         let (upgrade, token, uninstall) = (i.clone(), i.clone(), i.clone());
+        // The app an app card asked about stands out.
+        let pointed = self.pointed == Some(i.bot.id);
         card(&t)
+            .when(pointed, |d| d.border_color(c.accent_text))
             .id(("apps-installation", ix))
             .role(Role::ListItem)
             .aria_label(SharedString::from(format!(

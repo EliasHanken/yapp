@@ -666,8 +666,11 @@ pub fn expires_label(remaining_s: i64) -> String {
     }
 }
 
-/// `list` as people, then apps' bots, each with its place in `list`.
-pub fn people_and_apps(list: &[MemberDto]) -> (Vec<(usize, &MemberDto)>, Vec<(usize, &MemberDto)>) {
+/// Members, each with its place in the list they came from.
+type Placed<'a> = Vec<(usize, &'a MemberDto)>;
+
+/// `list` as people, then apps' bots.
+pub fn people_and_apps(list: &[MemberDto]) -> (Placed<'_>, Placed<'_>) {
     list.iter().enumerate().partition(|(_, m)| !m.user.bot)
 }
 

@@ -50,8 +50,7 @@ impl WorkspaceApps {
                 let _ = this.update(cx, |view, cx| {
                     let cache = slot(view);
                     // A newer ask (another workspace, or after a change) owns the cache.
-                    if cache.workspace == Some(workspace) && matches!(cache.apps, Remote::Loading)
-                    {
+                    if cache.workspace == Some(workspace) && matches!(cache.apps, Remote::Loading) {
                         cache.apps = result;
                         cx.notify();
                     }
