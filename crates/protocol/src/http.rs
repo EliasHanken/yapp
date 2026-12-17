@@ -165,8 +165,8 @@ pub struct CreateWorkspaceInviteRequest {
     pub max_uses: Option<u32>,
     #[serde(default)]
     pub expires_in_hours: Option<u32>,
-    /// A sign-up link: it also creates accounts. The owner only, and only while the
-    /// instance allows it (`ready.workspace_sign_up`). Read only with `onboarding.v1`.
+    /// A sign-up link: it also creates accounts. The owner only, and only where the
+    /// workspace says so (`WorkspaceDto::sign_up_allowed`). Read only with `onboarding.v1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub creates_accounts: bool,
     /// The channel people who use it open first: a public channel of the workspace.
@@ -292,6 +292,11 @@ pub struct WorkspaceDto {
     pub name: String,
     pub role: Role,
     pub channels: Vec<ChannelDto>,
+    /// You may make sign-up links here: you're the owner, the operator allows them
+    /// (`--workspace-sign-up`) and an instance admin allowed this workspace. Only to apps
+    /// with `onboarding.v1`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sign_up_allowed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

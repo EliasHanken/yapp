@@ -115,6 +115,7 @@ fn golden_workspaces() {
                 id: WorkspaceId::from_uuid(uid(2)),
                 name: "Dev Collective".into(),
                 role: Role::Member,
+                sign_up_allowed: false,
                 channels: vec![ChannelDto {
                     id: ChannelId::from_uuid(uid(3)),
                     workspace_id: WorkspaceId::from_uuid(uid(2)),
@@ -249,21 +250,6 @@ fn golden_gateway_frames() {
             max_attachment_bytes: None,
             public_origin: None,
             server_version: None,
-            workspace_sign_up: false,
-        }),
-    );
-    check(
-        "frame_ready_onboarding",
-        &ServerFrame::Ready(Ready {
-            protocol: 1,
-            features: vec!["resume.v1".into(), "onboarding.v1".into()],
-            user: user(),
-            session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
-            presence: Presence::Online,
-            max_attachment_bytes: None,
-            public_origin: None,
-            server_version: None,
-            workspace_sign_up: true,
         }),
     );
     check(
@@ -277,7 +263,6 @@ fn golden_gateway_frames() {
             max_attachment_bytes: Some(25 * 1024 * 1024),
             public_origin: None,
             server_version: None,
-            workspace_sign_up: false,
         }),
     );
     check(
@@ -291,7 +276,6 @@ fn golden_gateway_frames() {
             max_attachment_bytes: Some(25 * 1024 * 1024),
             public_origin: Some("https://chat.example.org".into()),
             server_version: None,
-            workspace_sign_up: false,
         }),
     );
     check(
@@ -305,7 +289,6 @@ fn golden_gateway_frames() {
             max_attachment_bytes: None,
             public_origin: None,
             server_version: Some("0.0.1".into()),
-            workspace_sign_up: false,
         }),
     );
     check(
@@ -611,7 +594,18 @@ fn workspace_management_types() {
                 name: "Board Games".into(),
                 role: Role::Owner,
                 channels: vec![channel.clone()],
+                sign_up_allowed: false,
             },
+        },
+    );
+    check(
+        "workspace_onboarding",
+        &WorkspaceDto {
+            id: WorkspaceId::from_uuid(uid(2)),
+            name: "Board Games".into(),
+            role: Role::Owner,
+            channels: vec![],
+            sign_up_allowed: true,
         },
     );
     check(
@@ -815,7 +809,6 @@ fn presence_types() {
             max_attachment_bytes: None,
             public_origin: None,
             server_version: None,
-            workspace_sign_up: false,
         }),
     );
     check(

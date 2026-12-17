@@ -96,16 +96,25 @@ enum Command {
         #[arg(long)]
         dev_webhooks: bool,
         /// Let workspace owners make sign-up links: links that create accounts on this
-        /// server (beta slice 4). Off by default. Read whenever a link is used, so turning
+        /// server (beta slice 4), in workspaces an instance admin allowed with
+        /// `admin allow-sign-up`. Off by default. Read whenever a link is used, so turning
         /// it off stops every such link at once, without revoking any.
         /// In the environment, `1`, `true`, `yes` or `on`; `0`, `false`, `no`, `off` or
         /// empty is off.
         #[arg(long, env = "YAPP_WORKSPACE_SIGN_UP", value_parser = clap::builder::FalseyValueParser::new())]
         workspace_sign_up: bool,
-        /// The most accounts made on this server in an hour, by any invite: a ceiling for
-        /// a raid from many addresses (each address is limited too).
+        /// The most accounts all workspaces' sign-up links make together in an hour: a
+        /// ceiling for a raid from many addresses (each address is limited too). Invites
+        /// made with `admin invite` don't count.
         #[arg(long, env = "YAPP_MAX_SIGN_UPS_PER_HOUR", default_value_t = 30)]
         max_sign_ups_per_hour: usize,
+        /// The most accounts any one workspace's sign-up links make in an hour.
+        #[arg(
+            long,
+            env = "YAPP_MAX_SIGN_UPS_PER_WORKSPACE_PER_HOUR",
+            default_value_t = 10
+        )]
+        max_sign_ups_per_workspace_per_hour: usize,
     },
     /// Insert development data (applies migrations first).
     Seed {
@@ -148,9 +157,20 @@ enum AdminCommand {
         #[arg(long)]
         revoke: bool,
     },
+    /// Let a workspace's owner make sign-up links (while the server allows them with
+    /// --workspace-sign-up), or with --revoke stop letting them; that stops its live
+    /// links at once.
+    AllowSignUp {
+        /// The workspace's id, or its name if no other workspace has it.
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        revoke: bool,
+    },
     /// Create an invite and print its link.
     Invite {
-        /// Workspace (by name) that people who use the invite join.
+        /// Workspace that people who use the invite join: its id, or its name if no
+        /// other workspace has it.
         #[arg(long)]
         workspace: Option<String>,
         /// How many accounts the invite may create.
@@ -202,6 +222,7 @@ async fn main() -> anyhow::Result<()> {
             dev_webhooks,
             workspace_sign_up,
             max_sign_ups_per_hour,
+            max_sign_ups_per_workspace_per_hour,
         } => {
             if dev_webhooks {
                 tracing::warn!(
@@ -289,10 +310,8 @@ async fn main() -> anyhow::Result<()> {
                 per_address_ipv6,
                 public_origin,
                 workspace_sign_up,
-                sign_ups_per_instance: (
-                    max_sign_ups_per_hour,
-                    std::time::Duration::from_secs(60 * 60),
-                ),
+                workspace_sign_ups_per_hour: max_sign_ups_per_hour,
+                sign_ups_per_workspace_per_hour: max_sign_ups_per_workspace_per_hour,
                 delivery: yapp_server::apps::delivery::DeliveryConfig {
                     development: dev_webhooks,
                     ..Default::default()
@@ -336,6 +355,26 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Admin {
+            command: AdminCommand::AllowSignUp { workspace, revoke },
+        } => {
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            let found = invites::workspace_for_operator(&pool, &workspace)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            if !invites::set_sign_up_allowed(&pool, found.id, !revoke).await? {
+                anyhow::bail!("workspace {} is gone", found.id);
+            }
+            let what = if revoke { "may no longer" } else { "may now" };
+            println!(
+                "The owner of {:?} ({}), {}, {what} make sign-up links",
+                found.name,
+                found.id,
+                found.owner.as_deref().unwrap_or("nobody")
+            );
+            Ok(())
+        }
+        Command::Admin {
             command:
                 AdminCommand::Invite {
                     workspace,
@@ -347,10 +386,11 @@ async fn main() -> anyhow::Result<()> {
             let pool = db::connect(&url, 2).await?;
             db::MIGRATOR.run(&pool).await?;
             let workspace_id = match &workspace {
-                Some(name) => Some(
-                    invites::workspace_by_name(&pool, name)
-                        .await?
-                        .with_context(|| format!("no workspace named {name:?}"))?,
+                Some(given) => Some(
+                    invites::workspace_for_operator(&pool, given)
+                        .await
+                        .map_err(anyhow::Error::msg)?
+                        .id,
                 ),
                 None => None,
             };

@@ -1,14 +1,72 @@
-//! The instance's sign-up ceiling (beta slice 4, T51): at most so many accounts made in a
-//! window, by any invite, from any address: a raid from many addresses meets it even
-//! though each address is limited too. Only sign-ups that worked count: a place is held
-//! while one is attempted and given back unless it's kept, so a stranger sending bad codes
-//! can't use up the hour for everyone else.
+//! Sign-up ceilings for workspace sign-up links (beta slice 4, T51, T60): at most so many
+//! accounts an hour by all workspaces' links together, and fewer by any one workspace's,
+//! from any address: a raid from many addresses meets them even though each address is
+//! limited too, and one busy workspace can't use up the hour for the others. The
+//! operator's own invites (`issued_as = 'instance'`) count against neither, so a workspace
+//! link can never lock the operator out of inviting.
+//!
+//! Only sign-ups that worked count: a place is held while one is attempted, and only once
+//! the invite has been found usable, and given back unless it's kept, so a stranger
+//! sending bad codes can't use up the hour for everyone else.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use yapp_domain::WorkspaceId;
+
 use crate::auth::RetryAfter;
+
+const HOUR: Duration = Duration::from_secs(60 * 60);
+
+/// The ceilings for workspace sign-up links.
+#[derive(Debug)]
+pub struct SignUpCeilings {
+    all: Arc<SignUpCeiling>,
+    per_workspace: usize,
+    /// One per workspace whose link was found usable: only workspaces an instance admin
+    /// allowed get here, so this stays as small as that list.
+    each: Mutex<HashMap<WorkspaceId, Arc<SignUpCeiling>>>,
+}
+
+/// Places held for one sign-up by a workspace's link.
+#[must_use]
+pub struct Places([Held; 2]);
+
+impl SignUpCeilings {
+    /// At most `all` sign-ups an hour by every workspace's links together, and at most
+    /// `per_workspace` by any one workspace's.
+    pub fn new(all: usize, per_workspace: usize) -> SignUpCeilings {
+        SignUpCeilings {
+            all: SignUpCeiling::new(all, HOUR),
+            per_workspace,
+            each: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Hold a place for a sign-up by `workspace`'s link, or say how long until one frees
+    /// up. Its own ceiling first, so a workspace at its limit takes no place from others.
+    pub fn hold(&self, workspace: WorkspaceId) -> Result<Places, RetryAfter> {
+        let own = Arc::clone(
+            self.each
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entry(workspace)
+                .or_insert_with(|| SignUpCeiling::new(self.per_workspace, HOUR)),
+        );
+        let own = own.hold()?;
+        Ok(Places([own, self.all.hold()?]))
+    }
+}
+
+impl Places {
+    /// The sign-up worked: its places count for the rest of the hour.
+    pub fn keep(self) {
+        let [own, all] = self.0;
+        own.keep();
+        all.keep();
+    }
+}
 
 #[derive(Debug)]
 pub struct SignUpCeiling {
@@ -97,6 +155,19 @@ mod tests {
         c.hold().unwrap().keep();
         c.hold().unwrap().keep();
         assert!(c.hold().is_err(), "two made this hour");
+    }
+
+    #[test]
+    fn a_workspace_at_its_limit_takes_no_place_from_others() {
+        let c = SignUpCeilings::new(3, 1);
+        let (a, b) = (WorkspaceId::new(), WorkspaceId::new());
+        c.hold(a).unwrap().keep();
+        for _ in 0..5 {
+            assert!(c.hold(a).is_err(), "a has had its one");
+        }
+        c.hold(b).unwrap().keep();
+        c.hold(WorkspaceId::new()).unwrap().keep();
+        assert!(c.hold(WorkspaceId::new()).is_err(), "three in all");
     }
 
     #[test]

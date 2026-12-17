@@ -312,6 +312,11 @@ pub async fn create_workspace_invite(
         if role != Some(Role::Owner) {
             return Err(AppError::Forbidden);
         }
+        // Anyone may make a workspace and own it: an instance admin decides which may
+        // make accounts. Checked again whenever a link is used.
+        if !invites::sign_up_allowed(&state.pool, workspace).await? {
+            return Err(AppError::SignUpOff);
+        }
     }
     let new = invites::NewInvite {
         workspace: Some(workspace),
@@ -410,23 +415,14 @@ pub async fn register(
         label: label.as_deref(),
         client: Some(&network),
     };
-    // The instance's ceiling: a place is held now, and given back unless an account is
-    // made, so attempts with bad codes can't use up the hour.
-    let held = state
-        .sign_up_ceiling
-        .hold()
-        .map_err(|r| AppError::RateLimited {
-            retry_after_s: r.0,
-            limit: None,
-        })?;
     let registered = invites::register(
         &state.pool,
         registration,
         meta,
         state.config.workspace_sign_up,
+        &state.sign_up_ceilings,
     )
     .await?;
-    held.keep();
     Ok(Json(LoginResponse {
         token: registered.token,
         expires_at: registered.session.expires_at,
@@ -438,8 +434,10 @@ pub async fn register(
 pub async fn list_workspaces(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
 ) -> Result<Json<ListWorkspacesResponse>, AppError> {
-    let workspaces = messaging::list_workspaces(&state.pool, session.user.id).await?;
+    let sign_up = state.config.workspace_sign_up && features.onboarding;
+    let workspaces = messaging::list_workspaces(&state.pool, session.user.id, sign_up).await?;
     let direct = direct::list(&state.pool, session.user.id).await?;
     Ok(Json(ListWorkspacesResponse { workspaces, direct }))
 }
@@ -533,7 +531,8 @@ pub async fn create_workspace(
     let me = session.user.id;
     let id = workspaces::create_workspace(&state.pool, me, &name).await?;
     state.access_changed(&[me]).await;
-    let workspace = messaging::list_workspaces(&state.pool, me)
+    // A new workspace may make no sign-up links until an instance admin allows it.
+    let workspace = messaging::list_workspaces(&state.pool, me, false)
         .await?
         .into_iter()
         .find(|w| w.id == id)

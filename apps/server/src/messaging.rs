@@ -1040,9 +1040,16 @@ struct ChannelRow {
 }
 
 /// Workspaces `viewer` belongs to, each with only the channels `viewer` may read.
-pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<WorkspaceDto>, AppError> {
-    let workspaces: Vec<(Uuid, String, String)> = sqlx::query_as(
-        "SELECT w.id, w.name, m.role FROM workspaces w JOIN memberships m ON m.workspace_id = w.id \
+/// `sign_up` is whether to say where `viewer` may make sign-up links (the operator allows
+/// them, and the app knows what they are).
+pub async fn list_workspaces(
+    pool: &PgPool,
+    viewer: UserId,
+    sign_up: bool,
+) -> Result<Vec<WorkspaceDto>, AppError> {
+    let workspaces: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
+        "SELECT w.id, w.name, m.role, w.sign_up_allowed FROM workspaces w \
+         JOIN memberships m ON m.workspace_id = w.id \
          WHERE m.user_id = $1 ORDER BY w.name, w.id",
     )
     .bind(viewer.as_uuid())
@@ -1065,7 +1072,7 @@ pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<Worksp
 
     workspaces
         .into_iter()
-        .map(|(id, name, role)| {
+        .map(|(id, name, role, allowed)| {
             let role = Role::parse(&role).ok_or_else(|| {
                 AppError::Internal(anyhow::anyhow!("unknown role {role:?} in database"))
             })?;
@@ -1095,6 +1102,7 @@ pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<Worksp
             Ok(WorkspaceDto {
                 id: WorkspaceId::from_uuid(id),
                 name,
+                sign_up_allowed: sign_up && allowed && role == Role::Owner,
                 role,
                 channels: chans,
             })

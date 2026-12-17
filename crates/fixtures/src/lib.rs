@@ -485,6 +485,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
             id: ws_id,
             name: ws_spec.name.to_owned(),
             role: Role::Member,
+            sign_up_allowed: false,
             channels,
         });
     }

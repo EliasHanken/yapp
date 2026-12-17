@@ -196,6 +196,19 @@ type it, so clear the terminal afterwards. Then sign in from the desktop app wit
 `https://chat.example.org`. As an instance admin you invite people under
 Settings → Invites, or from the command line with `yapp-server admin invite`.
 
+Workspace owners can't make links that create accounts unless you let them: anyone with
+an account can make a workspace and own it. With `YAPP_WORKSPACE_SIGN_UP=1` set, allow
+one workspace at a time; `--revoke` stops its live links at once:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin allow-sign-up --workspace <id or unique name>'
+```
+
+It prints the workspace's owner, so check that it's the one you meant. Those links make at
+most 10 accounts an hour per workspace and 30 for all workspaces together
+(`YAPP_MAX_SIGN_UPS_PER_WORKSPACE_PER_HOUR`, `YAPP_MAX_SIGN_UPS_PER_HOUR`); your own
+invites count against neither.
+
 ## 7. Backups
 
 `scripts/backup.sh` writes the database (a `pg_dump`) and the data directory, with

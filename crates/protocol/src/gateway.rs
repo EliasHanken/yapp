@@ -238,10 +238,6 @@ pub struct Ready {
     /// Missing from older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_version: Option<String>,
-    /// Workspace owners may make sign-up links here (the operator's
-    /// `--workspace-sign-up`). Only to apps with `onboarding.v1`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub workspace_sign_up: bool,
 }
 
 fn is_online(p: &Presence) -> bool {

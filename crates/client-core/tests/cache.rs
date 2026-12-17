@@ -84,6 +84,7 @@ async fn fixture() -> Fx {
                 id: ws,
                 name: "W".into(),
                 role: Role::Member,
+                sign_up_allowed: false,
                 channels: vec![chan(x, "x"), chan(y, "y")],
             }],
             vec![],
@@ -483,6 +484,7 @@ async fn upsert_removing_channel_purges_its_messages() {
                 id: f.ws,
                 name: "W".into(),
                 role: Role::Member,
+                sign_up_allowed: false,
                 channels: vec![chan],
             }],
             vec![],
@@ -1178,6 +1180,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         id: f.ws,
         name: "W".into(),
         role: Role::Member,
+        sign_up_allowed: false,
         channels: vec![only_x],
     };
     f.cache.upsert_directory(vec![ws], vec![]).await.unwrap();

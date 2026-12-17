@@ -1,27 +1,26 @@
 //! Beta slice 4: workspace sign-up links and landing channels. A workspace owner may make
-//! a link that creates accounts, only while the instance allows it (`--workspace-sign-up`)
-//! and only while they're still owner. An invite may name a landing channel, a public
-//! channel of its workspace, which reaches only apps that ask (`onboarding.v1`).
+//! a link that creates accounts only while the operator allows them (`--workspace-sign-up`),
+//! an instance admin has allowed that workspace (`yapp-server admin allow-sign-up`), and
+//! they're still owner. An invite may name a landing channel, a public channel of its
+//! workspace, which reaches only apps that ask (`onboarding.v1`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;
 
 use std::time::Duration;
 
-use futures_util::SinkExt as _;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, error_code};
-use tokio_tungstenite::tungstenite::Message;
 use yapp_domain::{ChannelId, WorkspaceId};
-use yapp_protocol::gateway::{ClientFrame, Hello, Ready, ServerFrame};
 use yapp_protocol::http::{
-    CreateInviteResponse, JoinWorkspaceResponse, ListInvitesResponse, ListWorkspacesResponse,
-    LoginResponse,
+    CreateInviteResponse, CreateWorkspaceResponse, JoinWorkspaceResponse, ListInvitesResponse,
+    ListWorkspacesResponse, LoginResponse,
 };
 use yapp_protocol::version::{FEATURES_HEADER, ONBOARDING};
 use yapp_server::app::{AppState, Config, spawn};
+use yapp_server::invites;
 
 const NEW_PW: &str = "dana's long password";
 
@@ -32,12 +31,28 @@ fn allowing() -> Config {
     }
 }
 
-/// alice owns workspace A (bob is a member); carol owns B. Sign-up links allowed.
+/// alice owns workspace A (bob is a member); carol owns B. Sign-up links allowed, and
+/// workspace A allowed to make them.
 async fn ctx(pool: PgPool) -> Ctx {
-    Ctx::with_config(pool, allowing()).await
+    with_config(pool, allowing()).await
+}
+
+async fn with_config(pool: PgPool, config: Config) -> Ctx {
+    let c = Ctx::with_config(pool, config).await;
+    c.allow(c.s.ws_a, true).await;
+    c
 }
 
 impl Ctx {
+    /// What `yapp-server admin allow-sign-up` does.
+    async fn allow(&self, ws: WorkspaceId, allowed: bool) {
+        assert!(
+            invites::set_sign_up_allowed(&self.pool, ws, allowed)
+                .await
+                .unwrap()
+        );
+    }
+
     /// `POST /v1/workspaces/{ws}/invites` with `body`, as an app with `onboarding.v1`.
     async fn link(&self, token: &str, ws: WorkspaceId, body: Value) -> reqwest::Response {
         self.link_as(token, ws, body, true).await
@@ -143,8 +158,8 @@ async fn an_owners_sign_up_link_creates_an_account_in_the_workspace(pool: PgPool
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_workspace_sign_up_link_needs_the_instance_setting(pool: PgPool) {
-    // Off: no link is made.
-    let off = Ctx::new(pool.clone()).await;
+    // Off: no link is made, even in a workspace an instance admin allowed.
+    let off = with_config(pool.clone(), Config::default()).await;
     let alice = off.login("alice").await;
     let r = off
         .link(&alice, off.s.ws_a, json!({ "creates_accounts": true }))
@@ -416,34 +431,198 @@ async fn sign_ups_are_limited_per_address(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn sign_ups_are_limited_per_instance_per_hour(pool: PgPool) {
-    let c = Ctx::with_config(
+async fn workspace_sign_ups_are_limited_per_instance_per_hour(pool: PgPool) {
+    let c = with_config(
         pool,
         Config {
-            sign_ups_per_instance: (2, Duration::from_secs(60 * 60)),
+            workspace_sign_ups_per_hour: 2,
             ..allowing()
         },
     )
     .await;
-    let alice = c.login("alice").await;
-    let link = c
+    c.allow(c.s.ws_b, true).await;
+    let (alice, carol) = (c.login("alice").await, c.login("carol").await);
+    let a = c
         .sign_up_link(&alice, c.s.ws_a, json!({ "max_uses": 10 }))
+        .await;
+    let b = c
+        .sign_up_link(&carol, c.s.ws_b, json!({ "max_uses": 10 }))
         .await;
     // Failed attempts don't count: a stranger can't use up the hour with bad codes.
     for _ in 0..5 {
         let r = c.sign_up("yapp_i_unknown", "zed", true).await;
         assert_eq!(error_code(r).await, "invalid_invite");
     }
+    for (code, name) in [(&a.code, "dana"), (&b.code, "erin")] {
+        assert_eq!(c.sign_up(code, name, true).await.status(), StatusCode::OK);
+    }
+    let before = c.users().await;
+    let r = c.sign_up(&a.code, "fred", true).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(c.users().await, before);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn each_workspace_meets_its_own_ceiling_first(pool: PgPool) {
+    let c = with_config(
+        pool,
+        Config {
+            sign_ups_per_workspace_per_hour: 2,
+            ..allowing()
+        },
+    )
+    .await;
+    c.allow(c.s.ws_b, true).await;
+    let (alice, carol) = (c.login("alice").await, c.login("carol").await);
+    let a = c
+        .sign_up_link(&alice, c.s.ws_a, json!({ "max_uses": 10 }))
+        .await;
     for name in ["dana", "erin"] {
         assert_eq!(
-            c.sign_up(&link.code, name, true).await.status(),
+            c.sign_up(&a.code, name, true).await.status(),
             StatusCode::OK
         );
     }
-    let before = c.users().await;
-    let r = c.sign_up(&link.code, "fred", true).await;
+    let r = c.sign_up(&a.code, "fred", true).await;
     assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(c.users().await, before);
+    // A busy workspace doesn't use up another's hour.
+    let b = c.sign_up_link(&carol, c.s.ws_b, json!({})).await;
+    assert_eq!(
+        c.sign_up(&b.code, "gina", true).await.status(),
+        StatusCode::OK
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn instance_invites_dont_share_the_workspace_ceiling(pool: PgPool) {
+    let c = with_config(
+        pool,
+        Config {
+            workspace_sign_ups_per_hour: 1,
+            ..allowing()
+        },
+    )
+    .await;
+    let alice = c.login("alice").await;
+    let a = c
+        .sign_up_link(&alice, c.s.ws_a, json!({ "max_uses": 10 }))
+        .await;
+    assert_eq!(
+        c.sign_up(&a.code, "dana", true).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        c.sign_up(&a.code, "erin", true).await.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "the workspace links' hour is used up"
+    );
+    // The operator's own invite still works.
+    let new = invites::NewInvite {
+        workspace: None,
+        creates_accounts: true,
+        issued_as: invites::IssuedAs::Instance,
+        landing: None,
+        max_uses: Some(5),
+        expires_in_hours: None,
+    };
+    let (code, _) = invites::create(&c.pool, None, &new).await.unwrap();
+    for name in ["fred", "gina"] {
+        assert_eq!(c.sign_up(&code, name, true).await.status(), StatusCode::OK);
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_owner_of_a_workspace_they_made_cant_make_sign_up_links(pool: PgPool) {
+    // Anyone with an account may make a workspace and own it: owning one is no reason to
+    // let them make accounts on this server.
+    let c = ctx(pool).await;
+    let bob = c.login("bob").await;
+    let made: CreateWorkspaceResponse = c
+        .post_json(&bob, "/v1/workspaces", &json!({ "name": "Bob's" }))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let r = c
+        .link(&bob, made.workspace.id, json!({ "creates_accounts": true }))
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(r).await, "sign_up_off");
+    // A join link is still fine.
+    let r = c.link(&bob, made.workspace.id, json!({})).await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // Once an instance admin allows that workspace, it works.
+    c.allow(made.workspace.id, true).await;
+    let link = c.sign_up_link(&bob, made.workspace.id, json!({})).await;
+    assert_eq!(
+        c.sign_up(&link.code, "dana", true).await.status(),
+        StatusCode::OK
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn denying_a_workspace_stops_its_live_sign_up_links(pool: PgPool) {
+    let c = ctx(pool).await;
+    let alice = c.login("alice").await;
+    let link = c.sign_up_link(&alice, c.s.ws_a, json!({})).await;
+    c.allow(c.s.ws_a, false).await;
+    let before = c.users().await;
+    let r = c.sign_up(&link.code, "dana", true).await;
+    assert_eq!(error_code(r).await, "invalid_invite");
+    assert_eq!(c.users().await, before, "no account");
+    let carol = c.login("carol").await;
+    let r = c.join_as(&carol, &link.code, true).await;
+    assert_eq!(error_code(r).await, "invalid_invite", "nor a join");
+    // A join link of the same workspace is untouched.
+    let join: CreateInviteResponse = c
+        .link(&alice, c.s.ws_a, json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        c.join_as(&carol, &join.code, true).await.status(),
+        StatusCode::OK
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_operator_finds_a_workspace_by_id_or_unique_name(pool: PgPool) {
+    let c = ctx(pool).await;
+    let id = c.s.ws_a.to_string();
+    assert_eq!(
+        invites::workspace_for_operator(&c.pool, &id)
+            .await
+            .unwrap()
+            .id,
+        c.s.ws_a
+    );
+    let a_name: String = sqlx::query_scalar("SELECT name FROM workspaces WHERE id = $1")
+        .bind(c.s.ws_a.as_uuid())
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    let found = invites::workspace_for_operator(&c.pool, &a_name)
+        .await
+        .unwrap();
+    assert_eq!(
+        (found.id, found.owner.as_deref()),
+        (c.s.ws_a, Some("alice"))
+    );
+    // Anyone may make a workspace with the same name: then the name says nothing.
+    let bob = c.login("bob").await;
+    c.post_json(&bob, "/v1/workspaces", &json!({ "name": a_name }))
+        .await;
+    let err = invites::workspace_for_operator(&c.pool, &a_name)
+        .await
+        .unwrap_err();
+    assert!(err.contains(&id), "lists the ids to choose from: {err}");
+    assert!(
+        invites::workspace_for_operator(&c.pool, "nowhere")
+            .await
+            .is_err()
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -485,46 +664,70 @@ async fn a_former_instance_admins_invites_stay_listed_for_revocation(pool: PgPoo
     );
 }
 
-/// The `ready` frame `token`'s connection gets, asking for `features`, from `addr`.
-async fn ready(addr: std::net::SocketAddr, token: &str, features: &[&str]) -> Ready {
-    let url = format!("ws://{addr}/v1/gateway");
-    let mut ws = tokio_tungstenite::connect_async(url).await.unwrap().0;
-    let hello = ClientFrame::Hello(Hello {
-        protocol: 1,
-        token: token.into(),
-        features: features.iter().map(|f| (*f).to_owned()).collect(),
-        resume: Default::default(),
-        revisions: Default::default(),
-    });
-    ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
-        .await
-        .unwrap();
-    support::next_matching(&mut ws, "ready", |f| match f {
-        ServerFrame::Ready(r) => Some(r),
-        _ => None,
-    })
-    .await
+/// Each of `token`'s workspaces, and whether it says they may make sign-up links there,
+/// from the server at `addr`.
+async fn sign_up_allowed(
+    c: &Ctx,
+    addr: std::net::SocketAddr,
+    token: &str,
+    onboarding: bool,
+) -> Vec<(WorkspaceId, bool)> {
+    let url = format!("http://{addr}/v1/workspaces");
+    let mut req = c.http.get(url).bearer_auth(token);
+    if onboarding {
+        req = req.header(FEATURES_HEADER, ONBOARDING);
+    }
+    let raw: Value = req.send().await.unwrap().json().await.unwrap();
+    if !onboarding {
+        assert!(
+            raw["workspaces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|w| w.get("sign_up_allowed").is_none()),
+            "{raw}"
+        );
+    }
+    let list: ListWorkspacesResponse = serde_json::from_value(raw).unwrap();
+    list.workspaces
+        .iter()
+        .map(|w| (w.id, w.sign_up_allowed))
+        .collect()
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn ready_says_whether_owners_may_make_sign_up_links(pool: PgPool) {
+async fn the_workspace_list_says_where_the_owner_may_make_sign_up_links(pool: PgPool) {
     let c = ctx(pool.clone()).await;
-    let alice = c.login("alice").await;
-    assert!(
-        ready(c.srv.addr, &alice, &[ONBOARDING])
-            .await
-            .workspace_sign_up
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
     );
-    assert!(
-        !ready(c.srv.addr, &alice, &[]).await.workspace_sign_up,
-        "only to apps that ask"
+    assert_eq!(
+        sign_up_allowed(&c, c.srv.addr, &alice, true).await,
+        [(c.s.ws_a, true)],
+        "alice owns A, which is allowed"
+    );
+    assert_eq!(
+        sign_up_allowed(&c, c.srv.addr, &alice, false).await,
+        [(c.s.ws_a, false)]
+    );
+    assert_eq!(
+        sign_up_allowed(&c, c.srv.addr, &bob, true).await,
+        [(c.s.ws_a, false)],
+        "only to the owner"
+    );
+    assert_eq!(
+        sign_up_allowed(&c, c.srv.addr, &carol, true).await,
+        [(c.s.ws_b, false)],
+        "B isn't allowed"
     );
     let off = spawn(AppState::new(pool), "127.0.0.1:0".parse().unwrap())
         .await
         .unwrap();
-    assert!(
-        !ready(off.addr, &alice, &[ONBOARDING])
-            .await
-            .workspace_sign_up
+    assert_eq!(
+        sign_up_allowed(&c, off.addr, &alice, true).await,
+        [(c.s.ws_a, false)],
+        "nor while the operator's setting is off"
     );
 }

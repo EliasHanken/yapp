@@ -67,11 +67,15 @@ pub struct Config {
     /// `ready` so clients put it in invite links. A bare origin: `config::public_origin`
     /// checks it.
     pub public_origin: Option<String>,
-    /// Workspace owners may make sign-up links (`--workspace-sign-up`, beta slice 4).
+    /// Owners of workspaces an instance admin allowed may make sign-up links
+    /// (`--workspace-sign-up`, beta slice 4).
     pub workspace_sign_up: bool,
-    /// Accounts made on this server, by any invite, per window: a ceiling for a raid
-    /// from many addresses. Only sign-ups that worked count.
-    pub sign_ups_per_instance: (usize, Duration),
+    /// Accounts made by all workspaces' sign-up links together in an hour: a ceiling for
+    /// a raid from many addresses. Only sign-ups that worked count; the operator's own
+    /// invites don't.
+    pub workspace_sign_ups_per_hour: usize,
+    /// Accounts made by any one workspace's sign-up links in an hour.
+    pub sign_ups_per_workspace_per_hour: usize,
     /// How long a voice seat outlives its device's dropped connection.
     pub voice_grace: Duration,
     /// The media server carrying voice audio (M2a slice 2); without one, voice seats
@@ -126,7 +130,8 @@ impl Default for Config {
             max_attachment_bytes: 25 * 1024 * 1024,
             public_origin: None,
             workspace_sign_up: false,
-            sign_ups_per_instance: (30, Duration::from_secs(60 * 60)),
+            workspace_sign_ups_per_hour: 30,
+            sign_ups_per_workspace_per_hour: 10,
             voice_grace: crate::voice::DEFAULT_GRACE,
             media: None,
             media_reconcile: crate::media::RECONCILE_EVERY,
@@ -156,8 +161,8 @@ pub struct AppState {
     pub login_limiter: Arc<LoginLimiter>,
     /// Per-IP login limiter.
     pub login_ip_limiter: Arc<LoginLimiter>,
-    /// The instance's sign-up ceiling ([`Config::sign_ups_per_instance`]).
-    pub sign_up_ceiling: Arc<crate::sign_up_ceiling::SignUpCeiling>,
+    /// The ceilings for workspace sign-up links ([`Config::workspace_sign_ups_per_hour`]).
+    pub sign_up_ceilings: Arc<crate::sign_up_ceiling::SignUpCeilings>,
     /// Per-account delay after repeated failed logins.
     pub login_backoff: Arc<LoginBackoff>,
     pub send_limiter: Arc<LoginLimiter>,
@@ -214,10 +219,10 @@ impl AppState {
                 config.login_attempts_per_ip.0,
                 config.login_attempts_per_ip.1,
             )),
-            sign_up_ceiling: crate::sign_up_ceiling::SignUpCeiling::new(
-                config.sign_ups_per_instance.0,
-                config.sign_ups_per_instance.1,
-            ),
+            sign_up_ceilings: Arc::new(crate::sign_up_ceiling::SignUpCeilings::new(
+                config.workspace_sign_ups_per_hour,
+                config.sign_ups_per_workspace_per_hour,
+            )),
             login_backoff: Arc::new(LoginBackoff::new(
                 config.login_backoff_free,
                 config.login_backoff_max,

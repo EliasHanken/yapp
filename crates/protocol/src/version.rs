@@ -44,7 +44,7 @@ pub const THREADS_FOLLOW: &str = "threads.follow.v1";
 /// Onboarding (beta slice 4): workspace sign-up links, landing channels. An app that
 /// names it may send `creates_accounts` and `landing_channel_id` when making a workspace
 /// invite, and is sent `landing_channel_id` (in `LoginResponse`, `JoinWorkspaceResponse`
-/// and `InviteDto`) and `workspace_sign_up` in `ready`.
+/// and `InviteDto`) and `sign_up_allowed` in `WorkspaceDto`.
 pub const ONBOARDING: &str = "onboarding.v1";
 
 pub const FEATURES: &[&str] = &[

@@ -19,3 +19,8 @@ ALTER TABLE invites ADD CONSTRAINT invites_join_links_are_workspace_issued
 ALTER TABLE invites ADD COLUMN landing_channel_id uuid REFERENCES channels (id) ON DELETE SET NULL;
 ALTER TABLE invites ADD CONSTRAINT invites_landing_needs_workspace
     CHECK (landing_channel_id IS NULL OR workspace_id IS NOT NULL);
+
+-- Which workspaces may make sign-up links: set only by an instance admin through the
+-- server's CLI (`yapp-server admin allow-sign-up`), since anyone with an account may make
+-- a workspace and own it. Checked when a link is made and again whenever one is used.
+ALTER TABLE workspaces ADD COLUMN sign_up_allowed boolean NOT NULL DEFAULT false;
