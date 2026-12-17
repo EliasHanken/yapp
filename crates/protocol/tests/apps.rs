@@ -155,6 +155,7 @@ fn what_members_see_of_a_workspace_s_apps() {
                 commands: vec![AppCommandDto {
                     name: "poll".into(),
                     description: "Start a poll".into(),
+                    options: vec![],
                 }],
                 scopes: vec!["commands".into(), "messages:write".into()],
             }],

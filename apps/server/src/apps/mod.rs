@@ -8,6 +8,7 @@
 
 pub mod api;
 pub mod bot;
+pub mod command_options;
 pub mod commands;
 pub mod components;
 pub mod delivery;

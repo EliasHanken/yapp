@@ -31,6 +31,7 @@ use yapp_protocol::interactions::{
 
 use crate::app::AppState;
 use crate::apps::bot::BotPrincipal;
+use crate::apps::command_options;
 use crate::apps::commands::{self, Reachable};
 use crate::apps::components::Components;
 use crate::apps::limits::Use;
@@ -74,6 +75,8 @@ pub async fn interact(
             installation_id,
             name,
             text,
+            options,
+            utc_offset_minutes,
         } => {
             let text = MessageBody::parse_optional(text.trim())
                 .map_err(|e| AppError::InvalidRequest(e.to_string()))?
@@ -82,13 +85,23 @@ pub async fn interact(
             let target =
                 commands::reachable_one(&mut tx, channel, Scope::Commands, installation_id)
                     .await?
-                    .filter(|r| r.manifest.commands().iter().any(|c| c.name == name))
                     .ok_or(AppError::NotFound)?;
-            (
-                target,
-                InteractionAction::Command { name, text },
-                Scope::Commands,
-            )
+            let command = (target.manifest.commands().iter())
+                .find(|c| c.name == name)
+                .ok_or(AppError::NotFound)?;
+            let used = command_options::Used {
+                person: person.id,
+                workspace: target.to.workspace,
+                now: OffsetDateTime::now_utc(),
+                offset_minutes: utc_offset_minutes,
+            };
+            let options = command_options::resolve(&mut tx, &used, command, &text, options).await?;
+            let action = InteractionAction::Command {
+                name,
+                text,
+                options,
+            };
+            (target, action, Scope::Commands)
         }
         InteractRequest::Button {
             message_id,

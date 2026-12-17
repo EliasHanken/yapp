@@ -39,8 +39,8 @@ use crate::selection::{TextPoint, TextSelection};
 use crate::settings::{SettingsEvent, SettingsPanel};
 use crate::status;
 use crate::text_input::{
-    BackspaceAtStart, Cancel, CaretMoved, Changed, EmptyUp, InputColors, Navigate, PastedFiles,
-    Submit, TextInput,
+    BackTabbed, BackspaceAtStart, Cancel, CaretMoved, Changed, EmptyUp, InputColors, Navigate,
+    PastedFiles, Submit, TextInput,
 };
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
@@ -369,6 +369,9 @@ impl Shell {
             }),
             cx.subscribe(&composer, |this, _, _: &BackspaceAtStart, cx| {
                 this.unchip_command(ComposeTarget::Channel, cx)
+            }),
+            cx.subscribe_in(&composer, window, |this, _, _: &BackTabbed, window, cx| {
+                this.options_back(ComposeTarget::Channel, window, cx)
             }),
             cx.subscribe(&composer, |this, input, _: &CaretMoved, cx| {
                 this.selection_moved(&input, cx);
@@ -892,7 +895,7 @@ impl Shell {
         .detach();
     }
 
-    fn channels_in_workspace(&self) -> &[ChannelSummary] {
+    pub(crate) fn channels_in_workspace(&self) -> &[ChannelSummary] {
         self.workspaces
             .get(self.ws_ix)
             .map_or(&[], |w| w.channels.as_slice())

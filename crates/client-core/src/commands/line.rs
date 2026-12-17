@@ -93,6 +93,7 @@ mod tests {
             name: name.into(),
             description: format!("{name} things"),
             usage: Some("[dice, such as 2d6]".into()),
+            options: vec![],
             bot: UserDto {
                 id: UserId::new(),
                 username: format!("{bot}-bot"),

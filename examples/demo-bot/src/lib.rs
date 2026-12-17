@@ -2,6 +2,8 @@
 //!
 //! - **`/roll [dice]`** rolls for everyone to see (`/roll 2d6`), with **Roll again** and
 //!   **Only me** buttons under the result ([`roll`]).
+//! - **`/remind who when [what]`** posts a reminder for someone when it's due, its
+//!   options typed and checked by the server ([`remind`]).
 //! - **`/standup`** keeps a live widget in the channel's Details panel: today's date,
 //!   who has checked in, a progress bar and a **Check in** button ([`standup`],
 //!   [`board`]).
@@ -11,6 +13,7 @@
 
 pub mod board;
 pub mod dice;
+pub mod remind;
 pub mod roll;
 pub mod standup;
 
@@ -20,8 +23,10 @@ use yapp_bot::{Bot, Client};
 pub fn bot(client: Client) -> Bot {
     let boards = standup::Shared::default();
     let for_check_in = boards.clone();
+    let reminders = remind::Waiting::default();
     Bot::new(client)
         .command("roll", roll::command)
+        .command("remind", move |i| remind::command(reminders.clone(), i))
         .button(roll::AGAIN, roll::again)
         .button(roll::ONLY_ME, roll::only_me)
         .command("standup", move |i| standup::command(boards.clone(), i))

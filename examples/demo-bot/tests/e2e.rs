@@ -82,7 +82,7 @@ impl World {
             .post(
                 &alice,
                 &format!("/v1/workspaces/{}/apps", w.s.ws_a),
-                json!({ "app_id": app.app.id, "version": "1.0.0", "scopes": scopes }),
+                json!({ "app_id": app.app.id, "version": manifest.version().to_string(), "scopes": scopes }),
             )
             .await;
         assert_eq!(r.status(), StatusCode::OK, "install");
@@ -328,4 +328,38 @@ async fn the_standup_widget_updates_after_check_in(pool: PgPool) {
     w.interact(&bob, check_in).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(w.standup(&alice).await.unwrap().rev, updated.rev);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_reminder_with_typed_options_is_posted_when_due(pool: PgPool) {
+    let (w, alice) = World::new(pool).await;
+    let mut posted = None;
+    for _ in 0..4 {
+        // Two seconds ahead, as the person's app sends a time it read.
+        let at = time::OffsetDateTime::now_utc() + time::Duration::seconds(2);
+        let at = at
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        let body = json!({
+            "type": "command",
+            "installation_id": w.installation,
+            "name": "remind",
+            "options": [
+                { "name": "who", "value": "@bob" },
+                { "name": "when", "value": at },
+                { "name": "what", "value": "stretch" },
+            ],
+        });
+        w.interact(&alice, body).await;
+        posted = eventually(Duration::from_secs(6), || async {
+            (w.bot_messages(&alice).await.into_iter())
+                .find(|m| m.body.starts_with("@bob, Alice asked me to remind you"))
+        })
+        .await;
+        if posted.is_some() {
+            break;
+        }
+    }
+    let posted = posted.expect("the reminder was posted");
+    assert_eq!(posted.body, "@bob, Alice asked me to remind you: stretch");
 }

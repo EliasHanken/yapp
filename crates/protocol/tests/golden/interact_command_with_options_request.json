@@ -1,0 +1,17 @@
+{
+  "installation_id": "01900000-0000-7000-8000-000000000015",
+  "name": "remind",
+  "options": [
+    {
+      "name": "who",
+      "value": "@bob"
+    },
+    {
+      "name": "when",
+      "value": "tomorrow 9:00"
+    }
+  ],
+  "text": "",
+  "type": "command",
+  "utc_offset_minutes": 60
+}

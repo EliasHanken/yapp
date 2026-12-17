@@ -30,7 +30,7 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{HistoryResponse, MessageDto};
 use yapp_protocol::interactions::{
     BotAnswerResponse, ButtonDto, ButtonStyle, CommandsResponse, ComponentDto, InteractResponse,
-    InteractionAction, InteractionData,
+    InteractionAction, InteractionData, OptionKindDto, OptionValue,
 };
 use yapp_server::app::Config;
 use yapp_server::apps::delivery::DeliveryConfig;
@@ -269,7 +269,8 @@ async fn a_command_reaches_its_bot_whose_answer_posts_in_the_channel(pool: PgPoo
         got.action,
         InteractionAction::Command {
             name: "poll".into(),
-            text: "Lunch?".into()
+            text: "Lunch?".into(),
+            options: vec![],
         }
     );
 
@@ -991,4 +992,236 @@ async fn interactions_go_with_their_installation_or_channel(pool: PgPool) {
         .unwrap();
     assert!(r.status().is_success(), "uninstall: {}", r.status());
     assert_eq!(count().await, 0);
+}
+
+const REMIND: &str = r#"
+[[commands]]
+name = "remind"
+description = "Remind someone"
+options = [
+  { name = "who", kind = "person", required = true },
+  { name = "when", kind = "time", required = true },
+  { name = "what", kind = "text" },
+]
+
+[[commands]]
+name = "pick"
+description = "Everything else"
+options = [
+  { name = "count", kind = "number", required = true },
+  { name = "size", kind = "choice", choices = ["Small", "Large"] },
+  { name = "where", kind = "channel" },
+]
+"#;
+
+/// The options' values the bot got for interaction `data`, by name, as JSON.
+fn option_values(data: &InteractionData) -> Vec<(String, Value)> {
+    match &data.action {
+        InteractionAction::Command { options, .. } => options
+            .iter()
+            .map(|o| (o.name.clone(), serde_json::to_value(&o.value).unwrap()))
+            .collect(),
+        _ => panic!("not a command: {:?}", data.action),
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_commands_options_are_listed_with_a_usage_said_from_them(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    c.command_app(&alice, "com.example.remind", &[], REMIND)
+        .await;
+    let r = c.commands(&alice, c.s.a_general).await;
+    let list: CommandsResponse = r.json().await.unwrap();
+    let remind = &list.commands[0];
+    assert_eq!(remind.usage.as_deref(), Some("<who> <when> [what]"));
+    let kinds: Vec<OptionKindDto> = remind.options.iter().map(|o| o.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            OptionKindDto::Person,
+            OptionKindDto::Time,
+            OptionKindDto::Text
+        ]
+    );
+    assert_eq!(list.commands[1].options[1].choices, ["Small", "Large"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_bot_gets_its_options_checked_and_resolved(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let app = c
+        .command_app(&alice, "com.example.remind", &[], REMIND)
+        .await;
+    let mut bot = gateway(&c, &app.token).await;
+
+    // Filled in by the person's app, by name.
+    let r = c
+        .interact(
+            &bob,
+            c.s.a_general,
+            json!({
+                "type": "command",
+                "installation_id": app.installation.id,
+                "name": "pick",
+                "options": [
+                    { "name": "where", "value": "#General" },
+                    { "name": "count", "value": "3" },
+                    { "name": "size", "value": "large" },
+                ],
+            }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let got = next_interaction(&mut bot).await;
+    assert_eq!(
+        option_values(&got),
+        [
+            ("count".to_owned(), json!({ "kind": "number", "number": 3 })),
+            (
+                "size".to_owned(),
+                json!({ "kind": "choice", "choice": "Large" })
+            ),
+            (
+                "where".to_owned(),
+                json!({ "kind": "channel", "channel": { "id": c.s.a_general, "name": "general" } })
+            ),
+        ]
+    );
+
+    // Typed as one line: a word each, the time as long as it reads, the rest as text.
+    let r = c
+        .use_command(
+            &bob,
+            c.s.a_general,
+            &app,
+            "remind",
+            "@alice in 2 hours stretch a bit",
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let got = next_interaction(&mut bot).await;
+    let values = option_values(&got);
+    assert_eq!(values[0].1["user"]["id"], json!(c.s.alice));
+    assert_eq!(values[0].1["kind"], "person");
+    assert_eq!(values[1].1["kind"], "time");
+    assert_eq!(
+        values[2].1,
+        json!({ "kind": "text", "text": "stretch a bit" })
+    );
+    let InteractionAction::Command { options, .. } = &got.action else {
+        unreachable!()
+    };
+    let OptionValue::Time { at } = options[1].value else {
+        panic!("a time")
+    };
+    let ahead = at - time::OffsetDateTime::now_utc();
+    assert!(ahead > time::Duration::minutes(119) && ahead <= time::Duration::hours(2));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_value_that_doesnt_check_never_reaches_the_bot(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let app = c
+        .command_app(&alice, "com.example.remind", &[], REMIND)
+        .await;
+    let roll = c.command_app(&alice, "com.example.roll", &[], ROLL).await;
+    let cases: Vec<(&str, Value, &str)> = vec![
+        // Someone in another workspace isn't anyone here.
+        (
+            "remind",
+            json!({ "text": "@carol in 1 hour" }),
+            "who isn't anyone in this workspace",
+        ),
+        (
+            "remind",
+            json!({ "text": "@nobody in 1 hour" }),
+            "who isn't anyone in this workspace",
+        ),
+        ("remind", json!({ "text": "@alice" }), "when is missing"),
+        ("remind", json!({ "text": "" }), "who is missing"),
+        (
+            "remind",
+            json!({ "text": "@alice 2020-01-01T00:00:00Z" }),
+            "when has passed",
+        ),
+        (
+            "remind",
+            json!({ "text": "@alice someday" }),
+            "when isn't a time",
+        ),
+        ("pick", json!({ "text": "two" }), "count isn't a number"),
+        (
+            "pick",
+            json!({ "text": "2 huge" }),
+            "size must be one of Small, Large",
+        ),
+        // bob can't read alice's private channel: it answers as one that isn't there.
+        (
+            "pick",
+            json!({ "text": "2 Small #private" }),
+            "where isn't a channel you can see here",
+        ),
+        (
+            "pick",
+            json!({ "text": "2 Small #nowhere" }),
+            "where isn't a channel you can see here",
+        ),
+        (
+            "pick",
+            json!({ "options": [{ "name": "colour", "value": "red" }] }),
+            "/pick has no option called colour",
+        ),
+        (
+            "pick",
+            json!({ "options": [{ "name": "count", "value": "1" }, { "name": "count", "value": "2" }] }),
+            "count is given twice",
+        ),
+        (
+            "remind",
+            json!({ "text": "@alice in 1 hour", "utc_offset_minutes": 900 }),
+            "utc_offset_minutes is out of range",
+        ),
+        (
+            "pick",
+            json!({ "options": [{ "name": "count", "value": "1", "extra": true }] }),
+            "",
+        ),
+    ];
+    for (name, extra, said) in cases {
+        let mut body = json!({
+            "type": "command",
+            "installation_id": app.installation.id,
+            "name": name,
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        let r = c.interact(&bob, c.s.a_general, body.clone()).await;
+        let status = r.status();
+        let text = r.text().await.unwrap();
+        assert!(
+            status == StatusCode::BAD_REQUEST || status == StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}: {status} {text}"
+        );
+        assert!(text.contains(said), "{body}: {text}");
+    }
+    // Options for a command that takes none.
+    let r = c
+        .interact(
+            &bob,
+            c.s.a_general,
+            json!({
+                "type": "command",
+                "installation_id": roll.installation.id,
+                "name": "roll",
+                "options": [{ "name": "dice", "value": "2d6" }],
+            }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
 }

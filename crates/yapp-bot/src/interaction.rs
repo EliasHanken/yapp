@@ -7,7 +7,10 @@
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InteractionId, MessageId};
 use yapp_protocol::bot::{BotMemberDto, BotMessageDto};
-use yapp_protocol::interactions::{BotAnswerRequest, InteractionAction, InteractionData};
+use yapp_protocol::interactions::{
+    BotAnswerRequest, ChannelRefDto, InteractionAction, InteractionData, OptionValue,
+    OptionValueDto,
+};
 
 use crate::api::Client;
 use crate::error::{Error, Result};
@@ -54,6 +57,71 @@ impl Interaction {
         match &self.data.action {
             InteractionAction::Command { text, .. } => text,
             _ => "",
+        }
+    }
+
+    /// A command's options, checked by the server, in the manifest's order; the empty
+    /// optional ones are left out (M3 slice 11).
+    pub fn options(&self) -> &[OptionValueDto] {
+        match &self.data.action {
+            InteractionAction::Command { options, .. } => options,
+            _ => &[],
+        }
+    }
+
+    /// Option `name`'s value, if it was given.
+    pub fn option(&self, name: &str) -> Option<&OptionValue> {
+        self.options()
+            .iter()
+            .find(|o| o.name == name)
+            .map(|o| &o.value)
+    }
+
+    /// A `text` option.
+    pub fn text_option(&self, name: &str) -> Option<&str> {
+        match self.option(name)? {
+            OptionValue::Text { text } => Some(text),
+            _ => None,
+        }
+    }
+
+    /// A `number` option.
+    pub fn number_option(&self, name: &str) -> Option<f64> {
+        match self.option(name)? {
+            OptionValue::Number { number } => number.as_f64(),
+            _ => None,
+        }
+    }
+
+    /// A `person` option: a member of the workspace.
+    pub fn person_option(&self, name: &str) -> Option<&BotMemberDto> {
+        match self.option(name)? {
+            OptionValue::Person { user } => Some(user),
+            _ => None,
+        }
+    }
+
+    /// A `channel` option: one the person who used the command can see.
+    pub fn channel_option(&self, name: &str) -> Option<&ChannelRefDto> {
+        match self.option(name)? {
+            OptionValue::Channel { channel } => Some(channel),
+            _ => None,
+        }
+    }
+
+    /// A `choice` option, as the manifest writes it.
+    pub fn choice_option(&self, name: &str) -> Option<&str> {
+        match self.option(name)? {
+            OptionValue::Choice { choice } => Some(choice),
+            _ => None,
+        }
+    }
+
+    /// A `time` option: an instant ahead, within a year.
+    pub fn time_option(&self, name: &str) -> Option<OffsetDateTime> {
+        match self.option(name)? {
+            OptionValue::Time { at } => Some(*at),
+            _ => None,
         }
     }
 
@@ -135,5 +203,66 @@ impl Interaction {
         self.client
             .answer(self.data.interaction_id, self.data.expires_at, answer)
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::secret::BotToken;
+    use time::macros::datetime;
+    use yapp_domain::UserId;
+
+    fn used(options: Vec<OptionValueDto>) -> Interaction {
+        let who = BotMemberDto {
+            id: UserId::new(),
+            username: "bob".into(),
+            display_name: "Bob".into(),
+            avatar: None,
+            bot: false,
+        };
+        let data = InteractionData {
+            interaction_id: InteractionId::new(),
+            channel_id: ChannelId::new(),
+            user: who,
+            expires_at: datetime!(2026-12-16 10:00 UTC),
+            action: InteractionAction::Command {
+                name: "remind".into(),
+                text: String::new(),
+                options,
+            },
+        };
+        let token = BotToken::new("yapp_b_test-token").unwrap();
+        Interaction::new(data, Client::new("http://127.0.0.1:7171", token).unwrap())
+    }
+
+    #[test]
+    fn a_commands_options_read_by_name_and_kind() {
+        let at = datetime!(2026-12-17 8:00 UTC);
+        let i = used(vec![
+            OptionValueDto {
+                name: "when".into(),
+                value: OptionValue::Time { at },
+            },
+            OptionValueDto {
+                name: "n".into(),
+                value: OptionValue::Number {
+                    number: serde_json::Number::from(3),
+                },
+            },
+            OptionValueDto {
+                name: "what".into(),
+                value: OptionValue::Text {
+                    text: "stretch".into(),
+                },
+            },
+        ]);
+        assert_eq!(i.time_option("when"), Some(at));
+        assert_eq!(i.number_option("n"), Some(3.0));
+        assert_eq!(i.text_option("what"), Some("stretch"));
+        assert_eq!(i.text_option("when"), None, "not text");
+        assert_eq!(i.person_option("who"), None, "not given");
     }
 }

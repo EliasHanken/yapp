@@ -113,6 +113,35 @@ fn golden_interactions() {
                 name: "poll".into(),
                 description: "Start a poll".into(),
                 usage: Some("<question> | <option> | <option>".into()),
+                options: vec![],
+                bot: bot(),
+            }],
+        },
+    );
+    check(
+        "commands_response_with_options",
+        &CommandsResponse {
+            commands: vec![CommandDto {
+                installation_id: InstallationId::from_uuid(uid(21)),
+                name: "remind".into(),
+                description: "Remind someone".into(),
+                usage: Some("<who> <when> [what]".into()),
+                options: vec![
+                    CommandOptionDto {
+                        name: "who".into(),
+                        kind: OptionKindDto::Person,
+                        required: true,
+                        hint: None,
+                        choices: vec![],
+                    },
+                    CommandOptionDto {
+                        name: "size".into(),
+                        kind: OptionKindDto::Choice,
+                        required: false,
+                        hint: Some("how big".into()),
+                        choices: vec!["Small".into(), "Large".into()],
+                    },
+                ],
                 bot: bot(),
             }],
         },
@@ -123,6 +152,27 @@ fn golden_interactions() {
             installation_id: InstallationId::from_uuid(uid(21)),
             name: "poll".into(),
             text: "Lunch? | Pizza | Sushi".into(),
+            options: vec![],
+            utc_offset_minutes: 0,
+        },
+    );
+    check(
+        "interact_command_with_options_request",
+        &InteractRequest::Command {
+            installation_id: InstallationId::from_uuid(uid(21)),
+            name: "remind".into(),
+            text: String::new(),
+            options: vec![
+                OptionInputDto {
+                    name: "who".into(),
+                    value: "@bob".into(),
+                },
+                OptionInputDto {
+                    name: "when".into(),
+                    value: "tomorrow 9:00".into(),
+                },
+            ],
+            utc_offset_minutes: 60,
         },
     );
     check(

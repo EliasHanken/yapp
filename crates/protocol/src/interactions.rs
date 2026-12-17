@@ -9,6 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
+use yapp_domain::command_option::OptionKind;
 use yapp_domain::{ChannelId, InstallationId, InteractionId, MessageId};
 
 use crate::bot::{BotMemberDto, BotMessageDto};
@@ -87,11 +88,114 @@ pub struct CommandDto {
     /// What follows the `/`.
     pub name: String,
     pub description: String,
-    /// What to type after the name, such as `<question>`.
+    /// What to type after the name, such as `<question>` (said from its options when
+    /// the manifest doesn't say).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<String>,
+    /// What it takes, in order, the required ones first (M3 slice 11). Empty: it takes
+    /// a line of text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<CommandOptionDto>,
     /// The app's bot, which answers it.
     pub bot: UserDto,
+}
+
+/// One option of a command (M3 slice 11): its value is checked by the server before the
+/// bot sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandOptionDto {
+    pub name: String,
+    pub kind: OptionKindDto,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+    /// A few words shown with it ("such as 2d6").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    /// For a choice: what may be chosen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+}
+
+/// What an option takes ([`yapp_domain::command_option::OptionKind`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptionKindDto {
+    Text,
+    Number,
+    Person,
+    Channel,
+    Choice,
+    Time,
+    /// A kind a newer server knows: filled in as text.
+    #[serde(other)]
+    Unknown,
+}
+
+impl From<OptionKind> for OptionKindDto {
+    fn from(kind: OptionKind) -> Self {
+        match kind {
+            OptionKind::Text => Self::Text,
+            OptionKind::Number => Self::Number,
+            OptionKind::Person => Self::Person,
+            OptionKind::Channel => Self::Channel,
+            OptionKind::Choice => Self::Choice,
+            OptionKind::Time => Self::Time,
+        }
+    }
+}
+
+/// An option's value as the person gave it, in [`InteractRequest::Command`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OptionInputDto {
+    pub name: String,
+    /// As typed or picked: `@bob`, `#general`, `tomorrow 9:00`, an RFC 3339 instant.
+    pub value: String,
+}
+
+/// An option's value as the bot gets it: checked and resolved by the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptionValueDto {
+    pub name: String,
+    #[serde(flatten)]
+    pub value: OptionValue,
+}
+
+/// A checked value, by kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OptionValue {
+    Text {
+        text: String,
+    },
+    /// Finite; whole numbers stay whole.
+    Number {
+        number: serde_json::Number,
+    },
+    /// A member of the workspace.
+    Person {
+        user: BotMemberDto,
+    },
+    /// A channel of the workspace the person can see.
+    Channel {
+        channel: ChannelRefDto,
+    },
+    /// One of the declared choices, as the manifest writes it.
+    Choice {
+        choice: String,
+    },
+    /// A time ahead, within a year.
+    Time {
+        #[serde(with = "time::serde::rfc3339")]
+        at: OffsetDateTime,
+    },
+}
+
+/// A channel named in an option.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelRefDto {
+    pub id: ChannelId,
+    pub name: String,
 }
 
 /// `GET /v1/channels/{id}/commands`.
@@ -111,6 +215,13 @@ pub enum InteractRequest {
         /// What was typed after the command, trimmed; may be empty.
         #[serde(default)]
         text: String,
+        /// Its options' values (M3 slice 11). Empty for a command with options: the
+        /// server reads them from `text`, a word each.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<OptionInputDto>,
+        /// The person's offset from UTC in minutes, for times such as "tomorrow 9:00".
+        #[serde(default, skip_serializing_if = "is_zero")]
+        utc_offset_minutes: i16,
     },
     Button {
         message_id: MessageId,
@@ -158,8 +269,13 @@ pub struct InteractionData {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InteractionAction {
-    /// Used `/name text`.
-    Command { name: String, text: String },
+    /// Used `/name text`; with options, their checked values (M3 slice 11).
+    Command {
+        name: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<OptionValueDto>,
+    },
     /// Clicked button `custom_id` on the bot's message.
     Button {
         message_id: MessageId,
@@ -206,4 +322,44 @@ pub struct BotAnswerResponse {
 pub struct EphemeralMessage {
     pub interaction_id: InteractionId,
     pub message: MessageDto,
+}
+
+fn is_zero(n: &i16) -> bool {
+    *n == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_option_value_says_its_kind_beside_its_name() {
+        let v = OptionValueDto {
+            name: "n".into(),
+            value: OptionValue::Number {
+                number: serde_json::Number::from(3),
+            },
+        };
+        let json = serde_json::to_string(&v).expect("serializes");
+        assert_eq!(json, r#"{"name":"n","kind":"number","number":3}"#);
+        assert_eq!(serde_json::from_str::<OptionValueDto>(&json).ok(), Some(v));
+    }
+
+    #[test]
+    fn an_option_kind_from_a_newer_server_is_unknown() {
+        let o: CommandOptionDto =
+            serde_json::from_str(r#"{"name":"c","kind":"colour"}"#).expect("reads");
+        assert_eq!(o.kind, OptionKindDto::Unknown);
+    }
+
+    #[test]
+    fn an_old_command_request_still_reads() {
+        let r: InteractRequest = serde_json::from_str(
+            r#"{"type":"command","installation_id":"0190a6f0-0000-7000-8000-000000000000","name":"roll","text":"2d6"}"#,
+        )
+        .expect("reads");
+        assert!(
+            matches!(r, InteractRequest::Command { options, utc_offset_minutes: 0, .. } if options.is_empty())
+        );
+    }
 }

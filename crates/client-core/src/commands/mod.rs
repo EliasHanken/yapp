@@ -9,9 +9,11 @@
 use std::ops::Range;
 
 mod line;
+mod options;
 mod spelling;
 
 pub use line::{command_text, command_typed, ghost, unchipped, usage_parts};
+pub use options::{Candidate, Known, OptionForm, PICK_A_TIME, QUICK_TIMES};
 pub use spelling::{UnknownCommand, closest, unknown_command};
 
 use yapp_domain::InstallationId;
@@ -375,6 +377,7 @@ mod tests {
             name: name.into(),
             description: format!("{name} things"),
             usage: None,
+            options: vec![],
             bot: UserDto {
                 id: UserId::new(),
                 username: format!("{bot}-bot"),

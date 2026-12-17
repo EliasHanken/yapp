@@ -79,6 +79,11 @@ impl Row {
                 .map(|c| AppCommandDto {
                     name: c.name.clone(),
                     description: c.description.clone(),
+                    options: c
+                        .options
+                        .iter()
+                        .map(crate::apps::commands::option_dto)
+                        .collect(),
                 })
                 .collect(),
             false => Vec::new(),

@@ -111,6 +111,7 @@ async fn a_member_sees_what_an_app_is_and_may_do_never_how_it_is_run(pool: PgPoo
         vec![AppCommandDto {
             name: "poll".into(),
             description: "Start a poll".into(),
+            options: vec![],
         }]
     );
     assert_eq!(app.scopes, vec!["commands", "messages:write"]);

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use yapp_domain::{ChannelId, InstallationId, InteractionId, MessageId};
 use yapp_protocol::http::MessageDto;
-use yapp_protocol::interactions::{CommandDto, EphemeralMessage, InteractRequest};
+use yapp_protocol::interactions::{CommandDto, EphemeralMessage, InteractRequest, OptionInputDto};
 use yapp_protocol::widgets::WidgetDto;
 
 use crate::client::{ClientEvent, ClientHandle};
@@ -247,19 +247,24 @@ impl ClientHandle {
         Ok(self.shared.api.commands(channel).await?)
     }
 
-    /// Use `command` in `channel` with `text` after its name. Its state shows under
-    /// [`InteractionTarget::Command`]; the bot's answer comes as a message (or only to
-    /// you, see [`Self::answer_cards`]).
+    /// Use `command` in `channel` with `text` after its name and, for one with options,
+    /// their values (`utc_offset_minutes`: the person's zone, for times in words). Its
+    /// state shows under [`InteractionTarget::Command`]; the bot's answer comes as a
+    /// message (or only to you, see [`Self::answer_cards`]).
     pub async fn use_command(
         &self,
         channel: ChannelId,
         command: &CommandDto,
         text: &str,
+        options: Vec<OptionInputDto>,
+        utc_offset_minutes: i16,
     ) -> Result<()> {
         let req = InteractRequest::Command {
             installation_id: command.installation_id,
             name: command.name.clone(),
             text: text.to_owned(),
+            options,
+            utc_offset_minutes,
         };
         let shown = format!("/{} {text}", command.name);
         let what = Use {

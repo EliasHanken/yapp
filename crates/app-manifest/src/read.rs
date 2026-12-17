@@ -6,9 +6,12 @@ use std::collections::{BTreeSet, HashSet};
 use toml::{Table, Value};
 
 use crate::names::{check_key, check_name, one_line};
+use yapp_domain::command_option::{MAX_CHOICE_CHARS, MAX_CHOICES, MAX_HINT_CHARS, MAX_OPTIONS};
+
 use crate::{
-    Command, ConfigField, ConfigType, EventType, FORMAT, FieldError, HOST_API, Limits, Manifest,
-    ManifestErrors, ManifestId, Problem, Scope, Version, VersionReq, Widget, WidgetSlot, bounds,
+    Command, CommandOption, ConfigField, ConfigType, EventType, FORMAT, FieldError, HOST_API,
+    Limits, Manifest, ManifestErrors, ManifestId, OptionKind, Problem, Scope, Version, VersionReq,
+    Widget, WidgetSlot, bounds,
 };
 
 const TOP: [&str; 12] = [
@@ -349,7 +352,7 @@ impl Reader {
         let mut seen = HashSet::new();
         let mut commands = Vec::new();
         for (path, t) in self.tables(table, "commands", bounds::COMMANDS) {
-            self.known(t, &path, &["name", "description", "usage"]);
+            self.known(t, &path, &["name", "description", "usage", "options"]);
             let name = self.parsed(t, &path, "name", bounds::KEY_CHARS, named(check_name));
             self.unique(&mut seen, &path, "name", &name);
             let description = self.text(
@@ -360,15 +363,130 @@ impl Reader {
                 true,
             );
             let usage = self.text(t, &path, "usage", bounds::USAGE_CHARS, false);
+            let options = self.options(t, &path);
             if let (Some(name), Some(description)) = (name, description) {
                 commands.push(Command {
                     name,
                     description,
                     usage,
+                    options,
                 });
             }
         }
         commands
+    }
+
+    /// A command's `options`: each named once, the required ones first, choices only
+    /// (and always) for a `choice`.
+    fn options(&mut self, command: &Table, prefix: &str) -> Vec<CommandOption> {
+        let key = at(prefix, "options");
+        let Some(value) = command.get("options") else {
+            return Vec::new();
+        };
+        let Some(items) = value.as_array() else {
+            self.fail(&key, Problem::WrongType { expected: "a list" });
+            return Vec::new();
+        };
+        if items.len() > MAX_OPTIONS {
+            self.fail(&key, Problem::TooMany { max: MAX_OPTIONS });
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        let mut options: Vec<CommandOption> = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            let path = format!("{key}[{i}]");
+            let Some(t) = item.as_table() else {
+                self.fail(
+                    &path,
+                    Problem::WrongType {
+                        expected: "a table",
+                    },
+                );
+                continue;
+            };
+            self.known(t, &path, &["name", "kind", "required", "hint", "choices"]);
+            let name = self.parsed(t, &path, "name", bounds::KEY_CHARS, named(check_name));
+            self.unique(&mut seen, &path, "name", &name);
+            let kind = self.parsed(t, &path, "kind", bounds::KEY_CHARS, |s| {
+                OptionKind::parse(s).ok_or(Problem::Invalid(
+                    "must be `text`, `number`, `person`, `channel`, `choice` or `time`",
+                ))
+            });
+            let required = self.boolean(t, &path, "required").unwrap_or(false);
+            if required && options.iter().any(|o| !o.required) {
+                self.fail(
+                    &at(&path, "required"),
+                    Problem::Invalid("a required option can't come after an optional one"),
+                );
+            }
+            let hint = self.text(t, &path, "hint", MAX_HINT_CHARS, false);
+            let choices = self.choices(t, &path, kind);
+            if let (Some(name), Some(kind)) = (name, kind) {
+                options.push(CommandOption {
+                    name,
+                    kind,
+                    required,
+                    hint,
+                    choices,
+                });
+            }
+        }
+        options
+    }
+
+    /// An option's `choices`: one word each, each once (case aside), only for a choice.
+    fn choices(&mut self, option: &Table, prefix: &str, kind: Option<OptionKind>) -> Vec<String> {
+        let key = at(prefix, "choices");
+        let Some(value) = option.get("choices") else {
+            if kind == Some(OptionKind::Choice) {
+                self.fail(&key, Problem::Missing);
+            }
+            return Vec::new();
+        };
+        if kind.is_some_and(|k| k != OptionKind::Choice) {
+            self.fail(
+                &key,
+                Problem::Invalid("only a `choice` option lists choices"),
+            );
+            return Vec::new();
+        }
+        let Some(items) = value.as_array() else {
+            self.fail(&key, Problem::WrongType { expected: "a list" });
+            return Vec::new();
+        };
+        if items.is_empty() {
+            self.fail(&key, Problem::Empty);
+        }
+        if items.len() > MAX_CHOICES {
+            self.fail(&key, Problem::TooMany { max: MAX_CHOICES });
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        let mut choices = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            let path = format!("{key}[{i}]");
+            let Some(text) = item.as_str() else {
+                self.fail(
+                    &path,
+                    Problem::WrongType {
+                        expected: "a string",
+                    },
+                );
+                continue;
+            };
+            match one_line(text, MAX_CHOICE_CHARS) {
+                Ok(Some(choice)) if choice.contains(char::is_whitespace) => {
+                    self.fail(&path, Problem::Invalid("a choice is one word"));
+                }
+                Ok(Some(choice)) if !seen.insert(choice.to_lowercase()) => {
+                    self.fail(&path, Problem::Duplicate);
+                }
+                Ok(Some(choice)) => choices.push(choice),
+                Ok(None) => self.fail(&path, Problem::Empty),
+                Err(problem) => self.fail(&path, problem),
+            }
+        }
+        choices
     }
 
     fn widgets(&mut self, table: &Table) -> Vec<Widget> {

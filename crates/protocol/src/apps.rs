@@ -180,6 +180,9 @@ pub struct AppCommandDto {
     /// What follows the `/`.
     pub name: String,
     pub description: String,
+    /// What it takes (M3 slice 11).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<crate::interactions::CommandOptionDto>,
 }
 
 /// `GET /v1/workspaces/{id}/apps/summary` (any member).

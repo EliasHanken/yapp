@@ -23,7 +23,8 @@ use crate::message_list::{MessageList, PENDING_GRACE_MS, time_label};
 use crate::selectable_text::SelectableText;
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{
-    BackspaceAtStart, Cancel, CaretMoved, Changed, MESSAGE_ROW, Navigate, Submit, TextInput,
+    BackTabbed, BackspaceAtStart, Cancel, CaretMoved, Changed, MESSAGE_ROW, Navigate, Submit,
+    TextInput,
 };
 use crate::theme::Theme;
 use crate::ui::icon_button::icon_button;
@@ -97,6 +98,9 @@ impl Shell {
             }),
             cx.subscribe(&input, |this, _, _: &BackspaceAtStart, cx| {
                 this.unchip_command(ComposeTarget::Thread, cx)
+            }),
+            cx.subscribe_in(&input, window, |this, _, _: &BackTabbed, window, cx| {
+                this.options_back(ComposeTarget::Thread, window, cx)
             }),
             cx.subscribe(&input, |this, input, _: &CaretMoved, cx| {
                 this.selection_moved(&input, cx);
@@ -499,10 +503,9 @@ impl Shell {
                                         .items_start()
                                         .gap(Theme::space(2))
                                         .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .child(self.render_text_row(ComposeTarget::Thread)),
+                                            div().flex_1().min_w_0().child(
+                                                self.render_text_row(ComposeTarget::Thread, cx),
+                                            ),
                                         )
                                         .child(
                                             icon_button("thread-emoji", Icon::Emoji, "Emoji", &t)

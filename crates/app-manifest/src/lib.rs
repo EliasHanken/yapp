@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 pub use semver::{Version, VersionReq};
 use serde::Serialize;
+pub use yapp_domain::command_option::OptionKind;
 
 mod canonical;
 mod error;
@@ -86,9 +87,55 @@ pub struct Command {
     /// What follows the `/`: 1 to 32 lowercase letters, digits, `-` and `_`.
     pub name: String,
     pub description: String,
-    /// What to type after the name, such as `<question>`.
+    /// What to type after the name, such as `<question>`; when absent and the command
+    /// has options, [`Command::usage_or_derived`] says it from them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<String>,
+    /// What it takes, in order: the required ones first (M3 slice 11).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<CommandOption>,
+}
+
+impl Command {
+    /// Its usage as written, or said from its options: `<who> <when> [what]`, an
+    /// option's hint after its name (`[dice, such as 2d6]`).
+    pub fn usage_or_derived(&self) -> Option<String> {
+        if self.usage.is_some() || self.options.is_empty() {
+            return self.usage.clone();
+        }
+        let parts: Vec<String> = self
+            .options
+            .iter()
+            .map(|o| {
+                let said = match &o.hint {
+                    Some(hint) => format!("{}, {hint}", o.name),
+                    None => o.name.clone(),
+                };
+                match o.required {
+                    true => format!("<{said}>"),
+                    false => format!("[{said}]"),
+                }
+            })
+            .collect();
+        Some(parts.join(" "))
+    }
+}
+
+/// One option of a command: a typed value the server checks before the bot sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct CommandOption {
+    /// 1 to 32 lowercase letters, digits, `-` and `_`, unique in the command.
+    pub name: String,
+    pub kind: OptionKind,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+    /// A few words shown with it ("such as 2d6").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    /// For a `choice`: what may be chosen, each one word, 1 to 25 of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
 }
 
 /// A widget the app can fill in.
