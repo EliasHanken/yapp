@@ -776,13 +776,15 @@ impl Api {
         self.send(reqwest::Method::DELETE, &path).await
     }
 
-    pub(crate) async fn join_workspace(&self, code: &str) -> Result<WorkspaceId, ApiError> {
+    pub(crate) async fn join_workspace(
+        &self,
+        code: &str,
+    ) -> Result<JoinWorkspaceResponse, ApiError> {
         let req = JoinWorkspaceRequest { code: code.into() };
         let resp = self
             .send_json(reqwest::Method::POST, "/v1/invites/join", &req)
             .await?;
-        let body: JoinWorkspaceResponse = resp.json().await.map_err(transport)?;
-        Ok(body.workspace_id)
+        resp.json().await.map_err(transport)
     }
 
     pub(crate) async fn upload_attachment(

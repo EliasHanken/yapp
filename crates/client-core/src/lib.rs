@@ -47,8 +47,8 @@ mod voice;
 pub use appearance::Appearance;
 pub use call::NoiseSuppression;
 pub use client::{
-    ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, NewAccount,
-    SendOptions,
+    ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, JoinedWorkspace,
+    NewAccount, SendOptions, WorkspaceInvite,
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::{ClientError, UploadKind, size_text};

@@ -85,6 +85,9 @@ pub(crate) struct Shared {
     /// The server's version, from `ready`, as the app may show it; `None` until known,
     /// from older servers, or when what it sent isn't fit to show.
     pub(crate) server_version: std::sync::Mutex<Option<String>>,
+    /// Where to open first after signing up with an invite that names a channel; taken
+    /// once (beta slice 4).
+    pub(crate) landing: std::sync::Mutex<Option<ChannelId>>,
     /// Threads to catch up unopened: the one shown and those you're in.
     pub(crate) thread_catch_up: std::sync::Mutex<crate::threads::CatchUp>,
     /// Who is typing where, and when you last said you were.

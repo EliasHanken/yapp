@@ -81,6 +81,46 @@ pub struct NewAccount<'a> {
     pub password: &'a str,
 }
 
+/// A link a workspace's owner or admin makes ([`ClientHandle::create_workspace_invite`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceInvite {
+    pub max_uses: u32,
+    pub expires_in_hours: u32,
+    /// It also creates accounts: the owner only, where
+    /// [`may_make_sign_up_links`](ClientHandle::may_make_sign_up_links) says so.
+    pub creates_accounts: bool,
+    /// The public channel people who use it open first.
+    pub landing: Option<ChannelId>,
+}
+
+impl WorkspaceInvite {
+    /// A link that lets existing accounts join.
+    pub fn join_link(max_uses: u32, expires_in_hours: u32) -> WorkspaceInvite {
+        WorkspaceInvite {
+            max_uses,
+            expires_in_hours,
+            creates_accounts: false,
+            landing: None,
+        }
+    }
+
+    /// A link that also lets people without an account sign up.
+    pub fn sign_up_link(max_uses: u32, expires_in_hours: u32) -> WorkspaceInvite {
+        WorkspaceInvite {
+            creates_accounts: true,
+            ..WorkspaceInvite::join_link(max_uses, expires_in_hours)
+        }
+    }
+}
+
+/// A workspace joined with a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JoinedWorkspace {
+    pub workspace: WorkspaceId,
+    /// The channel the link names, if it's still there and public: open it first.
+    pub landing: Option<ChannelId>,
+}
+
 /// A new invite. `link` is the secret to share; the server shows it only this once.
 pub struct CreatedInvite {
     pub link: String,
@@ -348,6 +388,7 @@ impl ClientHandle {
         http: api::Http,
         resp: LoginResponse,
     ) -> Result<ClientHandle> {
+        let landing = resp.landing_channel_id;
         let saved = SavedSession {
             token: resp.token,
             user: resp.user,
@@ -355,6 +396,11 @@ impl ClientHandle {
         };
         Self::retire_previous_session(&config, &http, saved.user.id).await?;
         let handle = Self::start(&config, http, &saved)?;
+        *handle
+            .shared
+            .landing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = landing;
         session_storage(&config).save(&saved)?;
         Ok(handle)
     }
@@ -484,6 +530,7 @@ impl ClientHandle {
             follow_fetch: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),
+            landing: Default::default(),
             thread_catch_up: Default::default(),
             typists: Default::default(),
             interactions: Default::default(),
@@ -1223,19 +1270,17 @@ impl ClientHandle {
         Ok(self.shared.refresh_directory().await?)
     }
 
-    /// Invites that can still create accounts (instance admins).
-    /// A link that lets existing accounts join `workspace` (owner and admins).
+    /// A link to `workspace` (owner and admins; a sign-up link, the owner only).
     pub async fn create_workspace_invite(
         &self,
         workspace: WorkspaceId,
-        max_uses: u32,
-        expires_in_hours: u32,
+        invite: &WorkspaceInvite,
     ) -> Result<CreatedInvite> {
         let req = CreateWorkspaceInviteRequest {
-            max_uses: Some(max_uses),
-            expires_in_hours: Some(expires_in_hours),
-            creates_accounts: false,
-            landing_channel_id: None,
+            max_uses: Some(invite.max_uses),
+            expires_in_hours: Some(invite.expires_in_hours),
+            creates_accounts: invite.creates_accounts,
+            landing_channel_id: invite.landing,
         };
         let created = self
             .shared
@@ -1267,7 +1312,7 @@ impl ClientHandle {
 
     /// Join a workspace with a pasted invite link (or bare code) for this server; it is in
     /// [`workspaces`](Self::workspaces) when this returns.
-    pub async fn join_workspace(&self, invite: &str) -> Result<WorkspaceId> {
+    pub async fn join_workspace(&self, invite: &str) -> Result<JoinedWorkspace> {
         let parsed = yapp_protocol::invite::parse(invite).ok_or(ClientError::NotAnInvite)?;
         if let Some(server) = parsed.server
             && !self.is_this_server(&server)
@@ -1276,9 +1321,32 @@ impl ClientHandle {
                 "this invite is for another server ({server})"
             )));
         }
-        let workspace = self.shared.api.join_workspace(&parsed.code).await?;
+        let joined = self.shared.api.join_workspace(&parsed.code).await?;
         self.refresh_workspaces().await?;
-        Ok(workspace)
+        Ok(JoinedWorkspace {
+            workspace: joined.workspace_id,
+            landing: joined.landing_channel_id,
+        })
+    }
+
+    /// Where to open first after signing up with an invite that names a channel, once:
+    /// then `None`.
+    pub fn take_landing(&self) -> Option<ChannelId> {
+        self.shared
+            .landing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    /// Whether you may make sign-up links in `workspace` now: you're its owner, and the
+    /// server and an instance admin allow it there. Asked of the server each time.
+    pub async fn may_make_sign_up_links(&self, workspace: WorkspaceId) -> Result<bool> {
+        let listed = self.shared.api.workspaces().await?;
+        Ok(listed
+            .workspaces
+            .iter()
+            .any(|w| w.id == workspace && w.sign_up_allowed))
     }
 
     /// This server's origin, as this client reaches it.

@@ -142,6 +142,9 @@ pub struct Shell {
     pub(crate) rt: tokio::runtime::Handle,
     /// The chat can't be shown (reading the cache failed).
     load_error: Option<String>,
+    /// Where to open first after signing up with a link that names a channel, until the
+    /// first workspaces arrive (beta slice 4).
+    landing: Option<ChannelId>,
     pub(crate) client: ClientHandle,
     pub(crate) fixture: bool,
     signing_out: bool,
@@ -406,6 +409,7 @@ impl Shell {
             theme,
             rt,
             load_error: None,
+            landing: client.take_landing(),
             connection: client.connection(),
             client,
             fixture,
@@ -524,6 +528,7 @@ impl Shell {
             shell.ws_ix = ws;
             shell.select_channel(ch, cx);
         }
+        shell.open_landing(cx);
         shell.focus_composer(window, cx);
         let this = cx.weak_entity();
         when_painted(
@@ -734,6 +739,19 @@ impl Shell {
         cx.notify();
     }
 
+    /// Open the channel the sign-up link named, once the workspaces it's in have arrived;
+    /// then forget it, found or not (the server named it only while it was there).
+    fn open_landing(&mut self, cx: &mut Context<Self>) {
+        let Some(channel) = self.landing else { return };
+        if self.workspaces.is_empty() {
+            return;
+        }
+        self.landing = None;
+        if self.known_channels().any(|c| c == channel) {
+            self.select_channel(channel, cx);
+        }
+    }
+
     /// Reload the channel lists; leave the open channel if it is gone.
     fn channels_changed(&mut self, cx: &mut Context<Self>) {
         self.reload_workspaces();
@@ -750,6 +768,7 @@ impl Shell {
             self.channel = None;
             self.list = None;
         }
+        self.open_landing(cx);
     }
 
     /// Every channel and conversation in the sidebar.
@@ -1184,9 +1203,14 @@ impl Shell {
                 match event {
                     NewItemEvent::Dismiss => {}
                     NewItemEvent::CreatedChannel(channel) => this.select_channel(*channel, cx),
-                    NewItemEvent::OpenWorkspace(workspace) => {
+                    NewItemEvent::OpenWorkspace { workspace, landing } => {
                         if let Some(i) = this.workspaces.iter().position(|w| w.id == *workspace) {
                             this.switch_workspace(i, cx);
+                        }
+                        if let Some(channel) = *landing
+                            && this.known_channels().any(|c| c == channel)
+                        {
+                            this.select_channel(channel, cx);
                         }
                     }
                     NewItemEvent::SwitchTo(item) => this.open_new_item(item.clone(), window, cx),
