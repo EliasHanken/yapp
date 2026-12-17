@@ -97,6 +97,8 @@ tokens! {
     selection => Selection,
     /// The keyboard focus ring.
     focus_ring => FocusRing,
+    /// A soft halo outside a focused field's ring (the composer).
+    focus_glow => FocusGlow,
     /// Errors and what can't be undone, as words and icons.
     danger => Danger,
     /// Under the words of a button that can't be undone, and of a mention count.
@@ -210,6 +212,7 @@ mod tests {
             Token::AccentPill,
             Token::MentionMe,
             Token::Selection,
+            Token::FocusGlow,
             Token::Scrim,
         ];
         for dark in [false, true] {

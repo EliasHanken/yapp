@@ -184,8 +184,9 @@ pub async fn members(
     if role_of(&mut conn, viewer, workspace).await?.is_none() {
         return Err(AppError::NotFound);
     }
-    let rows: Vec<(Uuid, String, String, Option<Uuid>, String)> = sqlx::query_as(
-        "SELECT u.id, u.username, u.display_name, u.avatar_id, m.role FROM memberships m \
+    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool, String)> = sqlx::query_as(
+        "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot', m.role \
+         FROM memberships m \
          JOIN users u ON u.id = m.user_id WHERE m.workspace_id = $1 \
          ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, \
                   lower(u.username)",
@@ -194,9 +195,9 @@ pub async fn members(
     .fetch_all(&mut *conn)
     .await?;
     rows.into_iter()
-        .map(|(id, username, display_name, avatar, role)| {
+        .map(|(id, username, display_name, avatar, bot, role)| {
             Ok(MemberDto {
-                user: user_dto(id, username, display_name, avatar),
+                user: user_dto(id, username, display_name, avatar, bot),
                 role: parse_role(&role)?,
             })
         })

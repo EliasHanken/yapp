@@ -5,6 +5,20 @@ use super::Ask;
 /// The longest bit of a message quoted in "Delete this message?".
 const QUOTE_CHARS: usize = 80;
 
+/// Before a link opens whose text doesn't show where it goes: the real host, and the
+/// whole address.
+pub fn open_link(text: &str, host: &str, address: &str) -> Ask {
+    let mut text: String = text.trim().chars().take(QUOTE_CHARS).collect();
+    if text.chars().count() == QUOTE_CHARS {
+        text.push('…');
+    }
+    Ask {
+        title: format!("Open a link to {host}?"),
+        detail: format!("The link says “{text}”, but it goes to {address}"),
+        action: "Open link",
+    }
+}
+
 pub fn remove_member(name: &str, workspace: &str) -> Ask {
     Ask {
         title: format!("Remove {name} from {workspace}?"),
@@ -84,6 +98,28 @@ pub fn revoke_invite(place: Option<&str>, uses: u32, max_uses: u32) -> Ask {
     }
 }
 
+/// Uninstalling the app whose bot is `name` from `workspace`.
+pub fn uninstall_app(name: &str, workspace: &str) -> Ask {
+    Ask {
+        title: format!("Uninstall {name} from {workspace}?"),
+        detail: "Its bot leaves at once and its token stops working. Its messages stay. \
+                 Installing it again makes a new bot, approved again."
+            .into(),
+        action: "Uninstall",
+    }
+}
+
+/// Replacing the token of the bot `name`.
+pub fn new_bot_token(name: &str) -> Ask {
+    Ask {
+        title: format!("Make a new token for {name}?"),
+        detail: "The current token stops working at once, so the bot is offline until \
+                 whoever runs it has the new one."
+            .into(),
+        action: "Make new token",
+    }
+}
+
 pub fn sign_out() -> Ask {
     Ask {
         title: "Sign out of this device?".into(),
@@ -159,6 +195,11 @@ mod tests {
 
     #[test]
     fn every_question_names_who_or_what() {
+        let link = open_link("bank.example", "evil.example", "https://evil.example/x");
+        assert!(link.title.contains("evil.example"));
+        assert!(
+            link.detail.contains("bank.example") && link.detail.contains("https://evil.example/x")
+        );
         assert!(remove_member("Markus", "Gamers").title.contains("Markus"));
         assert!(remove_member("Markus", "Gamers").title.contains("Gamers"));
         assert!(ban("Markus", "Gamers").title.contains("Markus"));
