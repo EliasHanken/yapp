@@ -117,12 +117,14 @@ async fn a_member_sees_what_an_app_is_and_may_do_never_how_it_is_run(pool: PgPoo
 
     // Nothing about how it's run, in any field.
     let json: Value = serde_json::from_str(&body).unwrap();
-    let keys: Vec<&str> = json["apps"][0]
+    // Sorted: serde_json may keep the order they were written in.
+    let mut keys: Vec<&str> = json["apps"][0]
         .as_object()
         .unwrap()
         .keys()
         .map(String::as_str)
         .collect();
+    keys.sort_unstable();
     assert_eq!(
         keys,
         vec![

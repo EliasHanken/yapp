@@ -54,7 +54,7 @@ pub async fn for_members(
     workspace: WorkspaceId,
 ) -> Result<Vec<WorkspaceAppDto>, AppError> {
     let mut conn = pool.acquire().await?;
-    if workspaces::role_of(&mut *conn, viewer, workspace)
+    if workspaces::role_of(&mut conn, viewer, workspace)
         .await?
         .is_none()
     {
