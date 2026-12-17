@@ -14,6 +14,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, relative,
 };
 use yapp_client_core::cache::{DeliveryState, MessageView};
+use yapp_client_core::format;
 
 pub(crate) use model::RowActions;
 pub(crate) use toolbar::{RowMenu, bind_keys};
@@ -25,6 +26,7 @@ use crate::mention_pills;
 use crate::message_actions::{can_delete, can_edit};
 use crate::message_list::{layout_for, now_ms, row_before, shows_pending, time_label};
 use crate::profile_card::Opener;
+use crate::rich_text::RichColors;
 use crate::selectable_text::SelectableText;
 use crate::shell::{Shell, input_colors};
 use crate::theme::Theme;
@@ -139,7 +141,9 @@ impl Shell {
         let local_id = row.local_id;
         // Selecting across rows is the channel's list's.
         let selection = self.text_selection.as_ref().filter(|_| in_channel);
-        let highlight = selection.and_then(|sel| sel.range_in_row(ix, row.body.len()));
+        // The text as shown, its formatting markup taken out: what selections are in.
+        let shown = format::rendered(&row.body);
+        let highlight = selection.and_then(|sel| sel.range_in_row(ix, shown.text.len()));
         let drag_active = selection.is_some_and(|sel| sel.dragging);
         let gutter = match layout.header {
             true => self.render_author_picture(&row, cx),
@@ -155,8 +159,9 @@ impl Shell {
             )
             .children(rich_body)
             .when(!has_rich, |d| {
+                let pills = mention_pills::pills(&shown.text, self.client.username());
                 d.child(
-                    SelectableText::new(row.body.clone(), body_color, {
+                    SelectableText::new(shown.text, body_color, {
                         let shell = cx.entity().downgrade();
                         move |event, _, cx| {
                             if !in_channel {
@@ -166,9 +171,11 @@ impl Shell {
                         }
                     })
                     .highlight(highlight, input_colors(&t).selection)
-                    .mentions(mention_pills::pills(&row.body, self.client.username()), &t)
+                    .formatted(shown.segments, RichColors::of(&t, body_color))
+                    .mentions(pills, &t)
                     .drag_active(drag_active)
-                    .on_mention(self.mention_opens_card(cx)),
+                    .on_mention(self.mention_opens_card(cx))
+                    .on_link(self.link_opener(cx)),
                 )
             })
             .when(row.edited, |d| {

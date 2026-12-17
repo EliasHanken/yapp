@@ -199,9 +199,11 @@ impl Shell {
     }
 }
 
-/// The first line of `body`, cut to [`EXCERPT_CHARS`] characters.
+/// The first line of `body` as it shows (formatting markup taken out), cut to
+/// [`EXCERPT_CHARS`] characters.
 pub fn excerpt(body: &str) -> String {
-    let line = body.trim().lines().next().unwrap_or_default();
+    let shown = yapp_client_core::format::rendered(body).text;
+    let line = shown.trim().lines().next().unwrap_or_default();
     match line.char_indices().nth(EXCERPT_CHARS) {
         Some((cut, _)) => format!("{}…", &line[..cut]),
         None => line.to_owned(),
@@ -270,6 +272,11 @@ mod tests {
     #[test]
     fn an_excerpt_is_the_first_line_cut_short() {
         assert_eq!(excerpt("  hi\nthere"), "hi");
+        assert_eq!(
+            excerpt("**so** [this](https://a.example)"),
+            "so this",
+            "as it shows"
+        );
         assert_eq!(excerpt(&"é".repeat(100)), format!("{}…", "é".repeat(90)));
         assert_eq!(excerpt(&"a".repeat(90)), "a".repeat(90), "exactly fits");
     }

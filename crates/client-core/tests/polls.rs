@@ -16,10 +16,18 @@ use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, MessageId, PollChoice};
 use yapp_protocol::polls::{NewPoll, PollDto};
 
-const T: Duration = Duration::from_secs(5);
+/// How long a test waits for something that must happen. Generous because a loaded
+/// machine or a shared CI runner can stall for seconds; a passing test never waits this
+/// long.
+const PATIENCE: Duration = Duration::from_secs(20);
 
 async fn online(c: &ClientHandle) {
-    assert!(eventually(T, || async { c.connection() == ConnectionState::Online }).await);
+    assert!(
+        eventually(PATIENCE, || async {
+            c.connection() == ConnectionState::Online
+        })
+        .await
+    );
 }
 
 fn lunch(choice: PollChoice) -> NewPoll {
@@ -75,7 +83,7 @@ async fn a_vote_shows_here_at_once_live_elsewhere_and_as_yours_on_your_other_dev
     assert_eq!(mine.body, "Lunch on Friday?");
     assert_eq!(seen(&alice, ch), Some((vec![0, 0], 0)), "at once, here");
     assert!(
-        eventually(T, || async {
+        eventually(PATIENCE, || async {
             seen(&bob, ch).is_some() && seen(&bob_laptop, ch).is_some()
         })
         .await
@@ -85,9 +93,14 @@ async fn a_vote_shows_here_at_once_live_elsewhere_and_as_yours_on_your_other_dev
     let pizza = held.options[0].id;
     bob.vote(poll, &held, pizza, true).await.unwrap();
     assert_eq!(seen(&bob, ch), Some((vec![1, 0], 1)));
-    assert!(eventually(T, || async { seen(&alice, ch) == Some((vec![1, 0], 0)) }).await);
     assert!(
-        eventually(T, || async {
+        eventually(PATIENCE, || async {
+            seen(&alice, ch) == Some((vec![1, 0], 0))
+        })
+        .await
+    );
+    assert!(
+        eventually(PATIENCE, || async {
             seen(&bob_laptop, ch) == Some((vec![1, 0], 1))
         })
         .await,
@@ -101,7 +114,12 @@ async fn a_vote_shows_here_at_once_live_elsewhere_and_as_yours_on_your_other_dev
         .await
         .unwrap();
     assert_eq!(seen(&bob_laptop, ch), Some((vec![0, 1], 1)));
-    assert!(eventually(T, || async { seen(&bob, ch) == Some((vec![0, 1], 1)) }).await);
+    assert!(
+        eventually(PATIENCE, || async {
+            seen(&bob, ch) == Some((vec![0, 1], 1))
+        })
+        .await
+    );
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -115,7 +133,7 @@ async fn a_refused_vote_goes_back_to_what_the_server_said(pool: PgPool) {
         .send_poll(ch, PollPlace::default(), lunch(PollChoice::Many))
         .await
         .unwrap();
-    assert!(eventually(T, || async { seen(&bob, ch).is_some() }).await);
+    assert!(eventually(PATIENCE, || async { seen(&bob, ch).is_some() }).await);
     let (poll, held) = at(ch, &last(&bob, ch).unwrap());
     // alice closes it before bob's vote gets there.
     alice.close_poll(poll).await.unwrap();
@@ -137,7 +155,7 @@ async fn a_refused_vote_goes_back_to_what_the_server_said(pool: PgPool) {
     }
     assert!(told >= 2, "shown, then taken back");
     assert!(
-        eventually(T, || async {
+        eventually(PATIENCE, || async {
             last(&bob, ch)
                 .and_then(|m| m.poll)
                 .is_some_and(|p| p.closed)
@@ -158,20 +176,26 @@ async fn votes_missed_while_offline_arrive_on_reconnecting(pool: PgPool) {
         .send_poll(ch, PollPlace::default(), lunch(PollChoice::One))
         .await
         .unwrap();
-    assert!(eventually(T, || async { seen(&bob, ch).is_some() }).await);
+    assert!(eventually(PATIENCE, || async { seen(&bob, ch).is_some() }).await);
 
     env.stop_server().await;
     env.start_server().await;
-    support::back_online(&[&bob]).await;
+    // Alice too: the vote reaches her live, so she must be connected again first.
+    support::back_online(&[&alice, &bob]).await;
     let (poll, held) = at(ch, &last(&bob, ch).unwrap());
     bob.vote(poll, &held, held.options[1].id, true)
         .await
         .unwrap();
     assert!(
-        eventually(T, || async { seen(&alice, ch) == Some((vec![0, 1], 0)) }).await,
+        eventually(PATIENCE, || async {
+            seen(&alice, ch) == Some((vec![0, 1], 0))
+        })
+        .await,
         "{:?}",
         seen(&alice, ch)
     );
+    // Stopped here, the pool's cleanup doesn't wait out the clients' connections.
+    env.stop_server().await;
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -183,7 +207,7 @@ async fn a_poll_in_a_thread_is_edited_and_voted_on_there(pool: PgPool) {
     let ch = env.s.a_general;
     alice.send_message(ch, "plans").await.unwrap();
     assert!(
-        eventually(T, || async {
+        eventually(PATIENCE, || async {
             last(&alice, ch).and_then(|m| m.id).is_some()
         })
         .await

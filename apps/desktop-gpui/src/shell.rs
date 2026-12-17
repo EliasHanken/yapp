@@ -16,7 +16,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
 use yapp_client_core::cache::{ChannelSummary, DirectView, TimelineView, WorkspaceView};
-use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed};
+use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed, format};
 use yapp_domain::{AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId};
 
 use crate::attachments::LocalFile;
@@ -118,6 +118,11 @@ pub struct SignedOut {
 
 impl EventEmitter<SignedOut> for Shell {}
 
+/// How a message input shows formatting, in `t`'s colours.
+pub fn rich_colors(t: &Theme) -> crate::rich_text::RichColors {
+    crate::rich_text::RichColors::of(t, t.colors.text)
+}
+
 pub fn input_colors(t: &Theme) -> InputColors {
     InputColors {
         text: t.colors.text,
@@ -205,6 +210,10 @@ pub struct Shell {
     pub(crate) pinned: Option<crate::pins::PinnedHere>,
     /// The message being edited in place.
     pub(crate) editing: Option<Editing>,
+    /// The selection bar was drawn: text was selected in a message input.
+    pub(crate) selection_bar: bool,
+    /// Hosts whose links you've said yes to opening, this session (`links.rs`).
+    pub(crate) trusted_hosts: std::collections::HashSet<String>,
     /// Where you had read the open channel up to when you opened it (the "New
     /// messages" line goes after it); `None` if nothing was unread.
     pub(crate) new_after: Option<Seq>,
@@ -308,6 +317,7 @@ impl Shell {
             TextInput::new("Message", input_colors(&theme), cx)
                 .multiline(10)
                 .accepts_files()
+                .formatted(rich_colors(&theme))
         });
         let gif_images = cx.new(|_| crate::gif_images::GifImages::new(client.clone(), rt.clone()));
         let gif_library =
@@ -344,7 +354,8 @@ impl Shell {
             cx.subscribe(&composer, |this, _, _: &Changed, cx| {
                 this.composer_typed(ComposeTarget::Channel, cx)
             }),
-            cx.subscribe(&composer, |this, _, _: &CaretMoved, cx| {
+            cx.subscribe(&composer, |this, input, _: &CaretMoved, cx| {
+                this.selection_moved(&input, cx);
                 this.refresh_suggestions(ComposeTarget::Channel, cx)
             }),
             cx.subscribe_in(&composer, window, |this, _, key: &Navigate, window, cx| {
@@ -408,6 +419,8 @@ impl Shell {
             saved_ids: Default::default(),
             pinned: None,
             editing: None,
+            selection_bar: false,
+            trusted_hosts: Default::default(),
             confirming: None,
             hovered_row: None,
             over_toolbar: None,
@@ -984,12 +997,12 @@ impl Shell {
     fn retheme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let theme = crate::appearance::theme(window, cx);
         self.theme = theme;
-        let colors = input_colors(&theme);
-        let mut inputs = vec![self.composer.input.clone()];
-        inputs.extend(self.thread.as_ref().map(|t| t.composer.input.clone()));
-        inputs.extend(self.editing.as_ref().map(|e| e.input.clone()));
-        for input in inputs {
-            input.update(cx, |i, cx| i.set_colors(colors, cx));
+        let (colors, rich) = (input_colors(&theme), rich_colors(&theme));
+        for input in self.message_inputs() {
+            input.update(cx, |i, cx| {
+                i.set_colors(colors, cx);
+                i.set_formatting(rich, cx);
+            });
         }
         let settings = self
             .modal
@@ -1340,7 +1353,9 @@ impl Shell {
         let (Some(sel), Some(list)) = (&self.text_selection, &mut self.list) else {
             return;
         };
-        if let Some(text) = sel.copied(|row| list.row(row).map(|r| r.body)) {
+        // The text as shown, its formatting markup taken out: what the offsets are in.
+        let shown = |row| list.row(row).map(|r| format::rendered(&r.body).text);
+        if let Some(text) = sel.copied(shown) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
@@ -2108,7 +2123,8 @@ impl Render for Shell {
         let root = root
             .children(self.render_incoming_calls(cx))
             .children(self.render_profile_card(cx))
-            .children(self.render_toast(cx));
+            .children(self.render_toast(cx))
+            .children(self.render_selection_bar(window, cx));
         let confirm = self.render_confirm(cx);
         root.when_some(self.modal.as_ref(), |d, modal| {
             d.child(

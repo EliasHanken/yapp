@@ -5,6 +5,20 @@ use super::Ask;
 /// The longest bit of a message quoted in "Delete this message?".
 const QUOTE_CHARS: usize = 80;
 
+/// Before a link opens whose text doesn't show where it goes: the real host, and the
+/// whole address.
+pub fn open_link(text: &str, host: &str, address: &str) -> Ask {
+    let mut text: String = text.trim().chars().take(QUOTE_CHARS).collect();
+    if text.chars().count() == QUOTE_CHARS {
+        text.push('…');
+    }
+    Ask {
+        title: format!("Open a link to {host}?"),
+        detail: format!("The link says “{text}”, but it goes to {address}"),
+        action: "Open link",
+    }
+}
+
 pub fn remove_member(name: &str, workspace: &str) -> Ask {
     Ask {
         title: format!("Remove {name} from {workspace}?"),
@@ -159,6 +173,11 @@ mod tests {
 
     #[test]
     fn every_question_names_who_or_what() {
+        let link = open_link("bank.example", "evil.example", "https://evil.example/x");
+        assert!(link.title.contains("evil.example"));
+        assert!(
+            link.detail.contains("bank.example") && link.detail.contains("https://evil.example/x")
+        );
         assert!(remove_member("Markus", "Gamers").title.contains("Markus"));
         assert!(remove_member("Markus", "Gamers").title.contains("Gamers"));
         assert!(ban("Markus", "Gamers").title.contains("Markus"));
