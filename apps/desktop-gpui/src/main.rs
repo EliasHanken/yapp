@@ -67,6 +67,7 @@ mod muting;
 mod new_direct;
 mod new_item;
 mod notifications;
+mod offline_banner;
 mod palette;
 mod people;
 mod person_menu;

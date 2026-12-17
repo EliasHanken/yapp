@@ -2015,36 +2015,6 @@ impl Shell {
             }
         }
     }
-
-    fn render_banner(&self) -> Option<impl IntoElement + use<>> {
-        let t = self.theme;
-        let c = t.colors;
-        let text = if self.fixture {
-            "Offline fixture: nothing is sent; new messages stay pending.".to_string()
-        } else {
-            match &self.connection {
-                ConnectionState::Offline { .. } => {
-                    "You're offline. Showing cached messages; sends will go out when reconnected."
-                        .to_string()
-                }
-                ConnectionState::AuthExpired => "Signing out…".to_string(),
-                _ => return None,
-            }
-        };
-        Some(
-            div()
-                .id("banner")
-                .role(Role::Status)
-                .px(Theme::space(4))
-                .py(Theme::space(2))
-                .bg(c.sidebar)
-                .border_b_1()
-                .border_color(c.line)
-                .text_size(px(t.size.small))
-                .text_color(c.muted)
-                .child(text),
-        )
-    }
 }
 
 impl Render for Shell {
@@ -2107,7 +2077,7 @@ impl Render for Shell {
             Some(e) => root.child(centered(&t, e.clone())),
             None => {
                 let wide = window.viewport_size().width >= px(INSPECTOR_MIN_WINDOW);
-                let banner = self.render_banner();
+                let banner = crate::offline_banner::banner(&t, self.fixture, &self.connection);
                 let header = self.render_header(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
                 self.catch_up_share_videos(cx);
@@ -2141,7 +2111,7 @@ impl Render for Shell {
                                     self.workspaces.len(),
                                     self.channel.is_some(),
                                 ) {
-                                    d.child(self.render_welcome(cx))
+                                    d.children(banner).child(self.render_welcome(cx))
                                 } else if let Some(share) = enlarged {
                                     d.child(header).children(banner).child(share)
                                 } else {

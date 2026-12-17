@@ -64,6 +64,7 @@ impl Env {
             // Generous: logins hash a password, and a Windows CI runner once took over
             // 10 s to answer one request (#33). Only a failing test waits this long.
             request_timeout: Duration::from_secs(30),
+            link_check: Duration::from_secs(30),
             token_store: yapp_client_core::TokenStore::File,
             client_name: "YAPP test".into(),
             extra_root_certs: Vec::new(),

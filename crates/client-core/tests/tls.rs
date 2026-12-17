@@ -63,6 +63,7 @@ fn config(origin: Url, dir: &tempfile::TempDir, extra_root: Option<Vec<u8>>) -> 
         server_origin: origin,
         data_dir: dir.path().join("client"),
         request_timeout: Duration::from_secs(10),
+        link_check: Duration::from_secs(10),
         token_store: TokenStore::File,
         client_name: "YAPP test".into(),
         extra_root_certs: extra_root.into_iter().collect(),

@@ -109,6 +109,7 @@ icons! {
     ShowYourShare => "eye",
     Window => "app-window",
     Screen => "monitor",
+    Offline => "wifi-off",
     Previous => "chevron-left",
     OpenExternally => "external-link",
     ShowInFolder => "folder-open",

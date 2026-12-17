@@ -40,6 +40,10 @@ pub struct ClientConfig {
     pub server_origin: Url,
     pub data_dir: PathBuf,
     pub request_timeout: Duration,
+    /// How often the gateway link is checked: a ping goes out each time, and a link
+    /// that said nothing since the last check is dropped as dead, so a server or
+    /// network that stops answering shows as offline within two checks.
+    pub link_check: Duration,
     /// Where the saved session lives. [`ClientConfig::new`] uses a file.
     pub token_store: TokenStore,
     /// Names this client in the User-Agent, which labels its sessions in the session
@@ -59,6 +63,7 @@ impl ClientConfig {
             server_origin,
             data_dir,
             request_timeout: Duration::from_secs(10),
+            link_check: Duration::from_secs(10),
             token_store: TokenStore::File,
             client_name: "YAPP".into(),
             extra_root_certs: Vec::new(),
@@ -404,6 +409,7 @@ impl ClientHandle {
             saved.user.clone(),
             ConnectionState::Connecting,
             config.request_timeout,
+            config.link_check,
             cache_file,
             Some(session_storage(config)),
             false,
@@ -435,6 +441,7 @@ impl ClientHandle {
         user: UserDto,
         initial: ConnectionState,
         request_timeout: Duration,
+        link_check: Duration,
         cache_path: PathBuf,
         storage: Option<SessionStorage>,
         offline: bool,
@@ -452,6 +459,7 @@ impl ClientHandle {
             reads_wake: Notify::new(),
             cancel: CancellationToken::new(),
             request_timeout,
+            link_check,
             cache_path,
             storage,
             offline,
@@ -499,6 +507,7 @@ impl ClientHandle {
             user,
             ConnectionState::Offline { retry_in_ms: 0 },
             Duration::from_secs(1),
+            Duration::from_secs(10),
             cache_path.to_path_buf(),
             None,
             true,
