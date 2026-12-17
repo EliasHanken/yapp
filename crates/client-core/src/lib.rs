@@ -33,6 +33,7 @@ mod reads;
 mod rings;
 pub mod scheduled;
 mod search;
+mod server_version;
 mod session;
 mod sound_prefs;
 mod stickers;

@@ -28,6 +28,7 @@ use crate::ui::icon_button::icon_button;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::section_label::section_label;
 
+mod about;
 mod appearance;
 mod apps;
 mod check;
@@ -52,6 +53,7 @@ pub enum SettingsTab {
     Apps,
     Invites,
     RateLimits,
+    About,
 }
 
 /// A titled section of the settings menu.
@@ -83,6 +85,7 @@ impl SettingsTab {
                     SettingsTab::Sharing,
                     SettingsTab::Sounds,
                     SettingsTab::Notifications,
+                    SettingsTab::About,
                 ],
             },
             TabGroup {
@@ -119,6 +122,7 @@ impl SettingsTab {
             SettingsTab::Apps => Icon::Apps,
             SettingsTab::Invites => Icon::Invites,
             SettingsTab::RateLimits => Icon::RateLimits,
+            SettingsTab::About => Icon::Info,
         }
     }
 
@@ -136,6 +140,7 @@ impl SettingsTab {
             SettingsTab::Apps => "Apps",
             SettingsTab::Invites => "Invites",
             SettingsTab::RateLimits => "Rate limits",
+            SettingsTab::About => "About",
         }
     }
 }
@@ -839,7 +844,8 @@ impl SettingsPanel {
             | SettingsTab::Sharing
             | SettingsTab::Sounds
             | SettingsTab::Notifications
-            | SettingsTab::Apps => {}
+            | SettingsTab::Apps
+            | SettingsTab::About => {}
         }
         cx.notify();
     }
@@ -966,6 +972,7 @@ impl Render for SettingsPanel {
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
             SettingsTab::Notifications => self.render_notifications(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits(cx).into_any_element(),
+            SettingsTab::About => self.render_about().into_any_element(),
             SettingsTab::Apps => match &self.apps {
                 Some(apps) => apps.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -1043,7 +1050,7 @@ mod tests {
         };
         let device = TabGroup {
             title: "This device",
-            tabs: vec![Appearance, Voice, Sharing, Sounds, Notifications],
+            tabs: vec![Appearance, Voice, Sharing, Sounds, Notifications, About],
         };
         let workspace = TabGroup {
             title: "This workspace",

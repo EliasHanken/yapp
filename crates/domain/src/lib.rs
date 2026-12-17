@@ -10,6 +10,7 @@ mod model;
 mod poll;
 mod presence;
 mod reaction;
+mod release;
 mod scheduling;
 mod sticker;
 mod text;
@@ -35,6 +36,7 @@ pub use poll::{
 };
 pub use presence::{Presence, Status};
 pub use reaction::{MAX_REACTIONS_PER_MESSAGE, ReactionEmoji, ReactionError};
+pub use release::release_label;
 pub use scheduling::{MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PER_AUTHOR, SendAtError, check_send_at};
 pub use sticker::{
     MAX_PERSONAL_STICKERS, MAX_STICKER_BYTES, MAX_STICKERS_PER_WORKSPACE, StickerName,

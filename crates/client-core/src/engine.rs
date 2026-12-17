@@ -76,6 +76,9 @@ pub(crate) struct Shared {
     /// Where people outside reach the server, from `ready`, for invite links; `None`
     /// until known, or when the server wasn't told.
     pub(crate) public_origin: std::sync::Mutex<Option<String>>,
+    /// The server's version, from `ready`, as the app may show it; `None` until known,
+    /// from older servers, or when what it sent isn't fit to show.
+    pub(crate) server_version: std::sync::Mutex<Option<String>>,
     /// Threads to catch up unopened: the one shown and those you're in.
     pub(crate) thread_catch_up: std::sync::Mutex<crate::threads::CatchUp>,
     /// Who is typing where, and when you last said you were.
@@ -369,6 +372,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 ready.public_origin.as_deref().and_then(web_origin);
+            *sh.server_version
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = ready
+                .server_version
+                .as_deref()
+                .and_then(crate::server_version::shown);
             sh.presence.set_mine(ready.presence);
             sh.presence_changed();
             // The server registered this connection before Ready, so changes from now on
