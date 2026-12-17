@@ -317,6 +317,7 @@ impl AppsPage {
                                 State::Running => c.success,
                                 State::Disabled => c.muted,
                                 State::SwitchedOff => c.danger,
+                                State::NeedsNewerServer => c.warning,
                             })
                             .child(state.label()),
                     ),

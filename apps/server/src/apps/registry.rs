@@ -59,6 +59,12 @@ pub(crate) fn shown(json: &str) -> Result<Manifest, AppError> {
     Ok(manifest)
 }
 
+/// Whether this server can't read all of a stored manifest (a newer server's): it
+/// can't be installed or approved here until the server is updated.
+pub(crate) fn needs_newer_server(json: &str) -> bool {
+    !Manifest::from_stored_json(json).is_ok_and(|(_, left_out)| left_out.is_empty())
+}
+
 fn read_stored(json: &str) -> Result<(Manifest, Vec<yapp_app_manifest::FieldError>), AppError> {
     Manifest::from_stored_json(json)
         .map_err(|e| AppError::Internal(anyhow::anyhow!("a stored manifest no longer reads: {e}")))

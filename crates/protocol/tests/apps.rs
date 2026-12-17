@@ -68,6 +68,7 @@ fn installation() -> InstallationDto {
             at: datetime!(2026-12-16 11:00:00 UTC),
             error: Some("HTTP 500".into()),
         }),
+        needs_newer_server: false,
     }
 }
 

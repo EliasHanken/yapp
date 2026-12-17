@@ -252,6 +252,7 @@ mod tests {
             pending_upgrade: pending,
             installed_at: datetime!(2026-12-16 10:00:00 UTC),
             last_delivery: None,
+            needs_newer_server: false,
         }
     }
 

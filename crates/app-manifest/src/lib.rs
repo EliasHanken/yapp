@@ -78,6 +78,9 @@ pub struct Manifest {
     widgets: Vec<Widget>,
     config: Vec<ConfigField>,
     limits: Limits,
+    /// Read as stored, it's for a newer server (format, host API or limits this one
+    /// doesn't know): it offers and is granted nothing here.
+    needs_newer_host: bool,
 }
 
 /// A slash command the app adds to the composer.
@@ -232,13 +235,15 @@ impl Manifest {
 
     /// Read a manifest as stored (canonical JSON), perhaps by a newer server: what this
     /// version can't read is left out rather than refused, and returned with it, so one
-    /// newer field never makes an app unreadable. Uploads go through
-    /// [`Self::from_toml`], which refuses all of it. Fails only without its identity
-    /// (format, id, name, version, host API).
+    /// newer field never makes an app unreadable. Leaving out only narrows: an entry
+    /// with a key this version doesn't know is left out whole, and one for a newer
+    /// server altogether offers nothing ([`Self::needs_newer_host`]). Uploads go through
+    /// [`Self::from_toml`], which refuses all of it. The upload's size cap doesn't
+    /// apply: it was checked by whichever server stored it. Fails only without an id,
+    /// name, version and host API it can read.
     pub fn from_stored_json(text: &str) -> Result<(Self, Vec<FieldError>), ManifestErrors> {
-        let table = parse_text(text, |t| {
-            serde_json::from_str::<toml::Table>(t).map_err(|e| e.to_string())
-        })?;
+        let table = serde_json::from_str::<toml::Table>(text)
+            .map_err(|e| ManifestErrors::one("", Problem::Syntax(e.to_string())))?;
         read::stored(&table)
     }
 
@@ -291,6 +296,13 @@ impl Manifest {
     /// Lower limits it asks for.
     pub fn limits(&self) -> &Limits {
         &self.limits
+    }
+
+    /// Read as stored ([`Self::from_stored_json`]), it's for a newer server: a format,
+    /// host API or limits this one doesn't know. It's named, and offers and is granted
+    /// nothing here.
+    pub fn needs_newer_host(&self) -> bool {
+        self.needs_newer_host
     }
 }
 

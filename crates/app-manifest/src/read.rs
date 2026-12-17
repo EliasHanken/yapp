@@ -29,8 +29,18 @@ const TOP: [&str; 12] = [
     "limits",
 ];
 
-/// The fields a manifest can't be read without, even as stored.
+/// The fields a manifest can't be read without, even as stored (a format or host API
+/// it reads but doesn't support only makes it one for a newer server).
 const IDENTITY: [&str; 5] = ["manifest", "id", "name", "version", "host_api"];
+
+/// As stored: whether `e` makes the manifest one for a newer server altogether.
+fn for_newer_server(e: &FieldError) -> bool {
+    matches!(
+        e.problem,
+        Problem::UnsupportedFormat(_) | Problem::HostApiUnsupported { .. }
+    ) || e.field == "limits"
+        || e.field.starts_with("limits.")
+}
 
 /// Read a manifest as uploaded: every problem refuses it.
 pub(crate) fn manifest(table: &Table) -> Result<Manifest, ManifestErrors> {
@@ -62,6 +72,16 @@ fn read(table: &Table, lenient: bool) -> Result<(Manifest, Vec<FieldError>), Man
     let version = r.parsed(table, "", "version", bounds::VERSION_CHARS, parse_version);
     let description = r.text(table, "", "description", bounds::DESCRIPTION_CHARS, false);
     let host_api = r.parsed(table, "", "host_api", bounds::VERSION_CHARS, parse_host_api);
+    if let Some(range) = &host_api
+        && !range.matches(&HOST_API)
+    {
+        r.fail(
+            "host_api",
+            Problem::HostApiUnsupported {
+                host: HOST_API.to_string(),
+            },
+        );
+    }
 
     let scopes = r.names(
         table,
@@ -86,18 +106,38 @@ fn read(table: &Table, lenient: bool) -> Result<(Manifest, Vec<FieldError>), Man
         }
     }
 
-    let commands = r.commands(table);
+    let mut events: BTreeSet<EventType> = events.into_iter().map(|(_, e)| e).collect();
+    let mut commands = r.commands(table);
     r.needs(&granted, "commands", !commands.is_empty(), Scope::Commands);
-    let widgets = r.widgets(table);
+    let mut widgets = r.widgets(table);
     r.needs(&granted, "widgets", !widgets.is_empty(), Scope::Widgets);
-    let config = r.config(table);
-    let limits = r.limits(table);
+    let mut config = r.config(table);
+    let mut limits = r.limits(table);
 
+    let mut granted = granted;
+    let mut needs_newer_host = false;
     if lenient {
-        let (fatal, rest): (Vec<_>, Vec<_>) =
-            (r.errors.drain(..)).partition(|e| IDENTITY.contains(&e.field.as_str()));
+        let (fatal, rest): (Vec<_>, Vec<_>) = (r.errors.drain(..))
+            .partition(|e| IDENTITY.contains(&e.field.as_str()) && !for_newer_server(e));
         r.errors = fatal;
+        needs_newer_host = rest.iter().any(for_newer_server);
         r.left_out.extend(rest);
+        // What needs a scope it isn't granted is left out, never kept.
+        events.retain(|e| e.required_scope().is_none_or(|s| granted.contains(&s)));
+        if !granted.contains(&Scope::Commands) {
+            commands.clear();
+        }
+        if !granted.contains(&Scope::Widgets) {
+            widgets.clear();
+        }
+        if needs_newer_host {
+            granted.clear();
+            events.clear();
+            commands.clear();
+            widgets.clear();
+            config.clear();
+            limits = Limits::default();
+        }
     }
     if r.errors.is_empty()
         && let (Some(id), Some(name), Some(version), Some(host_api)) = (id, name, version, host_api)
@@ -109,11 +149,12 @@ fn read(table: &Table, lenient: bool) -> Result<(Manifest, Vec<FieldError>), Man
             description,
             host_api,
             scopes: granted,
-            events: events.into_iter().map(|(_, e)| e).collect(),
+            events,
             commands,
             widgets,
             config,
             limits,
+            needs_newer_host,
         };
         return Ok((manifest, r.left_out));
     }
@@ -140,13 +181,9 @@ fn parse_host_api(text: &str) -> Result<VersionReq, Problem> {
             max: bounds::VERSION_CHARS,
         });
     }
-    if range.matches(&HOST_API) {
-        Ok(range)
-    } else {
-        Err(Problem::HostApiUnsupported {
-            host: HOST_API.to_string(),
-        })
-    }
+    // Whether this server supports it is checked by the caller: as stored, a range it
+    // doesn't support only makes the manifest one for a newer server.
+    Ok(range)
 }
 
 /// `prefix.key`, or `key` at the top.
@@ -182,12 +219,14 @@ impl Reader {
         self.errors.push(FieldError::new(field, problem));
     }
 
-    /// Refuse every key `table` has beyond `keys` (as stored: ignore it, and say so).
+    /// Refuse every key `table` has beyond `keys`. As stored, an unknown key at the top
+    /// is ignored (and said); inside an entry it may make the entry stricter, so it's
+    /// a problem of the entry, which is then left out whole ([`Self::skip_unread`]).
     fn known(&mut self, table: &Table, prefix: &str, keys: &[&str]) {
         for key in table.keys() {
             if !keys.contains(&key.as_str()) {
                 let unknown = FieldError::new(&at(prefix, &shown(key)), Problem::UnknownField);
-                match self.lenient {
+                match self.lenient && prefix.is_empty() {
                     true => self.left_out.push(unknown),
                     false => self.errors.push(unknown),
                 }

@@ -836,3 +836,46 @@ async fn a_version_from_a_newer_server_is_listed_but_never_approved(pool: PgPool
     let r = c.install(&alice, c.s.ws_a, app, "2.0.0", &more).await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST, "not installed unseen");
 }
+
+/// An app whose stored manifest this server can't read at all (a newer server's
+/// format) is listed as needing a newer server, and its admins can always switch it
+/// off, give it a new token and remove it.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_this_server_cant_read_can_still_be_switched_off_and_removed(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let app = c.registered(&bob).await.app.id;
+    let installed = c.installed(&alice, c.s.ws_a, app).await;
+    let id = installed.installation.id;
+    sqlx::query(
+        r#"UPDATE app_versions SET manifest = '{"manifest":2,"app":{"id":"x"}}' WHERE app_id = $1"#,
+    )
+    .bind(app.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+
+    assert!(
+        c.installation(&alice, id).await.needs_newer_server,
+        "said so"
+    );
+    let summary = format!("/v1/workspaces/{}/apps/summary", c.s.ws_a);
+    assert_eq!(c.get(&alice, &summary).await.status(), StatusCode::OK);
+    assert_eq!(c.act(&alice, id, "disable").await.status(), StatusCode::OK);
+    assert_eq!(c.act(&alice, id, "token").await.status(), StatusCode::OK);
+    let r = c
+        .http
+        .delete(c.url(&format!("/v1/installations/{id}")))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let bot = installed.installation.bot.display_name;
+    let log = c.audit(&alice, c.s.ws_a).await;
+    assert_eq!(
+        log[0],
+        (AuditAction::AppUninstalled, bot),
+        "named by its bot"
+    );
+}
