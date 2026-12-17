@@ -108,8 +108,18 @@ async fn an_admin_finds_disables_enables_and_uninstalls_an_app(pool: PgPool) {
         .unwrap()
         .installation;
     assert!(installed.bot.bot);
+    // Any member sees it at work, with who added it.
+    let bob = env.client("bob").await;
+    let seen = bob.workspace_apps(env.s.ws_a).await.unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].bot, installed.bot);
+    assert_eq!(
+        seen[0].added_by.as_ref().map(|u| u.username.as_str()),
+        Some("alice")
+    );
     let off = alice.disable_app(installed.id).await.unwrap();
     assert!(!off.enabled);
+    assert!(bob.workspace_apps(env.s.ws_a).await.unwrap().is_empty());
     let on = alice.enable_app(installed.id).await.unwrap();
     assert!(on.enabled);
     alice.uninstall_app(installed.id).await.unwrap();

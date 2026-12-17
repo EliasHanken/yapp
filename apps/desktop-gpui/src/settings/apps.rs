@@ -12,7 +12,7 @@ use std::path::Path;
 use gpui::{ClipboardItem, Context, EventEmitter, PathPromptOptions, Task};
 use jiff::tz::TimeZone;
 use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{InstallationId, WorkspaceId};
+use yapp_domain::{InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::InstallationDto;
 
 use crate::confirm::{Confirmation, asks};
@@ -58,6 +58,8 @@ pub struct AppsPage {
     busy: bool,
     /// Counts fetches, so an older answer never replaces a newer one.
     reloads: u64,
+    /// The app (by its bot) an app card's Manage in Settings opened the page on.
+    pointed: Option<UserId>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -83,12 +85,19 @@ impl AppsPage {
             notice: None,
             busy: false,
             reloads: 0,
+            pointed: None,
             _tasks: Vec::new(),
         }
     }
 
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
+        cx.notify();
+    }
+
+    /// Show the app whose bot is `bot` as the one asked about.
+    pub fn point_at(&mut self, bot: UserId, cx: &mut Context<Self>) {
+        self.pointed = Some(bot);
         cx.notify();
     }
 
