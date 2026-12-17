@@ -126,12 +126,44 @@ async fn the_invite_page_shows_only_name_and_icon(pool: PgPool) {
             page.body
         );
     }
-    // The link itself, to copy, and to open in the app.
+    // The link itself, to copy.
     assert!(page.body.contains(&format!("{PUBLIC}/i/{}", link.code)));
-    assert!(
-        page.body
-            .contains(&format!("yapp://invite/chat.example.org/{}", link.code))
-    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn open_in_yapp_waits_until_the_app_handles_its_links(pool: PgPool) {
+    // Nothing registers `yapp://` yet (slice 4's last PR does): a button to it would be
+    // the page's main action, and broken.
+    let c = ctx(pool).await;
+    let alice = c.login("alice").await;
+    let link = c.invite(&alice, c.s.ws_a, true).await;
+    let page = c.page(&link.code).await;
+    assert!(!page.body.contains("yapp://"), "{}", page.body);
+    assert!(!page.body.contains("Open in YAPP"), "{}", page.body);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn without_a_public_origin_there_is_no_link_to_copy(pool: PgPool) {
+    // The server can't tell from the request whether people reach it over https: a guess
+    // could show a link that doesn't work.
+    let c = Ctx::with_config(
+        pool,
+        Config {
+            public_origin: None,
+            ..config()
+        },
+    )
+    .await;
+    invites::set_sign_up_allowed(&c.pool, c.s.ws_a, true)
+        .await
+        .unwrap();
+    let alice = c.login("alice").await;
+    let link = c.invite(&alice, c.s.ws_a, true).await;
+    let page = c.page(&link.code).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(!page.body.contains("/i/"), "{}", page.body);
+    assert!(!page.body.contains(&link.code), "{}", page.body);
+    assert!(page.body.contains("You’re invited to Workspace A"));
 }
 
 #[sqlx::test(migrations = "./migrations")]

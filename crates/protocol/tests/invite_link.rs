@@ -79,6 +79,10 @@ fn the_app_link_names_the_host_and_the_code() {
         "https://chat.example.org/path",
         "https://user@chat.example.org",
         "https://chat.example.org?x=1",
+        // The app takes a scheme-less host as https unless it's loopback: an http server
+        // elsewhere (a LAN or tailnet dev box) would get a link the app can't open.
+        "http://chat.example.org",
+        "http://192.168.1.5:7171",
     ] {
         assert_eq!(app_link(bad, "yapp_i_abc"), None, "{bad}");
     }

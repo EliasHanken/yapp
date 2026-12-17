@@ -4,7 +4,8 @@
 //! referrer, never cached. It names the workspace and nothing more about it (not its
 //! members, channels or counts, nor who made the link: a link travels, and its holder
 //! may not be whom it was made for), offers the downloads with the visitor's system
-//! first, the link to open in the app, and the link to copy.
+//! first and, with `--public-origin`, the link to copy (and, once the app handles
+//! `yapp://`, to open in it).
 //!
 //! Every unusable code gets the same page, byte for byte, by the same rule as signing up
 //! and joining ([`invites::preview`]). Showing it never uses the invite. The code is in
@@ -47,6 +48,11 @@ static CSP: LazyLock<HeaderValue> = LazyLock::new(|| {
     .unwrap_or_else(|_| HeaderValue::from_static("default-src 'none'"))
 });
 
+/// Whether the app opens `yapp://` links, so the page may offer "Open in YAPP". Off until
+/// the installers register the scheme (beta slice 4's last PR turns it on): until then
+/// the button would do nothing.
+const APP_OPENS_LINKS: bool = false;
+
 /// The one answer for every code that can't be used now.
 const NOT_FOUND: &str = "<h1>This invite link doesn’t work</h1>\
 <p>It may have expired, been used up or been taken back. Ask whoever sent it for a new one.</p>";
@@ -74,11 +80,9 @@ pub async fn show(
     }
     match invites::preview(&state.pool, &code, state.config.workspace_sign_up).await {
         Ok(Some(preview)) => {
-            let origin = state
-                .config
-                .public_origin
-                .clone()
-                .or_else(|| request_origin(&headers));
+            // Only the configured address: from the request alone the server can't tell
+            // whether people reach it over https, and a guessed link may not work.
+            let origin = state.config.public_origin.as_deref();
             let agent = headers
                 .get(header::USER_AGENT)
                 .and_then(|v| v.to_str().ok())
@@ -86,7 +90,7 @@ pub async fn show(
             let body = invite_body(
                 &preview,
                 &code,
-                origin.as_deref(),
+                origin,
                 state.config.downloads_url.as_deref(),
                 agent,
             );
@@ -99,13 +103,6 @@ pub async fn show(
             page(StatusCode::INTERNAL_SERVER_ERROR, BROKEN)
         }
     }
-}
-
-/// Without `--public-origin` (development): the address the visitor used, over http.
-fn request_origin(headers: &HeaderMap) -> Option<String> {
-    let host = headers.get(header::HOST)?.to_str().ok()?;
-    let fine = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']');
-    (!host.is_empty() && host.chars().all(fine)).then(|| format!("http://{host}"))
 }
 
 fn page(status: StatusCode, main: &str) -> Response {
@@ -205,7 +202,7 @@ fn invite_body(
         out.push_str("</ul>");
     }
     if let Some(origin) = origin {
-        if let Some(app) = yapp_protocol::invite::app_link(origin, code) {
+        if APP_OPENS_LINKS && let Some(app) = yapp_protocol::invite::app_link(origin, code) {
             out.push_str(&format!(
                 "<p><a class=\"open\" href=\"{}\">Open in YAPP</a></p>",
                 escape(&app)
@@ -264,20 +261,5 @@ mod tests {
             escape("<a href=\"x\" title='y'>&</a>"),
             "&lt;a href=&quot;x&quot; title=&#39;y&#39;&gt;&amp;&lt;/a&gt;"
         );
-    }
-
-    #[test]
-    fn a_host_from_the_request_is_only_a_plain_host() {
-        let with = |host: &str| {
-            let mut h = HeaderMap::new();
-            h.insert(header::HOST, HeaderValue::from_str(host).unwrap());
-            request_origin(&h)
-        };
-        assert_eq!(
-            with("127.0.0.1:7171").as_deref(),
-            Some("http://127.0.0.1:7171")
-        );
-        assert_eq!(with("evil\"x"), None);
-        assert_eq!(with("a/b"), None);
     }
 }
