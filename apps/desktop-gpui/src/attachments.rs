@@ -10,6 +10,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
     prelude::FluentBuilder as _, px,
 };
+use yapp_client_core::cache::Timeline;
 use yapp_client_core::composer::{Attached, Attachment};
 use yapp_client_core::error::ClientError;
 use yapp_client_core::{UploadKind, size_text};
@@ -128,6 +129,14 @@ fn web_ready(image: &Image) -> (ImageFormat, Cow<'_, [u8]>) {
     }
 }
 
+/// The files among `paths` (not folders), as they are on disk.
+fn on_disk(paths: impl IntoIterator<Item = PathBuf>) -> impl Iterator<Item = PendingFile> {
+    paths
+        .into_iter()
+        .filter(|p| p.is_file())
+        .map(PendingFile::on_disk)
+}
+
 /// A file on its way into the draft. A pasted image is written to a temporary folder
 /// of its own, kept (in the shell's `pasted`) until it's sent or taken off the draft.
 pub struct PendingFile {
@@ -211,6 +220,10 @@ pub enum LocalFile {
 impl Shell {
     /// "Attach": pick files to send with `target`'s next message.
     pub(crate) fn pick_files(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+        // Where they were picked for, even if that has closed when they arrive.
+        let Some(timeline) = self.timeline_of(target) else {
+            return;
+        };
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -219,7 +232,7 @@ impl Shell {
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
-                let _ = this.update(cx, |s, cx| s.add_files(target, paths, cx));
+                let _ = this.update(cx, |s, cx| s.add_pending(timeline, on_disk(paths), cx));
             }
         })
         .detach();
@@ -232,11 +245,9 @@ impl Shell {
         paths: impl IntoIterator<Item = PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        let files = paths
-            .into_iter()
-            .filter(|p| p.is_file())
-            .map(PendingFile::on_disk);
-        self.add_pending(target, files, cx);
+        if let Some(timeline) = self.timeline_of(target) {
+            self.add_pending(timeline, on_disk(paths), cx);
+        }
     }
 
     /// Pasted into the composer: copied files go as they are; image data is written
@@ -247,6 +258,9 @@ impl Shell {
         pasted: Vec<PastedFile>,
         cx: &mut Context<Self>,
     ) {
+        let Some(timeline) = self.timeline_of(target) else {
+            return;
+        };
         let mut images = Vec::new();
         let mut paths = Vec::new();
         for file in pasted {
@@ -255,7 +269,7 @@ impl Shell {
                 PastedFile::Image(image) => images.push(image),
             }
         }
-        self.add_files(target, paths, cx);
+        self.add_pending(timeline, on_disk(paths), cx);
         if images.is_empty() {
             return;
         }
@@ -268,40 +282,43 @@ impl Shell {
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;
-            let _ = this.update(cx, |s, cx| match result {
-                Ok(Ok(files)) => s.add_pending(target, files, cx),
-                Ok(Err(e)) => {
-                    s.show_composer_error(target, format!("Couldn't paste the image: {e}"), cx)
-                }
-                Err(e) => {
-                    s.show_composer_error(target, format!("Couldn't paste the image: {e}"), cx)
+            let _ = this.update(cx, |s, cx| {
+                let why = match result {
+                    Ok(Ok(files)) => return s.add_pending(timeline, files, cx),
+                    Ok(Err(e)) => e.to_string(),
+                    Err(e) => e.to_string(),
+                };
+                // Said where it was pasted, if that's still open.
+                if let Some(at) = s.composer_showing(timeline) {
+                    s.show_composer_error(at, format!("Couldn't paste the image: {why}"), cx)
                 }
             });
         })
         .detach();
     }
 
+    /// Files for `timeline`'s draft: in the composer showing it, or, if it closed while
+    /// they were on their way (a thread), in its kept draft for when it opens again.
     fn add_pending(
         &mut self,
-        target: ComposeTarget,
+        timeline: Timeline,
         files: impl IntoIterator<Item = PendingFile>,
         cx: &mut Context<Self>,
     ) {
         let limit = self.client.upload_limit();
+        let max = MAX_ATTACHMENTS_PER_MESSAGE;
         for file in files {
             let attachment = file.attachment();
             let over = too_large(&attachment.name, attachment.bytes, limit);
-            // Its composer closed meanwhile (a thread): nowhere to put it.
-            let Some(composer) = self.composer_mut(target) else {
-                return;
+            let showing = self.composer_showing(timeline);
+            let attached = match showing.and_then(|t| self.composer_mut(t)) {
+                Some(composer) => composer.model_mut().attach(attachment, max),
+                None => self.parked_drafts.attach(timeline, attachment, max),
             };
-            match composer
-                .model_mut()
-                .attach(attachment, MAX_ATTACHMENTS_PER_MESSAGE)
-            {
+            match attached {
                 Attached::Added => {
                     // Said at once, and the chip stays marked until it's removed.
-                    if let Some(why) = over {
+                    if let (Some(why), Some(target)) = (over, showing) {
                         self.show_problem_in(target, why);
                     }
                     if let Some(temp) = file.temp {
@@ -310,10 +327,14 @@ impl Shell {
                 }
                 Attached::AlreadyThere => {}
                 Attached::Full => {
-                    self.show_problem_in(
-                        target,
-                        format!("A message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"),
-                    );
+                    if let Some(target) = showing {
+                        self.show_problem_in(
+                            target,
+                            format!(
+                                "A message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
+                            ),
+                        );
+                    }
                     break;
                 }
             }

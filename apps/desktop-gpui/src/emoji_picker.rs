@@ -618,11 +618,6 @@ impl Shell {
         );
     }
 
-    /// The picker on its GIFs tab, from the composer's GIF button.
-    pub(crate) fn open_gif_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_gif_picker_for(EmojiTarget::Composer(ComposeTarget::Channel), window, cx);
-    }
-
     /// The picker on its GIFs tab, for `target`.
     pub(crate) fn open_gif_picker_for(
         &mut self,

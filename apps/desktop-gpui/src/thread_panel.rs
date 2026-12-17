@@ -171,7 +171,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Ok(Some(row)) = self.client.message(root) {
+        // Only over its own channel: opening that one may not have happened.
+        if self.channel != Some(channel) {
+            return;
+        }
+        if let Ok(Some(row)) = self.client.message(root)
+            && row.thread_root.is_none()
+        {
             self.open_thread(&row, window, cx);
             self.reveal_reply(reply);
             return;
@@ -246,6 +252,16 @@ impl Shell {
             .is_some_and(|e| e.pane == ComposeTarget::Thread)
         {
             self.editing = None;
+        }
+        // Its composer's menus and ⌘J palette go with it, or, unseen, they'd still
+        // take clicks and Escape.
+        if self.tools_for == ComposeTarget::Thread {
+            self.add_menu.close();
+            self.format_menu.close();
+            self.tools_for = ComposeTarget::Channel;
+        }
+        if (self.actions.as_ref()).is_some_and(|a| a.target == ComposeTarget::Thread) {
+            self.actions = None;
         }
         self.writing_in = ComposeTarget::Channel;
         self.client.show_thread(None);

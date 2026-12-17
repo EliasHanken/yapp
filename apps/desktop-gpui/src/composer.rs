@@ -292,10 +292,13 @@ impl Shell {
     }
 
     /// The composer showing `timeline`'s draft now, if one does.
-    fn composer_showing(&self, timeline: Timeline) -> Option<ComposeTarget> {
-        [ComposeTarget::Channel, ComposeTarget::Thread]
-            .into_iter()
-            .find(|&target| self.timeline_of(target) == Some(timeline))
+    pub(crate) fn composer_showing(&self, timeline: Timeline) -> Option<ComposeTarget> {
+        let of = |target| self.timeline_of(target);
+        showing(
+            timeline,
+            of(ComposeTarget::Channel),
+            of(ComposeTarget::Thread),
+        )
     }
 
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -392,10 +395,11 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
+                let at = notice_line(s.composer_showing(timeline));
                 match result {
                     Ok(Ok(_)) => return,
-                    Ok(Err(e)) => s.show_failure_in(target, "Not queued", &e, cx),
-                    Err(e) => s.show_problem_in(target, format!("Not queued: {e}")),
+                    Ok(Err(e)) => s.show_failure_in(at, "Not queued", &e, cx),
+                    Err(e) => s.show_problem_in(at, format!("Not queued: {e}")),
                 }
                 // Keep answering, unless another reply was begun or the composer moved
                 // on meanwhile (a reply answers a message in its own timeline).
@@ -470,8 +474,8 @@ impl Shell {
             let result = job.await;
             let _ = this.update_in(cx, |s, window, cx| {
                 s.sending.remove(&timeline);
-                // Said where it was sent from, if that's still open.
-                let at = s.composer_showing(timeline).unwrap_or(target);
+                // Said where it was sent from if that's still open, else in the channel.
+                let at = notice_line(s.composer_showing(timeline));
                 match result {
                     Ok(Ok(())) => {
                         let sent = Sent {
@@ -797,9 +801,62 @@ pub(crate) fn send_button(label: &'static str, t: &Theme) -> gpui::Stateful<gpui
         )
 }
 
+/// Which composer shows `timeline`, given what the channel's and the thread's show.
+fn showing(
+    timeline: Timeline,
+    channel: Option<Timeline>,
+    thread: Option<Timeline>,
+) -> Option<ComposeTarget> {
+    if channel == Some(timeline) {
+        Some(ComposeTarget::Channel)
+    } else if thread == Some(timeline) {
+        Some(ComposeTarget::Thread)
+    } else {
+        None
+    }
+}
+
+/// Where news of a send goes once it's done: the composer showing its timeline, or the
+/// channel's line if none does, never a thread opened since.
+fn notice_line(showing: Option<ComposeTarget>) -> ComposeTarget {
+    showing.unwrap_or(ComposeTarget::Channel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review of #210: a send's failure from a thread that has closed (or given way to
+    /// another thread) is said on the channel's line, never in another thread.
+    #[test]
+    fn news_of_a_send_goes_where_its_timeline_shows_or_the_channel() {
+        let channel = yapp_domain::ChannelId::new();
+        let thread = |root| Timeline::Thread { channel, root };
+        let (a, b) = (thread(MessageId::new()), thread(MessageId::new()));
+        let here = Timeline::Channel(channel);
+        assert_eq!(showing(a, Some(here), Some(a)), Some(ComposeTarget::Thread));
+        assert_eq!(
+            showing(here, Some(here), Some(a)),
+            Some(ComposeTarget::Channel)
+        );
+        assert_eq!(
+            showing(a, Some(here), Some(b)),
+            None,
+            "another thread is open"
+        );
+        assert_eq!(
+            notice_line(showing(a, Some(here), Some(b))),
+            ComposeTarget::Channel
+        );
+        assert_eq!(
+            notice_line(showing(a, Some(here), None)),
+            ComposeTarget::Channel
+        );
+        assert_eq!(
+            notice_line(showing(a, Some(here), Some(a))),
+            ComposeTarget::Thread
+        );
+    }
 
     #[test]
     fn text_alone_is_queued_and_files_or_a_gif_go_at_once() {
