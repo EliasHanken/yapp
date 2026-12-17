@@ -42,6 +42,8 @@ pub struct Posted {
     /// For a reply in a thread: the thread's summary, read in the same transaction, so a
     /// post that committed never fails for want of it (ADR-0015).
     pub thread: Option<ThreadDto>,
+    /// Who now follows the thread, or has read further, because of this reply.
+    pub follows: Vec<crate::thread_follows::Changed>,
 }
 
 impl PostOutcome {
@@ -408,7 +410,11 @@ async fn post_within(
         let thread = thread_of(&mut *tx, &message)
             .await
             .map_err(PostError::App)?;
-        return Ok(PostOutcome::Replayed(Posted { message, thread }));
+        return Ok(PostOutcome::Replayed(Posted {
+            message,
+            thread,
+            follows: Vec::new(),
+        }));
     }
     if blocks::blocks_direct(&mut *tx, author, channel)
         .await
@@ -484,6 +490,14 @@ async fn post_within(
     .execute(&mut *tx)
     .await?;
     attach(&mut *tx, id, author, channel, &content.attachments).await?;
+    let follows = match (content.thread_root, thread_seq) {
+        (Some(root), Some(n)) => {
+            crate::thread_follows::after_reply(&mut *tx, channel, root, author, n, &content.body)
+                .await
+                .map_err(PostError::App)?
+        }
+        _ => Vec::new(),
+    };
     if let Some(poll) = &content.poll {
         polls::create(&mut *tx, id, poll)
             .await
@@ -507,7 +521,11 @@ async fn post_within(
     outbox::message_created(&mut *tx, &message)
         .await
         .map_err(PostError::App)?;
-    Ok(PostOutcome::Created(Posted { message, thread }))
+    Ok(PostOutcome::Created(Posted {
+        message,
+        thread,
+        follows,
+    }))
 }
 
 /// The summary of the thread `message` is a reply in, if it is one.

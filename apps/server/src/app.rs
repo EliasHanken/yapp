@@ -354,6 +354,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/current", delete(http::logout))
         .route("/v1/sessions/{id}", delete(http::revoke_session))
         .route("/v1/account", get(http::account))
+        .route("/v1/account/threads", get(http::followed_threads))
         .route("/v1/account/password", post(http::change_password))
         .route(
             "/v1/account/profile",
@@ -481,6 +482,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/channels/{id}/threads/{root}/messages",
             get(http::thread_page),
+        )
+        .route(
+            "/v1/channels/{id}/threads/{root}/follow",
+            put(http::follow_thread).delete(http::unfollow_thread),
+        )
+        .route(
+            "/v1/channels/{id}/threads/{root}/read",
+            put(http::mark_thread_read),
         )
         .route(
             "/v1/workspaces/{id}/members/{user_id}",

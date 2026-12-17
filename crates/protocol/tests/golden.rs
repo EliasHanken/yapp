@@ -1442,6 +1442,26 @@ fn thread_types() {
         "frame_thread_updated",
         &ServerFrame::ThreadUpdated { thread: thread() },
     );
+    let state = ThreadStateDto {
+        channel_id: ChannelId::from_uuid(uid(2)),
+        root_id: MessageId::from_uuid(uid(4)),
+        following: true,
+        read_seq: Seq::try_from(2).unwrap(),
+    };
+    check("frame_thread_state", &ServerFrame::ThreadState(state));
+    check(
+        "followed_threads_response",
+        &FollowedThreadsResponse {
+            threads: vec![FollowedThreadDto {
+                root: MessageDto {
+                    components: Vec::new(),
+                    thread: Some(thread()),
+                    ..message()
+                },
+                read_seq: Seq::try_from(2).unwrap(),
+            }],
+        },
+    );
     check(
         "thread_page_response",
         &ThreadPageResponse {
