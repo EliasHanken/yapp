@@ -11,6 +11,7 @@ export DATABASE_URL="${DATABASE_URL:-postgres://yapp:yapp-dev-only@127.0.0.1:555
 
 echo "==> libwebrtc"; scripts/libwebrtc.sh >/dev/null   # fetched once, SHA-256 checked
 echo "==> deployment"; deployment/hetzner/check.sh
+echo "==> packaging"; packaging/check.sh   # release files, offline (dry run on macOS)
 echo "==> fmt";    cargo fmt --all --check
 echo "==> clippy"; cargo clippy --workspace --all-targets -- -D warnings
 echo "==> deny";   cargo deny check

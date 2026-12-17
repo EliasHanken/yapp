@@ -80,3 +80,15 @@ lto = "thin"
 codegen-units = 1
 debug = "line-tables-only"
 strip = "debuginfo"
+
+# What we ship (beta slice 2): scripts/release-macos.sh and .github/workflows/desktop-release.yml
+# build with `--profile dist`. Fat LTO for size, and no symbols in the shipped binary;
+# the debug line tables go to a separate file instead (a dSYM on macOS, a PDB on
+# Windows), kept with the release to read crash reports (beta slice 8). Whether `strip`
+# runs after the dSYM is written, so the dSYM keeps the symbols, is to verify on the
+# first build.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+split-debuginfo = "packed"
+strip = "symbols"

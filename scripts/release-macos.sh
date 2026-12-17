@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# Builds the macOS release of YAPP (beta slice 2): YAPP.app, signed with the founder's
+# Developer ID under the hardened runtime, notarized, stapled and checked, inside a DMG
+# that is signed, notarized and stapled too. Runs on the founder's Mac (docs/ops/releasing.md).
+#
+#   YAPP_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)" scripts/release-macos.sh
+#   scripts/release-macos.sh --dry-run
+#
+# Credentials never pass through this script: the signing key stays in the keychain
+# (codesign asks for it there), and notarytool reads the keychain profile the founder
+# stored once with `xcrun notarytool store-credentials yapp-notary`. Only the identity's
+# name and the profile's name are read, from the environment.
+#
+# --dry-run needs no certificate and makes no network call: it builds, bundles, checks
+# the size, signs ad hoc (`-`, under the same hardened runtime and entitlements), checks
+# the signature and makes the DMG, and prints the notarizing, stapling and Gatekeeper
+# commands instead of running them.
+#
+# Environment:
+#   YAPP_SIGN_IDENTITY    the Developer ID Application identity (not needed for --dry-run)
+#   YAPP_NOTARY_PROFILE   the notarytool keychain profile (default: yapp-notary)
+#   YAPP_RELEASE_BINARY   bundle this binary instead of building (the offline checks)
+#   YAPP_RELEASE_OUT      where to put everything (default: target/release-macos)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+dry_run=no
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run) dry_run=yes ;;
+        *) echo "usage: scripts/release-macos.sh [--dry-run]" >&2; exit 2 ;;
+    esac
+done
+[ "$(uname)" = Darwin ] || { echo "release-macos.sh is for macOS" >&2; exit 1; }
+
+# shellcheck source=../packaging/size-budget.env
+. packaging/size-budget.env
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop-gpui/Cargo.toml | head -n1)
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
+    || { echo "no version in apps/desktop-gpui/Cargo.toml" >&2; exit 1; }
+arch=$(uname -m)
+name="YAPP-$version-macos-$arch"
+out=${YAPP_RELEASE_OUT:-target/release-macos}
+app="$out/YAPP.app"
+entitlements=packaging/macos/YAPP.entitlements
+profile=${YAPP_NOTARY_PROFILE:-yapp-notary}
+[[ $profile =~ ^[A-Za-z0-9._-]+$ ]] || { echo "YAPP_NOTARY_PROFILE: a profile name" >&2; exit 1; }
+
+if [ "$dry_run" = yes ]; then
+    identity=-
+else
+    identity=${YAPP_SIGN_IDENTITY:-}
+    [[ $identity == "Developer ID Application: "* ]] || {
+        echo "set YAPP_SIGN_IDENTITY to the Developer ID Application identity" >&2
+        echo "(security find-identity -v -p codesigning lists it; docs/ops/releasing.md)" >&2
+        exit 1; }
+    grep -qF "\"$identity\"" <<<"$(security find-identity -v -p codesigning)" \
+        || { echo "\"$identity\" isn't in the keychain" >&2; exit 1; }
+fi
+
+# Steps that need the founder's credentials or Apple's servers: printed in a dry run.
+step() {
+    if [ "$dry_run" = yes ]; then
+        printf '[dry run, not run]'; printf ' %q' "$@"; printf '\n'
+    else
+        "$@"
+    fi
+}
+
+# notarytool's verdict, read from its JSON (an "Invalid" submission is still a
+# finished one, so its exit code alone isn't enough; to verify).
+notarize() { # file
+    if [ "$dry_run" = yes ]; then
+        step xcrun notarytool submit "$1" --keychain-profile "$profile" --wait
+        return
+    fi
+    local result status id
+    result=$(xcrun notarytool submit "$1" --keychain-profile "$profile" --wait --output-format json)
+    status=$(plutil -extract status raw - <<<"$result")
+    id=$(plutil -extract id raw - <<<"$result")
+    [ "$status" = Accepted ] || {
+        echo "notarization of $1: $status. Apple's log: xcrun notarytool log $id --keychain-profile $profile" >&2
+        exit 1; }
+    echo "notarized $1 ($id)"
+}
+
+echo "==> build ($version, $arch)"
+if [ -n "${YAPP_RELEASE_BINARY:-}" ]; then
+    binary=$YAPP_RELEASE_BINARY
+    dsym=''
+else
+    # What ships uses Metal shaders compiled at build time, which needs Xcode's Metal
+    # Toolchain (docs/ops/releasing.md); compiling them at every launch is slower.
+    features=(--no-default-features)
+    if ! grep -q "Status: installed" <<<"$(xcodebuild -showComponent MetalToolchain 2>/dev/null)"; then
+        [ "$dry_run" = yes ] || {
+            echo "Xcode's Metal Toolchain isn't installed (docs/ops/releasing.md, one-time steps)" >&2
+            exit 1; }
+        echo "warning: no Metal Toolchain; this dry run compiles shaders at launch instead" >&2
+        features=()
+    fi
+    scripts/libwebrtc.sh >/dev/null
+    nice -n 19 env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" \
+        cargo build --profile dist --locked -p yapp-gpui ${features[@]+"${features[@]}"}
+    binary=target/dist/yapp-gpui
+    dsym=target/dist/yapp-gpui.dSYM
+fi
+
+echo "==> bundle"
+rm -rf "$out"
+mkdir -p "$app/Contents/MacOS"
+cp "$binary" "$app/Contents/MacOS/yapp-gpui"
+sed "s/@@VERSION@@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+plutil -lint -s "$app/Contents/Info.plist"
+bundle_id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
+[ "$bundle_id" != dev.yapp.desktop.dev ] || { echo "the release must not use the dev bundle id" >&2; exit 1; }
+plutil -extract NSMicrophoneUsageDescription raw "$app/Contents/Info.plist" >/dev/null \
+    || { echo "Info.plist has no NSMicrophoneUsageDescription" >&2; exit 1; }
+# Symbols for crash reports (beta slice 8): kept with the release, never shipped.
+if [ -n "$dsym" ] && [ -d "$dsym" ]; then cp -R "$dsym" "$out/$name.dSYM"; fi
+
+echo "==> size"
+bytes=$(find "$app" -type f -exec stat -f %z {} + | awk '{ s += $1 } END { print s + 0 }')
+size=$(awk -v b="$bytes" 'BEGIN { printf "%.1f", b / 1e6 }')
+echo "YAPP.app: $size MB installed (budget $YAPP_APP_BUDGET_MB MB)"
+echo "$bytes" > "$out/$name.size-bytes"
+[ "$bytes" -le $((YAPP_APP_BUDGET_MB * 1000000)) ] || {
+    echo "over the size budget: $size MB > $YAPP_APP_BUDGET_MB MB (packaging/size-budget.env)" >&2
+    exit 1; }
+
+echo "==> sign ($([ "$dry_run" = yes ] && echo "ad hoc" || echo "$identity"))"
+sign_args=(--force --options runtime --entitlements "$entitlements" --sign "$identity")
+[ "$dry_run" = yes ] || sign_args=(--timestamp "${sign_args[@]}")
+codesign "${sign_args[@]}" "$app"
+codesign --verify --deep --strict --verbose=2 "$app"
+grep -q com.apple.security.device.audio-input <<<"$(codesign --display --entitlements - --xml "$app" 2>/dev/null)" \
+    || { echo "the signature doesn't carry the entitlements" >&2; exit 1; }
+grep -q 'flags=.*runtime' <<<"$(codesign --display --verbose=2 "$app" 2>&1)" \
+    || { echo "the signature isn't under the hardened runtime" >&2; exit 1; }
+
+echo "==> notarize and staple the app"
+ditto -c -k --keepParent "$app" "$out/$name-app.zip"
+notarize "$out/$name-app.zip"
+rm -f "$out/$name-app.zip"
+step xcrun stapler staple "$app"
+step xcrun stapler validate "$app"
+step spctl --assess -vv --type execute "$app"
+
+echo "==> DMG"
+hdiutil create -quiet -volname YAPP -srcfolder "$app" -ov -format UDZO "$out/$name.dmg"
+step codesign --force --timestamp --sign "$identity" "$out/$name.dmg"
+notarize "$out/$name.dmg"
+step xcrun stapler staple "$out/$name.dmg"
+step xcrun stapler validate "$out/$name.dmg"
+step spctl --assess -vv --type open --context context:primary-signature "$out/$name.dmg"
+
+(cd "$out" && shasum -a 256 "$name.dmg" > "$name.dmg.sha256")
+echo "==> done: $out/$name.dmg ($size MB installed)"
+cat "$out/$name.dmg.sha256"
+if [ "$dry_run" = no ]; then
+    echo "Next (docs/ops/releasing.md): gh release upload desktop-v$version $out/$name.dmg $out/$name.dmg.sha256"
+fi

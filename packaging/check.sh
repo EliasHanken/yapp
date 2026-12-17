@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Offline checks for the desktop release (beta slice 2): run by scripts/check.sh and CI.
+# No network, no certificate, no build: on macOS, scripts/release-macos.sh --dry-run
+# bundles a stand-in binary, signs it ad hoc and makes the DMG, and an oversized one
+# must fail the size gate.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+say() { echo "  $*"; }
+
+bash -n scripts/release-macos.sh
+if command -v shellcheck >/dev/null; then
+    shellcheck -x -S warning scripts/release-macos.sh packaging/check.sh
+    say "shellcheck: ok"
+fi
+
+python3 - <<'PY'
+import plistlib, re
+info = plistlib.load(open("packaging/macos/Info.plist", "rb"))
+assert info["CFBundleIdentifier"] == "dev.yapp.desktop", info["CFBundleIdentifier"]
+dev = re.search(r"<key>CFBundleIdentifier</key><string>([^<]+)<", open("scripts/dev-app.sh").read()).group(1)
+assert dev != info["CFBundleIdentifier"], "the release and dev builds need different bundle ids"
+assert info["NSMicrophoneUsageDescription"].strip(), "the microphone's usage string"
+assert info["CFBundleShortVersionString"] == "@@VERSION@@" == info["CFBundleVersion"]
+assert "NSCameraUsageDescription" not in info, "YAPP doesn't use the camera"
+
+ent = plistlib.load(open("packaging/macos/YAPP.entitlements", "rb"))
+assert ent == {"com.apple.security.device.audio-input": True}, \
+    f"only the microphone's entitlement, nothing loosening the hardened runtime: {ent}"
+
+budget = open("packaging/size-budget.env").read()
+assert re.search(r"^YAPP_APP_BUDGET_MB=\d+$", budget, re.M), "one budget, in whole MB"
+release = open("scripts/release-macos.sh").read()
+workflow = open(".github/workflows/desktop-release.yml").read()
+for name, text in (("release-macos.sh", release), ("desktop-release.yml", workflow)):
+    assert "packaging/size-budget.env" in text and "YAPP_APP_BUDGET_MB" in text, f"{name} reads the one budget"
+
+code = "\n".join(l for l in release.splitlines() if not l.lstrip().startswith("#"))
+notary = [l for l in code.splitlines() if "notarytool" in l and "submit" in l]
+assert notary and all("--keychain-profile" in l for l in notary), "notarytool reads the keychain profile"
+assert not re.search(r"--password|--apple-id|--key-id|--issuer|APPLE_PASSWORD", code), \
+    "no Apple credential ever passes through the script"
+assert "--options runtime" in code and "--timestamp" in code and '--entitlements "$entitlements"' in code
+assert "codesign --verify --deep --strict" in code and "stapler validate" in code and "spctl --assess -vv" in code
+assert "--profile dist" in code and "--profile dist" in workflow
+
+cargo = open("Cargo.toml").read()
+dist = re.search(r"^\[profile\.dist\]\n(.*?)(?:\n\n|\Z)", cargo, re.S | re.M).group(1)
+assert 'inherits = "release"' in dist and 'strip = "symbols"' in dist, dist
+
+# Windows signing stays a marked, switched-off hook until an option is chosen.
+assert "vars.YAPP_WINDOWS_SIGNING == 'on'" in workflow and "HOOK" in workflow
+PY
+say "packaging files: ok"
+
+if [ "$(uname)" = Darwin ]; then
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    cp /usr/bin/true "$tmp/yapp-gpui"
+    YAPP_RELEASE_BINARY="$tmp/yapp-gpui" YAPP_RELEASE_OUT="$tmp/ok" \
+        scripts/release-macos.sh --dry-run > "$tmp/ok.log" 2>&1 \
+        || { cat "$tmp/ok.log"; echo "release-macos.sh --dry-run failed" >&2; exit 1; }
+    [ -f "$tmp/ok/YAPP-$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop-gpui/Cargo.toml | head -n1)-macos-$(uname -m).dmg" ] \
+        || { echo "the dry run made no DMG" >&2; exit 1; }
+    grep -q '^\[dry run, not run\] xcrun notarytool submit .* --keychain-profile yapp-notary --wait$' "$tmp/ok.log" \
+        || { echo "the dry run didn't show the notarytool command" >&2; exit 1; }
+    # Over the budget: a sparse file is as big as it says, without using the disk.
+    # shellcheck source=size-budget.env
+    . packaging/size-budget.env
+    mkfile -n "$((YAPP_APP_BUDGET_MB + 1))m" "$tmp/big"
+    if YAPP_RELEASE_BINARY="$tmp/big" YAPP_RELEASE_OUT="$tmp/big-out" \
+        scripts/release-macos.sh --dry-run > "$tmp/big.log" 2>&1; then
+        echo "an app over the budget wasn't refused" >&2; exit 1
+    fi
+    grep -q "over the size budget" "$tmp/big.log" || { cat "$tmp/big.log"; exit 1; }
+    say "release-macos.sh --dry-run, and the size gate: ok"
+fi

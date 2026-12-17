@@ -1,0 +1,182 @@
+# Builds the desktop app's Windows and Linux releases (beta slice 2) into a DRAFT GitHub
+# release `desktop-v<version>`, the version being apps/desktop-gpui/Cargo.toml's. The
+# macOS DMG is built, signed and notarized on the founder's Mac
+# (scripts/release-macos.sh) and uploaded to the same draft; the draft is published by
+# hand once every platform's asset is there (docs/ops/releasing.md).
+#
+# - Windows: YAPP.exe in a zip, UNSIGNED for now (SmartScreen warns). The signing step
+#   is a marked hook, off until an option is chosen and bought (docs/ops/releasing.md).
+# - Linux: the binary in a tar.gz. An AppImage needs appimagetool, which we don't have
+#   yet (docs/ops/releasing.md, "Linux AppImage").
+# - Each build fails over the size budget (packaging/size-budget.env), and writes its
+#   size and SHA-256 to its summary.
+#
+# Started by hand only (Actions → desktop-release → Run workflow). Untested until its
+# first run. If a build fails, delete the draft (`gh release delete desktop-v<version>`)
+# before running it again.
+name: desktop-release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Keep equal to TAG in scripts/libwebrtc.sh (as in ci.yml).
+  LIBWEBRTC_TAG: webrtc-a6e4448
+  YAPP_WEBRTC_DOWNLOADS: ${{ github.workspace }}/.libwebrtc/downloads
+
+jobs:
+  draft:
+    name: Draft the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        name: The version, from apps/desktop-gpui/Cargo.toml
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop-gpui/Cargo.toml | head -n1)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
+            || { echo "::error::no version in apps/desktop-gpui/Cargo.toml"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Make the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "desktop-v$VERSION" --draft --prerelease \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "YAPP $VERSION" \
+            --notes "The YAPP desktop app. Each asset's SHA-256 is in its build's summary in the workflow run (macOS: in its .sha256 file)."
+
+  windows:
+    name: Windows (x86_64)
+    needs: draft
+    runs-on: windows-2025
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.draft.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: libwebrtc download (cached by its tag)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .libwebrtc/downloads
+          key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
+      - name: libwebrtc, checked against its SHA-256
+        shell: bash
+        run: scripts/libwebrtc.sh
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Build
+        run: cargo build --profile dist --locked -p yapp-gpui
+      - name: Name it YAPP.exe
+        shell: bash
+        run: |
+          mkdir -p dist/windows
+          cp target/dist/yapp-gpui.exe dist/windows/YAPP.exe
+      # ── HOOK: Windows signing ─────────────────────────────────────────────────────
+      # Not chosen yet (docs/ops/releasing.md, "Windows signing"): Azure Trusted Signing
+      # or a code-signing certificate, price and eligibility to verify. Until then the
+      # build ships unsigned. To add it: replace this step's `run` with the signing
+      # command for dist/windows/YAPP.exe (secrets from the repository's secrets, never
+      # in this file), then set the repository variable YAPP_WINDOWS_SIGNING to `on`.
+      - name: Sign YAPP.exe (HOOK, off until a signing option is chosen)
+        if: vars.YAPP_WINDOWS_SIGNING == 'on'
+        shell: bash
+        run: |
+          echo "::error::YAPP_WINDOWS_SIGNING is on, but no signing command is written yet (docs/ops/releasing.md)"
+          exit 1
+      - name: Size, package, upload
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          . packaging/size-budget.env
+          bytes=$(stat -c %s dist/windows/YAPP.exe)
+          size=$(awk -v b="$bytes" 'BEGIN { printf "%.1f", b / 1e6 }')
+          echo "YAPP.exe: $size MB (budget $YAPP_APP_BUDGET_MB MB)"
+          [ "$bytes" -le $((YAPP_APP_BUDGET_MB * 1000000)) ] \
+            || { echo "::error::over the size budget: $size MB > $YAPP_APP_BUDGET_MB MB"; exit 1; }
+          asset="YAPP-$VERSION-windows-x86_64.zip"
+          (cd dist/windows && 7z a -tzip -bso0 "../$asset" YAPP.exe)
+          sha=$(sha256sum "dist/$asset" | cut -d' ' -f1)
+          gh release upload "desktop-v$VERSION" "dist/$asset" --repo "$GITHUB_REPOSITORY"
+          {
+            echo "### desktop-v$VERSION (Windows x86_64, unsigned)"
+            echo
+            echo "| Asset | Installed size | SHA-256 |"
+            echo "|---|---|---|"
+            echo "| \`$asset\` | $size MB | \`$sha\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  linux:
+    name: Linux (x86_64)
+    needs: draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.draft.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: GPUI and libwebrtc system libraries, and clang 21
+        uses: ./.github/actions/linux-desktop-deps
+      - name: libwebrtc download (cached by its tag)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .libwebrtc/downloads
+          key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
+      - name: libwebrtc, checked against its SHA-256
+        run: scripts/libwebrtc.sh
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Build
+        run: cargo build --profile dist --locked -p yapp-gpui
+      - name: Size, package, upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          . packaging/size-budget.env
+          bytes=$(stat -c %s target/dist/yapp-gpui)
+          size=$(awk -v b="$bytes" 'BEGIN { printf "%.1f", b / 1e6 }')
+          echo "yapp: $size MB (budget $YAPP_APP_BUDGET_MB MB)"
+          [ "$bytes" -le $((YAPP_APP_BUDGET_MB * 1000000)) ] \
+            || { echo "::error::over the size budget: $size MB > $YAPP_APP_BUDGET_MB MB"; exit 1; }
+          asset="YAPP-$VERSION-linux-x86_64.tar.gz"
+          stage=$(mktemp -d) && chmod 0755 "$stage"
+          install -m 0755 target/dist/yapp-gpui "$stage/yapp"
+          tar -C "$stage" --owner=0 --group=0 --numeric-owner -czf "$asset" yapp
+          sha=$(sha256sum "$asset" | cut -d' ' -f1)
+          gh release upload "desktop-v$VERSION" "$asset" --repo "$GITHUB_REPOSITORY"
+          {
+            echo "### desktop-v$VERSION (Linux x86_64)"
+            echo
+            echo "| Asset | Installed size | SHA-256 |"
+            echo "|---|---|---|"
+            echo "| \`$asset\` | $size MB | \`$sha\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
