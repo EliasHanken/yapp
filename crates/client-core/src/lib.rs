@@ -40,6 +40,7 @@ mod stickers;
 mod threads;
 mod tls;
 mod typing;
+pub mod updater;
 mod voice;
 
 pub use appearance::Appearance;

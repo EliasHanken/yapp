@@ -9,6 +9,7 @@
 //!    running.
 //! 3. [`DownloadCheck`] checks the download as it arrives: no more than the signed size,
 //!    and the signed SHA-256 at the end.
+//! 4. [`Schedule`] says when to check next: a failed check only delays.
 //!
 //! Fetching, storing the serials, and swapping the app are the caller's (client-core
 //! and the desktop app), so this crate can be tested without a network.
@@ -17,6 +18,7 @@ mod decide;
 mod download;
 mod keys;
 mod manifest;
+mod schedule;
 
 pub use decide::{Installed, Outcome, Refusal, Serials, Update, UpdateSource, decide};
 pub use download::{DownloadCheck, DownloadError};
@@ -25,3 +27,6 @@ pub use manifest::{
     CLOCK_SKEW, Channel, MAX_DOWNLOAD_BYTES, MAX_LIFETIME, Manifest, ManifestError, Platform,
     Sha256, verify,
 };
+pub use schedule::Schedule;
+/// Versions, as manifests and the running app name them.
+pub use semver::Version;
