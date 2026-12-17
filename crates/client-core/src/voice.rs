@@ -570,8 +570,10 @@ struct Mine {
     /// word may be from before them: it can make you quieter here, never louder, and
     /// isn't taken as your choice.
     unechoed: VecDeque<Unechoed>,
-    /// Counts the gateway's words on your seat: an answer is the server's word only if
-    /// none came since its request.
+    /// Counts the gateway's words on your seat that aren't echoes of this device's own
+    /// changes: an answer is the server's word only if none came since its request. An
+    /// echo is of a change sent before (echoes come in order), so it's older than any
+    /// answer still to come.
     words: u64,
     /// Counts the gateway's words on your seat in the room a join is on its way to: only
     /// those are newer than its answer.
@@ -713,8 +715,8 @@ impl Mine {
     /// `joining` keeps what's for it, as does a seat this device holds, passed as
     /// `joining` when the word doesn't confirm it gone ([`Voices::replace`]).
     fn heard(&mut self, seat: Option<VoiceStateDto>, joining: Option<ChannelId>) {
-        self.words += 1;
         let Some(seat) = seat else {
+            self.words += 1;
             self.server = None;
             self.failed = false;
             if joining.is_some() {
@@ -741,6 +743,8 @@ impl Mine {
         });
         if echo {
             self.unechoed.pop_front();
+        } else {
+            self.words += 1;
         }
         if self.unechoed.is_empty() && !self.unsent {
             // Nothing from here is on its way: this is your choice, made anywhere.
@@ -1765,6 +1769,22 @@ mod tests {
         voices.connected();
         voices.replace(me, Vec::new());
         assert!(voices.seats_known(), "the reconnect's snapshot");
+    }
+
+    /// Undeafening while the deafen's echo is still on its way: the echo lands before the
+    /// undeafen's answer. It's older than the undeafen (it's this device's own earlier
+    /// change), so the answer still counts: undeafened at once, not one echo later.
+    #[test]
+    fn an_echo_of_your_own_earlier_change_doesnt_hold_back_a_later_answer() {
+        let (voices, me, room) = seated();
+        let deafening = tell(&voices, me, DEAF);
+        voices.answered(&deafening);
+        let undeafening = tell(&voices, me, OPEN);
+        voices.joined(me, seat(me, room, true, true));
+        voices.answered(&undeafening);
+        assert_eq!(voices.choice(), OPEN, "at once");
+        voices.joined(me, seat(me, room, false, false));
+        assert_eq!(voices.choice(), OPEN);
     }
 
     /// Seen in CI: the connection's seat snapshot, taken before the join, arrived after
