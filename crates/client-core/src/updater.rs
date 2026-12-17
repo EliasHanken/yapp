@@ -292,6 +292,28 @@ pub enum StoreError {
     Damaged(String),
 }
 
+/// How many more times a rename over the serials file is tried when the file is held
+/// for a moment: about 1.3 s in all.
+const RENAME_TRIES: u32 = 6;
+
+/// Whether a rename failed only because something held the file for a moment: on
+/// Windows, access denied (5) or a sharing violation (32), which an antivirus, an indexer
+/// or another rename at the same time cause. Never elsewhere.
+fn held_for_a_moment(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32))
+}
+
+/// One lock per serials file in this process, so saves to it take turns.
+fn path_lock(path: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
+    static LOCKS: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<std::sync::Mutex<()>>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let mut locks = LOCKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::sync::Arc::clone(locks.entry(path.to_path_buf()).or_default())
+}
+
 /// The highest serial per channel and platform ([`Serials`]), kept in one JSON file so it
 /// survives a restart. Written whole to a temporary file and renamed over the old one.
 #[derive(Debug, Clone)]
@@ -317,8 +339,14 @@ impl SerialStore {
 
     /// Write `serials` whole: to a temporary file of its own beside the store, synced,
     /// renamed over the old one, and (on Unix) the directory synced too, so a power cut
-    /// can't roll the serials back and let a replayed manifest in.
+    /// can't roll the serials back and let a replayed manifest in. Saves to one path in
+    /// this process take turns; on Windows a rename that meets the file held for a moment
+    /// (by another process, an antivirus or an indexer) is tried again briefly.
     pub fn save(&self, serials: &Serials) -> Result<(), StoreError> {
+        let lock = path_lock(&self.path);
+        let _turn = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let disk = |e: std::io::Error| StoreError::Disk(e.to_string());
         let json = serde_json::to_vec(serials).map_err(|e| StoreError::Disk(e.to_string()))?;
         let dir = self
@@ -333,11 +361,46 @@ impl SerialStore {
             .map_err(disk)?;
         temp.write_all(&json).map_err(disk)?;
         temp.as_file().sync_all().map_err(disk)?;
-        temp.persist(&self.path).map_err(|e| disk(e.error))?;
+        let mut tries = 0;
+        loop {
+            match temp.persist(&self.path) {
+                Ok(_) => break,
+                Err(e) if tries < RENAME_TRIES && held_for_a_moment(&e.error) => {
+                    temp = e.file;
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10 << tries));
+                }
+                Err(e) => return Err(disk(e.error)),
+            }
+        }
         #[cfg(unix)]
         std::fs::File::open(dir)
             .and_then(|d| d.sync_all())
             .map_err(disk)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_briefly_held_file_is_tried_again_and_only_on_windows() {
+        let denied = std::io::Error::from_raw_os_error(5);
+        let sharing = std::io::Error::from_raw_os_error(32);
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(held_for_a_moment(&denied), cfg!(windows));
+        assert_eq!(held_for_a_moment(&sharing), cfg!(windows));
+        assert!(!held_for_a_moment(&missing));
+    }
+
+    #[test]
+    fn saves_to_one_path_share_a_lock() {
+        let a = path_lock(Path::new("/tmp/one/update-serials.json"));
+        let b = path_lock(Path::new("/tmp/one/update-serials.json"));
+        let c = path_lock(Path::new("/tmp/two/update-serials.json"));
+        assert!(std::sync::Arc::ptr_eq(&a, &b));
+        assert!(!std::sync::Arc::ptr_eq(&a, &c));
     }
 }
