@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use livekit::webrtc::stats::RtcStats;
-use yapp_client_core::call::{MeasuredShare, ShareVideo};
+use yapp_client_core::call::{MeasuredShare, ShareRecovery, ShareVideo};
 
 /// A video stream's totals at a sample.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -85,12 +85,21 @@ pub(super) fn measure(
                 let was = before.received.get(&seen.stream.ssrc).copied();
                 let size = (seen.inbound.frame_width, seen.inbound.frame_height);
                 let measured = video(now, was, elapsed, size);
+                let inbound = &seen.inbound;
+                let recovery = (seen.received.packets_received > 0).then(|| ShareRecovery {
+                    packets_lost: u64::try_from(seen.received.packets_lost).unwrap_or(0),
+                    nacks: u64::from(inbound.nack_count),
+                    keyframes_asked: u64::from(inbound.pli_count),
+                    keyframes: u64::from(inbound.key_frames_decoded),
+                    freezes: u64::from(inbound.freeze_count),
+                    frozen: Duration::try_from_secs_f64(inbound.total_freeze_duration)
+                        .unwrap_or_default(),
+                });
                 shares.push(MeasuredShare {
                     identity: who.clone(),
                     video: ShareVideo {
-                        dropped: measured
-                            .frames
-                            .map(|_| u64::from(seen.inbound.frames_dropped)),
+                        dropped: measured.frames.map(|_| u64::from(inbound.frames_dropped)),
+                        recovery,
                         ..measured
                     },
                 });
@@ -124,6 +133,7 @@ fn video(
         size: (shown && size.0 > 0 && size.1 > 0).then_some(size),
         frames: shown.then_some(now.frames),
         dropped: None,
+        recovery: None,
     }
 }
 
@@ -275,6 +285,41 @@ mod tests {
         assert_eq!(video.bitrate, Some(2_000_000));
         assert_eq!(video.frame_rate, Some(60.0));
         assert_eq!((video.frames, video.dropped), (Some(120), Some(2)));
+    }
+
+    /// How a share received copes with loss: packets lost, retransmissions and fresh
+    /// keyframes asked for, keyframes decoded, and freezes (shown when a share stalls).
+    #[test]
+    fn a_share_received_says_how_it_recovers_from_loss() {
+        let mut seen = watching(9, "TR_alice", 60, 0, 200_000);
+        if let RtcStats::InboundRtp(rtp) = &mut seen {
+            rtp.received.packets_received = 180;
+            rtp.received.packets_lost = 40;
+            rtp.inbound.nack_count = 25;
+            rtp.inbound.pli_count = 3;
+            rtp.inbound.key_frames_decoded = 2;
+            rtp.inbound.freeze_count = 1;
+            rtp.inbound.total_freeze_duration = 1.5;
+        }
+        let (_, shares, _) = measure(&refs(&[seen]), &owners(), &VideoTotals::default(), None);
+        assert_eq!(
+            shares[0].video.recovery,
+            Some(ShareRecovery {
+                packets_lost: 40,
+                nacks: 25,
+                keyframes_asked: 3,
+                keyframes: 2,
+                freezes: 1,
+                frozen: Duration::from_millis(1500),
+            })
+        );
+        let (sent, _, _) = measure(
+            &refs(&sharing(30, 30, 30, 100_000)),
+            &owners(),
+            &VideoTotals::default(),
+            None,
+        );
+        assert_eq!(sent.unwrap().recovery, None, "only shares received");
     }
 
     #[test]
