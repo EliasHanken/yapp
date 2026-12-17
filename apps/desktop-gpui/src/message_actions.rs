@@ -99,6 +99,7 @@ mod tests {
             thread_seq: None,
             thread: None,
             poll: None,
+            silent: false,
         }
     }
 

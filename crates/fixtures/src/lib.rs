@@ -446,6 +446,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                 let ms = unix_ms(at);
                 messages.push(MessageDto {
                     components: Vec::new(),
+                    silent: false,
                     id: MessageId::from_uuid(g.uuid_v7(ms)),
                     channel_id: ch_id,
                     seq: Some(Seq::try_from(seq).unwrap_or(Seq::ZERO)),
@@ -541,6 +542,7 @@ fn add_threads(
             let ms = unix_ms(at);
             messages.push(MessageDto {
                 components: Vec::new(),
+                silent: false,
                 id: MessageId::from_uuid(g.uuid_v7(ms)),
                 channel_id: channel,
                 seq: None,

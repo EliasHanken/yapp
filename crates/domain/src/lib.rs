@@ -9,6 +9,7 @@ mod model;
 mod poll;
 mod presence;
 mod reaction;
+mod scheduling;
 mod sticker;
 mod text;
 
@@ -17,8 +18,8 @@ pub use custom_emoji::{
 };
 pub use ids::{
     AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId, IdParseError,
-    InstallationId, InteractionId, InviteId, MessageId, PollOptionId, ProfileImageId, SessionId,
-    StickerId, UserId, WorkspaceId,
+    InstallationId, InteractionId, InviteId, MessageId, PollOptionId, ProfileImageId,
+    ScheduledMessageId, SessionId, StickerId, UserId, WorkspaceId,
 };
 pub use mention::{mention_at, mention_being_typed, mention_spans, mentions};
 pub use model::{
@@ -32,6 +33,7 @@ pub use poll::{
 };
 pub use presence::{Presence, Status};
 pub use reaction::{MAX_REACTIONS_PER_MESSAGE, ReactionEmoji, ReactionError};
+pub use scheduling::{MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PER_AUTHOR, SendAtError, check_send_at};
 pub use sticker::{
     MAX_PERSONAL_STICKERS, MAX_STICKER_BYTES, MAX_STICKERS_PER_WORKSPACE, StickerName,
     StickerNameError,

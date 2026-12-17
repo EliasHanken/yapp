@@ -492,7 +492,7 @@ mod tests {
     fn a_form_replaces_the_list_and_stays_with_its_place() {
         use crate::composer::args::{ArgKind, ArgSpec, FormSpec};
         const ONE: FormSpec = FormSpec {
-            command: "one",
+            title: "/one",
             args: &[ArgSpec {
                 name: "What",
                 placeholder: "",

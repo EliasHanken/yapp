@@ -85,6 +85,7 @@ pub(crate) struct MessageRow {
     thread_seq: Option<i64>,
     components: Option<sqlx::types::Json<Vec<ComponentDto>>>,
     poll: Option<sqlx::types::Json<crate::polls::StoredPoll>>,
+    silent: bool,
 }
 
 impl MessageRow {
@@ -126,6 +127,7 @@ impl MessageRow {
             components: self.components.map(|c| c.0).unwrap_or_default(),
             // Without `mine`: `polls::attach_mine` puts that on for answers to one person.
             poll: self.poll.map(|p| p.0.into_dto()).transpose()?,
+            silent: self.silent,
         })
     }
 }
@@ -146,7 +148,7 @@ macro_rules! select_messages {
              'sticker', a.sticker) \
              ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments, \
          m.reply_to, r.seq AS reply_to_seq, m.gif, m.call, r.thread_seq AS reply_to_thread_seq, \
-         m.thread_root, m.thread_seq, m.components, ", $crate::polls::poll_column!(), " \
+         m.thread_root, m.thread_seq, m.components, m.silent, ", $crate::polls::poll_column!(), " \
          FROM messages m JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages r ON r.id = m.reply_to ")
     };
@@ -163,6 +165,7 @@ pub struct Content {
     thread_root: Option<MessageId>,
     components: Components,
     poll: Option<CheckedPoll>,
+    silent: bool,
 }
 
 impl Content {
@@ -185,6 +188,7 @@ impl Content {
             thread_root: None,
             components: Components::default(),
             poll: None,
+            silent: false,
         })
     }
 
@@ -223,12 +227,19 @@ impl Content {
             thread_root: None,
             components: Components::default(),
             poll: Some(poll),
+            silent: false,
         }
     }
 
     /// With a bot's buttons and select (M3 slice 5), checked by the caller's rules.
     pub fn with_components(self, components: Components) -> Self {
         Content { components, ..self }
+    }
+
+    /// Sent without notifying (#165) when `silent`: no ping or mention badge, still
+    /// unread.
+    pub fn silently(self, silent: bool) -> Self {
+        Content { silent, ..self }
     }
 
     fn is_empty(&self) -> bool {
@@ -246,6 +257,7 @@ impl From<MessageBody> for Content {
             thread_root: None,
             components: Components::default(),
             poll: None,
+            silent: false,
         }
     }
 }
@@ -303,7 +315,37 @@ async fn try_post(
     content: &Content,
 ) -> Result<PostOutcome, PostError> {
     let mut tx = pool.begin().await?;
-    if !authz::can_post(&mut tx, author, channel).await? {
+    let outcome = post_within(&mut tx, author, channel, client_message_id, content).await?;
+    tx.commit().await?;
+    Ok(outcome)
+}
+
+/// [`post_message`]'s work inside the caller's transaction, which commits it: for a post
+/// that must land together with another change (a scheduled message leaving its queue).
+/// The caller publishes the result after committing, as [`crate::chat`] does.
+pub(crate) async fn post_in(
+    tx: &mut PgConnection,
+    author: UserId,
+    channel: ChannelId,
+    client_message_id: ClientMessageId,
+    content: &Content,
+) -> Result<PostOutcome, AppError> {
+    if content.is_empty() {
+        return Err(AppError::InvalidRequest(BodyError::Empty.to_string()));
+    }
+    post_within(tx, author, channel, client_message_id, content)
+        .await
+        .map_err(Into::into)
+}
+
+async fn post_within(
+    tx: &mut PgConnection,
+    author: UserId,
+    channel: ChannelId,
+    client_message_id: ClientMessageId,
+    content: &Content,
+) -> Result<PostOutcome, PostError> {
+    if !authz::can_post(&mut *tx, author, channel).await? {
         return Err(PostError::App(AppError::NotFound));
     }
     // Serializes writers per channel (thread replies included); seq order == commit
@@ -331,11 +373,12 @@ async fn try_post(
             )));
         }
         let message = row.into_dto().map_err(PostError::App)?;
-        let thread = thread_of(&mut tx, &message).await.map_err(PostError::App)?;
-        tx.rollback().await?;
+        let thread = thread_of(&mut *tx, &message)
+            .await
+            .map_err(PostError::App)?;
         return Ok(PostOutcome::Replayed(Posted { message, thread }));
     }
-    if blocks::blocks_direct(&mut tx, author, channel)
+    if blocks::blocks_direct(&mut *tx, author, channel)
         .await
         .map_err(PostError::App)?
     {
@@ -366,16 +409,16 @@ async fn try_post(
             (Some(last_seq + 1), None)
         }
         Some(root) => {
-            threads::check_root(&mut tx, channel, root)
+            threads::check_root(&mut *tx, channel, root)
                 .await
                 .map_err(PostError::App)?;
             if let Some(quoted) = content.reply_to {
-                threads::check_quote(&mut tx, root, quoted)
+                threads::check_quote(&mut *tx, root, quoted)
                     .await
                     .map_err(PostError::App)?;
             }
             let rev = last_rev + 1;
-            let thread_seq = threads::take_reply_seq(&mut tx, channel, root, author, rev)
+            let thread_seq = threads::take_reply_seq(&mut *tx, channel, root, author, rev)
                 .await
                 .map_err(PostError::App)?;
             sqlx::query("UPDATE channels SET last_rev = $2 WHERE id = $1")
@@ -390,7 +433,8 @@ async fn try_post(
     let id = MessageId::new();
     sqlx::query(
         "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body, reply_to, gif, \
-         thread_root, thread_seq, components) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+         thread_root, thread_seq, components, silent) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
     .bind(id.as_uuid())
     .bind(channel.as_uuid())
@@ -403,11 +447,12 @@ async fn try_post(
     .bind(content.thread_root.map(|m| m.as_uuid()))
     .bind(thread_seq)
     .bind(components_json(&content.components))
+    .bind(content.silent)
     .execute(&mut *tx)
     .await?;
-    attach(&mut tx, id, author, channel, &content.attachments).await?;
+    attach(&mut *tx, id, author, channel, &content.attachments).await?;
     if let Some(poll) = &content.poll {
-        polls::create(&mut tx, id, poll)
+        polls::create(&mut *tx, id, poll)
             .await
             .map_err(PostError::App)?;
     }
@@ -423,11 +468,12 @@ async fn try_post(
         .fetch_one(&mut *tx)
         .await?;
     let message = row.into_dto().map_err(PostError::App)?;
-    let thread = thread_of(&mut tx, &message).await.map_err(PostError::App)?;
-    outbox::message_created(&mut tx, &message)
+    let thread = thread_of(&mut *tx, &message)
         .await
         .map_err(PostError::App)?;
-    tx.commit().await?;
+    outbox::message_created(&mut *tx, &message)
+        .await
+        .map_err(PostError::App)?;
     Ok(PostOutcome::Created(Posted { message, thread }))
 }
 

@@ -503,6 +503,7 @@ mod tests {
                 thread: None,
                 components: Vec::new(),
                 poll: None,
+                silent: false,
             },
         }
     }

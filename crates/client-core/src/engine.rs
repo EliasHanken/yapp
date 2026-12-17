@@ -57,6 +57,8 @@ pub(crate) struct Shared {
     pub(crate) presence: Presences,
     /// The people you've blocked.
     pub(crate) blocks: crate::moderation::Blocks,
+    /// Your scheduled messages, as the server last said.
+    pub(crate) scheduled: crate::scheduled::Scheduled,
     /// Who is in which voice channel, and your mute/deafen choice.
     pub(crate) voice: crate::voice::Voices,
     /// The calls ringing you.
@@ -382,6 +384,13 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                     }
                 });
             }
+            // Scheduled messages changed meanwhile weren't heard: fetch them.
+            let scheduled_sh = sh.clone();
+            tokio::spawn(async move {
+                if let Err(e) = scheduled_sh.refresh_scheduled().await {
+                    tracing::debug!(error = %e, "fetching scheduled messages after connecting failed");
+                }
+            });
             // Blocks aren't pushed (another device may have changed them): fetch them.
             let blocks_sh = sh.clone();
             tokio::spawn(async move {
@@ -549,6 +558,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 }
             }
         }
+        ServerFrame::ScheduledChanged(list) => sh.scheduled_now(list.messages),
         ServerFrame::VoiceSnapshot { states } => {
             crate::voice::learn_unknown(sh, states.iter().map(|s| s.user_id));
             sh.voice.replace(sh.user.id, states);
@@ -681,6 +691,7 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
                 gif: None,
                 thread_root: it.thread_root,
                 poll: None,
+                silent: it.silent,
             },
         )
         .await;

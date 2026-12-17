@@ -210,6 +210,7 @@ fn arrival(m: &MessageView, username: &str, blocked: bool) -> Arrival {
         blocked,
         mentions_you: yapp_domain::mentions(&m.body, username),
         call_record: m.call.is_some(),
+        silent: m.silent,
         content: Content {
             text: m.body.clone(),
             gif: m.gif.is_some(),

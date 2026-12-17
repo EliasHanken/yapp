@@ -242,6 +242,7 @@ mod tests {
             thread_root: None,
             thread_seq: None,
             thread: None,
+            silent: false,
         }
     }
 

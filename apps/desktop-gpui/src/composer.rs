@@ -8,8 +8,10 @@ use gpui::{
     App, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
+use yapp_client_core::SendOptions;
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::composer::{Chip, ChipMessage, Composer, Suggesting};
+use yapp_client_core::gifs::GifMessage;
 use yapp_domain::{ChannelId, MessageBody, MessageId};
 
 use std::path::PathBuf;
@@ -46,8 +48,8 @@ pub(crate) struct ComposerState {
     pub(crate) restored_draft: Option<String>,
     /// Saves its draft after a pause in typing.
     pub(crate) draft_save: Option<Task<()>>,
-    /// The poll its open argument form edits, if it edits one rather than posting.
-    pub(crate) form_edits: Option<yapp_client_core::polls::PollAt>,
+    /// What its open argument form does when sent.
+    pub(crate) form_for: crate::command_form::FormFor,
     /// Its form was sent and the server hasn't answered yet.
     pub(crate) form_busy: bool,
     /// What was typed before an edit form opened over it: it comes back when the form
@@ -63,7 +65,7 @@ impl ComposerState {
             picked_command: None,
             restored_draft: None,
             draft_save: None,
-            form_edits: None,
+            form_for: Default::default(),
             form_busy: false,
             form_stash: None,
         }
@@ -226,6 +228,11 @@ impl Shell {
     }
 
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit_as(false, window, cx)
+    }
+
+    /// [`Self::submit`], without notifying anyone when `silent` (#165).
+    pub(crate) fn submit_as(&mut self, silent: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(channel) = self.channel else {
             return;
         };
@@ -239,8 +246,13 @@ impl Shell {
         let gif = self.draft_gifs.get(channel).cloned();
         let files = self.composer.model().attachments().len();
         match sending(&text, files, gif.is_some()) {
+            // Asked for by name (Send silently), so say why nothing happened.
+            Sending::Nothing if silent => {
+                self.show_problem("Write a message first, then send it silently");
+                cx.notify();
+            }
             Sending::Nothing => {}
-            Sending::Queued => self.queue_text(channel, text, window, cx),
+            Sending::Queued => self.queue_text(channel, text, silent, window, cx),
             Sending::Now => {
                 // Check the text first, so a bad draft costs no upload.
                 if let Err(e) = MessageBody::parse_optional(&text) {
@@ -248,7 +260,7 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                self.send_now(channel, text, gif, window, cx);
+                self.send_now(channel, text, gif, silent, window, cx);
             }
         }
     }
@@ -258,6 +270,7 @@ impl Shell {
         &mut self,
         channel: ChannelId,
         text: String,
+        silent: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -272,12 +285,14 @@ impl Shell {
         let client = self.client.clone();
         let replying_to = self.composer.take_reply();
         let reply_to = replying_to.as_ref().map(|r| r.id);
-        let job = self.rt.spawn(async move {
-            match reply_to {
-                Some(to) => client.send_reply(channel, to, &text, Vec::new()).await,
-                None => client.send_message(channel, &text).await,
-            }
-        });
+        let options = SendOptions {
+            reply_to,
+            thread_root: None,
+            silent,
+        };
+        let job = self
+            .rt
+            .spawn(async move { client.send_with(channel, &text, Vec::new(), options).await });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
@@ -318,6 +333,7 @@ impl Shell {
         channel: ChannelId,
         text: String,
         gif: Option<DraftGif>,
+        silent: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -338,19 +354,23 @@ impl Shell {
             for file in &files {
                 uploaded.push(client.upload_attachment(channel, file).await?);
             }
-            match (gif, reply_to) {
-                (Some(gif), _) => {
-                    let message = gif.message(&text, uploaded, reply_to);
+            match gif {
+                Some(gif) => {
+                    let message = GifMessage {
+                        silent,
+                        ..gif.message(&text, uploaded, reply_to)
+                    };
                     client.send_gif(channel, message).await
                 }
-                (None, Some(to)) => client
-                    .send_reply(channel, to, &text, uploaded)
-                    .await
-                    .map(drop),
-                (None, None) => client
-                    .send_message_with(channel, &text, uploaded)
-                    .await
-                    .map(drop),
+                None => {
+                    let options = SendOptions {
+                        reply_to,
+                        thread_root: None,
+                        silent,
+                    };
+                    let sent = client.send_with(channel, &text, uploaded, options).await;
+                    sent.map(drop)
+                }
             }
         });
         cx.notify();
@@ -572,10 +592,8 @@ impl Shell {
             )
             .child(div().flex_1())
             .when(saved, |d| d.child("Draft saved"))
-            .child(
-                send_button(&t)
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-            )
+            .children(self.render_scheduled_pill(cx))
+            .child(self.render_send_split(cx))
     }
 }
 
