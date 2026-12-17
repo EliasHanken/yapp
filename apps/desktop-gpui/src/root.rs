@@ -16,7 +16,7 @@ use yapp_client_core::{ClientConfig, ClientHandle};
 use crate::appearance::{self, Chosen};
 use crate::bench::{self, PaintProbe};
 use crate::bridge::{self, Opened, Source};
-use crate::codes_step::{CodesStep, CodesStepDone};
+use crate::codes_step::{CodesStep, CodesStepDone, Showing, after_check};
 use crate::shell::{Shell, SignedOut, centered, mark_at, when_painted};
 use crate::sign_in::{SignIn, SignedIn};
 
@@ -45,10 +45,13 @@ pub struct Root {
     config: Option<ClientConfig>,
     probe: Rc<Cell<Option<Instant>>>,
     screen: Screen,
+    /// "Later" on the recovery codes, for this launch.
+    codes_put_off: bool,
     _appearance: Subscription,
     _chosen_appearance: Subscription,
     _visibility: Subscription,
     _open: Task<()>,
+    _codes_check: Option<Task<()>>,
 }
 
 impl Root {
@@ -81,6 +84,7 @@ impl Root {
             config,
             probe,
             screen: Screen::Opening,
+            codes_put_off: false,
             _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
             _chosen_appearance: cx.observe_global_in::<Chosen>(window, |_, _, cx| cx.notify()),
             // macOS draws only windows it reports visible; this shows when that changes.
@@ -88,6 +92,7 @@ impl Root {
                 log::info!("window visibility: {visibility:?}")
             }),
             _open: open,
+            _codes_check: None,
         }
     }
 
@@ -107,16 +112,55 @@ impl Root {
                 self.screen = Screen::Failed(e);
                 cx.notify();
             }
-            Ok(Opened::Ready(client)) => self.signed_in(client, window, cx),
+            Ok(Opened::Ready(client)) => self.signed_in(client, false, window, cx),
             Ok(Opened::SignedOut) => self.show_sign_in(None, None, window, cx),
         }
     }
 
-    /// The chat, or first the codes step if the account's recovery codes weren't saved.
-    fn signed_in(&mut self, client: ClientHandle, window: &mut Window, cx: &mut Context<Self>) {
-        if !client.recovery_codes_unsaved() {
-            return self.show_chat(client, window, cx);
+    /// The chat, or first "Make your recovery codes" if the saved hint says the account
+    /// has none; then the server's answer decides (`codes_step::after_check`).
+    fn signed_in(
+        &mut self,
+        client: ClientHandle,
+        codes_put_off: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.codes_put_off = codes_put_off;
+        if client.recovery_codes_unsaved() && !codes_put_off {
+            self.show_codes(client.clone(), window, cx);
+        } else {
+            self.show_chat(client.clone(), window, cx);
         }
+        if self.config.is_some() {
+            self.check_codes(client, window, cx);
+        }
+    }
+
+    /// Ask the server whether the account needs recovery codes, and switch if so.
+    fn check_codes(&mut self, client: ClientHandle, window: &mut Window, cx: &mut Context<Self>) {
+        let asking = client.clone();
+        let job = self
+            .rt
+            .spawn(async move { asking.recovery_codes_needed().await });
+        self._codes_check = Some(cx.spawn_in(window, async move |this, cx| {
+            let needed = job.await.ok().flatten();
+            let _ = this.update_in(cx, |this, window, cx| {
+                let showing = match &this.screen {
+                    Screen::Chat { .. } => Showing::Chat,
+                    Screen::Codes { .. } => Showing::Codes,
+                    _ => Showing::Other,
+                };
+                match after_check(needed, showing, this.codes_put_off) {
+                    Some(Showing::Codes) => this.show_codes(client, window, cx),
+                    Some(Showing::Chat) => this.show_chat(client, window, cx),
+                    _ => {}
+                }
+            });
+        }));
+    }
+
+    fn show_codes(&mut self, client: ClientHandle, window: &mut Window, cx: &mut Context<Self>) {
         let rt = self.rt.clone();
         let for_chat = client.clone();
         let view = cx.new(|cx| CodesStep::new(rt, client, window, cx));
@@ -124,6 +168,8 @@ impl Root {
             &view,
             window,
             move |this, _, _: &CodesStepDone, window, cx| {
+                // Saved, or "Later": not asked again this launch.
+                this.codes_put_off = true;
                 this.show_chat(for_chat.clone(), window, cx)
             },
         );
@@ -161,7 +207,7 @@ impl Root {
         let rt = self.rt.clone();
         let view = cx.new(|cx| SignIn::new(rt, config, username, notice, window, cx));
         let sub = cx.subscribe_in(&view, window, |this, _, e: &SignedIn, window, cx| {
-            this.signed_in(e.0.clone(), window, cx)
+            this.signed_in(e.client.clone(), e.codes_put_off, window, cx)
         });
         self.screen = Screen::SignIn { view, _sub: sub };
         cx.notify();

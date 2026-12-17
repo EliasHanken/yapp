@@ -1,8 +1,10 @@
-//! "Make your recovery codes" (beta slice 4): shown before the chat when the codes this
-//! account got at sign-up were never confirmed as saved (the app quit first, or they
-//! waited too long). Those are gone from memory, so this makes new ones with the
-//! password and shows them once (`recovery_sheet`). "Later" opens the chat; the step comes
-//! back on the next launch until codes are saved.
+//! "Make your recovery codes" (beta slice 4): shown before the chat when the account has
+//! no saved codes: those from sign-up were never confirmed (the app quit first, they
+//! waited too long, "Later"), or it was made before recovery codes. The server says so
+//! (`ClientHandle::recovery_codes_needed`); a hint saved with the session shows the step
+//! at once. This makes new codes with the password and shows them once
+//! (`recovery_sheet`). "Later" opens the chat; the step comes back on the next launch
+//! until codes are saved.
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -44,11 +46,35 @@ impl Focusable for CodesStep {
     }
 }
 
+/// What the root shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Showing {
+    Chat,
+    Codes,
+    /// Signing in, opening: the step waits for the chat.
+    Other,
+}
+
+/// Where to go when the server answers whether the account needs codes (`None`: it
+/// can't say): to the step from the chat, unless put off this launch, or back to the
+/// chat when they were saved elsewhere. `None` keeps what's shown.
+pub(crate) fn after_check(
+    needed: Option<bool>,
+    showing: Showing,
+    put_off: bool,
+) -> Option<Showing> {
+    match (needed?, showing) {
+        (true, Showing::Chat) if !put_off => Some(Showing::Codes),
+        (false, Showing::Codes) => Some(Showing::Chat),
+        _ => None,
+    }
+}
+
 /// What the step says after the sheet: nothing when the codes were saved (the step is
 /// over), or why it asks again.
 fn after_sheet(done: CodesDone) -> Option<String> {
     match done {
-        CodesDone::Saved => None,
+        CodesDone::Saved | CodesDone::Later => None,
         CodesDone::Expired => {
             Some("Those codes weren't saved in time, so they don't work. Make new ones.".into())
         }
@@ -106,7 +132,9 @@ impl CodesStep {
                     Ok(codes) => {
                         let (theme, rt, client) =
                             (this.theme, this.rt.clone(), this.client.clone());
-                        let sheet = cx.new(|cx| RecoverySheet::new(codes, client, rt, theme, cx));
+                        let sheet = cx.new(|cx| {
+                            RecoverySheet::new(codes, client, rt, theme, cx).with_later()
+                        });
                         let sub = cx.subscribe(&sheet, |this, _, done: &CodesDone, cx| {
                             this.sheet = None;
                             match after_sheet(*done) {
@@ -160,8 +188,8 @@ impl Render for CodesStep {
                         .child("Make your recovery codes"),
                 )
                 .child(div().text_color(c.muted).child(
-                    "Your recovery codes weren't saved, so you'd have no way back in if you \
-                     forget your password. Enter it to make new ones.",
+                    "You have no saved recovery codes, so you'd have no way back in if you \
+                     forget your password. Enter it to make some.",
                 ))
                 .child(form::field("Password", &self.password, &t, window, cx))
                 .when_some(self.error.clone(), |d, e| {
@@ -192,6 +220,36 @@ impl Render for CodesStep {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_servers_answer_decides_the_step() {
+        use Showing::*;
+        assert_eq!(
+            after_check(Some(true), Chat, false),
+            Some(Codes),
+            "none saved"
+        );
+        assert_eq!(
+            after_check(Some(true), Chat, true),
+            None,
+            "put off this time"
+        );
+        assert_eq!(
+            after_check(Some(false), Codes, false),
+            Some(Chat),
+            "saved elsewhere"
+        );
+        assert_eq!(after_check(Some(true), Codes, false), None);
+        assert_eq!(after_check(Some(false), Chat, false), None);
+        // Offline, or a server that makes none: the hint stands.
+        assert_eq!(after_check(None, Codes, false), None);
+        assert_eq!(after_check(None, Chat, false), None);
+        assert_eq!(
+            after_check(Some(true), Other, false),
+            None,
+            "not over sign-in"
+        );
+    }
 
     #[test]
     fn the_step_ends_once_codes_are_saved_and_asks_again_if_they_expired() {

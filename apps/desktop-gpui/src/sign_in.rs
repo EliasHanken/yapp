@@ -23,7 +23,21 @@ use crate::ui::button;
 use crate::ui::focus::reachable;
 
 /// Emitted with the new client once signing in (or creating the account) succeeds.
-pub struct SignedIn(pub ClientHandle);
+pub struct SignedIn {
+    pub client: ClientHandle,
+    /// The new account's recovery codes were put off ("Later"): not asked for again
+    /// until the next launch.
+    pub codes_put_off: bool,
+}
+
+impl SignedIn {
+    fn new(client: ClientHandle) -> SignedIn {
+        SignedIn {
+            client,
+            codes_put_off: false,
+        }
+    }
+}
 
 impl EventEmitter<SignedIn> for SignIn {}
 
@@ -306,7 +320,7 @@ impl SignIn {
         match result {
             Ok(Done::SignedIn(client)) => {
                 self.recovery_code.update(cx, |i, cx| i.clear(window, cx));
-                cx.emit(SignedIn(client))
+                cx.emit(SignedIn::new(client))
             }
             Ok(Done::SignedUp(SignedUp {
                 client,
@@ -314,15 +328,21 @@ impl SignIn {
             })) => {
                 match recovery_codes {
                     // A server that makes none.
-                    None => cx.emit(SignedIn(client)),
+                    None => cx.emit(SignedIn::new(client)),
                     Some(codes) => {
                         let (theme, rt, owner) = (self.theme, self.rt.clone(), client.clone());
-                        let sheet = cx.new(|cx| RecoverySheet::new(codes, owner, rt, theme, cx));
-                        let sub = cx.subscribe(&sheet, |this, _, _: &CodesDone, cx| {
+                        // "Later" too: offline, a confirm that keeps failing isn't a dead
+                        // end; the app asks again next launch.
+                        let sheet = cx
+                            .new(|cx| RecoverySheet::new(codes, owner, rt, theme, cx).with_later());
+                        let sub = cx.subscribe(&sheet, |this, _, done: &CodesDone, cx| {
                             // The sheet dropped the codes; now the chat (or, if they
                             // weren't saved in time, the root asks for new ones).
                             if let Some((_, client, _)) = this.codes.take() {
-                                cx.emit(SignedIn(client));
+                                cx.emit(SignedIn {
+                                    client,
+                                    codes_put_off: *done == CodesDone::Later,
+                                });
                             }
                         });
                         window.focus(&sheet.focus_handle(cx), cx);

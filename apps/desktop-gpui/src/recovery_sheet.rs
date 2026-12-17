@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use gpui::{
     App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle, RecoveryCodes};
 use yapp_domain::RecoveryBatchId;
@@ -25,6 +25,8 @@ pub enum CodesDone {
     /// They waited too long or newer ones replaced them: they'll never work, and the
     /// account's earlier codes (if any) still do.
     Expired,
+    /// "Later": not confirmed, so they won't work; the app asks again next time.
+    Later,
 }
 
 /// The codes while they're shown; dropped once the server has its answer.
@@ -54,6 +56,12 @@ impl HeldCodes {
         self.batch
     }
 
+    /// "Later": the codes are dropped unconfirmed.
+    pub(crate) fn put_off(&mut self) -> CodesDone {
+        self.codes = None;
+        CodesDone::Later
+    }
+
     /// What confirming them came to: done (and the codes dropped), or `None` to show the
     /// codes still and let the person try again.
     pub(crate) fn confirmed(&mut self, result: Result<(), ClientError>) -> Option<CodesDone> {
@@ -74,6 +82,9 @@ pub struct RecoverySheet {
     codes: HeldCodes,
     /// "I saved them" is on its way to the server.
     confirming: bool,
+    /// Offers "Later" (where the app asks again next launch: after sign-up, and in the
+    /// step that asks), so a confirm that keeps failing isn't a dead end.
+    later: bool,
     /// What Copy or Save did.
     note: Option<Result<String, String>>,
     focus: FocusHandle,
@@ -102,9 +113,25 @@ impl RecoverySheet {
             theme,
             codes: HeldCodes::new(codes),
             confirming: false,
+            later: false,
             note: None,
             focus: cx.focus_handle(),
         }
+    }
+
+    /// Offer "Later" too.
+    pub fn with_later(mut self) -> RecoverySheet {
+        self.later = true;
+        self
+    }
+
+    fn later(&mut self, cx: &mut Context<Self>) {
+        if self.confirming {
+            return;
+        }
+        let done = self.codes.put_off();
+        cx.emit(done);
+        cx.notify();
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
@@ -259,19 +286,28 @@ impl Render for RecoverySheet {
                     ),
             )
             .child(
-                div().flex().child(
-                    button::primary_button(
-                        "recovery-done",
-                        if self.confirming {
-                            "Saving…"
-                        } else {
-                            "I saved them"
-                        },
-                        !self.confirming,
-                        &t,
+                div()
+                    .flex()
+                    .gap(Theme::space(2))
+                    .child(
+                        button::primary_button(
+                            "recovery-done",
+                            if self.confirming {
+                                "Saving…"
+                            } else {
+                                "I saved them"
+                            },
+                            !self.confirming,
+                            &t,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.done(cx))),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.done(cx))),
-                ),
+                    .when(self.later, |d| {
+                        d.child(
+                            button::secondary_button("recovery-later", "Later", &t)
+                                .on_click(cx.listener(|this, _, _, cx| this.later(cx))),
+                        )
+                    }),
             )
     }
 }
@@ -297,6 +333,15 @@ mod tests {
         assert_eq!(held.confirmed(Ok(())), Some(CodesDone::Saved));
         assert!(held.shown().is_empty());
         assert_eq!(held.text(), None, "nothing left to copy or save");
+    }
+
+    #[test]
+    fn codes_put_off_are_dropped() {
+        // Offline at sign-up, say: "Later" goes on, and the app asks again next time.
+        let mut held = HeldCodes::new(codes());
+        assert_eq!(held.put_off(), CodesDone::Later);
+        assert!(held.shown().is_empty());
+        assert_eq!(held.text(), None);
     }
 
     #[test]

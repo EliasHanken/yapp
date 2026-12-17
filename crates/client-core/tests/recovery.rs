@@ -199,3 +199,76 @@ async fn new_recovery_codes_need_the_password(pool: PgPool) {
         "old ones end: {e:?}"
     );
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_server_says_whether_codes_are_still_needed(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let SignedUp {
+        client,
+        recovery_codes,
+    } = sign_up(&env).await;
+    drop(recovery_codes);
+    // Signed out and in again: nothing saved here says the codes were never saved…
+    client.logout().await.unwrap();
+    let again = ClientHandle::login(env.config(env.origin(), "dana"), "dana", PW)
+        .await
+        .unwrap();
+    assert!(!again.recovery_codes_unsaved());
+    // …but the server does, and the hint learns it.
+    assert_eq!(again.recovery_codes_needed().await, Some(true));
+    assert!(again.recovery_codes_unsaved());
+
+    // Saved from another device: not needed here any more.
+    let other = ClientHandle::login(env.config(env.origin(), "dana-laptop"), "dana", PW)
+        .await
+        .unwrap();
+    let fresh = other.new_recovery_codes(PW).await.unwrap();
+    other.confirm_recovery_codes(fresh.batch()).await.unwrap();
+    assert_eq!(again.recovery_codes_needed().await, Some(false));
+    assert!(!again.recovery_codes_unsaved());
+    again.shutdown().await;
+    let restored = ClientHandle::restore(env.config(env.origin(), "dana"))
+        .await
+        .unwrap()
+        .expect("restored");
+    assert!(!restored.recovery_codes_unsaved(), "and it's remembered");
+
+    // An account from before recovery codes has none: needed too.
+    let alice = env.client("alice").await;
+    assert_eq!(alice.recovery_codes_needed().await, Some(true));
+}
+
+#[cfg(unix)]
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_failed_local_save_doesnt_undo_a_confirm(pool: PgPool) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let env = Env::new(pool).await;
+    let SignedUp {
+        client,
+        recovery_codes,
+    } = sign_up(&env).await;
+    let codes = recovery_codes.unwrap();
+    let session = find_session_file(&env.dir.path().join("dana"));
+    let dir = session.parent().unwrap().to_owned();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let result = client.confirm_recovery_codes(codes.batch()).await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    result.expect("the server has them: confirmed, whatever happened here");
+    assert!(!client.recovery_codes_unsaved());
+    assert_eq!(client.recovery_codes_needed().await, Some(false));
+}
+
+fn find_session_file(dir: &std::path::Path) -> std::path::PathBuf {
+    let mut dirs = vec![dir.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.file_name().is_some_and(|n| n == "session.token") {
+                return path;
+            }
+        }
+    }
+    panic!("no session.token under {}", dir.display());
+}

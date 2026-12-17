@@ -1507,37 +1507,58 @@ impl ClientHandle {
     /// [`ClientError::RecoveryCodesExpired`].
     pub async fn confirm_recovery_codes(&self, batch: RecoveryBatchId) -> Result<()> {
         self.shared.api.confirm_recovery_codes(batch).await?;
-        if self
-            .shared
-            .recovery_codes_unsaved
-            .swap(false, std::sync::atomic::Ordering::Relaxed)
-        {
-            self.remember_codes_saved()?;
-        }
+        // The server has them; the hint here is only that.
+        self.hint_codes_needed(false);
         Ok(())
     }
 
-    /// Whether the codes shown at sign-up were never confirmed as saved (the app quit
-    /// first, say): the app asks the person to make new ones until they are.
+    /// A hint, for showing "Make your recovery codes" without waiting: this account's
+    /// codes weren't confirmed as saved when this app last knew. The server's answer is
+    /// [`Self::recovery_codes_needed`].
     pub fn recovery_codes_unsaved(&self) -> bool {
         self.shared
             .recovery_codes_unsaved
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Clear the saved session's [`SavedSession::recovery_codes_unsaved`], if the saved
-    /// session is still this account's.
-    fn remember_codes_saved(&self) -> Result<()> {
+    /// Whether the account has no recovery codes it saved (the server counts only
+    /// confirmed ones): signed up without saving them, on this device or another, or made
+    /// before recovery codes. `None` when the server can't say (offline, or it makes
+    /// none). The hint follows the answer.
+    pub async fn recovery_codes_needed(&self) -> Option<bool> {
+        let left = self.account().await.ok()?.recovery_codes_left?;
+        let needed = left == 0;
+        self.hint_codes_needed(needed);
+        Some(needed)
+    }
+
+    /// Set the hint, here and in the saved session. Failing to save it is only logged:
+    /// the server stays the truth, and the next answer from it saves it again.
+    fn hint_codes_needed(&self, needed: bool) {
+        let was = self
+            .shared
+            .recovery_codes_unsaved
+            .swap(needed, std::sync::atomic::Ordering::Relaxed);
+        if was != needed
+            && let Err(e) = self.save_codes_hint(needed)
+        {
+            tracing::warn!(error = %e, "couldn't save whether recovery codes are needed");
+        }
+    }
+
+    /// The saved session's [`SavedSession::recovery_codes_unsaved`], if the saved session
+    /// is still this account's.
+    fn save_codes_hint(&self, needed: bool) -> Result<()> {
         let Some(storage) = &self.shared.storage else {
             return Ok(());
         };
         let Some(mut saved) = storage.load()? else {
             return Ok(());
         };
-        if saved.user.id != self.user().id || !saved.recovery_codes_unsaved {
+        if saved.user.id != self.user().id || saved.recovery_codes_unsaved == needed {
             return Ok(());
         }
-        saved.recovery_codes_unsaved = false;
+        saved.recovery_codes_unsaved = needed;
         storage.save(&saved)
     }
 

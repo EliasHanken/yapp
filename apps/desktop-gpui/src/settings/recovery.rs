@@ -46,7 +46,7 @@ impl RecoveryCodesState {
 fn codes_done_note(done: CodesDone) -> Result<String, String> {
     match done {
         CodesDone::Saved => Ok("New codes saved. The old ones no longer work.".into()),
-        CodesDone::Expired => Err(
+        CodesDone::Expired | CodesDone::Later => Err(
             "Those codes weren't saved in time, so they don't work; your old ones still \
              do. Make new ones to try again."
                 .into(),
