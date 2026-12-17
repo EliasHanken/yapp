@@ -1,0 +1,15 @@
+# The TypeScript example's manifest. From a copy of this folder:
+# `yapp-cli app install "<workspace>"`, then point the app's webhook at the bot.
+manifest = 1
+id = "dev.yapp.ts-roll"
+name = "TS Roll"
+version = "0.1.0"
+description = "Rolls dice, from a TypeScript webhook handler."
+host_api = "^1"
+scopes = ["commands", "messages:write"]
+events = []
+
+[[commands]]
+name = "roll"
+description = "Roll dice for everyone to see"
+usage = "[dice, such as 2d6]"

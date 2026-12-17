@@ -17,6 +17,8 @@ path = "src/main.rs"
 # docs/benchmarks/notes/gpui.md for the provenance check; gpui-pre was rejected).
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["font-kit"] }
+# Reads a manifest an admin picks or pastes on the Apps settings page, to review it.
+yapp-app-manifest = { path = "../../crates/app-manifest" }
 yapp-client-core = { path = "../../crates/client-core" }
 yapp-domain = { path = "../../crates/domain" }
 yapp-marks = { path = "../../crates/marks" }
@@ -33,6 +35,9 @@ cpal = "0.18"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "tiff", "webp"] }
 dirs = "7"
 jiff = "0.2"
+# Local dates and times handed to and from yapp-client-core (sending later); already in
+# the tree through it.
+time = "0.3"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -47,8 +52,8 @@ uuid = "1"
 [dev-dependencies]
 # GPUI's headless test platform, for tests that drive real elements.
 gpui = { version = "0.3", features = ["test-support"] }
-# Already in the tree through yapp-protocol; tests build its timestamps.
-time = "0.3"
+# Dates written as literals in tests.
+time = { version = "0.3", features = ["macros"] }
 # Already in the tree through GPUI (usvg); MIT. Shapes the bundled flags font in its tests.
 harfrust = "0.12"
 

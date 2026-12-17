@@ -1,0 +1,237 @@
+//! The standup board: who has checked in today, per channel, and the widget that shows
+//! it. Pure (the day is passed in), so it's tested without a clock or a server.
+//!
+//! Kept in memory: a restart starts the day's list over. A real bot would keep it in its
+//! own database; the demo stays small.
+
+use std::collections::HashMap;
+
+use time::Date;
+use yapp_bot::types::{ButtonStyle, ChannelId, UserId, WidgetNode};
+
+/// The widget's id, as the manifest declares it.
+pub const WIDGET: &str = "standup";
+/// The check-in button's route.
+pub const CHECK_IN: &str = "check-in";
+
+/// Today's standup in each channel.
+#[derive(Debug, Default)]
+pub struct Boards {
+    boards: HashMap<ChannelId, Board>,
+}
+
+/// One channel's standup for one day.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Board {
+    pub day: Date,
+    /// Who checked in, first first.
+    pub checked_in: Vec<(UserId, String)>,
+}
+
+/// Whether a standup was opened, or was open already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opened {
+    New,
+    AlreadyOpen,
+}
+
+/// Whether a check-in counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckedIn {
+    New,
+    Already,
+}
+
+impl Boards {
+    /// Open `channel`'s standup for `day`; yesterday's list goes.
+    pub fn open(&mut self, channel: ChannelId, day: Date) -> (Opened, &Board) {
+        let mut opened = Opened::AlreadyOpen;
+        let board = self
+            .boards
+            .entry(channel)
+            .and_modify(|b| {
+                if b.day != day {
+                    *b = Board::new(day);
+                    opened = Opened::New;
+                }
+            })
+            .or_insert_with(|| {
+                opened = Opened::New;
+                Board::new(day)
+            });
+        (opened, board)
+    }
+
+    /// `channel`'s board, if it has one.
+    pub fn board(&self, channel: ChannelId) -> Option<&Board> {
+        self.boards.get(&channel)
+    }
+
+    /// `user` checks in to `channel`'s standup for `day` (opening it if it isn't).
+    pub fn check_in(
+        &mut self,
+        channel: ChannelId,
+        day: Date,
+        user: UserId,
+        name: &str,
+    ) -> (CheckedIn, &Board) {
+        self.open(channel, day);
+        let board = self
+            .boards
+            .get_mut(&channel)
+            .unwrap_or_else(|| unreachable!("just opened"));
+        if board.checked_in.iter().any(|(id, _)| *id == user) {
+            return (CheckedIn::Already, board);
+        }
+        board.checked_in.push((user, name.to_owned()));
+        (CheckedIn::New, board)
+    }
+}
+
+impl Board {
+    fn new(day: Date) -> Board {
+        Board {
+            day,
+            checked_in: Vec::new(),
+        }
+    }
+
+    /// The widget: a heading with the day, who has checked in, a progress bar out of
+    /// `people` (the workspace's members, not counting bots), and the button.
+    pub fn widget(&self, people: usize) -> Vec<WidgetNode> {
+        let done = self.checked_in.len();
+        // Someone may have joined since the members were counted: never past full.
+        let max = people.max(done).max(1);
+        let list = if self.checked_in.is_empty() {
+            WidgetNode::Text {
+                text: "Nobody has checked in yet.".into(),
+            }
+        } else {
+            WidgetNode::List {
+                items: self
+                    .checked_in
+                    .iter()
+                    .map(|(_, name)| WidgetNode::Text { text: name.clone() })
+                    .collect(),
+            }
+        };
+        vec![
+            WidgetNode::Heading {
+                text: format!("Standup · {}", day_name(self.day)),
+            },
+            list,
+            WidgetNode::Progress {
+                label: Some(format!("{done} of {max} checked in")),
+                value: to_u32(done),
+                max: to_u32(max),
+            },
+            WidgetNode::Button {
+                custom_id: CHECK_IN.into(),
+                label: "Check in".into(),
+                style: ButtonStyle::Primary,
+            },
+        ]
+    }
+}
+
+/// `Wed 16 Dec`.
+pub fn day_name(day: Date) -> String {
+    let weekday = day.weekday().to_string();
+    let month = day.month().to_string();
+    format!("{} {} {}", &weekday[..3], day.day(), &month[..3])
+}
+
+fn to_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::Month;
+
+    fn day(d: u8) -> Date {
+        Date::from_calendar_date(2026, Month::December, d).unwrap()
+    }
+
+    #[test]
+    fn a_standup_opens_once_a_day_and_starts_over_the_next() {
+        let mut boards = Boards::default();
+        let ch = ChannelId::new();
+        assert_eq!(boards.open(ch, day(16)).0, Opened::New);
+        assert_eq!(boards.open(ch, day(16)).0, Opened::AlreadyOpen);
+        boards.check_in(ch, day(16), UserId::new(), "Alice");
+        let (opened, board) = boards.open(ch, day(17));
+        assert_eq!(opened, Opened::New);
+        assert!(board.checked_in.is_empty(), "yesterday's list goes");
+    }
+
+    #[test]
+    fn each_person_checks_in_once_and_channels_are_apart() {
+        let mut boards = Boards::default();
+        let (a, b) = (ChannelId::new(), ChannelId::new());
+        let alice = UserId::new();
+        assert_eq!(
+            boards.check_in(a, day(16), alice, "Alice").0,
+            CheckedIn::New
+        );
+        assert_eq!(
+            boards.check_in(a, day(16), alice, "Alice").0,
+            CheckedIn::Already
+        );
+        assert_eq!(
+            boards.check_in(b, day(16), alice, "Alice").0,
+            CheckedIn::New
+        );
+        let (_, board) = boards.check_in(a, day(16), UserId::new(), "Bob");
+        let names: Vec<&str> = board.checked_in.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(names, ["Alice", "Bob"]);
+    }
+
+    #[test]
+    fn the_widget_shows_the_day_the_names_the_progress_and_the_button() {
+        let mut boards = Boards::default();
+        let ch = ChannelId::new();
+        let (_, board) = boards.check_in(ch, day(16), UserId::new(), "Alice");
+        let nodes = board.widget(4);
+        assert_eq!(
+            nodes[0],
+            WidgetNode::Heading {
+                text: "Standup · Wed 16 Dec".into()
+            }
+        );
+        assert_eq!(
+            nodes[1],
+            WidgetNode::List {
+                items: vec![WidgetNode::Text {
+                    text: "Alice".into()
+                }]
+            }
+        );
+        assert_eq!(
+            nodes[2],
+            WidgetNode::Progress {
+                label: Some("1 of 4 checked in".into()),
+                value: 1,
+                max: 4
+            }
+        );
+        assert!(matches!(&nodes[3], WidgetNode::Button { custom_id, .. } if custom_id == CHECK_IN));
+    }
+
+    #[test]
+    fn an_empty_board_says_so_and_never_divides_by_zero() {
+        let mut boards = Boards::default();
+        let (_, board) = boards.open(ChannelId::new(), day(16));
+        let nodes = board.widget(0);
+        assert!(matches!(&nodes[1], WidgetNode::Text { .. }));
+        assert!(matches!(
+            nodes[2],
+            WidgetNode::Progress {
+                value: 0,
+                max: 1,
+                ..
+            }
+        ));
+    }
+}

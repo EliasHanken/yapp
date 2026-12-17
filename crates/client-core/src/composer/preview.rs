@@ -17,6 +17,8 @@ pub struct Preview {
     pub title: String,
     /// What happens when it runs, in a sentence or two.
     pub body: String,
+    /// Labelled facts under it: a command's usage, the app it's from.
+    pub facts: Vec<(&'static str, String)>,
     pub hint: Option<Hint>,
 }
 

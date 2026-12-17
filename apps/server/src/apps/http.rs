@@ -33,12 +33,7 @@ impl FromRequestParts<AppState> for BotPrincipal {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
-        let token = parts
-            .headers
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or(AppError::Unauthorized)?;
+        let token = bot::bearer(&parts.headers).ok_or(AppError::Unauthorized)?;
         bot::authenticate(&state.pool, token).await
     }
 }
@@ -68,13 +63,28 @@ pub async fn mine(
     Ok(Json(ListAppsResponse { apps }))
 }
 
+/// `GET /v1/apps/{app}`: for its developer and those who may install it; `404` to
+/// anyone else.
 pub async fn get_app(
     State(state): State<AppState>,
-    _session: AuthedSession,
+    session: AuthedSession,
     Path(app): Path<String>,
 ) -> Result<Json<AppDto>, AppError> {
     let app = parse_id::<AppId>(&app)?;
-    Ok(Json(registry::get(&state.pool, app).await?))
+    Ok(Json(
+        registry::get(&state.pool, app, session.user.id).await?,
+    ))
+}
+
+/// `GET /v1/apps/lookup/{manifest_id}`: an app by its manifest's id, for the same people
+/// as [`get_app`].
+pub async fn lookup_app(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(manifest_id): Path<String>,
+) -> Result<Json<AppDto>, AppError> {
+    let app = registry::by_manifest_id(&state.pool, &manifest_id, session.user.id).await?;
+    Ok(Json(app))
 }
 
 pub async fn upload(

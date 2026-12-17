@@ -46,6 +46,7 @@ fn custom(name: &str) -> Action {
         trailing: None,
         visual: Visual::CustomEmoji(name.to_owned()),
         spoken: format!(":{name}:"),
+        keys: None,
         terms: vec![name.to_owned()],
         effect: Effect::Insert(format!(":{name}: ")),
     }
@@ -65,6 +66,7 @@ fn standard(e: &'static emoji::Emoji, tone: SkinTone) -> Action {
         trailing: None,
         visual: Visual::Emoji(typed.clone()),
         spoken: e.name().to_owned(),
+        keys: None,
         terms,
         effect: Effect::Insert(typed),
     }

@@ -274,13 +274,16 @@ pub struct Arrival {
     pub muted: bool,
     /// The newest message mentioning you is new.
     pub mentions_you: bool,
+    /// The newest message was sent without notifying (#165).
+    pub silent: bool,
 }
 
 /// A message deserves a sound when you aren't looking and it is for you: a
 /// conversation you haven't muted, or a mention anywhere (mentions get through mutes,
-/// as their badges do).
+/// as their badges do). Never one sent silently (#165).
 pub fn message_deserves_sound(a: Arrival) -> bool {
-    !a.focused && a.more_unread && ((a.direct && !a.muted) || a.mentions_you)
+    let for_you = (a.direct && !a.muted) || a.mentions_you;
+    !a.focused && a.more_unread && !a.silent && for_you
 }
 
 #[cfg(test)]
@@ -606,5 +609,8 @@ mod tests {
             message_deserves_sound(mention),
             "mentions get through a mute"
         );
+        let quiet = |a: Arrival| Arrival { silent: true, ..a };
+        assert!(!message_deserves_sound(quiet(dm)), "sent silently");
+        assert!(!message_deserves_sound(quiet(mention)), "a silent mention");
     }
 }
