@@ -115,6 +115,7 @@ mod tests {
                 username: "markus".into(),
                 display_name: "Markus".into(),
                 avatar: None,
+                bot: false,
             },
             role,
         }

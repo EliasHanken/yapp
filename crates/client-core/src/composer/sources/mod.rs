@@ -1,14 +1,19 @@
 //! The sources of composer actions there are today: people for `@`, emoji for `:`, and
-//! commands for `/` (apps' and the app's own). Each borrows what the caller already
+//! commands for `/` (apps' and the app's own, `/poll`). Each borrows what the caller already
 //! holds, so a registry is cheap to build for every keystroke.
 
 mod app_commands;
+mod builtin_commands;
 mod builtins;
 mod emoji;
 mod people;
 
 pub use app_commands::{AppCommands, app_command_action};
-pub use builtins::{Builtin, Builtins, SEND_LATER, SEND_SILENTLY};
+pub use builtin_commands::{BuiltinCommands, builtin_command_action};
+pub use builtins::{
+    ATTACH, Builtin, Builtins, CREATE_POLL, EDIT_LAST, GIF, INSERT_EMOJI, MENTION, REPLY_LAST,
+    SEND_LATER, SEND_SILENTLY, STICKER,
+};
 pub use emoji::Emoji;
 pub use people::People;
 
@@ -18,7 +23,26 @@ pub(crate) mod testing {
 
     use crate::cache::Timeline;
     use crate::composer::{ActionContext, Query, Recents, Registry, Scope, Suggestions, Trigger};
-    use yapp_domain::ChannelId;
+    use yapp_domain::{ChannelId, InstallationId, UserId};
+    use yapp_protocol::http::UserDto;
+    use yapp_protocol::interactions::CommandDto;
+
+    /// `/name <what>` from an app whose bot is called `bot`.
+    pub(crate) fn command(name: &str, bot: &str) -> CommandDto {
+        CommandDto {
+            installation_id: InstallationId::new(),
+            name: name.into(),
+            description: format!("{name} things"),
+            usage: Some("<what>".into()),
+            bot: UserDto {
+                id: UserId::new(),
+                username: format!("{bot}-bot").to_lowercase(),
+                display_name: bot.into(),
+                avatar: None,
+                bot: true,
+            },
+        }
+    }
 
     pub(crate) fn in_channel() -> ActionContext {
         ActionContext::new(Timeline::Channel(ChannelId::new()))

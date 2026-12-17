@@ -65,6 +65,14 @@ struct TokenRow {
     avatar_id: Option<Uuid>,
 }
 
+/// The token in `headers`' `Authorization: Bearer …`, if there is one.
+pub fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+}
+
 /// The bot `token` belongs to. `Unauthorized` for an unknown token (a rotated one, an
 /// uninstalled app's, a session's); `AppDisabled` while its installation is disabled or
 /// its app switched off.
@@ -86,7 +94,13 @@ pub async fn authenticate(pool: &PgPool, token: &str) -> Result<BotPrincipal, Ap
         return Err(AppError::AppDisabled);
     }
     Ok(BotPrincipal {
-        user: user_dto(row.bot_id, row.username, row.display_name, row.avatar_id),
+        user: user_dto(
+            row.bot_id,
+            row.username,
+            row.display_name,
+            row.avatar_id,
+            true,
+        ),
         installation: InstallationId::from_uuid(row.installation_id),
         app: AppId::from_uuid(row.app_id),
         workspace: WorkspaceId::from_uuid(row.workspace_id),

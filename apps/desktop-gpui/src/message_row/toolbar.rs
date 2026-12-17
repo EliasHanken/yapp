@@ -1,0 +1,308 @@
+//! A message's hover bar (#166): its frequent tools as quiet icons whose tooltips name
+//! their key, then More (⋯) with Edit, Copy text and Delete. While the message list has
+//! the keys, the same keys act on the row whose bar is shown. When the bar shows is
+//! docs/design/hover.md.
+
+use gpui::{
+    Anchor, App, ClipboardItem, Context, InteractiveElement, IntoElement, KeyBinding,
+    MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, actions, div, point, prelude::FluentBuilder as _, px,
+};
+use yapp_client_core::cache::MessageView;
+
+use super::model::{self, MoreAction, RowActions, Tool, ToolKey};
+use crate::composer::ComposeTarget;
+use crate::icons::Icon;
+use crate::shell::Shell;
+use crate::theme::Theme;
+use crate::ui::icon_button::IconButton;
+use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
+
+actions!(
+    yapp_message,
+    [
+        ReactToMessage,
+        ReplyToMessage,
+        ThreadOnMessage,
+        SaveMessage,
+        PinMessage,
+        DeleteMessage
+    ]
+);
+
+/// The message list's own context: the keys work while it has focus.
+const LIST_CONTEXT: &str = "MessageList";
+
+pub fn bind_keys(cx: &mut App) {
+    let context = Some(LIST_CONTEXT);
+    let tools = ToolKey::ALL.map(|key| {
+        let keys = key.keys();
+        match key {
+            ToolKey::React => KeyBinding::new(keys, ReactToMessage, context),
+            ToolKey::Reply => KeyBinding::new(keys, ReplyToMessage, context),
+            ToolKey::Thread => KeyBinding::new(keys, ThreadOnMessage, context),
+            ToolKey::Save => KeyBinding::new(keys, SaveMessage, context),
+            ToolKey::Pin => KeyBinding::new(keys, PinMessage, context),
+        }
+    });
+    cx.bind_keys(tools);
+    cx.bind_keys([KeyBinding::new(model::DELETE_KEY, DeleteMessage, context)]);
+}
+
+/// The open More menu: on which row, in which pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowMenu {
+    pub local_id: i64,
+    pub pane: ComposeTarget,
+}
+
+impl Shell {
+    /// Whether row `local_id`'s More menu is open (it holds the bar shown).
+    pub(crate) fn row_menu_open_on(&self, local_id: i64) -> bool {
+        self.row_menu.is_some_and(|m| m.local_id == local_id)
+    }
+
+    /// The message keys, on the message list (`.on_action` on its element).
+    pub(crate) fn on_message_keys<E: InteractiveElement>(
+        &self,
+        el: E,
+        cx: &mut Context<Self>,
+    ) -> E {
+        el.on_action(cx.listener(|this, _: &ReactToMessage, window, cx| {
+            this.press_tool_key(ToolKey::React, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &ReplyToMessage, window, cx| {
+            this.press_tool_key(ToolKey::Reply, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &ThreadOnMessage, window, cx| {
+            this.press_tool_key(ToolKey::Thread, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &SaveMessage, window, cx| {
+            this.press_tool_key(ToolKey::Save, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &PinMessage, window, cx| {
+            this.press_tool_key(ToolKey::Pin, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &DeleteMessage, window, cx| {
+            match this.key_target_row(window) {
+                Some(row) if this.row_actions_for(ComposeTarget::Channel, &row).delete => {
+                    this.delete_row(&row, window, cx)
+                }
+                _ => cx.propagate(),
+            }
+        }))
+    }
+
+    /// The channel row the message keys act on: the one whose bar is shown, while the
+    /// list itself has focus (not a box or a menu inside it, where letters type).
+    fn key_target_row(&self, window: &Window) -> Option<MessageView> {
+        if !self.list_focus.is_focused(window) {
+            return None;
+        }
+        let local_id = model::key_target(self.hovered_row, self.over_toolbar)?;
+        self.list.as_ref()?.loaded_row(local_id)
+    }
+
+    fn press_tool_key(&mut self, key: ToolKey, window: &mut Window, cx: &mut Context<Self>) {
+        let pressed = self.key_target_row(window).and_then(|row| {
+            let tools = self.tools_on(ComposeTarget::Channel, &row);
+            model::pressed(key, &tools).map(|tool| (tool, row))
+        });
+        match pressed {
+            Some((tool, row)) => self.run_tool(tool, ComposeTarget::Channel, &row, window, cx),
+            None => cx.propagate(),
+        }
+    }
+
+    /// The tools on `row`'s bar in `pane`.
+    fn tools_on(&self, pane: ComposeTarget, row: &MessageView) -> Vec<Tool> {
+        let can = self.row_actions_for(pane, row);
+        let saved = row.id.is_some_and(|m| self.is_saved(m));
+        let pinned = match (self.channel, row.id) {
+            (Some(channel), Some(message)) => self.is_pinned(channel, message),
+            _ => false,
+        };
+        model::tools(&can, saved, pinned)
+    }
+
+    fn run_tool(
+        &mut self,
+        tool: Tool,
+        pane: ComposeTarget,
+        row: &MessageView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match tool {
+            Tool::React => self.toggle_quick_reactions(row.local_id, cx),
+            Tool::Reply => self.start_reply(pane, row, window, cx),
+            Tool::Thread => self.open_thread(row, window, cx),
+            Tool::Save { saved } => {
+                if let (Some(channel), Some(message)) = (self.channel, row.id) {
+                    self.set_saved(channel, message, !saved, cx)
+                }
+            }
+            Tool::Pin { pinned } => {
+                if let (Some(channel), Some(message)) = (self.channel, row.id) {
+                    self.set_pinned(channel, message, !pinned, cx)
+                }
+            }
+        }
+    }
+
+    fn run_more(
+        &mut self,
+        action: MoreAction,
+        row: &MessageView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            MoreAction::Edit => self.start_edit(row, window, cx),
+            MoreAction::CopyText => {
+                cx.write_to_clipboard(ClipboardItem::new_string(row.body.clone()))
+            }
+            MoreAction::Delete => self.delete_row(row, window, cx),
+        }
+    }
+
+    /// The bar, top right of a row: drawn only while shown.
+    pub(super) fn row_actions(
+        &self,
+        pane: ComposeTarget,
+        row: &MessageView,
+        can: RowActions,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let id = row.local_id as u64 as usize;
+        let local_id = row.local_id;
+        let tools = self.tools_on(pane, row);
+        let more = model::more(&can);
+        div()
+            // It reaches above its row, over the one before: it blocks that row's hover
+            // (the scroll wheel still goes through) and keeps itself shown while the
+            // pointer is on it (docs/design/hover.md). It's only drawn while shown.
+            .id(("msg-actions", id))
+            .block_mouse_except_scroll()
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                let now = if *over {
+                    Some(local_id)
+                } else {
+                    this.over_toolbar.filter(|&r| r != local_id)
+                };
+                if now != this.over_toolbar {
+                    this.over_toolbar = now;
+                    cx.notify();
+                }
+            }))
+            .role(gpui::Role::Toolbar)
+            .aria_label("Message actions")
+            .absolute()
+            .top(px(-14.0))
+            .right(Theme::space(4))
+            .flex()
+            .items_center()
+            .gap(px(1.0))
+            .p(px(2.0))
+            .rounded(px(t.radius.md))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.panel)
+            .shadow_sm()
+            .children(tools.into_iter().map(|tool| {
+                let (glyph, label) = tool.look();
+                let row = row.clone();
+                IconButton::new(
+                    SharedString::from(format!("msg-{label}-{id}")),
+                    glyph,
+                    label,
+                )
+                .shortcut(tool.keys())
+                .build(&t)
+                .debug_selector(move || format!("{tool:?}"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_tool(tool, pane, &row, window, cx)
+                }))
+            }))
+            .when(!more.is_empty(), |d| {
+                d.child(self.render_more(pane, row, &more, cx))
+            })
+    }
+
+    /// More (⋯) and its menu while it's open.
+    fn render_more(
+        &self,
+        pane: ComposeTarget,
+        row: &MessageView,
+        more: &[MoreAction],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let local_id = row.local_id;
+        let open = self.row_menu_open_on(local_id);
+        let menu = more.iter().fold(
+            Menu::new(format!("msg-menu-{local_id}"), "Message"),
+            |menu, &action| match action {
+                MoreAction::Edit => menu.item(MenuItem::new(action, "Edit").icon(Icon::Edit)),
+                MoreAction::CopyText => {
+                    menu.item(MenuItem::new(action, "Copy text").icon(Icon::Copy))
+                }
+                MoreAction::Delete => menu.separator().item(
+                    MenuItem::new(action, "Delete")
+                        .icon(Icon::Delete)
+                        .shortcut(model::DELETE_KEY)
+                        .danger(),
+                ),
+            },
+        );
+        let row = row.clone();
+        div()
+            .relative()
+            .flex_none()
+            .child(
+                IconButton::new(("msg-more", local_id as u64 as usize), Icon::More, "More")
+                    .toggled(open)
+                    .build(&t)
+                    .debug_selector(|| "More".to_owned())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.row_menu = match this.row_menu {
+                            Some(m) if m.local_id == local_id => None,
+                            _ => Some(RowMenu { local_id, pane }),
+                        };
+                        if this.row_menu.is_some() {
+                            this.row_menu_keys.opened(window, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(open, |d| {
+                let built = menu
+                    .build(
+                        &self.row_menu_keys,
+                        |this: &mut Self| &mut this.row_menu_keys,
+                        move |this, event, window, cx| {
+                            this.row_menu = None;
+                            match event {
+                                MenuEvent::Chose(action) => this.run_more(action, &row, window, cx),
+                                MenuEvent::Dismissed => window.focus(&this.list_focus, cx),
+                            }
+                            cx.notify();
+                        },
+                        &t,
+                        cx,
+                    )
+                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.row_menu = None;
+                        cx.notify();
+                    }));
+                d.child(div().absolute().top_full().right_0().child(menu::floating(
+                    built,
+                    Anchor::TopRight,
+                    point(px(0.0), px(4.0)),
+                    None,
+                )))
+            })
+    }
+}

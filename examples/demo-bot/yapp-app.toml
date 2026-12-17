@@ -1,0 +1,24 @@
+# The demo bot's manifest (ADR-0016 section 2). Install it with
+# `yapp-cli app install "<workspace>"` from this folder; see docs/guides/first-bot.md.
+manifest = 1
+id = "dev.yapp.demo"
+name = "Demo"
+version = "1.0.0"
+description = "Rolls dice and keeps a daily standup."
+host_api = "^1"
+scopes = ["commands", "members:read", "messages:write", "widgets"]
+events = []
+
+[[commands]]
+name = "roll"
+description = "Roll dice for everyone to see"
+usage = "[dice, such as 2d6]"
+
+[[commands]]
+name = "standup"
+description = "Open today's standup in the Details panel"
+
+[[widgets]]
+id = "standup"
+slot = "channel.details"
+title = "Standup"

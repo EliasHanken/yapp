@@ -31,6 +31,7 @@ mod tests {
             username: username.into(),
             display_name: display.into(),
             avatar: None,
+            bot: false,
         }
     }
 
