@@ -502,6 +502,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 }
             }
         }
+        // Kept and shown from slice 6b of threads; until then the account's list is the
+        // server's to keep.
+        ServerFrame::ThreadState(_) => {}
         ServerFrame::ThreadUpdated { thread } => {
             let (channel, root) = (thread.channel_id, thread.root_id);
             match sh.cache.apply_thread(thread).await {

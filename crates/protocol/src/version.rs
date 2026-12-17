@@ -35,6 +35,11 @@ pub const THREADS: &str = "threads.v1";
 /// field, so an app offers it only when the server has this.
 pub const THREADS_ALSO: &str = "threads.also.v1";
 
+/// Following threads and per-thread read marks (ADR-0015, threads slice 6): the
+/// `thread.state` frame, `GET /v1/account/threads`, and `PUT`/`DELETE .../follow` and
+/// `PUT .../read` under a thread. A server without it has none of these endpoints.
+pub const THREADS_FOLLOW: &str = "threads.follow.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -46,6 +51,7 @@ pub const FEATURES: &[&str] = &[
     SHARE,
     THREADS,
     THREADS_ALSO,
+    THREADS_FOLLOW,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP

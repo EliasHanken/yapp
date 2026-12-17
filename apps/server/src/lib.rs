@@ -47,6 +47,7 @@ pub mod stickers;
 pub mod storage;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod thread_follows;
 pub mod threads;
 pub mod tls;
 pub mod typing;

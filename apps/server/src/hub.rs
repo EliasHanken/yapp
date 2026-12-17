@@ -384,7 +384,27 @@ impl Hub {
 
     /// Encode `frame` once and offer it to every connection of `user` (their devices).
     pub fn send_to_user(&self, user: UserId, frame: &ServerFrame) -> PublishStats {
-        self.offer(frame, |inner| inner.by_user.get(&user))
+        self.send_to_user_as(user, frame, Audience::Everyone)
+    }
+
+    /// [`Hub::send_to_user`] to those of `user`'s connections `audience` admits.
+    pub fn send_to_user_as(
+        &self,
+        user: UserId,
+        frame: &ServerFrame,
+        audience: Audience,
+    ) -> PublishStats {
+        let Some(text) = encode(frame) else {
+            return PublishStats::default();
+        };
+        let (stats, dead) = {
+            let inner = self.read();
+            let Some(conns) = inner.by_user.get(&user) else {
+                return PublishStats::default();
+            };
+            deliver(conns.iter().filter(|(_, c)| audience.admits(c)), &text)
+        };
+        self.finish(stats, dead)
     }
 
     /// `user` chose `presence` (change counter `rev`). Kept while they are connected;
@@ -471,8 +491,6 @@ impl Hub {
             .collect()
     }
 
-    /// Offer `frame` to the connections `targets` picks; a full queue evicts its
-    /// connection (slow consumer).
     /// Offer `text`, as it is, to every connection of `user`: how a test plays a newer
     /// server sending what this build doesn't know.
     #[cfg(feature = "testing")]
@@ -481,24 +499,6 @@ impl Hub {
         let (stats, dead) = {
             let inner = self.read();
             let Some(conns) = inner.by_user.get(&user) else {
-                return PublishStats::default();
-            };
-            deliver(conns.iter(), &text)
-        };
-        self.finish(stats, dead)
-    }
-
-    fn offer(
-        &self,
-        frame: &ServerFrame,
-        targets: impl FnOnce(&Inner) -> Option<&HashMap<ConnId, Conn>>,
-    ) -> PublishStats {
-        let Some(text) = encode(frame) else {
-            return PublishStats::default();
-        };
-        let (stats, dead) = {
-            let inner = self.read();
-            let Some(conns) = targets(&inner) else {
                 return PublishStats::default();
             };
             deliver(conns.iter(), &text)

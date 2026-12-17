@@ -1,0 +1,227 @@
+//! Following threads and reading them (ADR-0015, threads slice 6). Starting a thread,
+//! replying in it or being mentioned in it follows you; unfollowing sticks until you
+//! reply or are mentioned again. Read marks are thread seqs that move forward only. Each
+//! change goes as `thread.state` to the person's own connections. Access is the
+//! channel's, checked on every read: a follow outlives losing access, but stays hidden.
+
+use std::collections::HashMap;
+
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+use yapp_domain::{ChannelId, MessageId, Seq, UserId, mentioned_names};
+use yapp_protocol::http::{FollowedThreadDto, MAX_FOLLOWED_LISTED, ThreadStateDto};
+
+use crate::authz::{self, readable_predicate};
+use crate::error::AppError;
+use crate::messaging::{MessageRow, select_messages};
+
+/// One person's new state in a thread, to tell their connections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changed {
+    pub user: UserId,
+    pub state: ThreadStateDto,
+}
+
+/// A row as `RETURNING user_id, following, read_seq` gives it.
+type StateRow = (Uuid, bool, i64);
+
+fn changed(channel: ChannelId, root: MessageId, row: StateRow) -> Result<Changed, AppError> {
+    let (user, following, read_seq) = row;
+    Ok(Changed {
+        user: UserId::from_uuid(user),
+        state: ThreadStateDto {
+            channel_id: channel,
+            root_id: root,
+            following,
+            read_seq: Seq::try_from(read_seq).map_err(|e| AppError::Internal(e.into()))?,
+        },
+    })
+}
+
+/// After `author`'s reply `thread_seq` with `body` under `root` in `channel`, inside the
+/// post's transaction: the author follows and has read up to it; on the thread's first
+/// reply the root's author follows; and those it mentions follow if they can read the
+/// channel. Returns whose state changed.
+pub(crate) async fn after_reply(
+    tx: &mut PgConnection,
+    channel: ChannelId,
+    root: MessageId,
+    author: UserId,
+    thread_seq: i64,
+    body: &str,
+) -> Result<Vec<Changed>, AppError> {
+    let mut rows: Vec<StateRow> = sqlx::query_as(
+        "INSERT INTO thread_follows (user_id, root_id, channel_id, following, read_seq) \
+         VALUES ($1, $2, $3, true, $4) \
+         ON CONFLICT (user_id, root_id) DO UPDATE \
+             SET following = true, read_seq = GREATEST(thread_follows.read_seq, EXCLUDED.read_seq), \
+                 updated_at = now() \
+             WHERE NOT thread_follows.following OR thread_follows.read_seq < EXCLUDED.read_seq \
+         RETURNING user_id, following, read_seq",
+    )
+    .bind(author.as_uuid())
+    .bind(root.as_uuid())
+    .bind(channel.as_uuid())
+    .bind(thread_seq)
+    .fetch_all(&mut *tx)
+    .await?;
+    if thread_seq == 1 {
+        let started: Vec<StateRow> = sqlx::query_as(concat!(
+            // `root`, not `m`: the predicate names its memberships `m`.
+            "INSERT INTO thread_follows (user_id, root_id, channel_id, following) \
+             SELECT root.author_id, root.id, root.channel_id, true \
+             FROM messages root JOIN channels c ON c.id = root.channel_id \
+             WHERE root.id = $1 AND root.author_id <> $2 AND ",
+            readable_predicate!("root.author_id"),
+            " ON CONFLICT (user_id, root_id) DO NOTHING \
+             RETURNING user_id, following, read_seq"
+        ))
+        .bind(root.as_uuid())
+        .bind(author.as_uuid())
+        .fetch_all(&mut *tx)
+        .await?;
+        rows.extend(started);
+    }
+    let names = mentioned_names(body);
+    if !names.is_empty() {
+        let mentioned: Vec<StateRow> = sqlx::query_as(concat!(
+            "INSERT INTO thread_follows (user_id, root_id, channel_id, following) \
+             SELECT u.id, $2, c.id, true FROM users u JOIN channels c ON c.id = $3 \
+             WHERE u.username = ANY($1) AND u.id <> $4 AND ",
+            readable_predicate!("u.id"),
+            " ON CONFLICT (user_id, root_id) DO UPDATE \
+                 SET following = true, updated_at = now() WHERE NOT thread_follows.following \
+             RETURNING user_id, following, read_seq"
+        ))
+        .bind(&names)
+        .bind(root.as_uuid())
+        .bind(channel.as_uuid())
+        .bind(author.as_uuid())
+        .fetch_all(&mut *tx)
+        .await?;
+        rows.extend(mentioned);
+    }
+    rows.into_iter()
+        .map(|row| changed(channel, root, row))
+        .collect()
+}
+
+/// Check that `user` can read `channel` and that `root` is a message there that can
+/// have a thread; otherwise there is no such thread (`not_found`).
+async fn check_thread(
+    conn: &mut PgConnection,
+    user: UserId,
+    channel: ChannelId,
+    root: MessageId,
+) -> Result<(), AppError> {
+    if !authz::can_read(&mut *conn, user, channel).await? {
+        return Err(AppError::NotFound);
+    }
+    let is_root: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND channel_id = $2 \
+         AND thread_root IS NULL AND call IS NULL)",
+    )
+    .bind(root.as_uuid())
+    .bind(channel.as_uuid())
+    .fetch_one(&mut *conn)
+    .await?;
+    if is_root {
+        Ok(())
+    } else {
+        Err(AppError::NotFound)
+    }
+}
+
+/// `user` follows (`on`) or unfollows the thread under `root` in `channel`. Returns the
+/// new state if it changed.
+pub async fn set_following(
+    pool: &PgPool,
+    user: UserId,
+    channel: ChannelId,
+    root: MessageId,
+    on: bool,
+) -> Result<Option<Changed>, AppError> {
+    let mut conn = pool.acquire().await?;
+    check_thread(&mut conn, user, channel, root).await?;
+    let row: Option<StateRow> = sqlx::query_as(
+        "INSERT INTO thread_follows (user_id, root_id, channel_id, following) \
+         VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (user_id, root_id) DO UPDATE \
+             SET following = EXCLUDED.following, updated_at = now() \
+             WHERE thread_follows.following <> EXCLUDED.following \
+         RETURNING user_id, following, read_seq",
+    )
+    .bind(user.as_uuid())
+    .bind(root.as_uuid())
+    .bind(channel.as_uuid())
+    .bind(on)
+    .fetch_optional(&mut *conn)
+    .await?;
+    row.map(|row| changed(channel, root, row)).transpose()
+}
+
+/// `user` has read the thread under `root` in `channel` up to `seq`: forward only, never
+/// past its last reply, and without following it. Returns the new state if it moved.
+pub async fn mark_read(
+    pool: &PgPool,
+    user: UserId,
+    channel: ChannelId,
+    root: MessageId,
+    seq: Seq,
+) -> Result<Option<Changed>, AppError> {
+    let mut conn = pool.acquire().await?;
+    check_thread(&mut conn, user, channel, root).await?;
+    let row: Option<StateRow> = sqlx::query_as(
+        "INSERT INTO thread_follows (user_id, root_id, channel_id, following, read_seq) \
+         SELECT $1, t.root_id, t.channel_id, false, LEAST($3, t.last_seq) \
+         FROM threads t WHERE t.root_id = $2 \
+         ON CONFLICT (user_id, root_id) DO UPDATE \
+             SET read_seq = EXCLUDED.read_seq, updated_at = now() \
+             WHERE thread_follows.read_seq < EXCLUDED.read_seq \
+         RETURNING user_id, following, read_seq",
+    )
+    .bind(user.as_uuid())
+    .bind(root.as_uuid())
+    .bind(seq.get())
+    .fetch_optional(&mut *conn)
+    .await?;
+    row.map(|row| changed(channel, root, row)).transpose()
+}
+
+/// The threads `user` follows in channels they can read, the most recently active first:
+/// each root with its summary, and how far they've read it.
+pub async fn list(pool: &PgPool, user: UserId) -> Result<Vec<FollowedThreadDto>, AppError> {
+    let mut conn = pool.acquire().await?;
+    let followed: Vec<(Uuid, i64)> = sqlx::query_as(concat!(
+        "SELECT f.root_id, f.read_seq FROM thread_follows f \
+         JOIN threads t ON t.root_id = f.root_id JOIN channels c ON c.id = f.channel_id \
+         WHERE f.user_id = $1 AND f.following AND ",
+        readable_predicate!("$1"),
+        " ORDER BY t.last_reply_at DESC, f.root_id LIMIT $2"
+    ))
+    .bind(user.as_uuid())
+    .bind(MAX_FOLLOWED_LISTED as i64)
+    .fetch_all(&mut *conn)
+    .await?;
+    let ids: Vec<Uuid> = followed.iter().map(|(id, _)| *id).collect();
+    let rows: Vec<MessageRow> = sqlx::query_as(concat!(select_messages!(), "WHERE m.id = ANY($1)"))
+        .bind(&ids)
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut roots = Vec::with_capacity(rows.len());
+    for row in rows {
+        roots.push(row.into_dto()?);
+    }
+    crate::threads::attach(&mut conn, &mut roots).await?;
+    let mut by_id: HashMap<MessageId, _> = roots.into_iter().map(|m| (m.id, m)).collect();
+    followed
+        .into_iter()
+        .filter_map(|(id, read)| Some((by_id.remove(&MessageId::from_uuid(id))?, read)))
+        .map(|(root, read)| {
+            Ok(FollowedThreadDto {
+                root,
+                read_seq: Seq::try_from(read).map_err(|e| AppError::Internal(e.into()))?,
+            })
+        })
+        .collect()
+}

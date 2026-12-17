@@ -8,7 +8,7 @@ use yapp_domain::{
     ChannelId, InteractionId, MessageId, Presence, ReactionEmoji, Seq, Status, UserId, WorkspaceId,
 };
 
-use crate::http::{MessageDto, ReactionDto, ThreadDto, UserDto, VoiceStateDto};
+use crate::http::{MessageDto, ReactionDto, ThreadDto, ThreadStateDto, UserDto, VoiceStateDto};
 use crate::interactions::EphemeralMessage;
 use crate::polls::PollChange;
 
@@ -186,6 +186,10 @@ pub enum ServerFrame {
     /// A thread's summary changed (`threads.v1`): keep it if its `rev` is newer.
     #[serde(rename = "thread.updated")]
     ThreadUpdated { thread: ThreadDto },
+    /// Your following or read mark in a thread changed (`threads.v1`). Sent only to your
+    /// own connections.
+    #[serde(rename = "thread.state")]
+    ThreadState(ThreadStateDto),
     /// A bot answered your interaction (M3 slice 5): stop waiting for it. Sent only to
     /// your own connections.
     #[serde(rename = "interaction.answered")]
@@ -317,6 +321,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "thread.reply",
     "thread.reply_updated",
     "thread.updated",
+    "thread.state",
     "interaction.answered",
     "message.ephemeral",
     "widgets.changed",

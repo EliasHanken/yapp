@@ -21,15 +21,16 @@ use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanRequest, ChangePasswordRequest,
     CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
     CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse, CustomEmojiDto,
-    CustomEmojiListResponse, EditMessageRequest, GifChange, GifChoice, GifPageDto, HistoryResponse,
-    JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse,
-    ListBansResponse, ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse,
-    ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
-    LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MessageDto, OpenDirectRequest,
-    OpenDirectResponse, PinsResponse, PostMessageRequest, ProfileDto, RateLimitHitDto,
-    RateLimitHitsResponse, RateLimitKind, ReactionsResponse, RegisterRequest, SavedResponse,
-    SearchResponse, SendGifRequest, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
-    StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest,
+    CustomEmojiListResponse, EditMessageRequest, FollowedThreadsResponse, GifChange, GifChoice,
+    GifPageDto, HistoryResponse, JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest,
+    JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse, ListChannelMembersResponse,
+    ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
+    ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto,
+    MessageDto, OpenDirectRequest, OpenDirectResponse, PinsResponse, PostMessageRequest,
+    ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind, ReactionsResponse,
+    RegisterRequest, SavedResponse, SearchResponse, SendGifRequest, SetActivityRequest,
+    SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse, ThreadPageResponse,
+    UpdateProfileRequest, UpdateVoiceRequest,
 };
 use yapp_protocol::share::StartShareRequest;
 
@@ -1230,6 +1231,68 @@ pub async fn history(
 }
 
 /// `GET /v1/channels/{id}/threads/{root}/messages`: a page of a thread (ADR-0015).
+/// `PUT /v1/channels/{id}/threads/{root}/follow`: follow the thread (ADR-0015).
+pub async fn follow_thread(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, root)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    set_following(&state, &session, &channel, &root, true).await
+}
+
+/// `DELETE /v1/channels/{id}/threads/{root}/follow`: stop following it, until you reply
+/// in it or are mentioned there again.
+pub async fn unfollow_thread(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, root)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    set_following(&state, &session, &channel, &root, false).await
+}
+
+async fn set_following(
+    state: &AppState,
+    session: &AuthedSession,
+    channel: &str,
+    root: &str,
+    on: bool,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(channel)?;
+    let root = parse_id::<MessageId>(root)?;
+    let changed =
+        crate::thread_follows::set_following(&state.pool, session.user.id, channel, root, on)
+            .await?;
+    crate::chat::publish_thread_states(state, changed.as_slice());
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /v1/channels/{id}/threads/{root}/read`: you've read the thread up to `seq` (a
+/// thread seq). Forward only, never past its last reply; your other devices hear of it.
+pub async fn mark_thread_read(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, root)): Path<(String, String)>,
+    body: Result<Json<MarkReadRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let root = parse_id::<MessageId>(&root)?;
+    let Json(req) = body.map_err(json_error)?;
+    let changed =
+        crate::thread_follows::mark_read(&state.pool, session.user.id, channel, root, req.seq)
+            .await?;
+    crate::chat::publish_thread_states(&state, changed.as_slice());
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /v1/account/threads`: the threads you follow and can read.
+pub async fn followed_threads(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<FollowedThreadsResponse>, AppError> {
+    let threads = crate::thread_follows::list(&state.pool, session.user.id).await?;
+    Ok(Json(FollowedThreadsResponse { threads }))
+}
+
 pub async fn thread_page(
     State(state): State<AppState>,
     session: AuthedSession,

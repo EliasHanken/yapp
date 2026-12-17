@@ -26,7 +26,9 @@ pub use ids::{
     ScheduledMessageId, SessionId, StickerId, UserId, WorkspaceId,
 };
 pub use known::Known;
-pub use mention::{mention_at, mention_being_typed, mention_spans, mentions};
+pub use mention::{
+    MAX_MENTIONED, mention_at, mention_being_typed, mention_spans, mentioned_names, mentions,
+};
 pub use model::{
     ChannelKind, ChannelMedium, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DIRECT_MEMBERS,
     MAX_VOICE_PARTICIPANTS, Message, Role, Seq, SeqError,

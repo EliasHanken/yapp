@@ -151,4 +151,13 @@ feature negotiation.
   following comes with slice 6). Those are queued when their summary arrives and when a
   connection starts, not scanned for; the hole filler takes a few per tick, the shown
   one first, and backs off from failures. Others stay behind until opened.
-- Following, per-thread unread and mentions come in slice 6.
+- Following (slice 6) is one row per person and thread on the server (`thread_follows`:
+  `following`, `read_seq`). Starting a thread (the root's author, on its first reply),
+  replying or being mentioned by someone who can read the channel follows you; unfollowing
+  sticks until you reply or are mentioned again. Read marks move forward only and never
+  past `last_seq`; reading doesn't follow. Changes go as `thread.state` to your own
+  `threads.v1` connections, and `GET /v1/account/threads` lists the threads you follow
+  in channels you can read (the newest 200 by activity), each root with its summary and
+  your read mark. A server with all this says `threads.follow.v1` in `ready.features`;
+  apps call the new endpoints only then. The app side (unread, the Threads list,
+  sounds) comes in slice 6b.

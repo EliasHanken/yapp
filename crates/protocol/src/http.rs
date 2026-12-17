@@ -571,6 +571,39 @@ pub struct ThreadDto {
     pub rev: u64,
 }
 
+/// Your state in one thread (ADR-0015, `threads.v1`): whether you follow it, and how far
+/// you've read it (its `thread_seq`, 0 before any). Starting a thread, replying in it or
+/// being mentioned in it follows you; `PUT`/`DELETE
+/// /v1/channels/{id}/threads/{root}/follow` sets it. Sent as `thread.state` to your own
+/// connections only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadStateDto {
+    pub channel_id: ChannelId,
+    pub root_id: MessageId,
+    pub following: bool,
+    /// Moves forward only, never past the thread's `last_seq`: `PUT
+    /// /v1/channels/{id}/threads/{root}/read` with a [`MarkReadRequest`].
+    pub read_seq: Seq,
+}
+
+/// A thread you follow, in `GET /v1/account/threads`: its root (carrying the summary)
+/// and how far you've read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowedThreadDto {
+    pub root: MessageDto,
+    pub read_seq: Seq,
+}
+
+/// `GET /v1/account/threads`: the threads you follow in channels you can read, the most
+/// recently active first (at most [`MAX_FOLLOWED_LISTED`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowedThreadsResponse {
+    pub threads: Vec<FollowedThreadDto>,
+}
+
+/// The most threads `GET /v1/account/threads` lists.
+pub const MAX_FOLLOWED_LISTED: usize = 200;
+
 /// `GET /v1/channels/{id}/threads/{root}/messages[?before_seq=|after_seq=][&limit=]`: a
 /// page of a thread, ascending by `thread_seq` (at most 100). `root` carries the
 /// thread's summary, if it has replies.
