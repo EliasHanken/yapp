@@ -22,6 +22,9 @@ pub struct OptionForm {
     highlighted: usize,
     /// The person moved the highlight (↑ ↓): Enter and Tab take it.
     chose: bool,
+    /// "Pick a time…" was taken: the focused time pill waits for one typed, its quick
+    /// list closed, until the caret leaves it.
+    picking: bool,
 }
 
 /// Something a pill's list offers: what it shows and what it puts in the pill.
@@ -72,6 +75,7 @@ impl OptionForm {
             focus,
             highlighted: 0,
             chose: false,
+            picking: false,
         }
     }
 
@@ -153,25 +157,29 @@ impl OptionForm {
     pub fn next(&mut self, now: PrimitiveDateTime) {
         self.settle(now);
         self.focus = (self.focus + 1) % self.values.len().max(1);
-        self.highlighted = 0;
-        self.chose = false;
+        self.moved();
     }
 
     /// ⇧Tab: the one before, round to the last.
     pub fn prev(&mut self) {
         let n = self.values.len().max(1);
         self.focus = (self.focus + n - 1) % n;
-        self.highlighted = 0;
-        self.chose = false;
+        self.moved();
     }
 
     /// Put the caret in pill `at`.
     pub fn focus_on(&mut self, at: usize) {
         if at < self.values.len() {
             self.focus = at;
-            self.highlighted = 0;
-            self.chose = false;
+            self.moved();
         }
+    }
+
+    /// The caret is in another pill: its list starts afresh.
+    fn moved(&mut self) {
+        self.highlighted = 0;
+        self.chose = false;
+        self.picking = false;
     }
 
     /// The first required option with nothing in it, by name.
@@ -265,8 +273,9 @@ impl OptionForm {
                     })
                     .collect()
             }
-            // Offered until something is typed: then it's the person's own time.
-            OptionKindDto::Time if typed.is_empty() => QUICK_TIMES
+            // Offered until something is typed (or Pick a time… was taken): then it's
+            // the person's own time.
+            OptionKindDto::Time if typed.is_empty() && !self.picking => QUICK_TIMES
                 .iter()
                 .map(|(label, value)| Candidate {
                     label: (*label).to_owned(),
@@ -317,10 +326,13 @@ impl OptionForm {
         if let Some(value) = self.values.get_mut(self.focus) {
             candidate.value.clone_into(value);
         }
-        self.highlighted = 0;
-        self.chose = false;
         if !candidate.value.is_empty() && self.focus + 1 < self.values.len() {
             self.focus += 1;
+            self.moved();
+        } else {
+            self.highlighted = 0;
+            self.chose = false;
+            self.picking = candidate.value.is_empty();
         }
     }
 }
@@ -457,6 +469,22 @@ mod tests {
         let pick = form.candidates(known).pop().unwrap();
         form.take(&pick);
         assert_eq!(form.focus(), 1, "Pick a time… stays to type one");
+        assert!(
+            form.candidates(known).is_empty(),
+            "its list closes to type a time"
+        );
+        form.type_text("", NOW);
+        assert!(
+            form.candidates(known).is_empty(),
+            "even with the pill cleared"
+        );
+        form.prev();
+        form.next(NOW);
+        assert_eq!(
+            form.candidates(known).len(),
+            4,
+            "back in the pill, offered again"
+        );
 
         let mut form = OptionForm::new(
             vec![
