@@ -368,6 +368,7 @@ mod tests {
             id: m.channel_id,
             label: "# general".into(),
             context: "Acme".into(),
+            kind: crate::search::EntryKind::Channel(crate::icons::Icon::Channel),
         };
         let row = mention_row(&m, Some(&place), &TimeZone::UTC);
         assert_eq!(row.title, "Alice in # general");

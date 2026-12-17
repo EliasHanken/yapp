@@ -458,16 +458,17 @@ impl SettingsPanel {
                 .gap(Theme::space(3))
                 .child(div().child(key))
                 .child(
-                    form::link("talk-key-set", "Change", c.accent_text, &t).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    form::link("talk-key-set", "Change", c.accent_text, &t)
+                        .focusable()
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.voice.capturing_talk_key = true;
                             cx.notify();
-                        },
-                    )),
+                        })),
                 )
                 .when(may_clear, |d| {
                     d.child(
                         form::link("talk-key-clear", "Clear", c.muted, &t)
+                            .focusable()
                             .on_click(cx.listener(|this, _, _, cx| this.clear_talk_key(cx))),
                     )
                 }),

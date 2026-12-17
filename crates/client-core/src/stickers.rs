@@ -4,11 +4,13 @@
 
 use std::path::{Path, PathBuf};
 
-use yapp_domain::{ChannelId, ClientMessageId, StickerId, StickerName, WorkspaceId};
+use yapp_domain::{
+    ChannelId, ClientMessageId, MAX_STICKER_BYTES, StickerId, StickerName, WorkspaceId,
+};
 use yapp_protocol::http::StickerDto;
 
 use crate::client::ClientHandle;
-use crate::error::{ClientError, Result};
+use crate::error::{ClientError, Result, UploadKind};
 use crate::paths::{attachments_dir, keep_file};
 
 /// Whose stickers.
@@ -44,12 +46,26 @@ impl ClientHandle {
         path: &Path,
     ) -> Result<StickerDto> {
         let name = StickerName::parse(name).map_err(|e| ClientError::InvalidName(e.to_string()))?;
+        let too_large = || ClientError::FileTooLarge {
+            what: UploadKind::Sticker,
+            max_bytes: Some(MAX_STICKER_BYTES),
+        };
+        // Refused here, so a picked image that's too big says so at once and costs no
+        // upload.
+        if tokio::fs::metadata(path).await?.len() > MAX_STICKER_BYTES {
+            return Err(too_large());
+        }
         let bytes = tokio::fs::read(path).await?;
-        Ok(self
+        match self
             .shared
             .api
             .add_sticker(&collection.path(), &name, bytes)
-            .await?)
+            .await
+            .map_err(ClientError::from)
+        {
+            Err(ClientError::FileTooLarge { .. }) => Err(too_large()),
+            other => other,
+        }
     }
 
     /// Remove a sticker from `collection`; ones already sent stay.

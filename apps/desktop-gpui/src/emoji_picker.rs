@@ -489,7 +489,7 @@ impl Render for EmojiPicker {
             (false, Shelf::Group(g)) => group_name(g).to_owned(),
         };
         let tabs = (emoji && !searching).then(|| self.render_tabs(cx));
-        let tones = emoji.then(|| self.render_tones(cx));
+        let tones = (emoji && offers_tones(&shown)).then(|| self.render_tones(cx));
         let tone = self.tone;
         let cells = shown.into_iter().enumerate().map(|(i, cell)| {
             let face = match &cell {
@@ -773,6 +773,14 @@ fn first_shelf(recent: usize, custom: bool) -> Shelf {
     }
 }
 
+/// Whether the skin tone choice belongs under `shown`: only when one of them takes a
+/// tone. Smileys, animals, flags and the like have none, so the choice would do nothing.
+fn offers_tones(shown: &[Cell]) -> bool {
+    shown
+        .iter()
+        .any(|cell| matches!(cell, Cell::Standard(e) if e.skin_tones().is_some()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -789,6 +797,30 @@ mod tests {
         assert_eq!(first_shelf(3, true), Shelf::Workspace);
         assert_eq!(first_shelf(ROW, false), Shelf::Recent);
         assert_eq!(first_shelf(40, true), Shelf::Recent);
+    }
+
+    #[test]
+    fn the_skin_tone_choice_shows_only_where_an_emoji_takes_a_tone() {
+        let group = |g| emoji::in_group(g).map(Cell::Standard).collect::<Vec<_>>();
+        assert!(offers_tones(&group(Group::PeopleAndBody)));
+        for g in [
+            Group::SmileysAndEmotion,
+            Group::AnimalsAndNature,
+            Group::FoodAndDrink,
+            Group::TravelAndPlaces,
+            Group::Activities,
+            Group::Objects,
+            Group::Symbols,
+            Group::Flags,
+        ] {
+            assert!(!offers_tones(&group(g)), "{}", group_name(g));
+        }
+        let wave = Cell::Standard(emoji::get("👋").expect("in the table"));
+        let pizza = Cell::Standard(emoji::get("🍕").expect("in the table"));
+        assert!(offers_tones(&[pizza.clone(), wave]), "one is enough");
+        assert!(!offers_tones(&[pizza]));
+        assert!(!offers_tones(&[Cell::Custom("party".into(), None)]));
+        assert!(!offers_tones(&[]), "nothing shown");
     }
 
     #[test]

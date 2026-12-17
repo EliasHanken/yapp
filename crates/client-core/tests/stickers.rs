@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually};
-use yapp_client_core::{ClientError, ClientHandle, ConnectionState, Stickers};
+use yapp_client_core::{ClientError, ClientHandle, ConnectionState, Stickers, UploadKind};
+use yapp_domain::MAX_STICKER_BYTES;
 
 const T: Duration = Duration::from_secs(5);
 
@@ -99,4 +100,29 @@ async fn a_changed_collection_is_announced(pool: PgPool) {
         }
     };
     assert_eq!(tokio::time::timeout(T, told).await.expect("told"), ws);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_sticker_over_the_limit_is_refused_before_sending_and_says_the_limit(pool: PgPool) {
+    let mut env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let big = env.dir.path().join("big.png");
+    let mut bytes = PNG.to_vec();
+    bytes.resize(1_600 * 1024, 0);
+    std::fs::write(&big, bytes).unwrap();
+    // With the server gone, only the client can refuse it.
+    env.stop_server().await;
+    let refused = alice.add_sticker(Stickers::Mine, "Big", &big).await;
+    assert!(matches!(
+        refused,
+        Err(ClientError::FileTooLarge {
+            what: UploadKind::Sticker,
+            max_bytes: Some(MAX_STICKER_BYTES),
+        })
+    ));
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "stickers can be up to 512 KB"
+    );
 }

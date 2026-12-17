@@ -33,7 +33,7 @@ use crate::new_direct::{NewDirectDialog, NewDirectEvent};
 use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
 use crate::palette::Command;
 use crate::people::conversation_name;
-use crate::search::{ChannelEntry, SearchEvent, SearchOverlay, Target};
+use crate::search::{ChannelEntry, EntryKind, SearchEvent, SearchOverlay, Target};
 use crate::selectable_text::SelectEvent;
 use crate::selection::{TextPoint, TextSelection};
 use crate::settings::{SettingsEvent, SettingsPanel};
@@ -1199,6 +1199,11 @@ impl Shell {
                     this.close_modal(window, cx);
                     this.channels_changed(cx);
                 }
+                MembersEvent::OpenDirect(channel) => {
+                    this.close_modal(window, cx);
+                    this.reload_workspaces();
+                    this.select_channel(*channel, cx);
+                }
             },
         );
         self.open_modal(ModalKind::Members, panel, sub, window, cx);
@@ -1240,6 +1245,7 @@ impl Shell {
             id: d.id,
             label: conversation_name(&d.others),
             context: "Direct message".into(),
+            kind: EntryKind::Conversation(d.others.clone()),
         });
         self.workspaces
             .iter()
@@ -1248,6 +1254,7 @@ impl Shell {
                     id: c.id,
                     label: voice::prose_name(c),
                     context: w.name.clone(),
+                    kind: EntryKind::Channel(voice::channel_icon(c)),
                 })
             })
             .chain(directs)

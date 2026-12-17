@@ -67,6 +67,7 @@ mod new_item;
 mod notifications;
 mod palette;
 mod people;
+mod person_menu;
 mod pins;
 mod poll_card;
 mod popover;
