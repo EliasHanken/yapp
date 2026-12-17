@@ -230,6 +230,18 @@ impl Manifest {
         read::manifest(&table)
     }
 
+    /// Read a manifest as stored (canonical JSON), perhaps by a newer server: what this
+    /// version can't read is left out rather than refused, and returned with it, so one
+    /// newer field never makes an app unreadable. Uploads go through
+    /// [`Self::from_toml`], which refuses all of it. Fails only without its identity
+    /// (format, id, name, version, host API).
+    pub fn from_stored_json(text: &str) -> Result<(Self, Vec<FieldError>), ManifestErrors> {
+        let table = parse_text(text, |t| {
+            serde_json::from_str::<toml::Table>(t).map_err(|e| e.to_string())
+        })?;
+        read::stored(&table)
+    }
+
     /// The manifest as canonical JSON: fields in a fixed order, scopes and events sorted,
     /// defaults and empty lists left out, no whitespace. Equal manifests give equal text.
     pub fn to_canonical_json(&self) -> String {

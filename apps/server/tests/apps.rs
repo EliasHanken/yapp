@@ -777,3 +777,62 @@ async fn an_upgrade_asking_for_more_waits_for_approval_and_keeps_the_old_scopes(
     let r = c.approve(&alice, id, "2.0.0", &more).await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
 }
+
+/// Make `app`'s stored `version` look written by a newer server: a scope, an event and a
+/// field this one doesn't know.
+async fn from_a_newer_server(c: &Ctx, app: AppId, version: &str) {
+    sqlx::query(
+        "UPDATE app_versions SET manifest = (manifest::jsonb
+             || jsonb_build_object('scopes', (manifest::jsonb -> 'scopes') || '[\"teleport\"]',
+                                   'events', '[\"message.later\"]'::jsonb,
+                                   'newer', true))::text
+         WHERE app_id = $1 AND version = $2",
+    )
+    .bind(app.as_uuid())
+    .bind(version)
+    .execute(&c.pool)
+    .await
+    .unwrap();
+}
+
+/// A version stored by a newer server (read after a rollback) may ask for scopes or
+/// events this one doesn't know. It's still listed, and an app already on it can be
+/// switched off and removed, but nobody can install or approve it: they'd be approving
+/// what they can't see.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_version_from_a_newer_server_is_listed_but_never_approved(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let app = c.registered(&bob).await.app.id;
+    let installed = c.installed(&alice, c.s.ws_a, app).await;
+    let id = installed.installation.id;
+    let more = ["members:read", "messages:read", "messages:write"];
+    let r = c.upload(&bob, app, &manifest("2.0.0", &more)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    from_a_newer_server(&c, app, "2.0.0").await;
+
+    let pending = c.installation(&alice, id).await.pending_upgrade;
+    assert_eq!(pending.expect("listed").version, "2.0.0");
+    let summary = format!("/v1/workspaces/{}/apps/summary", c.s.ws_a);
+    assert_eq!(c.get(&alice, &summary).await.status(), StatusCode::OK);
+    let r = c.approve(&alice, id, "2.0.0", &more).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST, "not approved unseen");
+    assert_eq!(c.installation(&alice, id).await.version, "1.0.0");
+
+    // The installed version too: still listed, switched off, and removed.
+    from_a_newer_server(&c, app, "1.0.0").await;
+    assert_eq!(c.installation(&alice, id).await.version, "1.0.0");
+    assert_eq!(c.act(&alice, id, "disable").await.status(), StatusCode::OK);
+    let r = c
+        .http
+        .delete(c.url(&format!("/v1/installations/{id}")))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+
+    // Not installed anew either.
+    let r = c.install(&alice, c.s.ws_a, app, "2.0.0", &more).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST, "not installed unseen");
+}

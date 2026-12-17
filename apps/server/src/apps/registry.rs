@@ -31,10 +31,58 @@ fn parse(toml: &str) -> Result<Manifest, AppError> {
     Manifest::from_toml(toml).map_err(|e| AppError::InvalidManifest(e.to_string()))
 }
 
-/// Read a stored manifest: it was valid when stored, so a failure is the server's.
+/// Read a stored manifest to decide on it (install, approve an upgrade): all of it, or
+/// not at all. It was valid when stored, but maybe by a newer server (read after a
+/// rollback): if this one can't read all of it, it's refused, as nobody may approve
+/// scopes or events they can't be shown.
 pub(crate) fn stored(json: &str) -> Result<Manifest, AppError> {
-    Manifest::from_json(json)
+    let (manifest, left_out) = read_stored(json)?;
+    if !left_out.is_empty() {
+        warn_left_out(&manifest, &left_out);
+        return Err(AppError::InvalidRequest(
+            "this app needs a newer server".into(),
+        ));
+    }
+    Ok(manifest)
+}
+
+/// Read a stored manifest to show it or what it offers (lists of apps, commands and
+/// widgets; names in the audit log): what this server can't read is left out, and
+/// logged, so one newer field never makes the app, or a list it's in, unreadable.
+/// Leaving out only ever narrows: an unknown scope grants nothing. Fails only without
+/// its identity, which is the server's fault.
+pub(crate) fn shown(json: &str) -> Result<Manifest, AppError> {
+    let (manifest, left_out) = read_stored(json)?;
+    if !left_out.is_empty() {
+        warn_left_out(&manifest, &left_out);
+    }
+    Ok(manifest)
+}
+
+fn read_stored(json: &str) -> Result<(Manifest, Vec<yapp_app_manifest::FieldError>), AppError> {
+    Manifest::from_stored_json(json)
         .map_err(|e| AppError::Internal(anyhow::anyhow!("a stored manifest no longer reads: {e}")))
+}
+
+fn warn_left_out(manifest: &Manifest, left_out: &[yapp_app_manifest::FieldError]) {
+    let parts: Vec<String> = left_out.iter().map(ToString::to_string).collect();
+    tracing::warn!(
+        app = %manifest.id(),
+        left_out = %parts.join("; "),
+        "a stored manifest has parts this server can't read"
+    );
+}
+
+/// `rows` read with `read`, leaving out (and logging) any that fail: one app whose
+/// stored manifest doesn't read never takes a whole list down.
+pub(crate) fn readable<R, T>(rows: Vec<R>, read: impl Fn(R) -> Result<T, AppError>) -> Vec<T> {
+    rows.into_iter()
+        .filter_map(|row| {
+            read(row)
+                .inspect_err(|e| tracing::warn!(error = %e, "an app left out of a list"))
+                .ok()
+        })
+        .collect()
 }
 
 /// Canonical JSON as the value sent to apps.

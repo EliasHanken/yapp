@@ -15,7 +15,7 @@ use yapp_protocol::apps::{
 use yapp_protocol::http::AuditAction;
 
 use crate::apps::outbox;
-use crate::apps::registry::{manifest_value, stored};
+use crate::apps::registry::{manifest_value, shown, stored};
 use crate::apps::rules::{self, Upgrade};
 use crate::auth::{random_token, token_hash};
 use crate::error::AppError;
@@ -357,7 +357,7 @@ pub async fn set_enabled(
         } else {
             AuditAction::AppDisabled
         };
-        let name = stored(&row.manifest)?.name().to_owned();
+        let name = shown(&row.manifest)?.name().to_owned();
         let workspace = WorkspaceId::from_uuid(row.workspace_id);
         moderation::record(
             &mut tx,
@@ -382,7 +382,7 @@ pub async fn rotate_token(
     let mut tx = pool.begin().await?;
     let row = managed(&mut tx, actor, installation).await?;
     let token = set_token(&mut tx, installation).await?;
-    let name = stored(&row.manifest)?.name().to_owned();
+    let name = shown(&row.manifest)?.name().to_owned();
     let workspace = WorkspaceId::from_uuid(row.workspace_id);
     let bot = Some(UserId::from_uuid(row.bot_id));
     moderation::record(
@@ -417,7 +417,7 @@ pub async fn uninstall(
         .execute(&mut *tx)
         .await?;
     workspaces::remove_in(&mut tx, actor, workspace, bot).await?;
-    let name = stored(&row.manifest)?.name().to_owned();
+    let name = shown(&row.manifest)?.name().to_owned();
     moderation::record(
         &mut tx,
         workspace,

@@ -29,8 +29,27 @@ const TOP: [&str; 12] = [
     "limits",
 ];
 
+/// The fields a manifest can't be read without, even as stored.
+const IDENTITY: [&str; 5] = ["manifest", "id", "name", "version", "host_api"];
+
+/// Read a manifest as uploaded: every problem refuses it.
 pub(crate) fn manifest(table: &Table) -> Result<Manifest, ManifestErrors> {
-    let mut r = Reader::default();
+    read(table, false).map(|(m, _)| m)
+}
+
+/// Read a manifest as stored, which may be from a newer version (after a rollback): what
+/// this version can't read is left out (unknown fields ignored; a command, widget or
+/// config field it can't read skipped whole; unknown scopes and events grant nothing)
+/// and listed. Only a manifest without its identity fails.
+pub(crate) fn stored(table: &Table) -> Result<(Manifest, Vec<FieldError>), ManifestErrors> {
+    read(table, true)
+}
+
+fn read(table: &Table, lenient: bool) -> Result<(Manifest, Vec<FieldError>), ManifestErrors> {
+    let mut r = Reader {
+        lenient,
+        ..Reader::default()
+    };
     r.known(table, "", &TOP);
 
     if let Some(format) = r.integer(table, "", "manifest", true)
@@ -74,10 +93,16 @@ pub(crate) fn manifest(table: &Table) -> Result<Manifest, ManifestErrors> {
     let config = r.config(table);
     let limits = r.limits(table);
 
+    if lenient {
+        let (fatal, rest): (Vec<_>, Vec<_>) =
+            (r.errors.drain(..)).partition(|e| IDENTITY.contains(&e.field.as_str()));
+        r.errors = fatal;
+        r.left_out.extend(rest);
+    }
     if r.errors.is_empty()
         && let (Some(id), Some(name), Some(version), Some(host_api)) = (id, name, version, host_api)
     {
-        return Ok(Manifest {
+        let manifest = Manifest {
             id,
             name,
             version,
@@ -89,7 +114,8 @@ pub(crate) fn manifest(table: &Table) -> Result<Manifest, ManifestErrors> {
             widgets,
             config,
             limits,
-        });
+        };
+        return Ok((manifest, r.left_out));
     }
     Err(ManifestErrors::new(r.errors))
 }
@@ -145,6 +171,10 @@ fn shown(text: &str) -> String {
 #[derive(Default)]
 struct Reader {
     errors: Vec<FieldError>,
+    /// Reading as stored: what can't be read is left out rather than refused.
+    lenient: bool,
+    /// What was left out, reading as stored.
+    left_out: Vec<FieldError>,
 }
 
 impl Reader {
@@ -152,13 +182,29 @@ impl Reader {
         self.errors.push(FieldError::new(field, problem));
     }
 
-    /// Refuse every key `table` has beyond `keys`.
+    /// Refuse every key `table` has beyond `keys` (as stored: ignore it, and say so).
     fn known(&mut self, table: &Table, prefix: &str, keys: &[&str]) {
         for key in table.keys() {
             if !keys.contains(&key.as_str()) {
-                self.fail(&at(prefix, &shown(key)), Problem::UnknownField);
+                let unknown = FieldError::new(&at(prefix, &shown(key)), Problem::UnknownField);
+                match self.lenient {
+                    true => self.left_out.push(unknown),
+                    false => self.errors.push(unknown),
+                }
             }
         }
+    }
+
+    /// As stored, an entry of a list (a command, a widget, a config field) with problems
+    /// since `mark` is left out whole: they're moved to what was left out. Returns
+    /// whether to skip it.
+    fn skip_unread(&mut self, mark: usize) -> bool {
+        if !self.lenient || self.errors.len() == mark {
+            return false;
+        }
+        let problems: Vec<FieldError> = self.errors.drain(mark..).collect();
+        self.left_out.extend(problems);
+        true
     }
 
     fn value<'t>(
@@ -352,6 +398,7 @@ impl Reader {
         let mut seen = HashSet::new();
         let mut commands = Vec::new();
         for (path, t) in self.tables(table, "commands", bounds::COMMANDS) {
+            let mark = self.errors.len();
             self.known(t, &path, &["name", "description", "usage", "options"]);
             let name = self.parsed(t, &path, "name", bounds::KEY_CHARS, named(check_name));
             self.unique(&mut seen, &path, "name", &name);
@@ -364,6 +411,9 @@ impl Reader {
             );
             let usage = self.text(t, &path, "usage", bounds::USAGE_CHARS, false);
             let options = self.options(t, &path);
+            if self.skip_unread(mark) {
+                continue;
+            }
             if let (Some(name), Some(description)) = (name, description) {
                 commands.push(Command {
                     name,
@@ -493,6 +543,7 @@ impl Reader {
         let mut seen = HashSet::new();
         let mut widgets = Vec::new();
         for (path, t) in self.tables(table, "widgets", bounds::WIDGETS) {
+            let mark = self.errors.len();
             self.known(t, &path, &["id", "slot", "title"]);
             let id = self.parsed(t, &path, "id", bounds::KEY_CHARS, named(check_name));
             self.unique(&mut seen, &path, "id", &id);
@@ -500,6 +551,9 @@ impl Reader {
                 WidgetSlot::parse(s).ok_or(Problem::Invalid("must be `channel.details`"))
             });
             let title = self.text(t, &path, "title", bounds::TITLE_CHARS, true);
+            if self.skip_unread(mark) {
+                continue;
+            }
             if let (Some(id), Some(slot), Some(title)) = (id, slot, title) {
                 widgets.push(Widget { id, slot, title });
             }
@@ -511,6 +565,7 @@ impl Reader {
         let mut seen = HashSet::new();
         let mut fields = Vec::new();
         for (path, t) in self.tables(table, "config", bounds::CONFIG_FIELDS) {
+            let mark = self.errors.len();
             self.known(t, &path, &["key", "label", "type", "required"]);
             let key = self.parsed(t, &path, "key", bounds::KEY_CHARS, named(check_key));
             self.unique(&mut seen, &path, "key", &key);
@@ -520,6 +575,9 @@ impl Reader {
                     .ok_or(Problem::Invalid("must be `string`, `integer` or `boolean`"))
             });
             let required = self.boolean(t, &path, "required").unwrap_or(false);
+            if self.skip_unread(mark) {
+                continue;
+            }
             if let (Some(key), Some(label), Some(kind)) = (key, label, kind) {
                 fields.push(ConfigField {
                     key,

@@ -624,3 +624,49 @@ options = [
         )]
     );
 }
+
+/// A manifest stored by a newer server (after a rollback, say) may have fields and kinds
+/// this one doesn't know. Read as stored, it keeps everything it can read and says what
+/// it left out; an upload is still refused for the same.
+#[test]
+fn a_stored_manifest_keeps_what_this_version_can_read() {
+    let json = concat!(
+        r#"{"manifest":1,"id":"com.example.poll","name":"Poll","version":"1.2.0","#,
+        r#""host_api":"^1","newer":true,"#,
+        r#""scopes":["commands","widgets","teleport"],"events":["message.later"],"#,
+        r#""commands":[{"name":"poll","description":"Start a poll","later":1},"#,
+        r#"{"name":"zap","description":"Zap","options":[{"name":"x","kind":"hologram"}]}],"#,
+        r#""widgets":[{"id":"current-poll","slot":"channel.side","title":"Poll"}]}"#
+    );
+    assert!(Manifest::from_json(json).is_err(), "strict as uploaded");
+
+    let (m, left_out) = Manifest::from_stored_json(json).expect("reads as stored");
+    let names: Vec<&str> = m.commands().iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["poll"], "the command it can't read is left out");
+    assert!(
+        m.widgets().is_empty(),
+        "a widget for a slot it doesn't know too"
+    );
+    let scopes: Vec<&str> = m.scopes().iter().map(|s| s.as_str()).collect();
+    assert_eq!(
+        scopes,
+        ["commands", "widgets"],
+        "an unknown scope grants nothing"
+    );
+    assert!(m.events().is_empty());
+    let fields: Vec<&str> = left_out.iter().map(|e| e.field.as_str()).collect();
+    for field in [
+        "newer",
+        "commands[0].later",
+        "commands[1].options[0].kind",
+        "scopes[2]",
+    ] {
+        assert!(fields.contains(&field), "{field} in {fields:?}");
+    }
+
+    let broken = r#"{"manifest":1,"name":"Poll","version":"1.2.0","host_api":"^1"}"#;
+    assert!(
+        Manifest::from_stored_json(broken).is_err(),
+        "without an id it's not one"
+    );
+}
