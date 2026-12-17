@@ -648,8 +648,8 @@ impl Shell {
             EmojiTarget::Composer(ComposeTarget::Channel) => {
                 (self.sticker_shelves(cx), self.gif_shelf(cx))
             }
-            // A thread's composer sends text only, for now (ADR-0015).
-            EmojiTarget::Composer(ComposeTarget::Thread) => (None, None),
+            // A sticker goes into the channel at once; a thread's draft takes GIFs.
+            EmojiTarget::Composer(ComposeTarget::Thread) => (None, self.gif_shelf(cx)),
             // An edit can't turn a message into a sticker.
             EmojiTarget::Edit => (None, self.gif_shelf(cx)),
             EmojiTarget::Reaction { .. } => (None, None),
@@ -685,7 +685,11 @@ impl Shell {
                     EmojiEvent::Sticker(sticker) => this.send_sticker(sticker.clone(), cx),
                     EmojiEvent::Gif { gif, query } => match target {
                         EmojiTarget::Edit => this.edit_gif_picked(gif.clone(), query.clone(), cx),
-                        _ => this.put_gif_in_draft(gif.clone(), query.clone(), cx),
+                        EmojiTarget::Composer(into) => {
+                            this.put_gif_in_draft(into, gif.clone(), query.clone(), cx)
+                        }
+                        // A reaction's picker offers no GIFs.
+                        EmojiTarget::Reaction { .. } => {}
                     },
                     EmojiEvent::Dismiss => {}
                 }

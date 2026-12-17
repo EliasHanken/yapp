@@ -105,6 +105,14 @@ impl Timeline {
             Timeline::Channel(channel) | Timeline::Thread { channel, .. } => channel,
         }
     }
+
+    /// The message whose thread this is, if it's a thread.
+    pub fn thread_root(&self) -> Option<MessageId> {
+        match *self {
+            Timeline::Channel(_) => None,
+            Timeline::Thread { root, .. } => Some(root),
+        }
+    }
 }
 
 /// The queries a view runs, for its kind of timeline. `?1` is the channel's id or the

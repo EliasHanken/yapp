@@ -8,6 +8,7 @@ use std::rc::Rc;
 use gpui::{Context, Window};
 use time::{OffsetDateTime, PrimitiveDateTime};
 use yapp_client_core::SendOptions;
+use yapp_client_core::cache::Timeline;
 use yapp_client_core::scheduled::form::{edit_scheduled_form, later_text, send_later_form};
 use yapp_client_core::scheduled::when::describe;
 use yapp_domain::{ChannelId, MessageBody, ScheduledMessageId};
@@ -90,7 +91,7 @@ impl Shell {
     /// Why the draft in `channel` can't be sent later, if it can't: only text can.
     fn why_not_later(&self, channel: ChannelId) -> Option<&'static str> {
         let carries = !self.composer.model().attachments().is_empty()
-            || self.draft_gifs.get(channel).is_some();
+            || self.draft_gifs.get(Timeline::Channel(channel)).is_some();
         carries.then_some("Files and GIFs go at once: only text can be sent later")
     }
 

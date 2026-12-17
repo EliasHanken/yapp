@@ -254,6 +254,23 @@ impl Composer {
         // The text that comes back names its command, if it has one.
         self.command = None;
     }
+
+    /// A composer for `timeline` opening again (a thread's, ADR-0015): with the draft
+    /// kept for it, taken out of `drafts`.
+    pub fn resumed(drafts: &mut Drafts, timeline: Timeline) -> Composer {
+        let draft = drafts.take(timeline);
+        Composer {
+            cursor: draft.text.len(),
+            draft,
+            ..Composer::default()
+        }
+    }
+
+    /// The composer for `timeline` closes (its thread does): its draft is kept in
+    /// `drafts` for when it opens again.
+    pub fn park(self, drafts: &mut Drafts, timeline: Timeline) {
+        drafts.put(timeline, self.draft);
+    }
 }
 
 /// The drafts of the places you're not writing in now.
@@ -511,6 +528,34 @@ mod tests {
             Some("in the thread")
         );
         assert_eq!(drafts.get(b), None, "an empty draft isn't kept");
+    }
+
+    #[test]
+    fn a_closed_threads_draft_comes_back_when_it_opens_again() {
+        let thread = Timeline::Thread {
+            channel: ChannelId::new(),
+            root: MessageId::new(),
+        };
+        let mut drafts = Drafts::default();
+        let mut composer = Composer::resumed(&mut drafts, thread);
+        assert_eq!(composer.attachments(), [], "nothing kept yet");
+        let file = Attachment {
+            path: "/tmp/route.gpx".into(),
+            name: "route.gpx".into(),
+            bytes: 10,
+            image: false,
+        };
+        composer.attach(file.clone(), 10);
+        let reply = reply_to("Markus");
+        composer.set_chip(Some(reply.clone()));
+        composer.park(&mut drafts, thread);
+
+        let back = Composer::resumed(&mut drafts, thread);
+        assert_eq!(back.attachments(), [file]);
+        assert_eq!(back.chip(), Some(&reply));
+        assert_eq!(drafts.get(thread), None, "taken out, not copied");
+        Composer::default().park(&mut drafts, thread);
+        assert_eq!(drafts.get(thread), None, "an empty draft isn't kept");
     }
 
     #[test]

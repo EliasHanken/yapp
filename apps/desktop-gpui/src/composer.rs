@@ -14,8 +14,7 @@ use yapp_client_core::SendOptions;
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::commands::{OptionForm, PickedCommand, command_text};
 use yapp_client_core::composer::{Chip, ChipMessage, Composer, Suggesting};
-use yapp_client_core::gifs::GifMessage;
-use yapp_domain::{ChannelId, InstallationId, MessageBody, MessageId};
+use yapp_domain::{InstallationId, MessageBody, MessageId};
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -286,46 +285,74 @@ impl Shell {
         }
     }
 
+    /// Whether a draft with files or a GIF is on its way from `target`'s composer.
+    pub(crate) fn is_sending(&self, target: ComposeTarget) -> bool {
+        self.timeline_of(target)
+            .is_some_and(|timeline| self.sending.contains(&timeline))
+    }
+
+    /// The composer showing `timeline`'s draft now, if one does.
+    fn composer_showing(&self, timeline: Timeline) -> Option<ComposeTarget> {
+        [ComposeTarget::Channel, ComposeTarget::Thread]
+            .into_iter()
+            .find(|&target| self.timeline_of(target) == Some(timeline))
+    }
+
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.submit_as(false, window, cx)
+        self.submit_in(ComposeTarget::Channel, false, window, cx)
     }
 
     /// [`Self::submit`], without notifying anyone when `silent` (#165).
     pub(crate) fn submit_as(&mut self, silent: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(channel) = self.channel else {
+        self.submit_in(ComposeTarget::Channel, silent, window, cx)
+    }
+
+    /// Send `target`'s draft where it writes (the channel, or the thread): text alone is
+    /// queued; with files or a GIF it goes at once.
+    pub(crate) fn submit_in(
+        &mut self,
+        target: ComposeTarget,
+        silent: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(timeline), Some(composer)) = (self.timeline_of(target), self.composer(target))
+        else {
             return;
         };
-        if self.composer.model().form().is_some() {
-            return self.submit_form(ComposeTarget::Channel, window, cx);
+        if composer.model().form().is_some() {
+            return self.submit_form(target, window, cx);
         }
-        let draft = self.composer.draft_text(cx);
-        let Some(text) = self.command_or_message(ComposeTarget::Channel, &draft, window, cx) else {
+        let draft = composer.draft_text(cx);
+        let Some(text) = self.command_or_message(target, &draft, window, cx) else {
             return;
         };
-        let gif = self.draft_gifs.get(channel).cloned();
-        let files = self.composer.model().attachments().len();
+        let gif = self.draft_gifs.get(timeline).cloned();
+        let files = self
+            .composer(target)
+            .map_or(0, |c| c.model().attachments().len());
         match sending(&text, files, gif.is_some()) {
             // Asked for by name (Send silently), so say why nothing happened.
             Sending::Nothing if silent => {
-                self.show_problem("Write a message first, then send it silently");
+                self.show_problem_in(target, "Write a message first, then send it silently");
                 cx.notify();
             }
             Sending::Nothing => {}
-            Sending::Queued => self.queue_text(channel, text, silent, window, cx),
+            Sending::Queued => self.queue_text(target, timeline, text, silent, window, cx),
             Sending::Now => {
                 // Check the text first, so a bad draft costs no upload.
                 if let Err(e) = MessageBody::parse_optional(&text) {
-                    self.show_problem(format!("Can't send: {e}"));
+                    self.show_problem_in(target, format!("Can't send: {e}"));
                     cx.notify();
                     return;
                 }
                 // A file the server is known to refuse: said before any upload starts.
-                if let Some(why) = self.draft_too_large() {
-                    self.show_problem(format!("Not sent: {why}"));
+                if let Some(why) = self.draft_too_large(target) {
+                    self.show_problem_in(target, format!("Not sent: {why}"));
                     cx.notify();
                     return;
                 }
-                self.send_now(channel, text, gif, silent, window, cx);
+                self.send_now(target, timeline, text, gif, silent, window, cx);
             }
         }
     }
@@ -333,7 +360,8 @@ impl Shell {
     /// Text alone: into the outbox, and the composer empties at once.
     fn queue_text(
         &mut self,
-        channel: ChannelId,
+        target: ComposeTarget,
+        timeline: Timeline,
         text: String,
         silent: bool,
         window: &mut Window,
@@ -341,45 +369,41 @@ impl Shell {
     ) {
         // Validate before clearing, so a rejected draft stays editable.
         if let Err(e) = MessageBody::parse(&text) {
-            self.show_problem(format!("Can't send: {e}"));
+            self.show_problem_in(target, format!("Can't send: {e}"));
             cx.notify();
             return;
         }
-        self.drop_problem();
-        self.composer.input.update(cx, |c, cx| c.clear(window, cx));
-        let client = self.client.clone();
-        let replying_to = self.composer.take_reply();
-        let reply_to = replying_to.as_ref().map(|r| r.id);
+        self.drop_problem_in(target);
+        let Some(composer) = self.composer_mut(target) else {
+            return;
+        };
+        composer.input.update(cx, |c, cx| c.clear(window, cx));
+        let replying_to = composer.take_reply();
         let options = SendOptions {
-            reply_to,
-            thread_root: None,
+            reply_to: replying_to.as_ref().map(|r| r.id),
+            thread_root: timeline.thread_root(),
             silent,
         };
+        let client = self.client.clone();
+        let channel = timeline.channel();
         let job = self
             .rt
             .spawn(async move { client.send_with(channel, &text, Vec::new(), options).await });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
-                let failed = match result {
-                    Ok(Ok(_)) => false,
-                    Ok(Err(e)) => {
-                        s.show_failure(Some("Not queued"), &e, cx);
-                        true
-                    }
-                    Err(e) => {
-                        s.show_problem(format!("Not queued: {e}"));
-                        true
-                    }
-                };
-                if failed {
-                    // Keep answering, unless another reply was begun or the channel
-                    // changed meanwhile (a reply answers a message in its own channel).
-                    if s.channel == Some(channel) {
-                        s.composer.reply_again(replying_to);
-                    }
-                    cx.notify();
+                match result {
+                    Ok(Ok(_)) => return,
+                    Ok(Err(e)) => s.show_failure_in(target, "Not queued", &e, cx),
+                    Err(e) => s.show_problem_in(target, format!("Not queued: {e}")),
                 }
+                // Keep answering, unless another reply was begun or the composer moved
+                // on meanwhile (a reply answers a message in its own timeline).
+                if let Some(composer) = s.composer_showing(timeline).and_then(|t| s.composer_mut(t))
+                {
+                    composer.reply_again(replying_to);
+                }
+                cx.notify();
             });
             // Redraw once the grace period is over, so a send that is still in flight
             // then shows "Sending…".
@@ -393,26 +417,37 @@ impl Shell {
     /// With files or a GIF: upload the files, then send them with `text` and `gif` as
     /// one message. The whole draft (text, files, GIF and reply) stays until it's sent,
     /// so nothing is lost if this fails, offline included.
+    #[allow(clippy::too_many_arguments)]
     fn send_now(
         &mut self,
-        channel: ChannelId,
+        target: ComposeTarget,
+        timeline: Timeline,
         text: String,
         gif: Option<DraftGif>,
         silent: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sending {
+        let Some(composer) = self.composer(target) else {
+            return;
+        };
+        if self.sending.contains(&timeline) {
             return;
         }
-        self.sending = true;
-        self.drop_problem();
-        let files: Vec<PathBuf> = (self.composer.model().attachments().iter())
+        let files: Vec<PathBuf> = (composer.model().attachments().iter())
             .map(|f| f.path.clone())
             .collect();
+        let reply_to = composer.replying_to().map(|r| r.id);
+        self.sending.insert(timeline);
+        self.drop_problem_in(target);
         let sent_files = files.clone();
         let client = self.client.clone();
-        let reply_to = self.composer.replying_to().map(|r| r.id);
+        let channel = timeline.channel();
+        let options = SendOptions {
+            reply_to,
+            thread_root: timeline.thread_root(),
+            silent,
+        };
         let sent_gif = gif.clone();
         let job = self.rt.spawn(async move {
             let mut uploaded = Vec::with_capacity(files.len());
@@ -421,18 +456,10 @@ impl Shell {
             }
             match gif {
                 Some(gif) => {
-                    let message = GifMessage {
-                        silent,
-                        ..gif.message(&text, uploaded, reply_to)
-                    };
+                    let message = gif.message(&text, uploaded, options);
                     client.send_gif(channel, message).await
                 }
                 None => {
-                    let options = SendOptions {
-                        reply_to,
-                        thread_root: None,
-                        silent,
-                    };
                     let sent = client.send_with(channel, &text, uploaded, options).await;
                     sent.map(drop)
                 }
@@ -442,7 +469,9 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             let result = job.await;
             let _ = this.update_in(cx, |s, window, cx| {
-                s.sending = false;
+                s.sending.remove(&timeline);
+                // Said where it was sent from, if that's still open.
+                let at = s.composer_showing(timeline).unwrap_or(target);
                 match result {
                     Ok(Ok(())) => {
                         let sent = Sent {
@@ -450,10 +479,10 @@ impl Shell {
                             gif: sent_gif,
                             reply_to,
                         };
-                        s.clear_sent(channel, sent, window, cx)
+                        s.clear_sent(timeline, sent, window, cx)
                     }
-                    Ok(Err(e)) => s.show_failure(Some("Not sent"), &e, cx),
-                    Err(e) => s.show_problem(format!("Not sent: {e}")),
+                    Ok(Err(e)) => s.show_failure_in(at, "Not sent", &e, cx),
+                    Err(e) => s.show_problem_in(at, format!("Not sent: {e}")),
                 }
                 cx.notify();
             });
@@ -461,12 +490,12 @@ impl Shell {
         .detach();
     }
 
-    /// The draft just sent from `channel` goes: its files, its GIF and the reply (each
-    /// only if it's still the one sent), and its text. Here, or in the draft kept for
-    /// `channel` if you moved on meanwhile.
+    /// The draft just sent from `timeline` goes: its files, its GIF and the reply (each
+    /// only if it's still the one sent), and its text. In the composer showing it, or in
+    /// the draft kept for it if you moved on meanwhile.
     fn clear_sent(
         &mut self,
-        channel: ChannelId,
+        timeline: Timeline,
         sent: Sent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -476,86 +505,96 @@ impl Shell {
             gif,
             reply_to,
         } = sent;
-        if gif.is_some() && self.draft_gifs.get(channel) == gif.as_ref() {
-            self.draft_gifs.take(channel);
+        if gif.is_some() && self.draft_gifs.get(timeline) == gif.as_ref() {
+            self.draft_gifs.take(timeline);
         }
         self.forget_pasted(&files);
-        if self.channel == Some(channel) {
-            let composer = &mut self.composer;
-            composer.model_mut().forget_files(&files);
-            if reply_to.is_some() && composer.replying_to().map(|r| r.id) == reply_to {
-                composer.take_reply();
+        match self
+            .composer_showing(timeline)
+            .and_then(|t| self.composer_mut(t))
+        {
+            Some(composer) => {
+                composer.model_mut().forget_files(&files);
+                if reply_to.is_some() && composer.replying_to().map(|r| r.id) == reply_to {
+                    composer.take_reply();
+                }
+                composer.input.update(cx, |c, cx| c.clear(window, cx));
             }
-            composer.input.update(cx, |c, cx| c.clear(window, cx));
-        } else {
-            let timeline = Timeline::Channel(channel);
-            self.parked_drafts.forget_files(timeline, &files);
-            let parked = self
-                .parked_drafts
-                .get(timeline)
-                .and_then(|d| d.chip.as_ref());
-            if reply_to.is_some() && parked.map(|c| c.message().id) == reply_to {
-                self.parked_drafts.forget_chip(timeline);
+            None => {
+                self.parked_drafts.forget_files(timeline, &files);
+                let parked = self
+                    .parked_drafts
+                    .get(timeline)
+                    .and_then(|d| d.chip.as_ref());
+                if reply_to.is_some() && parked.map(|c| c.message().id) == reply_to {
+                    self.parked_drafts.forget_chip(timeline);
+                }
+                // Its text was saved as its draft: it has gone out.
+                self.forget_draft(timeline);
             }
-            // Its text was saved as its draft: it has gone out.
-            self.forget_draft(channel);
         }
     }
 
-    /// The channel's composer: at rest one line (⌘J, the placeholder, "Scheduled (n)"
-    /// while you have some, a faint "/ commands"); while you write, the reply line, the
-    /// text, the files and one row of tools, or a command's chip and who answers it.
-    /// The ⌘J palette and the suggestion lists open above it.
+    /// `target`'s composer, the channel's or the open thread's (one component, ADR-0015):
+    /// at rest one line (⌘J, the placeholder and a faint "/ commands"; in the channel
+    /// "Scheduled (n)" while you have some); while you write, the reply line, the text,
+    /// the files and one row of tools, or a command's chip and who answers it. The ⌘J
+    /// palette, the draft's GIF and the suggestion lists open above it.
     pub(crate) fn render_composer(
         &self,
+        target: ComposeTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> AnyElement {
+        let Some(composer) = self.composer(target) else {
+            return div().into_any_element();
+        };
         let t = self.theme;
         let c = t.colors;
-        let focused = self.composer.input.focus_handle(cx).is_focused(window);
-        let model = self.composer.model();
+        let in_channel = target == ComposeTarget::Channel;
+        let focused = composer.input.focus_handle(cx).is_focused(window);
+        let model = composer.model();
         let writing = Open {
             focused,
-            palette: self.actions.is_some(),
-            send_menu: self.send_menu.is_open() || self.add_menu.is_open(),
-            text: !self.composer.is_blank(cx),
+            palette: self.actions.as_ref().is_some_and(|a| a.target == target),
+            send_menu: (in_channel && self.send_menu.is_open())
+                || (self.tools_for == target
+                    && (self.add_menu.is_open() || self.format_menu.is_open())),
+            text: !composer.is_blank(cx),
             extras: model.chip().is_some()
                 || model.form().is_some()
                 || !model.attachments().is_empty(),
         }
         .opened();
-        let status = match (self.render_composer_notice(cx), self.typing_line()) {
-            (Some(notice), _) => Some(notice),
-            (None, typing) => match (self.render_command_state(), typing) {
-                (Some(command), _) => Some(command),
-                (None, Some(typing)) => {
-                    Some(div().text_color(c.text).child(typing).into_any_element())
-                }
-                (None, None) => None,
-            },
+        let status = match target {
+            ComposeTarget::Channel => self.render_channel_status(cx),
+            ComposeTarget::Thread => self.render_thread_status(),
+        };
+        let (id, label) = match target {
+            ComposeTarget::Channel => ("composer", "Message composer"),
+            ComposeTarget::Thread => ("thread-composer", "Thread composer"),
         };
         let frame = frame(&t, focused)
-            .id("composer")
+            .id(id)
             .role(Role::Group)
-            .aria_label("Message composer");
+            .aria_label(label);
         let frame = if writing {
             frame
-                .children(self.render_reply_bar(ComposeTarget::Channel, cx))
-                .child(match self.render_form(ComposeTarget::Channel, cx) {
+                .children(self.render_reply_bar(target, cx))
+                .child(match self.render_form(target, cx) {
                     Some(form) => form,
                     None => div()
                         .pt(px(13.0))
                         .pb(px(6.0))
                         .px(px(14.0))
-                        .child(self.render_text_row(ComposeTarget::Channel, cx))
+                        .child(self.render_text_row(target, cx))
                         .into_any_element(),
                 })
                 .when(!model.attachments().is_empty(), |d| {
-                    d.child(self.render_pending_files(cx))
+                    d.child(self.render_pending_files(target, cx))
                 })
                 .when(model.form().is_none(), |d| {
-                    d.child(self.render_composer_strip(cx))
+                    d.child(self.render_composer_strip(target, cx))
                 })
         } else {
             frame
@@ -565,16 +604,16 @@ impl Shell {
                 .flex_row()
                 .items_center()
                 .gap(px(10.0))
-                .child(actions_button(&t, cx))
+                .child(actions_button(&t, target, cx))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .line_height(px(MESSAGE_ROW))
-                        .child(self.composer.input.clone()),
+                        .child(composer.input.clone()),
                 )
                 // Your scheduled messages stay one click away while the box rests.
-                .children(self.render_scheduled_pill(cx))
+                .when(in_channel, |d| d.children(self.render_scheduled_pill(cx)))
                 .child(
                     div()
                         .flex_none()
@@ -587,14 +626,16 @@ impl Shell {
             .flex_none()
             .px(Theme::space(4))
             .pb(Theme::space(3))
-            .children(self.render_answer_cards(cx))
-            .children(self.render_draft_gif(cx))
-            .children(self.render_suggestions(ComposeTarget::Channel, cx))
-            .children(self.render_sticker_suggestions(cx))
+            .when(in_channel, |d| d.children(self.render_answer_cards(cx)))
+            .children(self.render_draft_gif(target, cx))
+            .children(self.render_suggestions(target, cx))
+            .when(in_channel, |d| {
+                d.children(self.render_sticker_suggestions(cx))
+            })
             .child(
                 div()
                     .relative()
-                    .children(self.render_actions(ComposeTarget::Channel, cx))
+                    .children(self.render_actions(target, cx))
                     .child(frame),
             )
             .children(status.map(|status| {
@@ -603,19 +644,37 @@ impl Shell {
                     .text_size(px(t.size.caption))
                     .child(status)
             }))
+            .into_any_element()
     }
 
-    /// The row at the foot of the channel's open composer: what's wrong with a
-    /// `/name`, else a command's "who answers" and Run, else the tools and Send.
-    fn render_composer_strip(&self, cx: &mut Context<Self>) -> AnyElement {
-        let target = ComposeTarget::Channel;
+    /// The line under the channel's composer: what went wrong, else the command's
+    /// state, else who's typing.
+    fn render_channel_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let c = self.theme.colors;
+        match (self.render_composer_notice(cx), self.typing_line()) {
+            (Some(notice), _) => Some(notice),
+            (None, typing) => match (self.render_command_state(), typing) {
+                (Some(command), _) => Some(command),
+                (None, Some(typing)) => {
+                    Some(div().text_color(c.text).child(typing).into_any_element())
+                }
+                (None, None) => None,
+            },
+        }
+    }
+
+    /// The row at the foot of `target`'s open composer: what's wrong with a `/name`,
+    /// else (in the channel) a command's "who answers" and Run, else the tools and Send.
+    fn render_composer_strip(&self, target: ComposeTarget, cx: &mut Context<Self>) -> AnyElement {
         if let Some(typo) = self.render_typo_line(target, cx) {
             return typo;
         }
-        if let Some(strip) = self.render_command_strip(cx) {
+        if target == ComposeTarget::Channel
+            && let Some(strip) = self.render_command_strip(cx)
+        {
             return strip;
         }
-        self.render_tool_row(cx)
+        self.render_tool_row(target, cx)
     }
 }
 
@@ -669,9 +728,13 @@ pub(crate) fn frame(t: &Theme, focused: bool) -> gpui::Div {
 /// so writing has room.
 pub(crate) const COMPOSER_TEXT: f32 = 14.0;
 
-/// The ⌘J button, at the start of the composer at rest and of its tool row: the
-/// actions palette.
-pub(crate) fn actions_button(t: &Theme, cx: &mut Context<Shell>) -> gpui::Stateful<gpui::Div> {
+/// The ⌘J button, at the start of `target`'s composer at rest and of its tool row: the
+/// actions palette, for that composer.
+pub(crate) fn actions_button(
+    t: &Theme,
+    target: ComposeTarget,
+    cx: &mut Context<Shell>,
+) -> gpui::Stateful<gpui::Div> {
     let c = t.colors;
     div()
         .id("composer-actions-button")
@@ -697,7 +760,10 @@ pub(crate) fn actions_button(t: &Theme, cx: &mut Context<Shell>) -> gpui::Statef
         .hover(|s| s.bg(c.selected))
         .child(icon(Icon::Actions, 14.0, c.accent))
         .child(shortcut::label("mod-j"))
-        .on_click(cx.listener(|this, click, window, cx| this.actions_button(click, window, cx)))
+        .on_click(cx.listener(move |this, click, window, cx| {
+            this.writing_in = target;
+            this.actions_button(click, window, cx)
+        }))
 }
 
 /// The labelled half of the split at the end of the tool row: `Send ↵`, or `Run ↵`

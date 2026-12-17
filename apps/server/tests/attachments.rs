@@ -320,3 +320,55 @@ async fn uploads_never_sent_are_swept_after_a_day(pool: PgPool) {
     );
     assert_eq!(c.download(&alice, fresh.id).await.status(), StatusCode::OK);
 }
+
+/// Files sent with a reply in a thread (threads slice 4) are on the reply, there for
+/// whoever can read the channel, and refused to whoever can't.
+#[sqlx::test(migrations = "./migrations")]
+async fn files_attach_to_a_thread_reply(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let ch = c.s.a_general;
+    let root: MessageDto = c
+        .say_with(&bob, ch, "the slides?", &[])
+        .await
+        .json()
+        .await
+        .unwrap();
+    let cat = c.uploaded(&alice, ch, "cat.png", PNG).await;
+    let body = json!({
+        "client_message_id": ClientMessageId::new(),
+        "body": "here",
+        "attachment_ids": [cat.id],
+        "thread_root": root.id,
+    });
+    let r = c
+        .post_json(&alice, &format!("/v1/channels/{ch}/messages"), &body)
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let sent: MessageDto = r.json().await.unwrap();
+    assert_eq!(sent.thread_root, Some(root.id));
+    assert_eq!(sent.attachments, vec![cat.clone()]);
+
+    let page: yapp_protocol::http::ThreadPageResponse = c
+        .get(
+            &bob,
+            &format!("/v1/channels/{ch}/threads/{}/messages", root.id),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(page.messages.len(), 1);
+    assert_eq!(page.messages[0].attachments, vec![cat.clone()]);
+    let got = c.download(&bob, cat.id).await;
+    assert_eq!(got.status(), StatusCode::OK);
+    assert_eq!(got.bytes().await.unwrap().as_ref(), PNG);
+
+    // Carol isn't in workspace A, so the channel and its threads aren't hers to read.
+    let refused = c.download(&carol, cat.id).await;
+    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+}

@@ -136,7 +136,7 @@ impl Shell {
             match (key, target) {
                 (ListKey::Enter, ComposeTarget::Channel) => return self.submit(window, cx),
                 (ListKey::Enter, ComposeTarget::Thread) => {
-                    return self.submit_in_thread(window, cx);
+                    return self.submit_in(target, false, window, cx);
                 }
                 (ListKey::Tab, _) => return self.complete_command(target, window, cx),
                 _ => {}
@@ -153,7 +153,7 @@ impl Shell {
             }
             ListOutcome::Unhandled if key == ListKey::Enter => match target {
                 ComposeTarget::Channel => self.submit(window, cx),
-                ComposeTarget::Thread => self.submit_in_thread(window, cx),
+                ComposeTarget::Thread => self.submit_in(target, false, window, cx),
             },
             ListOutcome::Unhandled => {}
         }

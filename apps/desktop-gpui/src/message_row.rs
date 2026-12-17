@@ -24,7 +24,7 @@ use crate::form;
 use crate::icons::{Icon, icon};
 use crate::mention_pills;
 use crate::message_actions::{can_delete, can_edit};
-use crate::message_list::{layout_for, now_ms, row_before, shows_pending, time_label};
+use crate::message_list::{MessageList, layout_for, now_ms, row_before, shows_pending, time_label};
 use crate::profile_card::Opener;
 use crate::rich_text::RichColors;
 use crate::selectable_text::SelectableText;
@@ -37,8 +37,8 @@ use crate::unread;
 const ROW_GROUP: &str = "message-row";
 
 impl Shell {
-    /// Row `ix` of the channel's list or the open thread's (`pane`). Thread rows offer
-    /// quoting only, for now (ADR-0015); the rest comes with a later slice.
+    /// Row `ix` of the channel's list or the open thread's (`pane`): both offer what a
+    /// message does, except that only the channel's start threads (ADR-0015).
     pub(crate) fn render_row(
         &mut self,
         pane: ComposeTarget,
@@ -52,11 +52,7 @@ impl Shell {
             ComposeTarget::Channel => None,
             ComposeTarget::Thread => self.thread.as_ref().and_then(|t| t.root_row.clone()),
         };
-        let list = match pane {
-            ComposeTarget::Channel => self.list.as_mut(),
-            ComposeTarget::Thread => self.thread.as_mut().map(|t| &mut t.list),
-        };
-        let Some(list) = list else {
+        let Some(list) = self.list_of(pane) else {
             return div().into_any_element();
         };
         let Some(row) = list.row(ix) else {
@@ -290,6 +286,14 @@ impl Shell {
             .into_any_element()
     }
 
+    /// The list of messages above `pane`'s composer, if it's open.
+    pub(crate) fn list_of(&mut self, pane: ComposeTarget) -> Option<&mut MessageList> {
+        match pane {
+            ComposeTarget::Channel => self.list.as_mut(),
+            ComposeTarget::Thread => self.thread.as_mut().map(|t| &mut t.list),
+        }
+    }
+
     /// Someone you blocked: their message stays folded until you ask to see it.
     pub(crate) fn is_collapsed(&self, row: &MessageView) -> bool {
         self.client.is_blocked(row.author.id) && !self.shown_anyway.contains(&row.local_id)
@@ -302,16 +306,17 @@ impl Shell {
         let reactable = Self::can_react(row) && !collapsed && !self.fixture;
         let me = self.client.user_id();
         RowActions {
-            react: in_channel && reactable,
+            react: reactable,
             reply: reactable,
-            save: in_channel && reactable,
-            pin: in_channel && reactable && self.may_pin(),
+            save: reactable,
+            pin: reactable && self.may_pin(),
+            // No threads in threads (ADR-0015).
             thread: in_channel
                 && !collapsed
                 && !self.fixture
                 && crate::thread_summary::can_start_thread(row, self.client.server_has_threads()),
-            edit: in_channel && can_edit(row, me),
-            delete: in_channel && can_delete(row, me, self.moderator_role()),
+            edit: can_edit(row, me),
+            delete: can_delete(row, me, self.moderator_role()),
             copy: !collapsed && !row.body.trim().is_empty(),
         }
     }

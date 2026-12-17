@@ -43,8 +43,10 @@ pub struct GifMessage {
     pub text: String,
     /// Uploaded with [`ClientHandle::upload_attachment`].
     pub attachments: Vec<AttachmentDto>,
-    /// The message in the same channel this one answers.
+    /// The message in the same channel (or thread) this one answers.
     pub reply_to: Option<MessageId>,
+    /// In the thread under this message (ADR-0015), if any.
+    pub thread_root: Option<MessageId>,
     /// Sent without notifying (#165).
     pub silent: bool,
 }
@@ -59,6 +61,7 @@ impl GifMessage {
             text: String::new(),
             attachments: Vec::new(),
             reply_to: None,
+            thread_root: None,
             silent: false,
         }
     }
@@ -81,8 +84,7 @@ impl GifMessage {
                 gif_id: self.gif.id.clone(),
                 query: self.query.clone(),
             }),
-            // GIFs in threads come with the thread composer's files (a later slice).
-            thread_root: None,
+            thread_root: self.thread_root,
             poll: None,
             silent: self.silent,
         })

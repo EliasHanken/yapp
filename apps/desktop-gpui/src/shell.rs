@@ -15,7 +15,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
-use yapp_client_core::cache::{ChannelSummary, DirectView, TimelineView, WorkspaceView};
+use yapp_client_core::cache::{ChannelSummary, DirectView, Timeline, TimelineView, WorkspaceView};
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed, format};
 use yapp_domain::{AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId};
 
@@ -156,6 +156,8 @@ pub struct Shell {
     /// The composer's Aa (formatting) menu and its keys.
     pub(crate) format_menu: crate::popover::PopoverToggle,
     pub(crate) format_menu_keys: crate::ui::menu::MenuState,
+    /// Whose + or Aa menu is open: the channel's composer's, or the thread's.
+    pub(crate) tools_for: ComposeTarget,
     /// A person's profile card, when one is open (#145).
     pub(crate) profile_card: crate::profile_card::ProfileCards,
     /// The poll whose author menu is open (#161).
@@ -239,8 +241,9 @@ pub struct Shell {
     pub(crate) parked_drafts: yapp_client_core::composer::Drafts,
     /// GIFs picked to go with the next message, one per channel.
     pub(crate) draft_gifs: crate::draft_gif::DraftGifs,
-    /// A draft with files or a GIF is being sent (another send waits for it).
-    pub(crate) sending: bool,
+    /// Where a draft with files or a GIF is being sent (another send from there waits
+    /// for it): a channel, or a thread.
+    pub(crate) sending: HashSet<Timeline>,
     /// Local copies of messages' files, as fetched.
     pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
     /// Local copies of profile pictures and banners, as fetched.
@@ -358,11 +361,11 @@ impl Shell {
                 // In a command's form or after its chip, ↑ in an empty field isn't "edit
                 // your last".
                 if !this.has_form(ComposeTarget::Channel) && this.composer.command().is_none() {
-                    this.edit_last(window, cx)
+                    this.edit_last(ComposeTarget::Channel, window, cx)
                 }
             }),
             cx.subscribe(&composer, |this, _, pasted: &PastedFiles, cx| {
-                this.add_pasted(pasted.0.clone(), cx)
+                this.add_pasted(ComposeTarget::Channel, pasted.0.clone(), cx)
             }),
             cx.subscribe(&composer, |this, _, _: &Changed, cx| {
                 this.composer_typed(ComposeTarget::Channel, cx)
@@ -409,6 +412,7 @@ impl Shell {
             add_menu_keys: crate::ui::menu::MenuState::new(cx),
             format_menu: Default::default(),
             format_menu_keys: crate::ui::menu::MenuState::new(cx),
+            tools_for: ComposeTarget::Channel,
             profile_card: Default::default(),
             poll_menu: None,
             poll_menu_keys: crate::ui::menu::MenuState::new(cx),
@@ -465,7 +469,7 @@ impl Shell {
             pasted: HashMap::new(),
             parked_drafts: Default::default(),
             draft_gifs: Default::default(),
-            sending: false,
+            sending: HashSet::new(),
             local_files: HashMap::new(),
             profile_images: ProfileImages::default(),
             channel_members: Default::default(),
@@ -975,10 +979,7 @@ impl Shell {
                 .is_some_and(|c| c.command().is_some()),
             // Not while it's being sent: it can't be taken back then.
             Layer::DraftGif => {
-                !self.sending
-                    && self
-                        .channel
-                        .is_some_and(|c| self.draft_gifs.get(c).is_some())
+                !self.is_sending(self.writing_in) && self.draft_gif(self.writing_in).is_some()
             }
             Layer::Reply => self
                 .composer(self.writing_in)
@@ -1002,7 +1003,8 @@ impl Shell {
 
     pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.modal = None;
-        self.focus_composer(window, cx);
+        // Back to the composer you were writing in.
+        self.focus_composer_of(self.writing_in, window, cx);
         cx.notify();
     }
 
@@ -1255,6 +1257,9 @@ impl Shell {
                         Some(Target::Local(id)) => this.reveal_row(*id),
                         Some(Target::Remote { message, seq }) => {
                             this.reveal_remote(*channel, *message, *seq, cx)
+                        }
+                        Some(Target::InThread { root, message }) => {
+                            this.open_thread_at(*channel, *root, *message, window, cx)
                         }
                         None => {}
                     }
@@ -2057,7 +2062,9 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &ToggleActions, window, cx| this.toggle_actions(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &AttachFiles, _, cx| this.pick_files(cx)))
+            .on_action(
+                cx.listener(|this, _: &AttachFiles, _, cx| this.pick_files(this.writing_in(), cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_settings(window, cx)),
             )
@@ -2113,7 +2120,7 @@ impl Render for Shell {
                 let body = self.render_body(cx);
                 let composer = match self.render_blocked_note() {
                     Some(note) => note,
-                    None => self.render_composer(window, cx).into_any_element(),
+                    None => self.render_composer(ComposeTarget::Channel, window, cx),
                 };
                 root.child(self.render_rail(cx))
                     .child(self.render_sidebar(cx))
@@ -2122,7 +2129,11 @@ impl Render for Shell {
                             .id("main")
                             .role(Role::Main)
                             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                                this.add_files(paths.paths().iter().cloned(), cx)
+                                this.add_files(
+                                    ComposeTarget::Channel,
+                                    paths.paths().iter().cloned(),
+                                    cx,
+                                )
                             }))
                             .flex_1()
                             .min_w_0()
