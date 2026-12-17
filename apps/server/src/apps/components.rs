@@ -1,11 +1,11 @@
-//! Buttons and a select on a bot's message (M3 slice 5, ADR-0016 section 7), checked
+//! Buttons, a select and a note on a bot's message (M3 slice 5, ADR-0016 section 7), checked
 //! strictly before they're stored: how many, how long, and nothing hidden, so a bot
 //! can't make a button pass for something it isn't or smuggle text past people.
 
 use std::collections::HashSet;
 
 use yapp_domain::has_hidden_characters;
-use yapp_protocol::interactions::{ButtonStyle, ComponentDto, SelectDto};
+use yapp_protocol::interactions::{ButtonStyle, ComponentDto, NoteDto, SelectDto};
 
 use crate::error::AppError;
 
@@ -15,6 +15,10 @@ pub const MAX_BUTTONS: usize = 5;
 pub const MAX_SELECTS: usize = 1;
 /// Options in a select.
 pub const MAX_OPTIONS: usize = 25;
+/// Notes on one message.
+pub const MAX_NOTES: usize = 1;
+/// A note, in characters.
+pub const NOTE_CHARS: usize = 100;
 /// A label, an option's label or a placeholder, in characters.
 pub const LABEL_CHARS: usize = 40;
 /// A `custom_id` or an option's value, in characters.
@@ -55,6 +59,13 @@ fn check(components: &[ComponentDto]) -> Result<(), String> {
     if selects > MAX_SELECTS {
         return Err(format!("a message has at most {MAX_SELECTS} select"));
     }
+    let notes = components
+        .iter()
+        .filter(|c| matches!(c, ComponentDto::Note(_)))
+        .count();
+    if notes > MAX_NOTES {
+        return Err(format!("a message has at most {MAX_NOTES} note"));
+    }
     let mut ids = HashSet::new();
     for (i, component) in components.iter().enumerate() {
         let at = |what: &str, why: String| format!("components[{i}].{what}: {why}");
@@ -70,8 +81,13 @@ fn check(components: &[ComponentDto]) -> Result<(), String> {
                 select(s).map_err(|e| format!("components[{i}].{e}"))?;
                 &s.custom_id
             }
+            // Nothing to click: no custom_id.
+            ComponentDto::Note(NoteDto { text }) => {
+                line(text, NOTE_CHARS).map_err(|e| at("text", e))?;
+                continue;
+            }
             ComponentDto::Unknown => {
-                return Err(format!("components[{i}]: a button or a select"));
+                return Err(format!("components[{i}]: a button, a select or a note"));
             }
         };
         custom(custom_id).map_err(|e| at("custom_id", e))?;
@@ -103,9 +119,14 @@ fn select(s: &SelectDto) -> Result<(), String> {
 /// Text people read on a component: 1 to [`LABEL_CHARS`] characters, not blank, one
 /// line, nothing hidden.
 pub fn label(text: &str) -> Result<(), String> {
+    line(text, LABEL_CHARS)
+}
+
+/// 1 to `max` characters, not blank, one line, nothing hidden.
+fn line(text: &str, max: usize) -> Result<(), String> {
     let chars = text.chars().count();
-    if text.trim().is_empty() || chars > LABEL_CHARS {
-        return Err(format!("1 to {LABEL_CHARS} characters"));
+    if text.trim().is_empty() || chars > max {
+        return Err(format!("1 to {max} characters"));
     }
     if text.trim() != text || text.chars().any(char::is_control) {
         return Err("one line, without spaces at either end".into());
@@ -214,9 +235,25 @@ mod tests {
         assert!(why.contains("options[1].value"), "{why}");
     }
 
+    fn note(text: &str) -> ComponentDto {
+        ComponentDto::Note(NoteDto { text: text.into() })
+    }
+
+    #[test]
+    fn one_short_visible_note_rides_along() {
+        let ok = vec![note("Rolled 3 times · earlier 12, 2"), button("a", "Again")];
+        assert!(Components::parse(ok).is_ok());
+        assert!(Components::parse(vec![note(&"x".repeat(100))]).is_ok());
+        assert!(refused(vec![note("a"), note("b")]).contains("at most 1 note"));
+        for bad in ["", "two\nlines", "zero\u{200b}width", &"x".repeat(101)] {
+            let why = refused(vec![note(bad)]);
+            assert!(why.starts_with("components[0].text"), "{bad:?}: {why}");
+        }
+    }
+
     #[test]
     fn unknown_kinds_and_styles_are_refused() {
-        assert!(refused(vec![ComponentDto::Unknown]).contains("a button or a select"));
+        assert!(refused(vec![ComponentDto::Unknown]).contains("a button, a select or a note"));
         let glowing = ComponentDto::Button(ButtonDto {
             custom_id: "a".into(),
             label: "A".into(),

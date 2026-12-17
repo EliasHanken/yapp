@@ -58,10 +58,12 @@ impl Shell {
         };
         let mut buttons = Vec::new();
         let mut selects = Vec::new();
+        let mut note = None;
         for (i, component) in row.components.iter().enumerate() {
             match component {
                 ComponentDto::Button(b) => buttons.push(self.render_button(&on, i, b, cx)),
                 ComponentDto::Select(s) => selects.push(self.render_select(&on, i, s, cx)),
+                ComponentDto::Note(n) => note = Some(self.render_note(&n.text)),
                 // Kinds this build doesn't know: left out.
                 ComponentDto::Unknown => {}
             }
@@ -75,10 +77,25 @@ impl Shell {
                 // buttons doesn't read as one wall.
                 .pt(px(6.0))
                 .pb(Theme::space(2))
-                .child(div().flex().flex_wrap().gap(px(6.0)).children(buttons))
+                .children(note)
+                .when(!buttons.is_empty(), |d| {
+                    d.child(div().flex().flex_wrap().gap(px(6.0)).children(buttons))
+                })
                 .children(selects)
                 .into_any_element(),
         )
+    }
+
+    /// A bot's quiet line above its buttons: what changed, say, when it updated the
+    /// message in place.
+    fn render_note(&self, text: &str) -> AnyElement {
+        let t = self.theme;
+        div()
+            .text_size(px(t.size.caption))
+            .text_color(t.colors.muted)
+            .truncate()
+            .child(text.to_owned())
+            .into_any_element()
     }
 
     fn state_of(&self, on: &On, custom_id: &str) -> Option<InteractionState> {
@@ -305,11 +322,12 @@ impl Shell {
                     }
                     cx.notify();
                 }))
-                .children(
-                    cards
-                        .into_iter()
-                        .map(|card| self.render_answer_card(card, cx)),
-                )
+                // Under a message's buttons, an answer is a quiet line; above the
+                // composer, a card saying which command it answers.
+                .children(cards.into_iter().map(|card| match under {
+                    Some(_) => self.render_quiet_answer(card, cx).into_any_element(),
+                    None => self.render_answer_card(card, cx).into_any_element(),
+                }))
                 .into_any_element(),
         )
     }
@@ -390,6 +408,61 @@ impl Shell {
             )
     }
 
+    /// An answer only you see to a message's button, as a quiet line under it: "Only you
+    /// can see this", its words, Dismiss.
+    fn render_quiet_answer(
+        &self,
+        card: yapp_client_core::interactions::EphemeralView,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let id = card.interaction_id;
+        let body = card.message.body;
+        div()
+            .id(SharedString::from(format!("ephemeral-{id}")))
+            .role(Role::Note)
+            .aria_label(SharedString::from(format!("{ONLY_YOU}: {body}")))
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .text_size(px(t.size.caption))
+            .child(icon(Icon::ShowYourShare, 12.0, c.muted))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(c.muted)
+                    .child(format!("{ONLY_YOU} ·")),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_clamp(3)
+                    .text_color(c.text)
+                    .child(body),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("ephemeral-dismiss-{id}")))
+                    .role(Role::Button)
+                    .aria_label("Dismiss")
+                    .map(reachable)
+                    .flex_none()
+                    .px(Theme::space(1))
+                    .rounded(px(t.radius.sm))
+                    .text_color(c.muted)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c.hover).text_color(c.text))
+                    .focus_visible(|s| s.text_color(c.text))
+                    .child("Dismiss")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.client.dismiss_ephemeral(id);
+                        cx.notify();
+                    })),
+            )
+    }
+
     /// Redraw when the open channel's next answer card goes by itself, until none is left.
     pub(crate) fn fade_answer_cards(&mut self, cx: &mut Context<Self>) {
         self.answer_card_fade = Some(cx.spawn(async move |this, cx| {
@@ -430,6 +503,9 @@ impl Shell {
         })
     }
 }
+
+/// What marks an answer as yours alone.
+const ONLY_YOU: &str = "Only you can see this";
 
 /// A card's first line: what it answers, from which bot, for whom.
 fn card_line(cause: Option<&str>, bot: &str) -> String {
