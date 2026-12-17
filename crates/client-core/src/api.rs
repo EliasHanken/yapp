@@ -33,7 +33,7 @@ use yapp_protocol::http::{
     WorkspaceDto,
 };
 use yapp_protocol::share::StartShareRequest;
-use yapp_protocol::version::FEATURES_HEADER;
+use yapp_protocol::version::{FEATURES, FEATURES_HEADER};
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
 #[derive(Clone)]
@@ -156,8 +156,7 @@ pub(crate) fn http_client(
     // answer with what older apps can't read (replies only in a thread, ADR-0015).
     let mut headers = reqwest::header::HeaderMap::new();
     // Feature names are ASCII tokens, always a valid header value.
-    let claimed: Vec<&str> = crate::engine::claimed_features().collect();
-    if let Ok(features) = reqwest::header::HeaderValue::from_str(&claimed.join(", ")) {
+    if let Ok(features) = reqwest::header::HeaderValue::from_str(&FEATURES.join(", ")) {
         headers.insert(FEATURES_HEADER, features);
     }
     let client = reqwest::Client::builder()
@@ -424,6 +423,49 @@ impl Api {
         let path = format!("/v1/channels/{channel}/messages");
         let resp = self.send_json(reqwest::Method::POST, &path, req).await?;
         resp.json().await.map_err(transport)
+    }
+
+    /// A new post in a forum (`forum.v1`).
+    pub(crate) async fn create_post(
+        &self,
+        channel: ChannelId,
+        req: &yapp_protocol::forum::CreatePostRequest,
+    ) -> Result<MessageDto, ApiError> {
+        let path = format!("/v1/channels/{channel}/posts");
+        let resp = self.send_json(reqwest::Method::POST, &path, req).await?;
+        resp.json().await.map_err(transport)
+    }
+
+    /// A page of a forum's posts, by `sort`, from `before` (the last page's cursor).
+    pub(crate) async fn forum_page(
+        &self,
+        channel: ChannelId,
+        sort: yapp_protocol::forum::ForumSort,
+        before: Option<&str>,
+    ) -> Result<yapp_protocol::forum::ForumPageResponse, ApiError> {
+        use yapp_protocol::forum::ForumSort;
+        let mut url = join(&self.base, &format!("/v1/channels/{channel}/posts"));
+        {
+            let mut q = url.query_pairs_mut();
+            q.append_pair(
+                "sort",
+                match sort {
+                    ForumSort::Activity => "activity",
+                    ForumSort::New => "new",
+                },
+            );
+            if let Some(before) = before {
+                q.append_pair("before", before);
+            }
+        }
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
     }
 
     pub(crate) async fn account(&self) -> Result<AccountDto, ApiError> {

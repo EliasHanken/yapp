@@ -729,7 +729,9 @@ async fn a_v16_cache_gains_the_live_rows_index() {
         let c = rusqlite::Connection::open(&path).unwrap();
         // Back to the v16 shape: no live-rows index, and no threads (v18, v19).
         c.execute_batch(
-            "DROP INDEX messages_live;
+            "DROP TABLE forum_posts;
+             ALTER TABLE messages DROP COLUMN post_title;
+             DROP INDEX messages_live;
              DROP TABLE IF EXISTS thread_follows;
              DROP TABLE thread_drafts;
              DROP TABLE threads;
@@ -854,7 +856,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 29);
+    assert_eq!(version, 30);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -960,6 +962,8 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
         let c = rusqlite::Connection::open(&path).unwrap();
         c.execute_batch(
             "PRAGMA foreign_keys = OFF;
+             DROP TABLE forum_posts;
+             ALTER TABLE messages DROP COLUMN post_title;
              CREATE TABLE channels_v2 (
                  id BLOB PRIMARY KEY,
                  workspace_id BLOB NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,

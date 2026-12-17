@@ -225,14 +225,16 @@ pub(crate) fn prose_name(ch: &ChannelSummary) -> String {
 pub(crate) fn channel_icon(ch: &ChannelSummary) -> Icon {
     match (ch.medium, ch.kind) {
         (ChannelMedium::Voice, _) => Icon::Voice,
+        // One icon for a forum, public or private, until forums get their own (a later
+        // slice); its details say which.
+        (ChannelMedium::Forum, _) => Icon::Thread,
         (
-            ChannelMedium::Text | ChannelMedium::Forum | ChannelMedium::Unknown,
+            ChannelMedium::Text | ChannelMedium::Unknown,
             yapp_domain::ChannelKind::Private | yapp_domain::ChannelKind::Unknown,
         ) => Icon::PrivateChannel,
-        (
-            ChannelMedium::Text | ChannelMedium::Forum | ChannelMedium::Unknown,
-            yapp_domain::ChannelKind::Public,
-        ) => Icon::Channel,
+        (ChannelMedium::Text | ChannelMedium::Unknown, yapp_domain::ChannelKind::Public) => {
+            Icon::Channel
+        }
     }
 }
 

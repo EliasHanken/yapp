@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use yapp_domain::{ChannelId, Seq};
 use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, close};
 use yapp_protocol::http::{
-    ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
+    ListWorkspacesResponse, MessageDto, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
     FEATURES, FORUM, FORWARD, MODERATION, MUTE_TIMED, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
@@ -99,6 +99,8 @@ pub(crate) struct Shared {
     pub(crate) server_timed_mute: std::sync::atomic::AtomicBool,
     /// The server marks unread (`read.unread.v1`), as of the last `ready`.
     pub(crate) server_mark_unread: std::sync::atomic::AtomicBool,
+    /// The server has forum channels (`forum.v1`).
+    pub(crate) server_forums: std::sync::atomic::AtomicBool,
     /// Thread states that came while the followed list was being fetched.
     pub(crate) follow_fetch: crate::follows::Meanwhile,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
@@ -333,7 +335,7 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
     let hello = ClientFrame::Hello(Hello {
         protocol: PROTOCOL_VERSION,
         token: sh.api.token().expose().to_owned(),
-        features: claimed_features().map(str::to_owned).collect(),
+        features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
         resume,
         revisions,
     });
@@ -475,6 +477,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             let reminders = ready.features.iter().any(|f| f == REMINDERS);
             sh.server_reminders
                 .store(reminders, std::sync::atomic::Ordering::Relaxed);
+            sh.server_forums.store(
+                ready.features.iter().any(|f| f == FORUM),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             if let Some(limit) = ready.max_attachment_bytes {
                 sh.upload_limit
                     .store(limit, std::sync::atomic::Ordering::Relaxed);
@@ -904,14 +910,36 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
             return;
         }
     }
-    let result = sh
-        .api
+    let result = match it.title.clone() {
+        Some(title) => {
+            sh.api
+                .create_post(
+                    it.channel_id,
+                    &yapp_protocol::forum::CreatePostRequest {
+                        client_message_id: it.client_message_id,
+                        title,
+                        body: it.body.clone(),
+                        attachment_ids: it.attachments.clone(),
+                        reply_to: it.reply_to,
+                        gif: None,
+                    },
+                )
+                .await
+        }
+        None => send_message(sh, &it).await,
+    };
+    store_sent(sh, it, result).await;
+}
+
+/// `it`, a message (not a post), as `POST /v1/channels/{id}/messages`.
+async fn send_message(sh: &Shared, it: &OutboxItem) -> Result<MessageDto, ApiError> {
+    sh.api
         .post_message(
             it.channel_id,
             &PostMessageRequest {
                 client_message_id: it.client_message_id,
-                body: it.body,
-                attachment_ids: it.attachments,
+                body: it.body.clone(),
+                attachment_ids: it.attachments.clone(),
                 reply_to: it.reply_to,
                 // GIFs aren't queued: they're sent at once (see `gifs.rs`).
                 gif: None,
@@ -926,7 +954,11 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
                 silent: it.silent,
             },
         )
-        .await;
+        .await
+}
+
+/// Keep what became of sending `it`: the server's copy, a failure, or a retry.
+async fn store_sent(sh: &Arc<Shared>, it: OutboxItem, result: Result<MessageDto, ApiError>) {
     let stored = match result {
         Ok(message) => match sh.cache.apply_messages(vec![message]).await {
             Ok(delta) => {
@@ -1115,24 +1147,5 @@ mod skipped_frames_tests {
             skipped.first_time(&format!(r#"{{"t":"x.{n}","d":{{}}}}"#));
         }
         assert_eq!(skipped.0.len(), SkippedFrames::MAX);
-    }
-}
-
-/// The features this app claims (in `hello` and on every HTTP request): the protocol's,
-/// but not forums until the app can show them (forum slice 1b). Until then a forum stays
-/// hidden, as for an app from before forums.
-pub(crate) fn claimed_features() -> impl Iterator<Item = &'static str> {
-    FEATURES.iter().copied().filter(|f| *f != FORUM)
-}
-
-#[cfg(test)]
-mod claimed_tests {
-    use super::*;
-
-    #[test]
-    fn the_app_does_not_claim_forums_before_it_shows_them() {
-        assert!(FEATURES.contains(&FORUM), "the protocol has them");
-        assert!(!claimed_features().any(|f| f == FORUM));
-        assert!(claimed_features().any(|f| f == THREADS_FOLLOW));
     }
 }

@@ -232,6 +232,8 @@ pub struct Shell {
     pub(crate) composer: crate::composer::ComposerState,
     /// The thread open beside the channel, in place of the details panel.
     pub(crate) thread: Option<crate::thread_panel::ThreadPanel>,
+    /// The open channel's posts, when it's a forum (forum slice 1b).
+    pub(crate) forum: Option<crate::forum_view::ForumView>,
     /// The composer focused last, which Escape and the emoji button act on.
     pub(crate) writing_in: crate::composer::ComposeTarget,
     pub(crate) drafts: crate::drafts::DraftStore,
@@ -490,6 +492,7 @@ impl Shell {
             composer: crate::composer::ComposerState::new(composer),
             writing_in: ComposeTarget::Channel,
             thread: None,
+            forum: None,
             drafts,
             composer_notice: None,
             notice_ticker: None,
@@ -692,6 +695,7 @@ impl Shell {
                 self.notify_messages(channel_id, cx);
                 if self.channel == Some(channel_id) {
                     self.refresh_list();
+                    self.refresh_forum();
                     self.mark_seen_if_watching(cx);
                 }
                 // Its root, or reactions on its replies, may have changed.
@@ -708,6 +712,10 @@ impl Shell {
                 self.notification_read(channel_id, cx);
             }
             Some(ClientEvent::ThreadChanged { channel_id, root }) => {
+                // A reply moves its post up the forum's list.
+                if self.forum.as_ref().is_some_and(|f| f.channel == channel_id) {
+                    self.refresh_forum();
+                }
                 if self
                     .thread
                     .as_ref()
@@ -1000,6 +1008,7 @@ impl Shell {
                 self.list_error = Some(format!("Could not open this channel: {e}"));
             }
         }
+        self.open_forum(channel, cx);
         self.typing_changed(channel, cx);
         self.load_pinned(channel, cx);
         cx.notify();
@@ -1852,7 +1861,8 @@ impl Shell {
                         lead: Lead::Icon(voice::channel_icon(ch)),
                         aria: match ch.medium {
                             ChannelMedium::Voice => format!("Voice channel {}", ch.name),
-                            ChannelMedium::Text | ChannelMedium::Forum | ChannelMedium::Unknown => {
+                            ChannelMedium::Forum => format!("Forum {}", ch.name),
+                            ChannelMedium::Text | ChannelMedium::Unknown => {
                                 format!("Channel {}", ch.name)
                             }
                         },
@@ -2385,6 +2395,9 @@ impl Shell {
         if let Some(e) = &self.list_error {
             return notice(Icon::Failed, e.clone());
         }
+        if let Some(forum) = self.render_forum(cx) {
+            return forum;
+        }
         match &self.list {
             None => notice(Icon::Channel, "No channel selected".into()),
             Some(l) if l.len() == 0 => match self.current_channel() {
@@ -2516,7 +2529,19 @@ impl Render for Shell {
                 let body = self.render_body(cx);
                 let composer = match self.render_blocked_note() {
                     Some(note) => note,
-                    None => self.render_composer(ComposeTarget::Channel, window, cx),
+                    None => {
+                        let composer = self.render_composer(ComposeTarget::Channel, window, cx);
+                        match self.render_post_title() {
+                            // In a forum, the composer writes a new post under its title.
+                            Some(title) => div()
+                                .flex()
+                                .flex_col()
+                                .child(title)
+                                .child(composer)
+                                .into_any_element(),
+                            None => composer,
+                        }
+                    }
                 };
                 root.child(self.render_rail(cx))
                     .child(self.render_sidebar(cx))

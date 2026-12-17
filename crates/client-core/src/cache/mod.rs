@@ -6,6 +6,7 @@
 mod codec;
 mod drafts;
 mod follows;
+mod forums;
 mod polls;
 mod prefs;
 mod read;
@@ -35,12 +36,13 @@ use yapp_protocol::interactions::ComponentDto;
 use crate::error::{ClientError, Result};
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
 pub use follows::{FollowedThread, ThreadFollow};
+pub use forums::PostView;
 pub use polls::PollChanged;
 pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timeline, TimelineView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 29;
+const SCHEMA_VERSION: i64 = 30;
 
 /// Whether the queued message `o` (its row `m`) is first in line: in its channel's queue
 /// if it shows in the channel (not a reply only in a thread), and in its thread's queue
@@ -140,6 +142,8 @@ pub struct OutboxItem {
     pub attempts: i64,
     /// Sent without notifying (#165).
     pub silent: bool,
+    /// A new forum post's title: it goes as a post, not a message.
+    pub title: Option<String>,
 }
 
 /// A message that mentions you, and where.
@@ -183,6 +187,8 @@ pub(crate) struct Draft {
     pub(crate) silent: bool,
     /// Not sent before this time (Undo Send): until then it can be taken back.
     pub(crate) held_until_ms: Option<i64>,
+    /// A new forum post's title (forum slice 1b).
+    pub(crate) post_title: Option<String>,
 }
 
 impl Draft {
@@ -196,6 +202,7 @@ impl Draft {
             also_in_channel: also,
             silent: false,
             held_until_ms: None,
+            post_title: None,
         }
     }
 }
@@ -375,6 +382,25 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        29 => {
+            // v30: forum posts' titles and activity, and a queued post's title (forum
+            // slice 1b).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN post_title TEXT;
+                 CREATE TABLE forum_posts (
+                     root_id             BLOB PRIMARY KEY,
+                     channel_id          BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+                     title               TEXT,
+                     last_activity_at_ms INTEGER NOT NULL,
+                     rev                 INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE INDEX forum_posts_channel ON forum_posts (channel_id);
+                 PRAGMA user_version = 30;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         28 => {
@@ -1076,6 +1102,7 @@ impl Cache {
                 let id = blob(channel.as_uuid());
                 tx.execute("DELETE FROM messages WHERE channel_id = ?1 AND state = 'sent'", [&id])?;
                 tx.execute("DELETE FROM threads WHERE channel_id = ?1", [&id])?;
+                tx.execute("DELETE FROM forum_posts WHERE channel_id = ?1", [&id])?;
                 tx.execute(
                     "UPDATE channels SET base_seq = 0, contiguous_seq = 0, latest_seq = 0 WHERE id = ?1",
                     [&id],
@@ -1103,6 +1130,7 @@ impl Cache {
             also_in_channel: false,
             silent: false,
             held_until_ms: None,
+            post_title: None,
         };
         self.enqueue_text(channel, client_message_id, draft, author, now_ms)
             .await
@@ -1127,6 +1155,7 @@ impl Cache {
             also_in_channel: false,
             silent: false,
             held_until_ms: Some(held_until_ms),
+            post_title: None,
         };
         self.enqueue_text(channel, client_message_id, draft, author, now_ms)
             .await
@@ -1286,6 +1315,7 @@ impl Cache {
             also_in_channel,
             silent,
             held_until_ms,
+            post_title,
         } = draft;
         self.inner
             .writer
@@ -1301,9 +1331,9 @@ impl Cache {
                 tx.execute(
                     "INSERT INTO messages (channel_id, author_id, client_message_id, body, created_at_ms,
                      state, attachments, reply_to, reply_to_seq, thread_root, silent,
-                     also_in_channel)
+                     also_in_channel, post_title)
                      VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7,
-                      (SELECT seq FROM messages WHERE id = ?7), ?8, ?9, ?10)",
+                      (SELECT seq FROM messages WHERE id = ?7), ?8, ?9, ?10, ?11)",
                     params![
                         blob(channel.as_uuid()),
                         blob(author.id.as_uuid()),
@@ -1314,7 +1344,8 @@ impl Cache {
                         reply_to.map(|m| blob(m.as_uuid())),
                         thread_root,
                         silent,
-                        also_in_channel
+                        also_in_channel,
+                        post_title
                     ],
                 )?;
                 let local_id = tx.last_insert_rowid();
@@ -1700,7 +1731,8 @@ impl Cache {
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(concat!(
                 "SELECT o.local_id, o.channel_id, m.client_message_id, m.body, o.attempts,
-                 m.attachments, m.reply_to, o.thread_root, m.silent, m.also_in_channel
+                 m.attachments, m.reply_to, o.thread_root, m.silent, m.also_in_channel,
+                 m.post_title
                  FROM outbox o JOIN messages m ON m.local_id = o.local_id
                  WHERE ",
                 outbox_head!(),
@@ -1721,6 +1753,7 @@ impl Cache {
                     also_in_channel: r.get(9)?,
                     attempts: r.get(4)?,
                     silent: r.get(8)?,
+                    title: r.get(10)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -2215,6 +2248,9 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
         {
             revised.insert(m.channel_id);
         }
+        if forums::store_post(tx, m)? {
+            revised.insert(m.channel_id);
+        }
         // Where a change shows: its thread, and its channel if it's in the channel.
         let mut changed_in = |revised: &mut BTreeSet<ChannelId>| {
             if let Some(root) = m.thread_root {
@@ -2280,7 +2316,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                  reactions = coalesce(?10, reactions), reactions_rev = ?8,
                  reply_to = ?11, reply_to_seq = ?12, gif = ?13, call = ?14,
                  thread_root = ?15, thread_seq = ?16, components = ?17, silent = ?18,
-                 forwarded = ?19
+                 forwarded = ?19, post_title = NULL
                  WHERE local_id = ?1",
                 params![
                     local_id,
