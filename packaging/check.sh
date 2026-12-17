@@ -9,8 +9,9 @@ say() { echo "  $*"; }
 
 bash -n scripts/release-macos.sh
 bash -n scripts/publish-update.sh
+bash -n scripts/check-update-env.sh
 if command -v shellcheck >/dev/null; then
-    shellcheck -x -S warning scripts/release-macos.sh scripts/publish-update.sh packaging/check.sh
+    shellcheck -x -S warning scripts/release-macos.sh scripts/publish-update.sh scripts/check-update-env.sh packaging/check.sh
     say "shellcheck: ok"
 fi
 
@@ -89,6 +90,8 @@ tracked = subprocess.run(["git", "grep", "-l", "-e", "YAPP update signing key", 
 assert set(tracked) <= {"crates/update-tool/src/main.rs", "packaging/check.sh"}, \
     f"a private key in the repository? {tracked}"
 assert workflow.count("YAPP_UPDATE_KEY: ${{ vars.YAPP_UPDATE_KEY }}") == 2, "Windows and Linux are built with the update key"
+assert workflow.count("scripts/check-update-env.sh\n          cargo build --profile dist") == 2, \
+    "the update values are checked before each CI build"
 assert "YAPP_TEAM_ID" not in workflow, "only a macOS release has a team"
 for wf in (workflow, open(".github/workflows/ci.yml").read()):
     assert "YAPP_UPDATE_SIGNING_KEY" not in wf and "yapp-update sign" not in wf, "updates are never signed in CI"
@@ -116,6 +119,25 @@ assert "packaging\\windows\\yapp.iss" in workflow and "ISCC.exe isn't on this ru
 assert "-setup.exe" in workflow and "gh release upload" in workflow
 PY
 say "packaging files: ok"
+
+# The update values CI builds with: none is a warning, malformed or half fails.
+good_key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+update_env_check() { # expect(ok|fail), then environment
+    local expect=$1; shift
+    if env -u YAPP_UPDATE_SOURCE -u YAPP_UPDATE_KEY -u YAPP_UPDATE_NEXT_KEY "$@" \
+        scripts/check-update-env.sh >/dev/null 2>&1; then got=ok; else got=fail; fi
+    [ "$got" = "$expect" ] || { echo "check-update-env.sh with $*: $got, wanted $expect" >&2; exit 1; }
+}
+update_env_check ok
+update_env_check ok YAPP_UPDATE_SOURCE= YAPP_UPDATE_KEY=
+update_env_check ok YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/ YAPP_UPDATE_KEY=$good_key
+update_env_check fail YAPP_UPDATE_SOURCE=http://updates.example.org/desktop/ YAPP_UPDATE_KEY=$good_key
+update_env_check fail YAPP_UPDATE_SOURCE=https://updates.example.org/desktop YAPP_UPDATE_KEY=$good_key
+update_env_check fail YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/ YAPP_UPDATE_KEY=short
+update_env_check fail YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/
+update_env_check fail YAPP_UPDATE_KEY=$good_key
+update_env_check fail YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/ YAPP_UPDATE_KEY=$good_key YAPP_UPDATE_NEXT_KEY=nope
+say "check-update-env.sh: ok"
 
 if [ "$(uname)" = Darwin ]; then
     tmp=$(mktemp -d)
@@ -151,7 +173,6 @@ if [ "$(uname)" = Darwin ]; then
             echo "a real release went ahead: $log" >&2; cat "$log" >&2; exit 1
         fi
     }
-    good_key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
     real_release "$tmp/no-source.log" YAPP_SIGN_IDENTITY="Developer ID Application: Nobody (ABCDE12345)"
     grep -q "set YAPP_UPDATE_SOURCE" "$tmp/no-source.log" || { cat "$tmp/no-source.log"; exit 1; }
     real_release "$tmp/no-key.log" YAPP_SIGN_IDENTITY="Developer ID Application: Nobody (ABCDE12345)" \

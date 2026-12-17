@@ -52,15 +52,20 @@ file=${args[2]}
 [[ $platform =~ ^(macos-aarch64|windows-x86_64|linux-x86_64)$ ]] || refuse "platform: macos-aarch64, windows-x86_64 or linux-x86_64"
 [ -f "$file" ] || refuse "$file: no such file"
 
-key_re='^[A-Za-z0-9+/]{43}=$'
+# shellcheck source=scripts/lib/update-env.sh
+. scripts/lib/update-env.sh
 source=${YAPP_UPDATE_SOURCE:-}
 [ -n "$source" ] || refuse "set YAPP_UPDATE_SOURCE to the update source the apps were built with"
-[[ $source =~ ^https://[^/@?#]+/([^?#]*/)?$ ]] || refuse "YAPP_UPDATE_SOURCE: an https URL ending in /"
-[[ ${YAPP_UPDATE_KEY:-} =~ $key_re ]] || refuse "set YAPP_UPDATE_KEY to the public key the apps trust (base64)"
+[[ $source =~ $update_source_re ]] || refuse "YAPP_UPDATE_SOURCE: an https URL ending in /"
+[[ ${YAPP_UPDATE_KEY:-} =~ $update_key_re ]] || refuse "set YAPP_UPDATE_KEY to the public key the apps trust (base64)"
+# The keys the apps trust, for signing (--expect-key) and for checking (--key); the next
+# key in both, so a manifest signed with it after a rotation checks out.
 keys=(--expect-key "$YAPP_UPDATE_KEY")
+verify_keys=(--key "$YAPP_UPDATE_KEY")
 if [ -n "${YAPP_UPDATE_NEXT_KEY:-}" ]; then
-    [[ $YAPP_UPDATE_NEXT_KEY =~ $key_re ]] || refuse "YAPP_UPDATE_NEXT_KEY: a public key (base64)"
+    [[ $YAPP_UPDATE_NEXT_KEY =~ $update_key_re ]] || refuse "YAPP_UPDATE_NEXT_KEY: a public key (base64)"
     keys+=(--next-key "$YAPP_UPDATE_NEXT_KEY")
+    verify_keys+=(--next-key "$YAPP_UPDATE_NEXT_KEY")
 fi
 upload=${YAPP_UPDATE_UPLOAD:-}
 if [ "$dry_run" = yes ]; then
@@ -72,8 +77,10 @@ fi
 
 version=${YAPP_UPDATE_VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop-gpui/Cargo.toml | head -n1)}
 name=$(basename "$file")
-# The file must be the version being announced.
-[[ $name == *"-$version-"* ]] || refuse "$name isn't version $version's download"
+# The file must be this version's, for this platform's system: YAPP-<version>-<os>-…,
+# so YAPP-1.4.0-rc.1-… is never taken for 1.4.0.
+os=${platform%%-*}
+[[ $name == "YAPP-$version-$os-"* ]] || refuse "$name isn't version $version's $os download"
 
 # Steps that touch the update host: printed in a dry run.
 step() {
@@ -90,15 +97,21 @@ if [ -z "$tool" ]; then
         cargo build --release --locked -p yapp-update-tool
     tool=target/release/yapp-update
 fi
+# Where the signed files go: emptied first, so only under target/, or a folder that is
+# new or empty.
 out=${YAPP_UPDATE_OUT:-target/update-publish}
-rm -rf "$out"
+if [[ $out == target/* && $out != *..* ]]; then
+    rm -rf "$out"
+elif [ -e "$out" ] && [ -n "$(ls -A "$out" 2>/dev/null || echo file)" ]; then
+    refuse "YAPP_UPDATE_OUT: $out isn't empty; use a folder under target/, or a new one"
+fi
 manifest="$out/$channel/$platform.json"
 
 echo "==> sign $channel $platform $version"
 "$tool" sign --key "${YAPP_UPDATE_SIGNING_KEY:--}" "${keys[@]}" --source "$source" \
     --channel "$channel" --platform "$platform" --version "$version" --file "$file" \
     --out "$out" --days "${YAPP_UPDATE_DAYS:-7}"
-"$tool" verify --manifest "$manifest" --sig "$manifest.sig" --key "$YAPP_UPDATE_KEY" \
+"$tool" verify --manifest "$manifest" --sig "$manifest.sig" "${verify_keys[@]}" \
     --source "$source" --file "$file"
 
 echo "==> upload: the download, then the signature, then the manifest"
@@ -123,6 +136,6 @@ else
     cmp -s "$manifest.sig" "$published/$platform.json.sig" \
         || refuse "the published signature isn't the one made here"
     "$tool" verify --manifest "$published/$platform.json" --sig "$published/$platform.json.sig" \
-        --key "$YAPP_UPDATE_KEY" --source "$source" --file "$published/$name"
+        "${verify_keys[@]}" --source "$source" --file "$published/$name"
 fi
 echo "==> done: $channel $platform $version"

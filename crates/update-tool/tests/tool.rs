@@ -311,3 +311,86 @@ fn publishing_for_real_needs_every_setting() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("YAPP_UPDATE_SOURCE"), "{err}");
 }
+
+/// Runs `scripts/publish-update.sh --dry-run` on `file` with `env` on top of a good setup
+/// (`key` signing, `public` trusted), and returns whether it went ahead, and its output.
+#[cfg(unix)]
+fn publish_dry_run(dir: &Path, file: &Path, env: &[(&str, &str)]) -> (bool, String) {
+    let (key, public) = keygen(dir, "signing.key");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut cmd = Command::new("bash");
+    cmd.arg(root.join("scripts/publish-update.sh"))
+        .args(["--dry-run", "beta", "macos-aarch64", path(file)])
+        .env("YAPP_UPDATE_TOOL", TOOL)
+        .env("YAPP_UPDATE_SOURCE", SOURCE)
+        .env("YAPP_UPDATE_KEY", &public)
+        .env("YAPP_UPDATE_SIGNING_KEY", &key)
+        .env("YAPP_UPDATE_OUT", dir.join("publish"))
+        .env("YAPP_UPDATE_VERSION", "1.4.0")
+        .env_remove("YAPP_UPDATE_NEXT_KEY");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.success(), log)
+}
+
+#[cfg(unix)]
+#[test]
+fn after_a_key_rotation_the_next_key_signs_and_verifies() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, current) = keygen(dir.path(), "current.key");
+    let (next_key, next) = keygen(dir.path(), "next.key");
+    let file = download(dir.path());
+    // Signed with the next key; the apps trust the current one and the next one.
+    let (ok, log) = publish_dry_run(
+        dir.path(),
+        &file,
+        &[
+            ("YAPP_UPDATE_KEY", current.as_str()),
+            ("YAPP_UPDATE_NEXT_KEY", next.as_str()),
+            ("YAPP_UPDATE_SIGNING_KEY", path(&next_key)),
+        ],
+    );
+    assert!(ok, "{log}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pre_release_download_isnt_taken_for_the_release() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in [
+        "YAPP-1.4.0-rc.1-macos-aarch64.dmg",
+        "Other-1.4.0-macos-aarch64.dmg",
+        "YAPP-1.4.0-windows-x86_64.zip",
+    ] {
+        let file = dir.path().join(name);
+        std::fs::write(&file, "test").unwrap();
+        let (ok, log) = publish_dry_run(dir.path(), &file, &[]);
+        assert!(!ok, "{name} was taken as 1.4.0 for macOS: {log}");
+        assert!(
+            log.contains("isn't version 1.4.0's macos download"),
+            "{log}"
+        );
+        let _ = std::fs::remove_file(dir.path().join("signing.key"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_output_folder_is_never_a_folder_with_files_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = download(dir.path());
+    let keep = dir.path().join("keep");
+    std::fs::create_dir(&keep).unwrap();
+    std::fs::write(keep.join("precious"), "x").unwrap();
+    let (ok, log) = publish_dry_run(dir.path(), &file, &[("YAPP_UPDATE_OUT", path(&keep))]);
+    assert!(!ok, "{log}");
+    assert!(log.contains("YAPP_UPDATE_OUT"), "{log}");
+    assert!(keep.join("precious").exists(), "nothing removed");
+}

@@ -364,3 +364,54 @@ async fn what_the_last_swap_set_aside_is_removed_at_start() {
     .expect("the old copy goes");
     assert_eq!(std::fs::read(&app).unwrap(), b"new");
 }
+
+#[test]
+fn the_compiled_in_source_is_read_or_said_to_be_wrong_never_dropped() {
+    use yapp_client_core::updater::build_source;
+    let key = STANDARD.encode(key().public_key().as_ref());
+    let src = "https://updates.example.org/desktop/";
+
+    assert!(
+        build_source(None, None, None).is_none(),
+        "not set: no updates"
+    );
+    assert!(
+        build_source(Some(""), Some(""), Some("")).is_none(),
+        "set empty, as CI does"
+    );
+    let (source, _) = build_source(Some(src), Some(&key), None).unwrap().unwrap();
+    assert_eq!(
+        source
+            .manifest_url(Channel::Beta, Platform::MacosAarch64)
+            .as_str(),
+        "https://updates.example.org/desktop/beta/macos-aarch64.json"
+    );
+    assert!(
+        build_source(Some(src), Some(&key), Some(&key))
+            .unwrap()
+            .is_ok()
+    );
+
+    for (source, k, next, says) in [
+        (
+            Some("http://updates.example.org/"),
+            Some(key.as_str()),
+            None,
+            "update source",
+        ),
+        (Some(src), Some("not-a-key"), None, "update key"),
+        (
+            Some(src),
+            Some(key.as_str()),
+            Some("not-a-key"),
+            "next update key",
+        ),
+        (Some(src), None, None, "update key"),
+        (None, Some(key.as_str()), None, "update source"),
+    ] {
+        let err = build_source(source, k, next)
+            .expect("something was set")
+            .expect_err("malformed");
+        assert!(err.contains(says), "{err}");
+    }
+}

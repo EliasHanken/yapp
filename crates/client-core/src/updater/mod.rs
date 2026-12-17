@@ -17,7 +17,7 @@ mod service;
 pub mod swap;
 
 pub use service::{
-    Failure, ManualWhy, Pause, UpdateStatus, Updater, UpdaterConfig, default_channel,
+    Failure, ManualWhy, Pause, UpdateStatus, Updater, UpdaterConfig, build_source, default_channel,
     this_build_source,
 };
 pub use yapp_updater::{Channel, Platform, Version};

@@ -59,7 +59,8 @@ profile=${YAPP_NOTARY_PROFILE:-yapp-notary}
 
 # What the app is built with for updates (crates/client-core/src/updater): public
 # values, compiled in. A real release refuses to go without them.
-key_re='^[A-Za-z0-9+/]{43}=$'
+# shellcheck source=scripts/lib/update-env.sh
+. scripts/lib/update-env.sh
 build_env=()
 update_env() { # name pattern what
     local value=${!1:-}
@@ -72,9 +73,9 @@ update_env() { # name pattern what
     build_env+=("$1=$value")
 }
 update_envs() {
-    update_env YAPP_UPDATE_SOURCE '^https://[^/@?#]+/([^?#]*/)?$' "the update source, an https URL ending in /"
-    update_env YAPP_UPDATE_KEY "$key_re" "the update key the app trusts (base64)"
-    update_env YAPP_UPDATE_NEXT_KEY "$key_re" "the next update key (base64)"
+    update_env YAPP_UPDATE_SOURCE "$update_source_re" "the update source, an https URL ending in /"
+    update_env YAPP_UPDATE_KEY "$update_key_re" "the update key the app trusts (base64)"
+    update_env YAPP_UPDATE_NEXT_KEY "$update_key_re" "the next update key (base64)"
 }
 
 if [ "$dry_run" = yes ]; then
