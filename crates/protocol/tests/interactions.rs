@@ -78,6 +78,7 @@ fn components() -> Vec<ComponentDto> {
 
 fn bot_message() -> MessageDto {
     MessageDto {
+        forum_post: None,
         id: MessageId::from_uuid(uid(40)),
         channel_id: ChannelId::from_uuid(uid(10)),
         seq: None,

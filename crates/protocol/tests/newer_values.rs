@@ -56,7 +56,7 @@ fn a_channel_medium_from_a_newer_server_is_unknown() {
     let list: ListWorkspacesResponse = decode(golden_with(
         "list_workspaces_response",
         "/workspaces/0/channels/0/medium",
-        "forum".into(),
+        "gallery".into(),
     ));
     assert_eq!(
         list.workspaces[0].channels[0].medium,
@@ -257,7 +257,7 @@ fn requests_refuse_values_the_server_does_not_know() {
     refused::<CreateChannelRequest>(golden_with(
         "create_voice_channel_request",
         "/medium",
-        "forum".into(),
+        "gallery".into(),
     ));
     refused::<CreateChannelRequest>(golden_with(
         "create_channel_request",

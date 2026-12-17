@@ -94,6 +94,9 @@ pub struct Config {
     /// starting or switching a share. Each tells every reader of the channel. Going
     /// quieter is never limited.
     pub voice_changes_per_user: (usize, Duration),
+    /// Forum posts a user may start (replies count as messages only): each lands at the
+    /// top of a forum's list for everyone.
+    pub forum_posts_per_user: (usize, Duration),
     /// How long a call rings someone who doesn't answer or decline.
     pub ring_timeout: Duration,
     /// Reverse proxies whose `X-Forwarded-For` names the client (`--trusted-proxy`).
@@ -141,6 +144,7 @@ impl Default for Config {
             // stays free, while ringing anyone over and over is held to one a minute.
             calls_per_user: (5, Duration::from_secs(5 * 60)),
             voice_changes_per_user: (20, Duration::from_secs(10)),
+            forum_posts_per_user: (10, Duration::from_secs(60 * 60)),
             ring_timeout: crate::calls::RING_TIMEOUT,
             trusted_proxies: Default::default(),
             per_address_ipv6: Default::default(),
@@ -170,6 +174,7 @@ pub struct AppState {
     pub gif_limiter: Arc<LoginLimiter>,
     pub call_limiter: Arc<LoginLimiter>,
     pub voice_limiter: Arc<LoginLimiter>,
+    pub forum_post_limiter: Arc<LoginLimiter>,
     /// The bot API's per-installation limits.
     pub bot_limiter: Arc<crate::apps::limits::BotLimiter>,
     /// Rung after a change queues events for bots, so webhooks go out at once.
@@ -246,6 +251,10 @@ impl AppState {
             voice_limiter: Arc::new(LoginLimiter::new(
                 config.voice_changes_per_user.0,
                 config.voice_changes_per_user.1,
+            )),
+            forum_post_limiter: Arc::new(LoginLimiter::new(
+                config.forum_posts_per_user.0,
+                config.forum_posts_per_user.1,
             )),
             bot_limiter: Arc::default(),
             events_waiting: Arc::default(),
@@ -350,6 +359,7 @@ impl AppState {
             RateLimitKind::Gifs => &self.gif_limiter,
             RateLimitKind::Calls => &self.call_limiter,
             RateLimitKind::Voice => &self.voice_limiter,
+            RateLimitKind::ForumPosts => &self.forum_post_limiter,
             _ => &self.send_limiter,
         };
         (
@@ -496,6 +506,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/channels/{id}/messages",
             get(http::history).post(http::post_message),
+        )
+        .route(
+            "/v1/channels/{id}/posts",
+            get(http::forum_page).post(http::create_post),
         )
         .route(
             "/v1/channels/{id}/threads/{root}/messages",

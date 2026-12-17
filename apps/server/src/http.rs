@@ -12,10 +12,11 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelName, CustomEmojiId, DisplayName, InviteId,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, ProfileImageId,
+    AttachmentId, ChannelId, ChannelName, ClientMessageId, CustomEmojiId, DisplayName, InviteId,
+    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, PostTitle, ProfileImageId,
     ReactionEmoji, Role, Seq, SessionId, StickerId, UserId, Username, WorkspaceId, WorkspaceName,
 };
+use yapp_protocol::forum::{CreatePostRequest, ForumPageResponse, ForumSort, MAX_FORUM_PAGE};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanRequest, ChangePasswordRequest,
@@ -837,8 +838,7 @@ pub async fn list_pins(
     Path(channel): Path<String>,
 ) -> Result<Json<PinsResponse>, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
-    let messages =
-        crate::pins::list(&state.pool, session.user.id, channel, features.threads).await?;
+    let messages = crate::pins::list(&state.pool, session.user.id, channel, features).await?;
     Ok(Json(PinsResponse { messages }))
 }
 
@@ -847,7 +847,7 @@ pub async fn list_saved(
     session: AuthedSession,
     features: ClientFeatures,
 ) -> Result<Json<SavedResponse>, AppError> {
-    let messages = crate::saved::list(&state.pool, session.user.id, features.threads).await?;
+    let messages = crate::saved::list(&state.pool, session.user.id, features).await?;
     Ok(Json(SavedResponse { messages }))
 }
 
@@ -1410,6 +1410,7 @@ pub async fn search(
         channel: q.channel.as_deref().map(parse_id).transpose()?,
         author: q.author.as_deref().map(parse_id).transpose()?,
         thread_replies: features.threads,
+        forums: features.forum,
     };
     let before = q.before.as_deref().map(parse_id).transpose()?;
     state.limit(RateLimitKind::Search, session.user.id)?;
@@ -1531,8 +1532,29 @@ async fn post(
     .in_thread(req.thread_root)
     .also_in_channel(req.also_in_channel)
     .silently(req.silent);
+    send(
+        state,
+        session,
+        channel,
+        req.client_message_id,
+        content,
+        req.gif,
+    )
+    .await
+}
+
+/// Post `content` as the session's message in `channel`, with `gif` (if any) looked up
+/// with the server's provider first, then publish it.
+async fn send(
+    state: &AppState,
+    session: &AuthedSession,
+    channel: ChannelId,
+    client_message_id: ClientMessageId,
+    content: messaging::Content,
+    gif: Option<GifChoice>,
+) -> Result<Response, AppError> {
     state.limit(RateLimitKind::Messages, session.user.id)?;
-    let (content, chosen) = match req.gif {
+    let (content, chosen) = match gif {
         None => (content, None),
         Some(choice) => {
             let gifs = state
@@ -1550,14 +1572,8 @@ async fn post(
             (content.with_gif(gif), Some((gifs, choice)))
         }
     };
-    let sent = crate::chat::post(
-        state,
-        session.user.id,
-        channel,
-        req.client_message_id,
-        content,
-    )
-    .await?;
+    let sent =
+        crate::chat::post(state, session.user.id, channel, client_message_id, content).await?;
     if sent.created
         && let Some((gifs, choice)) = chosen
     {
@@ -1569,6 +1585,67 @@ async fn post(
         );
     }
     Ok((sent.status(), Json(sent.message)).into_response())
+}
+
+/// `POST /v1/channels/{id}/posts`: a new post in a forum (`forum.v1`).
+pub async fn create_post(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+    body: Result<Json<CreatePostRequest>, JsonRejection>,
+) -> Result<Response, AppError> {
+    let channel = parse_channel(&id)?;
+    let Json(req) = body.map_err(json_error)?;
+    let title =
+        PostTitle::parse(&req.title).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    let content = messaging::Content::new(&req.body, req.attachment_ids)?
+        .replying_to(req.reply_to)
+        .as_post(title);
+    // Checked before the post: a refused one isn't counted against Messages either.
+    state.limit(RateLimitKind::ForumPosts, session.user.id)?;
+    send(
+        &state,
+        &session,
+        channel,
+        req.client_message_id,
+        content,
+        req.gif,
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ForumPageQuery {
+    #[serde(default)]
+    sort: ForumSort,
+    before: Option<String>,
+    limit: Option<usize>,
+}
+
+/// `GET /v1/channels/{id}/posts`: a page of a forum's posts.
+pub async fn forum_page(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+    query: Result<Query<ForumPageQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<ForumPageResponse>, AppError> {
+    let channel = parse_channel(&id)?;
+    let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
+    let before = q
+        .before
+        .as_deref()
+        .map(|c| crate::forums::Cursor::decode(c, q.sort))
+        .transpose()?;
+    let page = crate::forums::page(
+        &state.pool,
+        session.user.id,
+        channel,
+        q.sort,
+        before,
+        q.limit.unwrap_or(MAX_FORUM_PAGE),
+    )
+    .await?;
+    Ok(Json(page))
 }
 
 /// Join a voice channel from this device (M2a), leaving any other.

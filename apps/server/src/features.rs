@@ -7,7 +7,7 @@ use std::convert::Infallible;
 use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
-use yapp_protocol::version::{FEATURES_HEADER, ONBOARDING, THREADS, header_names};
+use yapp_protocol::version::{FEATURES_HEADER, FORUM, ONBOARDING, THREADS, header_names};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClientFeatures {
@@ -15,6 +15,9 @@ pub struct ClientFeatures {
     pub threads: bool,
     /// `onboarding.v1`: it sends and is sent sign-up links and landing channels.
     pub onboarding: bool,
+    /// `forum.v1`: it shows forums, so it may be sent their messages in search, pins
+    /// and saved.
+    pub forum: bool,
 }
 
 impl ClientFeatures {
@@ -29,6 +32,7 @@ impl ClientFeatures {
         ClientFeatures {
             threads: named(THREADS),
             onboarding: named(ONBOARDING),
+            forum: named(FORUM),
         }
     }
 }

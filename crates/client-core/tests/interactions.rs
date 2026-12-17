@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Env, PW, eventually};
+use support::{Env, PW, eventually, http};
 use uuid::Uuid;
 use yapp_client_core::interactions::{InteractionState, InteractionTarget};
 use yapp_client_core::{ClientHandle, ConnectionState};
@@ -19,22 +19,6 @@ const T: Duration = Duration::from_secs(5);
 
 async fn online(c: &ClientHandle) {
     assert!(eventually(T, || async { c.connection() == ConnectionState::Online }).await);
-}
-
-/// Plain HTTP for playing the admin and the bot (reqwest is built without a default
-/// crypto provider, so it gets one).
-fn http() -> reqwest::Client {
-    let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-        yapp_server::tls::crypto_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_root_certificates(rustls::RootCertStore::empty())
-    .with_no_client_auth();
-    reqwest::Client::builder()
-        .tls_backend_preconfigured(config)
-        .build()
-        .unwrap()
 }
 
 async fn post(http: &reqwest::Client, env: &Env, token: &str, path: &str, body: Value) -> Value {

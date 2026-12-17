@@ -40,13 +40,19 @@ pub const THREADS_ALSO: &str = "threads.also.v1";
 /// `PUT .../read` under a thread. A server without it has none of these endpoints.
 pub const THREADS_FOLLOW: &str = "threads.follow.v1";
 
-/// Optional capabilities this build supports. The effective set is the intersection.
 /// Onboarding (beta slice 4): workspace sign-up links, landing channels. An app that
 /// names it may send `creates_accounts` and `landing_channel_id` when making a workspace
 /// invite, and is sent `landing_channel_id` (in `LoginResponse`, `JoinWorkspaceResponse`
 /// and `InviteDto`) and `sign_up_allowed` in `WorkspaceDto`.
 pub const ONBOARDING: &str = "onboarding.v1";
 
+/// Forum channels (docs/plans/2026-12-17-forum.md): `medium: "forum"`, `forum_post` on
+/// a post's root, `POST`/`GET /v1/channels/{id}/posts`. Needs [`THREADS`] and
+/// [`THREADS_FOLLOW`]: a post is a thread. Without it, search, pins and saved leave out
+/// forum messages, and an app reads a forum's medium as unknown and hides it.
+pub const FORUM: &str = "forum.v1";
+
+/// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
     PRESENCE,
@@ -59,6 +65,7 @@ pub const FEATURES: &[&str] = &[
     THREADS_ALSO,
     THREADS_FOLLOW,
     ONBOARDING,
+    FORUM,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP
