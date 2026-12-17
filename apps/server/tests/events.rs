@@ -24,6 +24,7 @@ use yapp_protocol::apps::WebhookDto;
 use yapp_protocol::events::{Event, EventEnvelope};
 use yapp_server::app::Config;
 use yapp_server::apps::delivery::DeliveryConfig;
+use yapp_server::apps::queue::{self, Taken, Via};
 use yapp_server::apps::signing;
 
 fn kinds(envelopes: &[EventEnvelope]) -> Vec<&'static str> {
@@ -658,6 +659,57 @@ async fn an_edit_before_delivery_means_the_old_text_is_never_sent(pool: PgPool) 
             other => panic!("{other:?}"),
         }
     }
+}
+
+/// An attempt still in flight when its event expired, and failing (or answered) after,
+/// leaves it a dead letter: a dead letter is final, and never comes back without its
+/// data to be tried again.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_attempt_ending_after_its_event_expired_leaves_it_dead(pool: PgPool) {
+    let config = quick();
+    let c = Ctx::with_config(pool, config.clone()).await;
+    let alice = c.login("alice").await;
+    // No webhook and no bot connected: nothing but this test attempts it.
+    c.hooked_app(
+        &alice,
+        "com.example.in-flight",
+        &["messages:read"],
+        MESSAGE_EVENTS,
+        None,
+    )
+    .await;
+    c.says(&alice, c.s.a_general, "in flight").await;
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM app_events")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    let Taken::Send(event) = queue::take(&c.pool, id, Via::Gateway).await.unwrap() else {
+        panic!("sendable");
+    };
+    // The sender's expiry, while the attempt is out.
+    sqlx::query(
+        "UPDATE app_events SET dead_at = now(), data = '{}'::jsonb, last_error = 'expired' \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    let dead = || async {
+        sqlx::query_as::<_, (bool, Value)>(
+            "SELECT dead_at IS NOT NULL, data FROM app_events WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&c.pool)
+        .await
+        .unwrap()
+    };
+    queue::failed(&c.pool, &event, "HTTP 500", &config.delivery)
+        .await
+        .unwrap();
+    assert_eq!(dead().await, Some((true, json!({}))), "a failure after it");
+    queue::delivered(&c.pool, id).await.unwrap();
+    assert_eq!(dead().await, Some((true, json!({}))), "an answer after it");
 }
 
 #[sqlx::test(migrations = "./migrations")]
