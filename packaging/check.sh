@@ -56,6 +56,22 @@ for tool in ("APPIMAGETOOL", "RUNTIME"):
 assert '--runtime-file "$tools/runtime"' in workflow, "appimagetool must not fetch a runtime itself"
 assert "appimagetool" not in release, "nothing AppImage runs on the founder's Mac"
 
+# A real release builds what it signs, from a clean tree at the draft's commit.
+real = code.split('if [ "$dry_run" = yes ]; then\n    identity=-\nelse', 1)[1].split("\nfi\n", 1)[0]
+assert "YAPP_RELEASE_BINARY" in real and "git status --porcelain" in real, \
+    "outside --dry-run: no stand-in binary, and a clean tree"
+assert "targetCommitish" in code and "git rev-parse HEAD" in code, "the DMG's commit is compared with the draft's"
+# Symbols for crash reports: kept as workflow artifacts, with a retention period.
+steps = workflow.split("\n      - ")
+for path in ("target/dist/yapp_gpui.pdb", "target/dist/yapp-gpui.dwp"):
+    found = [st for st in steps if f"path: {path}\n" in st]
+    assert len(found) == 1 and re.search(r"uses: actions/upload-artifact@[0-9a-f]{40} ", found[0]) \
+        and re.search(r"retention-days: \d+", found[0]), f"{path} is kept as an artifact with a retention period"
+# Both Linux jobs make room on disk before linking libwebrtc (the shared action).
+action = open(".github/actions/linux-desktop-deps/action.yml").read()
+assert "Room on disk" in action and "/usr/local/lib/android" in action
+assert "uses: ./.github/actions/linux-desktop-deps" in workflow and "uses: ./.github/actions/linux-desktop-deps" in open(".github/workflows/ci.yml").read()
+
 # Windows signing stays a marked, switched-off hook until an option is chosen.
 assert "vars.YAPP_WINDOWS_SIGNING == 'on'" in workflow and "HOOK" in workflow
 PY
@@ -81,5 +97,11 @@ if [ "$(uname)" = Darwin ]; then
         echo "an app over the budget wasn't refused" >&2; exit 1
     fi
     grep -q "over the size budget" "$tmp/big.log" || { cat "$tmp/big.log"; exit 1; }
-    say "release-macos.sh --dry-run, and the size gate: ok"
+    # A real release never signs a binary it didn't build.
+    if YAPP_SIGN_IDENTITY="Developer ID Application: Nobody (TEAM)" YAPP_RELEASE_BINARY="$tmp/yapp-gpui" \
+        YAPP_RELEASE_OUT="$tmp/real" scripts/release-macos.sh > "$tmp/real.log" 2>&1; then
+        echo "a real release accepted a stand-in binary" >&2; exit 1
+    fi
+    grep -q "for --dry-run only" "$tmp/real.log" || { cat "$tmp/real.log"; exit 1; }
+    say "release-macos.sh --dry-run, the size gate, no stand-in for real: ok"
 fi

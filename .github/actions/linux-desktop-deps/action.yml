@@ -1,6 +1,6 @@
-# GPUI's and libwebrtc's system libraries, and clang 21, on Ubuntu 24.04: what the
-# Linux CI job and the desktop release build need (.github/workflows/ci.yml,
-# desktop-release.yml).
+# Room on disk, then GPUI's and libwebrtc's system libraries and clang 21, on Ubuntu
+# 24.04: what the Linux CI job and the desktop release build need
+# (.github/workflows/ci.yml, desktop-release.yml).
 #
 # GPUI's list is the same as scripts/xplat/run.sh (from Zed's Linux setup).
 # libwebrtc (crates/media-livekit) is built against Chromium's own libc++, which
@@ -9,10 +9,20 @@
 # apt.llvm.org's key is checked against its pinned fingerprint and trusted for
 # that repository only (signed-by), not for every apt source.
 name: Linux desktop build dependencies
-description: GPUI and libwebrtc system libraries, and clang 21 (sets CXX)
+description: Room on disk, then GPUI and libwebrtc system libraries and clang 21 (sets CXX)
 runs:
   using: composite
   steps:
+    - name: Room on disk
+      # The runner's 72 GB disk was 99% full on main already; libwebrtc (1.1 GB
+      # unpacked, linked into the desktop app's and media-livekit's test binaries, and
+      # into the release's fat-LTO link) filled it, and the linker died with SIGBUS.
+      # These preinstalled SDKs are unused.
+      shell: bash
+      run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+          /opt/hostedtoolcache/CodeQL
+        df -h /
     - name: GPUI and libwebrtc system libraries, and clang 21
       shell: bash
       env:

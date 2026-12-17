@@ -86,7 +86,11 @@ Each vendor fact is either cited or marked *to verify*.
    ```
 
    It works through these steps:
-   - builds `--profile dist` with the precompiled shaders;
+   - refuses a tree with changes, prints the commit, and compares it with the commit the
+     draft release (and so the Windows and Linux assets) was built from, when the draft
+     exists (`gh release view`, metadata only);
+   - builds `--profile dist` with the precompiled shaders (never a binary handed to it:
+     `YAPP_RELEASE_BINARY` is for `--dry-run` only);
    - bundles `YAPP.app` (bundle id `dev.yapp.desktop`; the dev build is
      `dev.yapp.desktop.dev`);
    - **fails over the size budget**;
@@ -118,6 +122,21 @@ hardened runtime and entitlements with `codesign --verify`, and the DMG. It prin
 notarizing, stapling and Gatekeeper commands instead of running them.
 `packaging/check.sh` runs that dry run with a stand-in binary on every
 `scripts/check.sh`, and checks that a too-big app is refused.
+
+## Symbols (for crash reports, beta slice 8)
+
+The shipped binaries carry no symbols. Each release keeps them, never as public
+release assets:
+- **macOS:** `target/release-macos/YAPP-<version>-macos-arm64.dSYM`, on the founder's
+  Mac, beside the DMG. Back it up with the release (where: *to decide with slice 8*).
+- **Windows:** `yapp_gpui.pdb`, the workflow artifact `symbols-<version>-windows-x86_64`.
+- **Linux:** `yapp-gpui.dwp`, the artifact `symbols-<version>-linux-x86_64`.
+
+Both artifacts are kept 90 days. Download them with
+`gh run download <run id> --name symbols-<version>-<platform>`. Slice 8 must move them
+somewhere permanent before they expire. The file names are what cargo writes with
+`split-debuginfo = "packed"` (*to verify on the first run; the upload fails if a file
+is missing*).
 
 ## Windows signing (not chosen: a hook is waiting)
 

@@ -19,7 +19,8 @@
 # Environment:
 #   YAPP_SIGN_IDENTITY    the Developer ID Application identity (not needed for --dry-run)
 #   YAPP_NOTARY_PROFILE   the notarytool keychain profile (default: yapp-notary)
-#   YAPP_RELEASE_BINARY   bundle this binary instead of building (the offline checks)
+#   YAPP_RELEASE_BINARY   bundle this binary instead of building (--dry-run only: the
+#                         offline checks)
 #   YAPP_RELEASE_OUT      where to put everything (default: target/release-macos)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -49,6 +50,11 @@ profile=${YAPP_NOTARY_PROFILE:-yapp-notary}
 if [ "$dry_run" = yes ]; then
     identity=-
 else
+    # A real release signs only what this run builds, from a clean tree.
+    [ -z "${YAPP_RELEASE_BINARY:-}" ] \
+        || { echo "YAPP_RELEASE_BINARY is for --dry-run only: unset it" >&2; exit 1; }
+    [ -z "$(git status --porcelain)" ] \
+        || { git status --short >&2; echo "the tree has changes: release from a clean checkout" >&2; exit 1; }
     identity=${YAPP_SIGN_IDENTITY:-}
     [[ $identity == "Developer ID Application: "* ]] || {
         echo "set YAPP_SIGN_IDENTITY to the Developer ID Application identity" >&2
@@ -83,6 +89,22 @@ notarize() { # file
         exit 1; }
     echo "notarized $1 ($id)"
 }
+
+# The commit this builds, and (for a real release) the one CI built the Windows and
+# Linux assets from: the draft release's target, if the draft exists yet. Release
+# metadata only; a dry run stays offline.
+head=$(git rev-parse HEAD)
+echo "==> commit $head"
+if [ "$dry_run" = no ]; then
+    if command -v gh >/dev/null && target=$(gh release view "desktop-v$version" \
+            --json targetCommitish --jq .targetCommitish 2>/dev/null); then
+        [ "$target" = "$head" ] || {
+            echo "the draft desktop-v$version was built from $target, this is $head" >&2
+            exit 1; }
+    else
+        echo "no draft desktop-v$version to compare with (or no gh): check the commit by hand" >&2
+    fi
+fi
 
 echo "==> build ($version, $arch)"
 if [ -n "${YAPP_RELEASE_BINARY:-}" ]; then

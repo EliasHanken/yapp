@@ -90,15 +90,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Room on disk
-        # The runner's 72 GB disk was 99% full on main already; libwebrtc (1.1 GB
-        # unpacked, linked into the desktop app's and media-livekit's test binaries)
-        # filled it, and the linker died with SIGBUS. These preinstalled SDKs are unused.
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL
-          df -h /
-      - name: GPUI and libwebrtc system libraries, and clang 21
+      - name: Room on disk, GPUI and libwebrtc system libraries, and clang 21
         uses: ./.github/actions/linux-desktop-deps
       - name: libwebrtc download (cached by its tag)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

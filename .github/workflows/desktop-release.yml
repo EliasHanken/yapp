@@ -90,6 +90,15 @@ jobs:
         run: rustup toolchain install
       - name: Build
         run: cargo build --profile dist --locked -p yapp-gpui
+      # The PDB, for crash reports (beta slice 8): a workflow artifact, not a public
+      # release asset (docs/ops/releasing.md, "Symbols").
+      - name: Keep the symbols (yapp_gpui.pdb)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: symbols-${{ env.VERSION }}-windows-x86_64
+          path: target/dist/yapp_gpui.pdb
+          if-no-files-found: error
+          retention-days: 90
       - name: Name it YAPP.exe
         shell: bash
         run: |
@@ -144,7 +153,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: GPUI and libwebrtc system libraries, and clang 21
+      - name: Room on disk, GPUI and libwebrtc system libraries, and clang 21
         uses: ./.github/actions/linux-desktop-deps
       - name: libwebrtc download (cached by its tag)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -157,6 +166,15 @@ jobs:
         run: rustup toolchain install
       - name: Build
         run: cargo build --profile dist --locked -p yapp-gpui
+      # The split debug info, for crash reports (beta slice 8): a workflow artifact, not
+      # a public release asset (docs/ops/releasing.md, "Symbols").
+      - name: Keep the symbols (yapp-gpui.dwp)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: symbols-${{ env.VERSION }}-linux-x86_64
+          path: target/dist/yapp-gpui.dwp
+          if-no-files-found: error
+          retention-days: 90
       - name: Size, package, upload
         env:
           GH_TOKEN: ${{ github.token }}
