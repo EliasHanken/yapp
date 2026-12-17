@@ -85,6 +85,8 @@ pub struct Host {
     pub requests: Arc<Mutex<Vec<String>>>,
     /// Full or resumed, per connection, in the order requests came.
     pub handshakes: Arc<Mutex<Vec<rustls::HandshakeKind>>>,
+    /// What it answers; may change while it runs (a reply naming the host's own port).
+    pub script: Arc<Mutex<Script>>,
 }
 
 pub fn host(routes: Routes, silent: bool) -> Host {
@@ -98,6 +100,7 @@ pub fn host(routes: Routes, silent: bool) -> Host {
 /// A host answering per [`Script`].
 pub fn host_script(script: Script, silent: bool) -> Host {
     let script = Arc::new(Mutex::new(script));
+    let served = Arc::clone(&script);
     let ca_key = KeyPair::generate().unwrap();
     let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -138,7 +141,7 @@ pub fn host_script(script: Script, silent: bool) -> Host {
                 Arc::clone(&config),
                 Arc::clone(&seen),
                 Arc::clone(&kinds),
-                Arc::clone(&script),
+                Arc::clone(&served),
             );
             std::thread::spawn(move || {
                 let conn = rustls::ServerConnection::new(config).unwrap();
@@ -197,5 +200,6 @@ pub fn host_script(script: Script, silent: bool) -> Host {
         ca,
         requests,
         handshakes,
+        script,
     }
 }

@@ -345,7 +345,7 @@ impl Shell {
         let gif_images = cx.new(|_| crate::gif_images::GifImages::new(client.clone(), rt.clone()));
         let gif_library =
             cx.new(|_| crate::gif_library::GifLibrary::new(client.clone(), rt.clone()));
-        let subs = vec![
+        let mut subs = vec![
             cx.observe(&gif_images, |_, _, cx| cx.notify()),
             cx.observe(&gif_library, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |this, window, cx| this.retheme(window, cx)),
@@ -509,7 +509,13 @@ impl Shell {
             enlarged_share: None,
             image_viewer: None,
             your_share_hidden,
-            _subs: subs,
+            _subs: {
+                // The quiet dot on the settings button follows the updater.
+                if let Some(updates) = crate::updates::updates(cx) {
+                    subs.push(cx.observe(&updates, |_, _, cx| cx.notify()));
+                }
+                subs
+            },
             _tasks: Vec::new(),
         };
         shell.listen(window, cx);
@@ -544,6 +550,25 @@ impl Shell {
         );
         crate::motion::refresh(&mut shell.motion_checked, cx);
         shell
+    }
+
+    /// "Restart to update": never during a call or a share; the drafts are saved first,
+    /// then the new app starts as this one quits.
+    fn restart_to_update(&mut self, cx: &mut Context<Self>) {
+        let call = self.client.call_state();
+        if crate::updates::restart_blocked(call, &self.client.screen_share()).is_some() {
+            return;
+        }
+        let Some(updates) = crate::updates::updates(cx) else {
+            return;
+        };
+        self.keep_drafts_now(cx);
+        let saved = self.drafts.flush();
+        cx.spawn(async move |_, cx| {
+            let _ = saved.await;
+            updates.update(cx, |u, cx| u.restart(cx));
+        })
+        .detach();
     }
 
     /// Sign out here: revoke the session, delete local data, back to sign-in.
@@ -1145,6 +1170,7 @@ impl Shell {
                     this.ask(confirmation, window, cx);
                 }
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
+                SettingsEvent::RestartToUpdate => this.restart_to_update(cx),
             },
         );
         self.open_modal(ModalKind::Settings, panel.clone(), sub, window, cx);

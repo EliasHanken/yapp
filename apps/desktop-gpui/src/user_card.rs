@@ -139,14 +139,38 @@ impl Shell {
             .gap(Theme::space(1))
             .child(profile)
             .when(!self.fixture, |d| {
+                let dot = crate::updates::dot(cx);
                 d.child(
-                    IconButton::new("open-settings", Icon::Settings, "Settings")
-                        .shortcut("mod-,")
-                        .build(&t)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.status_menu.close();
-                            this.toggle_settings(window, cx)
-                        })),
+                    div()
+                        .relative()
+                        .child(
+                            IconButton::new(
+                                "open-settings",
+                                Icon::Settings,
+                                if dot {
+                                    "Settings, an update is waiting"
+                                } else {
+                                    "Settings"
+                                },
+                            )
+                            .shortcut("mod-,")
+                            .build(&t)
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.status_menu.close();
+                                    this.toggle_settings(window, cx)
+                                },
+                            )),
+                        )
+                        .when(dot, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top(px(3.0))
+                                    .right(px(3.0))
+                                    .child(crate::updates::quiet_dot(&t)),
+                            )
+                        }),
                 )
             })
             // The menu floats above the window from the bar's top-left corner, so the

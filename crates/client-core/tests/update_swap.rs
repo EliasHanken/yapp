@@ -621,3 +621,53 @@ fn the_real_system_knows_the_running_app_after_it_moves() {
     assert!(sys.is_running(&aside), "it moved aside");
     assert!(!sys.is_running(&app), "a new app is where it was");
 }
+
+#[test]
+fn the_running_install_is_found_from_the_executable() {
+    use yapp_client_core::updater::Platform;
+    use yapp_client_core::updater::swap::install_of;
+
+    let mac = install_of(
+        Platform::MacosAarch64,
+        Path::new("/Applications/YAPP.app/Contents/MacOS/yapp-gpui"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(mac.kind(), InstallKind::MacBundle);
+    assert_eq!(mac.app(), Path::new(APP));
+    assert!(
+        install_of(
+            Platform::MacosAarch64,
+            Path::new("/Users/me/yapp/target/release/yapp-gpui"),
+            None
+        )
+        .is_none(),
+        "a build folder isn't an install"
+    );
+
+    let windows = install_of(
+        Platform::WindowsX86_64,
+        Path::new("C:/Users/me/AppData/Local/YAPP/YAPP.exe"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(windows.kind(), InstallKind::WindowsExe);
+    assert_eq!(
+        windows.app(),
+        Path::new("C:/Users/me/AppData/Local/YAPP/YAPP.exe")
+    );
+
+    let appimage = Path::new("/home/me/Apps/YAPP.AppImage");
+    let linux = install_of(
+        Platform::LinuxX86_64,
+        Path::new("/tmp/.mount_YAPPxyz/usr/bin/yapp-gpui"),
+        Some(appimage),
+    )
+    .unwrap();
+    assert_eq!(linux.kind(), InstallKind::LinuxAppImage);
+    assert_eq!(linux.app(), appimage);
+    assert!(
+        install_of(Platform::LinuxX86_64, Path::new("/usr/bin/yapp-gpui"), None).is_none(),
+        "not run from an AppImage"
+    );
+}
