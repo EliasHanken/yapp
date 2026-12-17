@@ -5,7 +5,9 @@
 mod support;
 
 use sqlx::PgPool;
-use support::Env;
+use std::time::Duration;
+
+use support::{Env, eventually};
 use yapp_client_core::{ClientError, ClientHandle, NewAccount, WorkspaceInvite};
 use yapp_domain::WorkspaceId;
 
@@ -87,7 +89,25 @@ async fn a_newcomer_who_signs_up_lands_in_the_links_channel(pool: PgPool) {
     )
     .await
     .unwrap();
-    assert_eq!(dana.take_landing(), Some(welcome));
+    // Given only once the workspace list is held here, so the channel is too.
+    let mut landing = None;
+    assert!(
+        eventually(Duration::from_secs(5), || {
+            landing = landing.or_else(|| dana.take_landing());
+            let got = landing.is_some();
+            async move { got }
+        })
+        .await
+    );
+    assert_eq!(landing, Some(welcome));
+    assert!(
+        dana.workspaces()
+            .unwrap()
+            .iter()
+            .flat_map(|w| &w.channels)
+            .any(|c| c.id == welcome),
+        "held here when given"
+    );
     assert_eq!(dana.take_landing(), None, "once");
 }
 

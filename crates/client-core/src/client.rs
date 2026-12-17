@@ -400,7 +400,8 @@ impl ClientHandle {
             .shared
             .landing
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = landing;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            landing.map(|channel| crate::landing::Landing::new(channel, std::time::Instant::now()));
         session_storage(&config).save(&saved)?;
         Ok(handle)
     }
@@ -531,6 +532,7 @@ impl ClientHandle {
             public_origin: Default::default(),
             server_version: Default::default(),
             landing: Default::default(),
+            directory_stored: Default::default(),
             thread_catch_up: Default::default(),
             typists: Default::default(),
             interactions: Default::default(),
@@ -1329,14 +1331,32 @@ impl ClientHandle {
         })
     }
 
-    /// Where to open first after signing up with an invite that names a channel, once:
-    /// then `None`.
+    /// Where to open first after signing up with an invite that names a channel: given
+    /// once the workspace list is held here (so the channel is too, if it still exists),
+    /// and only soon after signing up; once, then `None`. Ask again on
+    /// [`ClientEvent::ChannelsChanged`] until then.
     pub fn take_landing(&self) -> Option<ChannelId> {
-        self.shared
+        use crate::landing::Step;
+        let listed = self
+            .shared
+            .directory_stored
+            .load(std::sync::atomic::Ordering::Acquire);
+        let mut landing = self
+            .shared
             .landing
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match landing.map(|l| l.step(listed, std::time::Instant::now()))? {
+            Step::Wait => None,
+            Step::Open(channel) => {
+                *landing = None;
+                Some(channel)
+            }
+            Step::Drop => {
+                *landing = None;
+                None
+            }
+        }
     }
 
     /// Whether you may make sign-up links in `workspace` now: you're its owner, and the

@@ -142,9 +142,6 @@ pub struct Shell {
     pub(crate) rt: tokio::runtime::Handle,
     /// The chat can't be shown (reading the cache failed).
     load_error: Option<String>,
-    /// Where to open first after signing up with a link that names a channel, until the
-    /// first workspaces arrive (beta slice 4).
-    landing: Option<ChannelId>,
     pub(crate) client: ClientHandle,
     pub(crate) fixture: bool,
     signing_out: bool,
@@ -409,7 +406,6 @@ impl Shell {
             theme,
             rt,
             load_error: None,
-            landing: client.take_landing(),
             connection: client.connection(),
             client,
             fixture,
@@ -739,15 +735,13 @@ impl Shell {
         cx.notify();
     }
 
-    /// Open the channel the sign-up link named, once the workspaces it's in have arrived;
-    /// then forget it, found or not (the server named it only while it was there).
+    /// Open the channel the sign-up link named, when client-core gives it: once the
+    /// workspace list is held here and only soon after signing up (beta slice 4). If it's
+    /// gone by then, the channel already open stays.
     fn open_landing(&mut self, cx: &mut Context<Self>) {
-        let Some(channel) = self.landing else { return };
-        if self.workspaces.is_empty() {
-            return;
-        }
-        self.landing = None;
-        if self.known_channels().any(|c| c == channel) {
+        if let Some(channel) = self.client.take_landing()
+            && self.known_channels().any(|c| c == channel)
+        {
             self.select_channel(channel, cx);
         }
     }
@@ -769,6 +763,14 @@ impl Shell {
             self.list = None;
         }
         self.open_landing(cx);
+        let members = self
+            .modal
+            .as_ref()
+            .filter(|m| m.kind == ModalKind::Members)
+            .and_then(|m| m.view.clone().downcast::<MembersPanel>().ok());
+        if let Some(members) = members {
+            members.update(cx, |p, cx| p.channels_changed(cx));
+        }
     }
 
     /// Every channel and conversation in the sidebar.

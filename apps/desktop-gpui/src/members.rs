@@ -36,6 +36,10 @@ use crate::ui::button;
 use crate::ui::icon_button::{IconButton, danger_icon_button, icon_button};
 use crate::ui::section_label::section_label;
 
+/// Said when the channel a link was to open in is gone.
+const LANDING_GONE: &str =
+    "The channel the link was to open in is gone. Pick another, or leave the app's default.";
+
 mod emoji;
 mod invite_form;
 mod moderation;
@@ -185,8 +189,17 @@ impl MembersPanel {
         panel
     }
 
-    /// The landing picker's options, from the channels held here.
-    fn refresh_landing_choices(&mut self, cx: &mut Context<Self>) {
+    /// Channels were added, renamed or removed: offer what's there now.
+    pub fn channels_changed(&mut self, cx: &mut Context<Self>) {
+        if self.target.my_role.manages_channels() {
+            self.refresh_landing_choices(cx);
+            cx.notify();
+        }
+    }
+
+    /// The landing picker's options, from the channels held here. If the picked channel
+    /// is gone, the pick goes back to the default and the form says so: then false.
+    fn refresh_landing_choices(&mut self, cx: &mut Context<Self>) -> bool {
         let channels = self
             .client
             .workspaces()
@@ -195,9 +208,9 @@ impl MembersPanel {
             .map(|w| w.channels)
             .unwrap_or_default();
         self.landing_choices = invite_form::landing_choices(&channels);
-        let landing = self.invite_form.landing();
-        if landing.is_some_and(|l| !self.landing_choices.iter().any(|(id, _)| *id == l)) {
-            self.invite_form.set_landing(None);
+        let kept = self.invite_form.keep_landing_among(&self.landing_choices);
+        if !kept {
+            self.invite_note = Some(Err(LANDING_GONE.to_owned()));
         }
         let options: Vec<DropdownOption> =
             std::iter::once(DropdownOption::new("The app's default"))
@@ -214,6 +227,7 @@ impl MembersPanel {
             .map_or(0, |i| i + 1);
         self.landing_picker
             .update(cx, |d, cx| d.set_options(options, Some(selected), cx));
+        kept
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -384,6 +398,11 @@ impl MembersPanel {
     /// Make the link the form describes and put it on the clipboard (it is never shown
     /// or kept).
     fn copy_invite_link(&mut self, cx: &mut Context<Self>) {
+        // The channel may have gone since it was picked: never make a link to nowhere.
+        if !self.refresh_landing_choices(cx) {
+            cx.notify();
+            return;
+        }
         let (client, ws) = (self.client.clone(), self.target.workspace);
         let invite = self.invite_form.request();
         let note = invite_form::copied_note(&invite);

@@ -56,6 +56,18 @@ impl InviteForm {
         self.landing = landing;
     }
 
+    /// Keep the landing channel only if it's still among `choices`; false if it was
+    /// dropped, so the form can say so.
+    pub(super) fn keep_landing_among(&mut self, choices: &[(ChannelId, String)]) -> bool {
+        match self.landing {
+            Some(l) if !choices.iter().any(|(id, _)| *id == l) => {
+                self.landing = None;
+                false
+            }
+            _ => true,
+        }
+    }
+
     /// The link to ask the server for.
     pub(super) fn request(&self) -> WorkspaceInvite {
         let base = if self.sign_up {
@@ -141,6 +153,23 @@ mod tests {
         let welcome = ChannelId::new();
         form.set_landing(Some(welcome));
         assert_eq!(form.request().landing, Some(welcome));
+    }
+
+    #[test]
+    fn a_landing_channel_that_went_away_is_dropped_and_said() {
+        let (general, gone) = (ChannelId::new(), ChannelId::new());
+        let choices = [(general, "general".to_owned())];
+        let mut form = InviteForm::new(Role::Admin);
+        form.set_landing(Some(general));
+        assert!(form.keep_landing_among(&choices), "still there");
+        assert_eq!(form.request().landing, Some(general));
+        form.set_landing(Some(gone));
+        assert!(!form.keep_landing_among(&choices), "said");
+        assert_eq!(form.request().landing, None);
+        assert!(
+            form.keep_landing_among(&choices),
+            "the default is always there"
+        );
     }
 
     #[test]
