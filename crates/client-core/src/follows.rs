@@ -27,8 +27,11 @@ impl Meanwhile {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn start(&self) {
-        self.lock().get_or_insert_with(HashSet::new);
+    /// Start recording, afresh: until the returned recording is finished or dropped
+    /// (on any way out of the fetch).
+    fn start(&self) -> Recording<'_> {
+        *self.lock() = Some(HashSet::new());
+        Recording(self)
     }
 
     fn note(&self, root: MessageId) {
@@ -36,9 +39,21 @@ impl Meanwhile {
             changed.insert(root);
         }
     }
+}
 
-    fn finish(&self) -> HashSet<MessageId> {
-        self.lock().take().unwrap_or_default()
+/// A fetch of the followed list under way; recording stops when it's dropped.
+pub(crate) struct Recording<'a>(&'a Meanwhile);
+
+impl Recording<'_> {
+    /// Stop recording: the threads whose state changed meanwhile.
+    fn finish(self) -> HashSet<MessageId> {
+        self.0.lock().take().unwrap_or_default()
+    }
+}
+
+impl Drop for Recording<'_> {
+    fn drop(&mut self) {
+        self.0.lock().take();
     }
 }
 
@@ -64,21 +79,15 @@ impl Shared {
     /// Fetch the threads you follow (on connecting: changes made meanwhile weren't
     /// heard), with their roots and summaries, and catch those behind up.
     pub(crate) async fn refresh_followed(&self) -> Result<()> {
-        self.follow_fetch.start();
-        let listed = match self.api.followed_threads().await {
-            Ok(listed) => listed,
-            Err(e) => {
-                self.follow_fetch.finish();
-                return Err(e.into());
-            }
-        };
+        let recording = self.follow_fetch.start();
+        let listed = self.api.followed_threads().await?;
         let threads: Vec<(ChannelId, MessageId)> = listed
             .iter()
             .map(|t| (t.root.channel_id, t.root.id))
             .collect();
         let roots = listed.iter().map(|t| t.root.clone()).collect();
         self.cache.apply_messages(roots).await?;
-        let meanwhile = self.follow_fetch.finish();
+        let meanwhile = recording.finish();
         self.cache.replace_followed(listed, &meanwhile).await?;
         self.follows_changed();
         for (channel, root) in threads {
@@ -160,5 +169,28 @@ impl ClientHandle {
             tracing::debug!(error = %e, "telling the server a thread was read failed");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review of #230: a fetch that fails anywhere (the list, or storing its roots)
+    /// ends its recording, and the next one starts empty, so it reconciles normally.
+    #[test]
+    fn a_recording_ends_on_every_exit_and_the_next_starts_empty() {
+        let meanwhile = Meanwhile::default();
+        let (a, b, c) = (MessageId::new(), MessageId::new(), MessageId::new());
+        {
+            let _failed = meanwhile.start();
+            meanwhile.note(a);
+        } // an error returned with `?`
+        meanwhile.note(b);
+        let next = meanwhile.start();
+        meanwhile.note(c);
+        assert_eq!(next.finish(), [c].into_iter().collect());
+        meanwhile.note(a);
+        assert_eq!(meanwhile.start().finish(), HashSet::new());
     }
 }
