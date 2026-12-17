@@ -110,6 +110,8 @@ impl Shell {
         to: ChannelId,
         cx: &mut Context<Self>,
     ) {
+        // A half-filled form goes back to text first, so its question is what's kept.
+        self.close_form(ComposeTarget::Channel, cx);
         self.composer.draft_save = None;
         self.composer.restored_draft = None;
         if let Some(from) = from {
@@ -140,6 +142,7 @@ impl Shell {
         let Some(timeline) = self.timeline_of(ComposeTarget::Thread) else {
             return;
         };
+        self.close_form(ComposeTarget::Thread, cx);
         if let Some(panel) = self.thread.as_mut() {
             panel.composer.draft_save = None;
             let typed = panel.composer.input.read(cx).text().to_owned();

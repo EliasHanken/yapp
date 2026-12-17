@@ -80,6 +80,8 @@ pub(crate) struct Shared {
     pub(crate) typists: crate::typing::Typists,
     /// Interactions waiting for bots' answers, and answers only you see.
     pub(crate) interactions: crate::interactions::Interactions,
+    /// Your votes on their way (#161), shown before the server answers.
+    pub(crate) polls: crate::polls::Pending,
     /// Keeps an older workspace list from replacing a newer one.
     pub(crate) directory_order: crate::directory::FetchOrder,
     pub(crate) backlog: crate::backlog::Backlog,
@@ -536,6 +538,17 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 }
             }
         }
+        ServerFrame::PollChanged(change) => {
+            let channel = change.channel_id;
+            match sh.cache.apply_poll_change(change, sh.user.id).await {
+                Ok(Some(changed)) => crate::polls::announce(&sh.events, channel, changed),
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "storing a poll change failed");
+                    return Some(Outcome::Retry);
+                }
+            }
+        }
         ServerFrame::VoiceSnapshot { states } => {
             crate::voice::learn_unknown(sh, states.iter().map(|s| s.user_id));
             sh.voice.replace(sh.user.id, states);
@@ -667,6 +680,7 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
                 // GIFs aren't queued: they're sent at once (see `gifs.rs`).
                 gif: None,
                 thread_root: it.thread_root,
+                poll: None,
             },
         )
         .await;

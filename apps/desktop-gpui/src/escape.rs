@@ -1,6 +1,6 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
 //! press (a question, a panel, the actions palette, a profile card, a menu, an enlarged share, an edit, quick reactions,
-//! suggestions, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
+//! suggestions, a command's form, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
 
@@ -21,6 +21,8 @@ pub(crate) enum Layer {
     Edit,
     QuickReactions,
     Suggestions,
+    /// A command's form (`/poll`): back to plain text.
+    CommandForm,
     DraftGif,
     Reply,
     Thread,
@@ -31,7 +33,7 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 16] = [
+    const TOP_FIRST: [Layer; 17] = [
         Layer::Confirm,
         Layer::Panel,
         Layer::Actions,
@@ -42,6 +44,7 @@ impl Layer {
         Layer::Edit,
         Layer::QuickReactions,
         Layer::Suggestions,
+        Layer::CommandForm,
         Layer::DraftGif,
         Layer::Reply,
         Layer::Thread,
@@ -78,6 +81,7 @@ impl Shell {
                     composer.stop_suggesting(cx);
                 }
             }
+            Layer::CommandForm => self.close_form(self.writing_in(), cx),
             Layer::DraftGif => self.remove_draft_gif(cx),
             Layer::Reply => {
                 self.cancel_reply(self.writing_in(), cx);

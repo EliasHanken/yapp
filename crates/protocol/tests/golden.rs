@@ -12,8 +12,8 @@ use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
-    CustomEmojiName, InviteId, MessageId, Presence, ProfileImageId, ReactionEmoji, Role, Seq,
-    SessionId, Status, StickerId, StickerName, UserId, WorkspaceId,
+    CustomEmojiName, InviteId, MessageId, PollChoice, PollOptionId, Presence, ProfileImageId,
+    ReactionEmoji, Role, Seq, SessionId, Status, StickerId, StickerName, UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::{
     ClientFrame, Hello, PresenceEntry, ReactionChange, Ready, ServerFrame,
@@ -55,6 +55,7 @@ fn message() -> MessageDto {
         thread_root: None,
         thread_seq: None,
         thread: None,
+        poll: None,
     }
 }
 
@@ -136,6 +137,7 @@ fn golden_messages() {
             reply_to: None,
             gif: None,
             thread_root: None,
+            poll: None,
         },
     );
     check("message", &message());
@@ -148,6 +150,7 @@ fn golden_messages() {
             reply_to: Some(MessageId::from_uuid(uid(4))),
             gif: None,
             thread_root: None,
+            poll: None,
         },
     );
     let mut reply = message();
@@ -790,6 +793,7 @@ fn attachment_types() {
             reply_to: None,
             gif: None,
             thread_root: None,
+            poll: None,
         },
     );
 }
@@ -1234,6 +1238,7 @@ fn gif_types() {
                 query: Some("happy cat".into()),
             }),
             thread_root: None,
+            poll: None,
         },
     );
     check(
@@ -1368,6 +1373,7 @@ fn thread_types() {
             reply_to: None,
             gif: None,
             thread_root: Some(MessageId::from_uuid(uid(4))),
+            poll: None,
         },
     );
     check(
@@ -1486,4 +1492,139 @@ fn the_features_header_names_threads() {
     assert!(header_names("x.v1, threads.v1", THREADS));
     assert!(!header_names("threads.v10", THREADS));
     assert!(!header_names("", THREADS));
+}
+
+fn poll(mine: Option<Vec<PollOptionId>>) -> yapp_protocol::polls::PollDto {
+    use yapp_protocol::polls::{PollDto, PollOptionDto};
+    PollDto {
+        options: vec![
+            PollOptionDto {
+                id: PollOptionId::from_uuid(uid(20)),
+                text: "Pizza".into(),
+                votes: 2,
+            },
+            PollOptionDto {
+                id: PollOptionId::from_uuid(uid(21)),
+                text: "Sushi".into(),
+                votes: 1,
+            },
+        ],
+        choice: PollChoice::One,
+        ends_at: Some(datetime!(2026-12-14 10:24:00 UTC)),
+        closed: false,
+        voters: 3,
+        mine,
+    }
+}
+
+#[test]
+fn poll_types() {
+    use yapp_protocol::polls::*;
+    let pizza = PollOptionId::from_uuid(uid(20));
+    check(
+        "post_message_request_poll",
+        &PostMessageRequest {
+            client_message_id: ClientMessageId::from_uuid(uid(5)),
+            body: String::new(),
+            attachment_ids: Vec::new(),
+            reply_to: None,
+            gif: None,
+            thread_root: None,
+            poll: Some(NewPoll {
+                question: "Lunch on Friday?".into(),
+                options: vec!["Pizza".into(), "Sushi".into()],
+                choice: PollChoice::Many,
+                ends_in_secs: Some(86_400),
+            }),
+        },
+    );
+    check(
+        "message_with_poll",
+        &MessageDto {
+            body: "Lunch on Friday?".into(),
+            poll: Some(poll(Some(vec![pizza]))),
+            ..message()
+        },
+    );
+    check(
+        "poll_response",
+        &PollResponse {
+            poll: poll(Some(vec![pizza])),
+            rev: 9,
+        },
+    );
+    check(
+        "edit_poll_request",
+        &EditPollRequest {
+            question: "Lunch on Saturday?".into(),
+            options: Some(vec!["Pizza".into(), "Tacos".into()]),
+        },
+    );
+    check(
+        "poll_voters_response",
+        &PollVotersResponse {
+            options: vec![
+                OptionVoters {
+                    option_id: pizza,
+                    voters: vec![user()],
+                },
+                OptionVoters {
+                    option_id: PollOptionId::from_uuid(uid(21)),
+                    voters: Vec::new(),
+                },
+            ],
+        },
+    );
+    check(
+        "frame_poll_changed",
+        &ServerFrame::PollChanged(PollChange {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            message_id: MessageId::from_uuid(uid(4)),
+            rev: 9,
+            poll: poll(None),
+            vote: Some(VoteDto {
+                user_id: UserId::from_uuid(uid(1)),
+                choices: vec![pizza],
+            }),
+        }),
+    );
+    check(
+        "error_poll_closed",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::PollClosed,
+                message: "this poll has ended".into(),
+                limit: None,
+            },
+        },
+    );
+    check("rate_limit_votes", &RateLimitKind::Votes);
+}
+
+#[test]
+fn an_app_from_before_polls_reads_the_question_as_text() {
+    let frame = ServerFrame::PollChanged(yapp_protocol::polls::PollChange {
+        channel_id: ChannelId::from_uuid(uid(3)),
+        message_id: MessageId::from_uuid(uid(4)),
+        rev: 9,
+        poll: poll(None),
+        vote: None,
+    });
+    let text = serde_json::to_string(&frame).unwrap();
+    assert_eq!(
+        ServerFrame::decode_knowing(&text, BEFORE_THREADS).unwrap(),
+        None,
+        "an unknown frame is skipped"
+    );
+    assert_eq!(ServerFrame::decode(&text).unwrap(), Some(frame));
+    let created = ServerFrame::MessageCreated {
+        message: MessageDto {
+            body: "Lunch on Friday?".into(),
+            poll: Some(poll(None)),
+            ..message()
+        },
+    };
+    let json = serde_json::to_value(&created).unwrap();
+    assert_eq!(json["d"]["message"]["body"], "Lunch on Friday?");
+    assert!(json["d"]["message"]["poll"].get("mine").is_none());
 }

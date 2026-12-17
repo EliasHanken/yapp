@@ -354,6 +354,7 @@ mod tests {
                 thread_root: None,
                 thread_seq: None,
                 thread: None,
+                poll: None,
             },
         }
     }
@@ -403,6 +404,7 @@ mod tests {
             thread_root: None,
             thread_seq: None,
             thread: None,
+            poll: None,
         };
         let row = server_row(&m, None, &TimeZone::UTC).unwrap();
         assert_eq!(

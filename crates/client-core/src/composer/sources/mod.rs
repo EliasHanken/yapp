@@ -1,16 +1,18 @@
 //! The sources of composer actions there are today: people for `@`, emoji for `:`, and
-//! commands for `/` (apps' and the app's own). Each borrows what the caller already
+//! commands for `/` (apps' and the app's own, `/poll`). Each borrows what the caller already
 //! holds, so a registry is cheap to build for every keystroke.
 
 mod app_commands;
+mod builtin_commands;
 mod builtins;
 mod emoji;
 mod people;
 
 pub use app_commands::{AppCommands, app_command_action};
+pub use builtin_commands::{BuiltinCommands, builtin_command_action};
 pub use builtins::{
-    ATTACH, Builtin, Builtins, EDIT_LAST, GIF, INSERT_EMOJI, MENTION, REPLY_LAST, SEND_LATER,
-    SEND_SILENTLY, STICKER,
+    ATTACH, Builtin, Builtins, CREATE_POLL, EDIT_LAST, GIF, INSERT_EMOJI, MENTION, REPLY_LAST,
+    SEND_LATER, SEND_SILENTLY, STICKER,
 };
 pub use emoji::Emoji;
 pub use people::People;

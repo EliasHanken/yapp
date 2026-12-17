@@ -68,6 +68,7 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, text: &str) -> MessageDto {
         thread_root: None,
         thread_seq: None,
         thread: None,
+        poll: None,
     }
 }
 
@@ -477,6 +478,8 @@ async fn migration_17_to_18_keeps_unsent_messages() {
              ALTER TABLE messages DROP COLUMN thread_seq;
              ALTER TABLE outbox DROP COLUMN thread_root;
              ALTER TABLE messages DROP COLUMN components;
+             ALTER TABLE messages DROP COLUMN poll;
+             ALTER TABLE messages DROP COLUMN poll_rev;
              PRAGMA user_version = 17;",
         )
         .unwrap();
@@ -751,6 +754,8 @@ async fn migration_18_to_19_keeps_queued_replies_and_summaries() {
              DROP INDEX messages_thread_author;
              ALTER TABLE threads DROP COLUMN contiguous_seq;
              ALTER TABLE messages DROP COLUMN components;
+             ALTER TABLE messages DROP COLUMN poll;
+             ALTER TABLE messages DROP COLUMN poll_rev;
              PRAGMA user_version = 18;",
         )
         .unwrap();

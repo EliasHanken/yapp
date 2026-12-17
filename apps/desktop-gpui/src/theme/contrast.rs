@@ -57,6 +57,8 @@ fn pairings() -> Vec<(Token, Token, Need)> {
         (Text, Rail, Need::Words),
         (Text, AccentPill, Need::Words),
         (AccentText, AccentPill, Need::Words),
+        // A poll's bars, under its options' words and counts.
+        (Soft, AccentPill, Need::Words),
         (Text, MentionMe, Need::Words),
         (Muted, MentionMe, Need::Words),
         (AccentText, MentionMe, Need::Words),

@@ -823,6 +823,7 @@ pub async fn edit_message(
         remove: req.remove_attachments,
         gif,
         components: None,
+        poll: None,
     };
     let edited = crate::chat::edit(&state, session.user.id, channel, message, revision).await?;
     if let Some((gifs, id, query)) = shared {
@@ -833,6 +834,7 @@ pub async fn edit_message(
     let mut answer = [edited];
     let mut conn = state.pool.acquire().await?;
     reactions::attach(&mut conn, session.user.id, &mut answer).await?;
+    crate::polls::attach_mine(&mut conn, session.user.id, &mut answer).await?;
     let [message] = answer;
     Ok(Json(message))
 }
@@ -1341,6 +1343,7 @@ pub async fn send_gif(
             query: req.query,
         }),
         thread_root: None,
+        poll: None,
     };
     post(&state, &session, channel, message).await
 }
@@ -1379,9 +1382,19 @@ async fn post(
     channel: ChannelId,
     req: PostMessageRequest,
 ) -> Result<Response, AppError> {
-    let content = messaging::Content::new(&req.body, req.attachment_ids)?
-        .replying_to(req.reply_to)
-        .in_thread(req.thread_root);
+    let content = match &req.poll {
+        None => messaging::Content::new(&req.body, req.attachment_ids)?,
+        Some(poll) => {
+            if !req.body.trim().is_empty() || !req.attachment_ids.is_empty() || req.gif.is_some() {
+                return Err(AppError::InvalidRequest(
+                    "a poll's question is its text: send no body, files or GIF with it".into(),
+                ));
+            }
+            messaging::Content::poll(crate::polls::CheckedPoll::parse(poll)?)
+        }
+    }
+    .replying_to(req.reply_to)
+    .in_thread(req.thread_root);
     state.limit(RateLimitKind::Messages, session.user.id)?;
     let (content, chosen) = match req.gif {
         None => (content, None),

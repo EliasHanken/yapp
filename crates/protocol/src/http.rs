@@ -403,6 +403,11 @@ pub struct PostMessageRequest {
     /// that thread. A server from before threads refuses the field (`invalid_request`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_root: Option<MessageId>,
+    /// Post it as a poll (#161): then `body` must be blank (the question becomes the
+    /// text), and it carries no files or GIF. A server from before polls refuses the
+    /// field (`invalid_request`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<crate::polls::NewPoll>,
 }
 
 /// A GIF picked from the server's GIF provider, to send: its id, and the search that
@@ -519,6 +524,10 @@ pub struct MessageDto {
     /// an interaction (`POST /v1/channels/{id}/interactions`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<crate::interactions::ComponentDto>,
+    /// A poll (#161): its question is `body`. On every copy of the message, shared
+    /// frames included (there without `mine`); gone once deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<crate::polls::PollDto>,
 }
 
 /// A thread's summary (ADR-0015): what the line under its root shows.
@@ -793,6 +802,10 @@ pub enum ErrorCode {
     MissingScope,
     /// The interaction was answered already, or its time to answer ran out (M3).
     InteractionExpired,
+    /// The poll has ended: it takes no more votes (#161).
+    PollClosed,
+    /// Someone has voted, so the poll's options can't change any more; its question can.
+    PollLocked,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -919,6 +932,8 @@ pub enum RateLimitKind {
     Voice,
     /// Using apps' commands and buttons (M3).
     Interactions,
+    /// Voting in polls, and taking votes back (#161).
+    Votes,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

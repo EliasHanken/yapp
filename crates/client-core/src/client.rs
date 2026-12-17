@@ -451,6 +451,7 @@ impl ClientHandle {
             thread_catch_up: Default::default(),
             typists: Default::default(),
             interactions: Default::default(),
+            polls: Default::default(),
             directory_order: Default::default(),
             backlog: Default::default(),
         })

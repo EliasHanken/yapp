@@ -32,6 +32,7 @@ pub mod messaging;
 pub mod moderation;
 pub mod mutes;
 pub mod pins;
+pub mod polls;
 pub mod ports;
 pub mod presence;
 pub mod profiles;

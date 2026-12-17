@@ -487,6 +487,22 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::add_reaction).delete(http::remove_reaction),
         )
         .route(
+            "/v1/channels/{id}/messages/{message_id}/poll",
+            axum::routing::patch(crate::polls::edit_poll),
+        )
+        .route(
+            "/v1/channels/{id}/messages/{message_id}/poll/votes/{option_id}",
+            axum::routing::put(crate::polls::add_vote).delete(crate::polls::remove_vote),
+        )
+        .route(
+            "/v1/channels/{id}/messages/{message_id}/poll/close",
+            post(crate::polls::close_poll),
+        )
+        .route(
+            "/v1/channels/{id}/messages/{message_id}/poll/voters",
+            get(crate::polls::poll_voters),
+        )
+        .route(
             "/v1/channels/{id}/read",
             axum::routing::put(http::mark_read),
         )

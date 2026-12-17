@@ -91,7 +91,7 @@ pub(crate) fn code_name(code: ErrorCode) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-fn transport(e: reqwest::Error) -> ApiError {
+pub(crate) fn transport(e: reqwest::Error) -> ApiError {
     // reqwest errors carry the URL but never headers, so the token cannot appear here;
     // the causes below are connection and protocol errors, which carry neither.
     let e = e.without_url();

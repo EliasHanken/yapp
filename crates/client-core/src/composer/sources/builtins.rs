@@ -1,5 +1,6 @@
 //! The app's own actions, for the ⌘J palette (#165): attach a file, insert an emoji, a
-//! GIF or a sticker, mention someone, edit your last message, reply to the last one;
+//! GIF or a sticker, mention someone, edit your last message, reply to the last one,
+//! create a poll;
 //! and, once they run (step c), send later and send silently. Each is data: a name,
 //! what it does, its picture and its shortcut. The desktop app says which it offers
 //! where (only what works there), and runs the one picked.
@@ -99,6 +100,16 @@ pub const REPLY_LAST: Builtin = Builtin {
     hints_presence: false,
 };
 
+pub const CREATE_POLL: Builtin = Builtin {
+    id: "poll",
+    name: "Create poll",
+    description: "Ask a question with 2 to 10 answers. Everyone here sees the votes live, \
+                  and you can end it when you like. /poll in the composer does the same.",
+    symbol: Symbol::Poll,
+    keys: None,
+    hints_presence: false,
+};
+
 pub const SEND_LATER: Builtin = Builtin {
     id: "send-later",
     name: "Send later",
@@ -189,6 +200,19 @@ mod tests {
             ["Send silently"]
         );
         assert!(ask(&registry, Trigger::Command, "send").is_empty());
+    }
+
+    #[test]
+    fn create_poll_is_found_by_poll_and_previews_what_it_does() {
+        let registry = Registry::new().with(Builtins::new(vec![ATTACH, CREATE_POLL]));
+        let found = ask(&registry, Trigger::Palette, "poll");
+        assert_eq!(labels(&found), ["Create poll"]);
+        let poll = found.get(0).expect("offered");
+        assert_eq!(poll.visual, Visual::Symbol(Symbol::Poll));
+        let preview = registry.preview(poll, &in_channel()).expect("a preview");
+        assert_eq!(preview.title, "Create poll");
+        assert!(preview.body.contains("2 to 10 answers"), "{}", preview.body);
+        assert!(preview.body.contains("/poll"), "{}", preview.body);
     }
 
     #[test]
