@@ -105,8 +105,8 @@ impl Shell {
         }
     }
 
-    /// Whether the newest message mentioning you is a reply in the thread under `root`,
-    /// newer than the last one noted.
+    /// Whether the newest reply mentioning you in the thread under `root` is news: not
+    /// noted before nor seen.
     fn new_mention_in_thread(&mut self, root: MessageId) -> bool {
         let newest = self.client.newest_mention_in(MentionScope::Thread(root));
         let Some(mention) = newest.ok().flatten() else {
@@ -136,8 +136,8 @@ impl Shell {
             .is_some_and(|m| m.silent)
     }
 
-    /// Whether the newest message mentioning you is in `channel`, unread, and newer
-    /// than the last one noted (see [`Self::note_mentions_seen`]).
+    /// Whether the newest message mentioning you in `channel` (its own messages) is
+    /// unread and news: not noted before nor seen (see [`Self::note_mentions_seen`]).
     fn unread_mention_in(&mut self, channel: ChannelId) -> bool {
         // The channel's own newest: a newer one in a thread doesn't hide it.
         let newest = self
@@ -158,7 +158,7 @@ impl Shell {
             return;
         }
         let newest = self.newest_mention().map(|m| m.message.local_id);
-        self.sounds.note_mention(newest);
+        self.sounds.mentions_seen_up_to(newest);
     }
 
     fn newest_mention(&self) -> Option<yapp_client_core::cache::Mention> {
