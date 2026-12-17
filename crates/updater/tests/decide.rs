@@ -109,6 +109,12 @@ fn a_manifest_url_off_the_update_host_is_refused() {
         "https://updates.example.org.evil.example.net/YAPP.dmg",
         "https://updates.example.org:8443/desktop/YAPP.dmg",
         "https://someone@updates.example.org/desktop/YAPP.dmg",
+        // The update host, but outside the update path.
+        "https://updates.example.org/other/YAPP.dmg",
+        "https://updates.example.org/desktopx/YAPP.dmg",
+        "https://updates.example.org/desktop/../other/YAPP.dmg",
+        "https://updates.example.org/desktop/%2e%2e/other/YAPP.dmg",
+        "https://updates.example.org/desktop/%2E%2E/other/YAPP.dmg",
     ] {
         let mut v = manifest("1.4.0", 7);
         v["url"] = url.into();
@@ -118,6 +124,48 @@ fn a_manifest_url_off_the_update_host_is_refused() {
             "{url}"
         );
     }
+}
+
+#[test]
+fn a_download_anywhere_under_the_update_path_is_fine() {
+    let mut serials = Serials::default();
+    let mut v = manifest("1.4.0", 7);
+    v["url"] = "https://updates.example.org/desktop/beta/1.4.0/YAPP.dmg".into();
+    assert!(matches!(
+        decide(&read(&v), &installed("1.3.0"), &mut serials, &source(), NOW),
+        Ok(Outcome::Update(_))
+    ));
+}
+
+#[test]
+fn a_manifest_from_the_future_is_refused() {
+    // Signed on a machine whose clock ran years ahead: within 14 days of its own issue,
+    // but it would hold every app back until 2030.
+    let mut serials = Serials::default();
+    let mut v = manifest("1.4.0", 7);
+    v["issued"] = "2030-01-01T00:00:00Z".into();
+    v["expires"] = "2030-01-10T00:00:00Z".into();
+    assert_eq!(
+        decide(&read(&v), &installed("1.3.0"), &mut serials, &source(), NOW),
+        Err(Refusal::FromTheFuture)
+    );
+    assert_eq!(serials.highest(Channel::Beta, Platform::MacosAarch64), 0);
+
+    // Issued a little ahead of this app's clock (within a day): fine.
+    let mut v = manifest("1.4.0", 7);
+    v["issued"] = "2026-12-21T06:00:00Z".into();
+    v["expires"] = "2027-01-04T06:00:00Z".into();
+    assert!(decide(&read(&v), &installed("1.3.0"), &mut serials, &source(), NOW).is_ok());
+
+    // Issued in time, but expiring further from now than any manifest may live.
+    let mut v = manifest("1.4.0", 8);
+    v["issued"] = "2026-12-21T13:00:00Z".into();
+    v["expires"] = "2027-01-04T13:00:00Z".into();
+    assert_eq!(
+        decide(&read(&v), &installed("1.3.0"), &mut serials, &source(), NOW),
+        Err(Refusal::FromTheFuture),
+        "more than a day ahead"
+    );
 }
 
 #[test]

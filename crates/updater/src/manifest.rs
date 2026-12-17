@@ -25,6 +25,11 @@ pub const MAX_DOWNLOAD_BYTES: u64 = 200 * 1024 * 1024;
 /// information has expired.
 pub const MAX_LIFETIME: Duration = Duration::days(14);
 
+/// How far a manifest's `issued` may be ahead of the app's clock, for clocks a little
+/// off. Further ahead, it was signed on a clock that ran ahead, and would hold apps back
+/// for longer than [`MAX_LIFETIME`].
+pub const CLOCK_SKEW: Duration = Duration::days(1);
+
 /// Which releases a person follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]

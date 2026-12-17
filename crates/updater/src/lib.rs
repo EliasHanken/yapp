@@ -22,5 +22,6 @@ pub use decide::{Installed, Outcome, Refusal, Serials, Update, UpdateSource, dec
 pub use download::{DownloadCheck, DownloadError};
 pub use keys::{PublicKey, PublicKeyError, TrustedKeys};
 pub use manifest::{
-    Channel, MAX_DOWNLOAD_BYTES, MAX_LIFETIME, Manifest, ManifestError, Platform, Sha256, verify,
+    CLOCK_SKEW, Channel, MAX_DOWNLOAD_BYTES, MAX_LIFETIME, Manifest, ManifestError, Platform,
+    Sha256, verify,
 };

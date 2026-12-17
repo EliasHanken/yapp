@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use url::Url;
 
-use crate::manifest::{Channel, Manifest, Platform, Sha256};
+use crate::manifest::{CLOCK_SKEW, Channel, MAX_LIFETIME, Manifest, Platform, Sha256};
 
 /// The app that's running.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,13 +65,17 @@ impl UpdateSource {
         ))
     }
 
-    /// Whether `url` is on this host: the same scheme, host and port, and no user name.
+    /// Whether `url` is under this source: the same scheme, host and port, no user name,
+    /// and a path under the base path. `url` parses paths the way browsers do, so `..`
+    /// and `%2e%2e` segments are already resolved before the prefix is compared, and the
+    /// base path ends in `/`, so `/desktopx/` isn't under `/desktop/`.
     fn hosts(&self, url: &Url) -> bool {
         url.scheme() == self.base.scheme()
             && url.host_str() == self.base.host_str()
             && url.port_or_known_default() == self.base.port_or_known_default()
             && url.username().is_empty()
             && url.password().is_none()
+            && url.path().starts_with(self.base.path())
     }
 }
 
@@ -130,14 +134,20 @@ pub enum Refusal {
     Replayed { serial: u64, highest: u64 },
     #[error("the update information expired at {expires}")]
     Expired { expires: OffsetDateTime },
-    #[error("the download isn't on the update host")]
+    #[error("the download isn't on the update host, under the update path")]
     OffHost,
+    #[error("the manifest was issued, or expires, further ahead than this app's clock allows")]
+    FromTheFuture,
 }
 
 /// What `manifest` (verified) means for `installed` at `now`. Only a manifest that
-/// passes every rule raises the stored serial, so a refused one leaves no trace. Only
-/// `expires` is compared with the clock, not `issued`, so an app whose clock runs
-/// behind still takes a fresh manifest.
+/// passes every rule raises the stored serial, so a refused one leaves no trace.
+///
+/// The clock: a manifest issued more than [`CLOCK_SKEW`] ahead of `now`, or expiring
+/// more than [`MAX_LIFETIME`] plus that skew after `now`, is refused, so one signed on a
+/// clock that ran ahead can't hold apps back for longer than a manifest may live. The
+/// cost: an app whose clock is more than a day behind refuses fresh manifests until its
+/// clock is right.
 pub fn decide(
     manifest: &Manifest,
     installed: &Installed,
@@ -162,6 +172,9 @@ pub fn decide(
         return Err(Refusal::Expired {
             expires: manifest.expires,
         });
+    }
+    if manifest.issued - now > CLOCK_SKEW || manifest.expires - now > MAX_LIFETIME + CLOCK_SKEW {
+        return Err(Refusal::FromTheFuture);
     }
     if !source.hosts(&manifest.url) {
         return Err(Refusal::OffHost);
