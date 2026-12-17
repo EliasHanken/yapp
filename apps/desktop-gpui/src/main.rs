@@ -114,6 +114,7 @@ mod thread_summary;
 mod toasting;
 mod typing;
 mod ui;
+mod ui_font;
 mod unread;
 mod user_card;
 mod views;

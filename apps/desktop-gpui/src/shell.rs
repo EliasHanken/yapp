@@ -2094,7 +2094,7 @@ impl Render for Shell {
             .flex()
             .bg(c.bg)
             .text_color(c.text)
-            .font_family(".SystemUIFont")
+            .font(crate::ui_font::ui_font())
             .text_size(px(t.size.body));
 
         let root = match &self.load_error {

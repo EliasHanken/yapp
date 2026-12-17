@@ -155,7 +155,7 @@ impl Render for Root {
             .size_full()
             .bg(t.colors.bg)
             .text_color(t.colors.text)
-            .font_family(".SystemUIFont")
+            .font(crate::ui_font::ui_font())
             .text_size(px(t.size.body))
             .child(content)
             .child(PaintProbe(self.probe.clone()))
