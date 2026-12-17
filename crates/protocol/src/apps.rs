@@ -112,6 +112,20 @@ pub struct InstallationDto {
     pub pending_upgrade: Option<PendingUpgradeDto>,
     #[serde(with = "time::serde::rfc3339")]
     pub installed_at: OffsetDateTime,
+    /// How the last try at sending its bot an event went; none before the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_delivery: Option<DeliveryDto>,
+}
+
+/// One try at sending a bot an event, by webhook or over its gateway.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeliveryDto {
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: OffsetDateTime,
+    /// Why it failed, in a few words (`webhook answered 500`, `not acked`); none when
+    /// the bot got it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// `POST /v1/workspaces/{id}/apps`: the installation, and its bot's token, shown this once.

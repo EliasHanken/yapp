@@ -11,7 +11,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
-use yapp_domain::{InviteId, SessionId, WorkspaceId};
+use yapp_domain::{InviteId, Role as WorkspaceRole, SessionId, WorkspaceId};
 use yapp_protocol::http::{InviteDto, RateLimitHitDto, SessionDto, UserDto};
 
 use crate::confirm::{Confirmation, asks};
@@ -29,6 +29,7 @@ use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::section_label::section_label;
 
 mod appearance;
+mod apps;
 mod check;
 mod notifications;
 mod safety;
@@ -48,6 +49,7 @@ pub enum SettingsTab {
     Sharing,
     Sounds,
     Notifications,
+    Apps,
     Invites,
     RateLimits,
 }
@@ -60,8 +62,9 @@ pub struct TabGroup {
 }
 
 impl SettingsTab {
-    /// The menu's sections for this person, without empty ones.
-    pub fn groups(instance_admin: bool) -> Vec<TabGroup> {
+    /// The menu's sections for this person, without empty ones: `manages_workspace`
+    /// when they own or administer the open workspace.
+    pub fn groups(instance_admin: bool, manages_workspace: bool) -> Vec<TabGroup> {
         let groups = [
             TabGroup {
                 title: "You",
@@ -81,6 +84,14 @@ impl SettingsTab {
                     SettingsTab::Sounds,
                     SettingsTab::Notifications,
                 ],
+            },
+            TabGroup {
+                title: "This workspace",
+                tabs: if manages_workspace {
+                    vec![SettingsTab::Apps]
+                } else {
+                    Vec::new()
+                },
             },
             TabGroup {
                 title: "This server",
@@ -105,6 +116,7 @@ impl SettingsTab {
             SettingsTab::Sharing => Icon::Share,
             SettingsTab::Sounds => Icon::Voice,
             SettingsTab::Notifications => Icon::ChannelUnmuted,
+            SettingsTab::Apps => Icon::Apps,
             SettingsTab::Invites => Icon::Invites,
             SettingsTab::RateLimits => Icon::RateLimits,
         }
@@ -121,6 +133,7 @@ impl SettingsTab {
             SettingsTab::Sharing => "Sharing",
             SettingsTab::Sounds => "Sounds",
             SettingsTab::Notifications => "Notifications",
+            SettingsTab::Apps => "Apps",
             SettingsTab::Invites => "Invites",
             SettingsTab::RateLimits => "Rate limits",
         }
@@ -172,9 +185,56 @@ pub struct SettingsPanel {
     appearance_result: Option<String>,
     tab: SettingsTab,
     profile: Entity<ProfileEditor>,
+    /// The open workspace's apps; `None` unless you own or administer it.
+    apps: Option<Entity<apps::AppsPage>>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
+}
+
+/// What asking the server about this account says about the admin-only lists.
+enum AdminLookup {
+    /// The account couldn't be fetched (why), so whether this is an instance admin is
+    /// unknown.
+    Unknown(String),
+    NotAdmin,
+    Admin {
+        invites: Remote<Vec<InviteDto>>,
+        rate_limits: Remote<Vec<RateLimitHitDto>>,
+    },
+}
+
+/// Put `lookup` into the panel's admin-only lists, whose presence shows the "This server"
+/// tabs. Only a confirmed admin gets them: an unknown answer keeps what was known before,
+/// so a failed lookup neither shows them to someone else (#116) nor takes them away from
+/// an admin who's using them.
+fn apply_admin_lookup(
+    lookup: AdminLookup,
+    invites: &mut Option<Remote<Vec<InviteDto>>>,
+    rate_limits: &mut Option<Remote<Vec<RateLimitHitDto>>>,
+) {
+    match lookup {
+        // A list a retry left loading says why it still couldn't load (#117).
+        AdminLookup::Unknown(why) => {
+            if let Some(list) = invites {
+                list.fail_if_loading(&why);
+            }
+            if let Some(hits) = rate_limits {
+                hits.fail_if_loading(&why);
+            }
+        }
+        AdminLookup::NotAdmin => {
+            *invites = None;
+            *rate_limits = None;
+        }
+        AdminLookup::Admin {
+            invites: list,
+            rate_limits: hits,
+        } => {
+            *invites = Some(list);
+            *rate_limits = Some(hits);
+        }
+    }
 }
 
 impl SettingsPanel {
@@ -183,6 +243,7 @@ impl SettingsPanel {
         client: ClientHandle,
         theme: Theme,
         workspace: Option<(WorkspaceId, String)>,
+        role: Option<WorkspaceRole>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -204,6 +265,18 @@ impl SettingsPanel {
             subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| {
                 cx.emit(SettingsEvent::Dismiss)
             }));
+        }
+        // Owners and admins manage apps, as they do channels (the server checks again).
+        let apps = workspace
+            .clone()
+            .filter(|_| role.is_some_and(WorkspaceRole::manages_channels))
+            .map(|ws| cx.new(|_| apps::AppsPage::new(rt.clone(), client.clone(), theme, ws)));
+        if let Some(apps) = &apps {
+            subs.push(
+                cx.subscribe(apps, |_, _, event: &apps::AppsEvent, cx| match event {
+                    apps::AppsEvent::Confirm(c) => cx.emit(SettingsEvent::Confirm(c.clone())),
+                }),
+            );
         }
         let voice = voice::VoicePage::new(theme, cx);
         let mut panel = SettingsPanel {
@@ -228,6 +301,7 @@ impl SettingsPanel {
             appearance_result: None,
             tab: SettingsTab::Profile,
             profile,
+            apps,
             focus: cx.focus_handle(),
             _subs: subs,
             _tasks: Vec::new(),
@@ -248,6 +322,9 @@ impl SettingsPanel {
         }
         self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
         self.voice.set_theme(theme, cx);
+        if let Some(apps) = &self.apps {
+            apps.update(cx, |a, cx| a.set_theme(theme, cx));
+        }
         cx.notify();
     }
 
@@ -265,35 +342,37 @@ impl SettingsPanel {
     fn load_invites_if_admin(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = self.rt.spawn(async move {
-            if !client.account().await?.instance_admin {
-                return Ok(None);
+            match client.account().await {
+                Err(e) => {
+                    log::warn!("couldn't check whether this is an instance admin: {e}");
+                    AdminLookup::Unknown(errors::user_message(&e, "the server"))
+                }
+                Ok(account) if !account.instance_admin => AdminLookup::NotAdmin,
+                Ok(_) => {
+                    let hits = client.rate_limit_hits().await;
+                    match client.invites().await {
+                        Ok(list) => AdminLookup::Admin {
+                            invites: Remote::Loaded(list),
+                            rate_limits: Remote::from_result(Ok(hits)),
+                        },
+                        // Both admin pages show why, each with Try again (#117).
+                        Err(e) => {
+                            let why = errors::user_message(&e, "the server");
+                            AdminLookup::Admin {
+                                invites: Remote::Failed(why.clone()),
+                                rate_limits: Remote::Failed(why),
+                            }
+                        }
+                    }
+                }
             }
-            let hits = client.rate_limit_hits().await;
-            Ok(Some((client.invites().await?, hits)))
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let (invites, hits) = match job.await {
-                Ok(Ok(None)) => (None, None),
-                Ok(Ok(Some((list, hits)))) => (
-                    Some(Remote::Loaded(list)),
-                    Some(Remote::from_result(Ok(hits))),
-                ),
-                // Both admin pages show why, each with Try again (#117).
-                Ok(Err(e)) => {
-                    let failed = errors::user_message(&e, "the server");
-                    (
-                        Some(Remote::Failed(failed.clone())),
-                        Some(Remote::Failed(failed)),
-                    )
-                }
-                Err(e) => (
-                    Some(Remote::Failed(e.to_string())),
-                    Some(Remote::Failed(e.to_string())),
-                ),
-            };
+            let lookup = job
+                .await
+                .unwrap_or_else(|e| AdminLookup::Unknown(e.to_string()));
             let _ = this.update(cx, |this, cx| {
-                this.invites = invites;
-                this.rate_limits = hits;
+                apply_admin_lookup(lookup, &mut this.invites, &mut this.rate_limits);
                 // A retry found out this isn't an admin: their pages are gone.
                 if this.invites.is_none()
                     && matches!(this.tab, SettingsTab::Invites | SettingsTab::RateLimits)
@@ -716,6 +795,9 @@ impl SettingsPanel {
         if tab == SettingsTab::Voice {
             self.voice_page_opened(cx);
         }
+        if let (SettingsTab::Apps, Some(apps)) = (tab, &self.apps) {
+            apps.update(cx, |a, cx| a.reload(cx));
+        }
         // Coming back to a page that couldn't load tries again: the server may be back.
         self.retry_if_failed(tab, cx);
         cx.notify();
@@ -749,7 +831,8 @@ impl SettingsPanel {
             | SettingsTab::Voice
             | SettingsTab::Sharing
             | SettingsTab::Sounds
-            | SettingsTab::Notifications => {}
+            | SettingsTab::Notifications
+            | SettingsTab::Apps => {}
         }
         cx.notify();
     }
@@ -794,7 +877,7 @@ impl SettingsPanel {
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let groups = SettingsTab::groups(self.invites.is_some());
+        let groups = SettingsTab::groups(self.invites.is_some(), self.apps.is_some());
         div()
             .flex_none()
             .w(px(168.0))
@@ -874,6 +957,10 @@ impl Render for SettingsPanel {
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
             SettingsTab::Notifications => self.render_notifications(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits(cx).into_any_element(),
+            SettingsTab::Apps => match &self.apps {
+                Some(apps) => apps.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             SettingsTab::Invites => match self.render_invites(cx) {
                 Some(invites) => invites.into_any_element(),
                 None => div().into_any_element(),
@@ -946,7 +1033,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tabs_come_in_sections_and_server_tabs_only_for_instance_admins() {
+    fn tabs_come_in_sections_and_admin_tabs_only_for_admins() {
         use SettingsTab::*;
         let you = TabGroup {
             title: "You",
@@ -956,20 +1043,114 @@ mod tests {
             title: "This device",
             tabs: vec![Appearance, Voice, Sharing, Sounds, Notifications],
         };
+        let workspace = TabGroup {
+            title: "This workspace",
+            tabs: vec![Apps],
+        };
+        let server = TabGroup {
+            title: "This server",
+            tabs: vec![Invites, RateLimits],
+        };
         assert_eq!(
-            SettingsTab::groups(false),
+            SettingsTab::groups(false, false),
             vec![you.clone(), device.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(true),
-            vec![
-                you,
-                device,
-                TabGroup {
-                    title: "This server",
-                    tabs: vec![Invites, RateLimits],
-                },
-            ]
+            SettingsTab::groups(false, true),
+            vec![you.clone(), device.clone(), workspace.clone()]
         );
+        assert_eq!(
+            SettingsTab::groups(true, false),
+            vec![you.clone(), device.clone(), server.clone()]
+        );
+        assert_eq!(
+            SettingsTab::groups(true, true),
+            vec![you, device, workspace, server]
+        );
+    }
+
+    fn server_groups(invites: &Option<Remote<Vec<InviteDto>>>) -> usize {
+        SettingsTab::groups(invites.is_some(), false)
+            .iter()
+            .filter(|g| g.title == "This server")
+            .count()
+    }
+
+    #[test]
+    fn a_failed_account_lookup_never_shows_the_server_tabs_to_a_non_admin() {
+        let (mut invites, mut rate_limits) = (None, None);
+        apply_admin_lookup(
+            AdminLookup::Unknown("Can't reach the server.".into()),
+            &mut invites,
+            &mut rate_limits,
+        );
+        assert_eq!(server_groups(&invites), 0, "unknown is not admin");
+        assert!(rate_limits.is_none());
+
+        apply_admin_lookup(AdminLookup::NotAdmin, &mut invites, &mut rate_limits);
+        assert_eq!(server_groups(&invites), 0);
+    }
+
+    #[test]
+    fn an_admin_keeps_the_server_tabs_when_a_later_account_lookup_fails() {
+        let (mut invites, mut rate_limits) = (None, None);
+        apply_admin_lookup(
+            AdminLookup::Admin {
+                invites: Remote::Loaded(Vec::new()),
+                rate_limits: Remote::Loaded(Vec::new()),
+            },
+            &mut invites,
+            &mut rate_limits,
+        );
+        assert_eq!(server_groups(&invites), 1);
+
+        apply_admin_lookup(
+            AdminLookup::Unknown("Can't reach the server.".into()),
+            &mut invites,
+            &mut rate_limits,
+        );
+        assert_eq!(server_groups(&invites), 1, "what was known stays");
+        assert!(matches!(invites, Some(Remote::Loaded(_))));
+        assert!(matches!(rate_limits, Some(Remote::Loaded(_))));
+
+        apply_admin_lookup(AdminLookup::NotAdmin, &mut invites, &mut rate_limits);
+        assert_eq!(server_groups(&invites), 0, "no longer an admin");
+        assert!(rate_limits.is_none());
+    }
+
+    #[test]
+    fn an_admin_whose_invites_failed_to_load_still_sees_the_server_tabs() {
+        let (mut invites, mut rate_limits) = (None, None);
+        apply_admin_lookup(
+            AdminLookup::Admin {
+                invites: Remote::Failed("Couldn't reach the server.".into()),
+                rate_limits: Remote::Failed("Couldn't reach the server.".into()),
+            },
+            &mut invites,
+            &mut rate_limits,
+        );
+        assert_eq!(server_groups(&invites), 1, "the error shows on Invites");
+        assert!(matches!(invites, Some(Remote::Failed(_))));
+        assert!(
+            matches!(rate_limits, Some(Remote::Failed(_))),
+            "and on Rate limits"
+        );
+    }
+
+    #[test]
+    fn a_retry_whose_account_lookup_fails_says_why_instead_of_loading_forever() {
+        let failed = || Remote::Failed("Can't reach the server.".into());
+        let (mut invites, mut rate_limits) = (Some(failed()), Some(failed()));
+        // Try again puts both back to loading before asking.
+        assert!(invites.as_mut().is_some_and(Remote::retry));
+        assert!(rate_limits.as_mut().is_some_and(Remote::retry));
+        apply_admin_lookup(
+            AdminLookup::Unknown("Still can't reach the server.".into()),
+            &mut invites,
+            &mut rate_limits,
+        );
+        assert_eq!(server_groups(&invites), 1, "still an admin's pages");
+        assert!(matches!(&invites, Some(Remote::Failed(why)) if why.starts_with("Still")));
+        assert!(matches!(&rate_limits, Some(Remote::Failed(why)) if why.starts_with("Still")));
     }
 }

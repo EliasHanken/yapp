@@ -57,6 +57,8 @@ fn pairings() -> Vec<(Token, Token, Need)> {
         (Text, Rail, Need::Words),
         (Text, AccentPill, Need::Words),
         (AccentText, AccentPill, Need::Words),
+        // A poll's bars, under its options' words and counts.
+        (Soft, AccentPill, Need::Words),
         (Text, MentionMe, Need::Words),
         (Muted, MentionMe, Need::Words),
         (AccentText, MentionMe, Need::Words),
@@ -166,8 +168,14 @@ mod tests {
             .into_iter()
             .flat_map(|(fg, bg, _)| [fg, bg])
             .collect();
-        // Hairlines and the scrim are decoration; the toast's hint frame too.
-        let decorative = [Token::Line, Token::Scrim, Token::ToastLine];
+        // Hairlines, the scrim and the focus glow are decoration; the toast's hint frame
+        // too.
+        let decorative = [
+            Token::Line,
+            Token::Scrim,
+            Token::ToastLine,
+            Token::FocusGlow,
+        ];
         for token in Token::ALL {
             assert!(
                 paired.contains(token) || decorative.contains(token),

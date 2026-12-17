@@ -15,12 +15,14 @@
 //! - [`pill`]: a count badge or a small tag.
 //! - [`avatar`]: a picture's sizes, with the status badge on its corner.
 //! - [`shortcut`]: a key combination in words, for hints.
+//! - [`keycap`]: a key in a small frame, beside what it does.
 //! - [`tooltip`]: the hint that appears over a control.
 
 pub mod avatar;
 pub mod button;
 pub mod empty_state;
 pub mod icon_button;
+pub mod keycap;
 pub mod load_failed;
 pub mod menu;
 pub mod pill;

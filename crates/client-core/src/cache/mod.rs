@@ -5,6 +5,7 @@
 
 mod codec;
 mod drafts;
+mod polls;
 mod prefs;
 mod read;
 mod read_state;
@@ -30,11 +31,12 @@ use yapp_protocol::interactions::ComponentDto;
 
 use crate::error::{ClientError, Result};
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
+pub use polls::PollChanged;
 pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timeline, TimelineView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 23;
 
 pub(crate) struct Inner {
     writer: writer::Writer,
@@ -109,6 +111,8 @@ pub struct OutboxItem {
     pub attachments: Vec<AttachmentId>,
     pub reply_to: Option<MessageId>,
     pub attempts: i64,
+    /// Sent without notifying (#165).
+    pub silent: bool,
 }
 
 /// A message that mentions you, and where.
@@ -126,6 +130,8 @@ pub(crate) struct Draft {
     pub(crate) reply_to: Option<MessageId>,
     /// The thread it's a reply in.
     pub(crate) thread_root: Option<MessageId>,
+    /// Sent without notifying (#165).
+    pub(crate) silent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,6 +293,37 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        22 => {
+            // v23: which users are bots, for their badge (M3 slice 8).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE users ADD COLUMN bot INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 23;
+                 COMMIT;",
+            )?;
+            Ok(())
+        }
+        21 => {
+            // v22: sent without notifying (#165).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN silent INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 22;
+                 COMMIT;",
+            )?;
+            Ok(())
+        }
+        20 => {
+            // v21: polls (#161).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN poll TEXT;
+                 ALTER TABLE messages ADD COLUMN poll_rev INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 21;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         19 => {
@@ -830,7 +867,7 @@ impl Cache {
         self.inner.reads.with(|conn| {
             Ok(conn
                 .query_row(
-                    "SELECT username, display_name, avatar_id FROM users WHERE id = ?1",
+                    "SELECT username, display_name, avatar_id, bot FROM users WHERE id = ?1",
                     [blob(id.as_uuid())],
                     |r| {
                         Ok(UserDto {
@@ -838,6 +875,7 @@ impl Cache {
                             username: r.get(0)?,
                             display_name: r.get(1)?,
                             avatar: opt_uuid_at(r, 2)?.map(ProfileImageId::from_uuid),
+                            bot: r.get(3)?,
                         })
                     },
                 )
@@ -880,6 +918,7 @@ impl Cache {
             attachments: Vec::new(),
             reply_to: None,
             thread_root: None,
+            silent: false,
         };
         self.enqueue_text(channel, client_message_id, draft, author, now_ms)
             .await
@@ -900,6 +939,7 @@ impl Cache {
             attachments: Vec::new(),
             reply_to: None,
             thread_root: Some(root),
+            silent: false,
         };
         self.enqueue_text(channel, client_message_id, draft, author, now_ms)
             .await
@@ -919,6 +959,7 @@ impl Cache {
             attachments,
             reply_to,
             thread_root,
+            silent,
         } = draft;
         self.inner
             .writer
@@ -931,9 +972,9 @@ impl Cache {
                 let thread_root = thread_root.map(|m| blob(m.as_uuid()));
                 tx.execute(
                     "INSERT INTO messages (channel_id, author_id, client_message_id, body, created_at_ms,
-                     state, attachments, reply_to, reply_to_seq, thread_root)
+                     state, attachments, reply_to, reply_to_seq, thread_root, silent)
                      VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7,
-                      (SELECT seq FROM messages WHERE id = ?7), ?8)",
+                      (SELECT seq FROM messages WHERE id = ?7), ?8, ?9)",
                     params![
                         blob(channel.as_uuid()),
                         blob(author.id.as_uuid()),
@@ -942,7 +983,8 @@ impl Cache {
                         now_ms,
                         attachments_json(&attachments),
                         reply_to.map(|m| blob(m.as_uuid())),
-                        thread_root
+                        thread_root,
+                        silent
                     ],
                 )?;
                 let local_id = tx.last_insert_rowid();
@@ -1163,7 +1205,8 @@ impl Cache {
                 })
                 .collect::<Result<_>>()?;
             let mut members = conn.prepare_cached(
-                "SELECT d.channel_id, u.id, u.username, u.display_name, u.avatar_id FROM direct_members d
+                "SELECT d.channel_id, u.id, u.username, u.display_name, u.avatar_id, u.bot
+                 FROM direct_members d
                  JOIN users u ON u.id = d.user_id ORDER BY d.position",
             )?;
             let rows = members.query_map([], |r| {
@@ -1174,6 +1217,7 @@ impl Cache {
                         username: r.get(2)?,
                         display_name: r.get(3)?,
                         avatar: opt_uuid_at(r, 4)?.map(ProfileImageId::from_uuid),
+                        bot: r.get(5)?,
                     },
                 ))
             })?;
@@ -1313,7 +1357,7 @@ impl Cache {
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT o.local_id, o.channel_id, m.client_message_id, m.body, o.attempts,
-                 m.attachments, m.reply_to, o.thread_root
+                 m.attachments, m.reply_to, o.thread_root, m.silent
                  FROM outbox o JOIN messages m ON m.local_id = o.local_id
                  WHERE o.local_id IN (SELECT MIN(local_id) FROM outbox GROUP BY channel_id, thread_root)
                    AND o.next_attempt_ms <= ?1
@@ -1332,6 +1376,7 @@ impl Cache {
                     reply_to: opt_uuid_at(r, 6)?.map(MessageId::from_uuid),
                     thread_root: opt_uuid_at(r, 7)?.map(MessageId::from_uuid),
                     attempts: r.get(4)?,
+                    silent: r.get(8)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1709,14 +1754,17 @@ fn channel_exists(tx: &Connection, channel: ChannelId) -> Result<bool> {
 
 fn upsert_user(conn: &Connection, u: &UserDto) -> Result<()> {
     conn.execute(
-        "INSERT INTO users (id, username, display_name, avatar_id) VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO users (id, username, display_name, avatar_id, bot)
+         VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (id) DO UPDATE SET username = excluded.username,
-             display_name = excluded.display_name, avatar_id = excluded.avatar_id",
+             display_name = excluded.display_name, avatar_id = excluded.avatar_id,
+             bot = excluded.bot",
         params![
             blob(u.id.as_uuid()),
             u.username,
             u.display_name,
-            u.avatar.map(|a| blob(a.as_uuid()))
+            u.avatar.map(|a| blob(a.as_uuid())),
+            u.bot
         ],
     )?;
     Ok(())
@@ -1808,7 +1856,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 )?,
                 None => 0,
             };
-            if changed == 1 || reacted == 1 {
+            let polled = polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
+            if changed == 1 || reacted == 1 || polled {
                 changed_in(&mut revised);
             }
             continue;
@@ -1831,7 +1880,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                  body = ?5, edited_at_ms = ?6, deleted = ?7, rev = ?8, attachments = ?9,
                  reactions = coalesce(?10, reactions), reactions_rev = ?8,
                  reply_to = ?11, reply_to_seq = ?12, gif = ?13, call = ?14,
-                 thread_root = ?15, thread_seq = ?16, components = ?17
+                 thread_root = ?15, thread_seq = ?16, components = ?17, silent = ?18
                  WHERE local_id = ?1",
                 params![
                     local_id,
@@ -1850,18 +1899,20 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     call_json(m.call.as_ref()),
                     m.thread_root.map(|r| blob(r.as_uuid())),
                     m.thread_seq.map(Seq::get),
-                    components_json(&m.components)
+                    components_json(&m.components),
+                    m.silent
                 ],
             )?;
             tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
+            polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
         } else {
             let n = tx.execute(
                 "INSERT OR IGNORE INTO messages
                  (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state,
                   edited_at_ms, deleted, rev, attachments, reactions, reactions_rev,
-                  reply_to, reply_to_seq, gif, call, thread_root, thread_seq, components)
+                  reply_to, reply_to_seq, gif, call, thread_root, thread_seq, components, silent)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9, ?10, ?11,
-                  coalesce(?12, '[]'), ?10, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                  coalesce(?12, '[]'), ?10, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                 params![
                     id,
                     blob(m.channel_id.as_uuid()),
@@ -1881,7 +1932,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     call_json(m.call.as_ref()),
                     m.thread_root.map(|r| blob(r.as_uuid())),
                     m.thread_seq.map(Seq::get),
-                    components_json(&m.components)
+                    components_json(&m.components),
+                    m.silent
                 ],
             )?;
             if n == 0 {
@@ -1891,6 +1943,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     "conflicting message ignored");
                 continue;
             }
+            polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
             delta.inserted += 1;
         }
         changed_in(&mut revised);

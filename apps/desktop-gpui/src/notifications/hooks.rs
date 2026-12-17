@@ -210,8 +210,10 @@ fn arrival(m: &MessageView, username: &str, blocked: bool) -> Arrival {
         blocked,
         mentions_you: yapp_domain::mentions(&m.body, username),
         call_record: m.call.is_some(),
+        silent: m.silent,
         content: Content {
-            text: m.body.clone(),
+            // As it shows: a notification has no bold or links, so no markup either.
+            text: yapp_client_core::format::rendered(&m.body).text,
             gif: m.gif.is_some(),
             files: m.attachments.len(),
             sticker: m.attachments.iter().any(|a| a.sticker),

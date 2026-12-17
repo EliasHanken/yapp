@@ -1,0 +1,46 @@
+//! `yapp-cli app …`: making and running bots (M3 slice 7, ADR-0016).
+//!
+//! - `app new <name>` scaffolds a bot project ([`scaffold`]).
+//! - `app install <workspace>` registers and installs it, keeping its token in a file
+//!   only you can read ([`install`]).
+//! - `app dev` runs it against the server ([`dev`]).
+//!
+//! No command takes a token or secret as an argument, and none prints one.
+
+pub mod dev;
+pub mod install;
+pub mod scaffold;
+pub mod secrets;
+
+use std::path::PathBuf;
+
+use clap::Subcommand;
+
+#[derive(Subcommand)]
+pub enum AppCmd {
+    /// Make a new bot project in a new folder <name> (or --dir).
+    New {
+        name: String,
+        /// Where to make it (default: ./<name>).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// A checkout's crates/yapp-bot to build on (default: this CLI's own checkout,
+        /// else the YAPP repository).
+        #[arg(long)]
+        sdk: Option<PathBuf>,
+    },
+    /// Register this folder's bot and install it into <workspace> (log in first).
+    Install {
+        workspace: String,
+        /// The bot project (default: this folder).
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
+    /// Run this folder's bot against the server. Its token comes from YAPP_BOT_TOKEN or
+    /// a file only you can read (.yapp/bot-token, or YAPP_BOT_TOKEN_FILE), never a flag.
+    Dev {
+        /// The bot project (default: this folder).
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
+}

@@ -39,6 +39,7 @@ fn bot() -> UserDto {
         username: "poll-bot".into(),
         display_name: "Poll".into(),
         avatar: None,
+        bot: true,
     }
 }
 
@@ -63,6 +64,10 @@ fn installation() -> InstallationDto {
             scopes: vec!["members:read".into(), "messages:read".into()],
         }),
         installed_at: datetime!(2026-12-16 10:00:00 UTC),
+        last_delivery: Some(DeliveryDto {
+            at: datetime!(2026-12-16 11:00:00 UTC),
+            error: Some("HTTP 500".into()),
+        }),
     }
 }
 

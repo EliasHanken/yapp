@@ -134,8 +134,9 @@ async fn list_where(
     .fetch_all(pool)
     .await?;
     let ids: Vec<Uuid> = chans.iter().map(|(id, ..)| *id).collect();
-    let members: Vec<(Uuid, Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
-        "SELECT cm.channel_id, u.id, u.username, u.display_name, u.avatar_id FROM channel_members cm \
+    let members: Vec<(Uuid, Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
+        "SELECT cm.channel_id, u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' \
+         FROM channel_members cm \
          JOIN users u ON u.id = cm.user_id WHERE cm.channel_id = ANY($1) \
          ORDER BY lower(u.username)",
     )
@@ -150,8 +151,8 @@ async fn list_where(
                 members: members
                     .iter()
                     .filter(|(c, ..)| *c == id)
-                    .map(|(_, uid, username, display_name, avatar)| {
-                        user_dto(*uid, username.clone(), display_name.clone(), *avatar)
+                    .map(|(_, uid, username, display_name, avatar, bot)| {
+                        user_dto(*uid, username.clone(), display_name.clone(), *avatar, *bot)
                     })
                     .collect(),
                 latest_seq: Seq::try_from(last_seq).map_err(|e| AppError::Internal(e.into()))?,
@@ -165,8 +166,9 @@ async fn list_where(
 
 /// Everyone `me` shares a workspace with, by username.
 pub async fn people(pool: &PgPool, me: UserId) -> Result<Vec<UserDto>, AppError> {
-    let rows: Vec<(Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
-        "SELECT u.id, u.username, u.display_name, u.avatar_id FROM users u WHERE u.id <> $1 AND EXISTS ( \
+    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
+        "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' \
+         FROM users u WHERE u.id <> $1 AND EXISTS ( \
              SELECT 1 FROM memberships m1 JOIN memberships m2 ON m2.workspace_id = m1.workspace_id \
              WHERE m1.user_id = $1 AND m2.user_id = u.id) \
          ORDER BY lower(u.username)",
@@ -176,6 +178,8 @@ pub async fn people(pool: &PgPool, me: UserId) -> Result<Vec<UserDto>, AppError>
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, username, display_name, avatar)| user_dto(id, username, display_name, avatar))
+        .map(|(id, username, display_name, avatar, bot)| {
+            user_dto(id, username, display_name, avatar, bot)
+        })
         .collect())
 }

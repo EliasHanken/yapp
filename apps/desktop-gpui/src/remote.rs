@@ -20,6 +20,14 @@ impl<T> Remote<T> {
         }
     }
 
+    /// A load that ended without an answer (`why`): `Loading` becomes `Failed`, so a
+    /// page doesn't wait forever. Loaded or failed values are left alone.
+    pub fn fail_if_loading(&mut self, why: &str) {
+        if matches!(self, Remote::Loading) {
+            *self = Remote::Failed(why.to_owned());
+        }
+    }
+
     /// Start over after a failed load: back to `Loading`, and `true` so the caller
     /// fetches again. A load that is running or done is left alone (`false`).
     pub fn retry(&mut self) -> bool {
