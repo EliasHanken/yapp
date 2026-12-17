@@ -11,6 +11,7 @@ pub mod bot;
 pub mod commands;
 pub mod components;
 pub mod delivery;
+pub mod directory;
 pub mod gateway;
 pub mod guard;
 pub mod http;
