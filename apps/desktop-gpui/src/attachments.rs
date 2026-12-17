@@ -12,9 +12,11 @@ use gpui::{
 };
 use yapp_client_core::composer::{Attached, Attachment};
 use yapp_client_core::error::ClientError;
+use yapp_client_core::{UploadKind, size_text};
 use yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE;
 use yapp_protocol::http::AttachmentDto;
 
+use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::text_input::PastedFile;
@@ -167,6 +169,24 @@ impl PendingFile {
     }
 }
 
+/// Why a file named `name` of `size` bytes can't be sent when the server takes at most
+/// `limit` bytes ("big.bin is 30 MB. Files can be up to 25 MB."); none if it can, or
+/// if the limit isn't known yet (the server still checks).
+pub fn too_large(name: &str, size: u64, limit: Option<u64>) -> Option<String> {
+    let limit = limit?;
+    (size > limit).then(|| {
+        let why = ClientError::FileTooLarge {
+            what: UploadKind::File,
+            max_bytes: Some(limit),
+        };
+        format!(
+            "{name} is {}. {}",
+            size_text(size),
+            errors::sentence(&why.to_string())
+        )
+    })
+}
+
 /// Whether a file's name says it is an image the composer can show a thumbnail of
 /// (only a hint for the preview; the server decides what is sent as an image).
 pub fn looks_like_image(name: &str) -> bool {
@@ -254,10 +274,17 @@ impl Shell {
         files: impl IntoIterator<Item = PendingFile>,
         cx: &mut Context<Self>,
     ) {
+        let limit = self.client.upload_limit();
         for file in files {
+            let attachment = file.attachment();
+            let over = too_large(&attachment.name, attachment.bytes, limit);
             let draft = self.composer.model_mut();
-            match draft.attach(file.attachment(), MAX_ATTACHMENTS_PER_MESSAGE) {
+            match draft.attach(attachment, MAX_ATTACHMENTS_PER_MESSAGE) {
                 Attached::Added => {
+                    // Said at once, and the chip stays marked until it's removed.
+                    if let Some(why) = over {
+                        self.show_problem(why);
+                    }
                     if let Some(temp) = file.temp {
                         self.pasted.insert(file.path, temp);
                     }
@@ -272,6 +299,16 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// Why the draft's files can't all go, naming the first too-large one.
+    pub(crate) fn draft_too_large(&self) -> Option<String> {
+        let limit = self.client.upload_limit();
+        self.composer
+            .model()
+            .attachments()
+            .iter()
+            .find_map(|f| too_large(&f.name, f.bytes, limit))
     }
 
     /// Take the draft's file at `index` off it.
@@ -615,6 +652,7 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let sending = self.sending;
+        let limit = self.client.upload_limit();
         div()
             .id("draft-files")
             .role(Role::List)
@@ -632,6 +670,7 @@ impl Shell {
                     .iter()
                     .enumerate()
                     .map(|(i, file)| {
+                        let over = too_large(&file.name, file.bytes, limit);
                         let picture = if file.image {
                             img(file.path.clone())
                                 .size(px(34.0))
@@ -653,11 +692,9 @@ impl Shell {
                         div()
                             .id(("draft-file", i))
                             .role(Role::ListItem)
-                            .aria_label(SharedString::from(format!(
-                                "{}, {}",
-                                file.name,
-                                format_size(file.bytes)
-                            )))
+                            .aria_label(SharedString::from(over.clone().unwrap_or_else(|| {
+                                format!("{}, {}", file.name, format_size(file.bytes))
+                            })))
                             .group("draft-file")
                             .w(px(196.0))
                             .flex()
@@ -668,7 +705,9 @@ impl Shell {
                             .py(px(5.0))
                             .rounded(px(t.radius.md))
                             .border_1()
-                            .border_color(c.line)
+                            // A file the server is known to refuse is marked until
+                            // it's taken off.
+                            .border_color(if over.is_some() { c.danger } else { c.line })
                             .bg(c.bg)
                             .child(picture)
                             .child(
@@ -687,8 +726,17 @@ impl Shell {
                                     .child(
                                         div()
                                             .text_size(px(t.size.caption - 0.5))
-                                            .text_color(c.muted)
-                                            .child(format_size(file.bytes)),
+                                            .text_color(if over.is_some() {
+                                                c.danger
+                                            } else {
+                                                c.muted
+                                            })
+                                            .child(match over {
+                                                Some(_) => {
+                                                    format!("{}, too large", size_text(file.bytes))
+                                                }
+                                                None => format_size(file.bytes),
+                                            }),
                                     ),
                             )
                             .when(!sending, |d| {
@@ -796,6 +844,21 @@ mod tests {
         assert_eq!(
             pasted_image_name(ImageFormat::Webp, &at).rsplit('.').next(),
             Some("webp")
+        );
+    }
+
+    #[test]
+    fn a_file_over_the_limit_is_named_with_its_size_and_the_limit() {
+        const MB: u64 = 1024 * 1024;
+        assert_eq!(
+            too_large("big.bin", 30 * MB, Some(25 * MB)).as_deref(),
+            Some("big.bin is 30 MB. Files can be up to 25 MB.")
+        );
+        assert_eq!(too_large("ok.bin", 25 * MB, Some(25 * MB)), None);
+        assert_eq!(
+            too_large("big.bin", 30 * MB, None),
+            None,
+            "before the server says its limit, the server decides"
         );
     }
 
