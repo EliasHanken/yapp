@@ -23,6 +23,7 @@ use crate::icons::{Icon, icon};
 use crate::popover;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::danger_icon_button;
 use crate::ui::tooltip::Tooltip;
 
@@ -418,7 +419,7 @@ impl Shell {
                     .role(Role::Button)
                     .aria_label(SharedString::from(format!("{}, call details", s.label)))
                     .aria_expanded(open)
-                    .tab_stop(true)
+                    .map(reachable)
                     .tooltip(Tooltip::builder(s.label, t))
                     .flex()
                     .items_end()

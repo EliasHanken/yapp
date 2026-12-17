@@ -24,6 +24,7 @@ use crate::icons::Icon;
 use crate::remote::Remote;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::danger_icon_button;
 use crate::ui::tooltip::Tooltip;
 
@@ -406,7 +407,7 @@ impl StickerShelves {
                     .id(SharedString::from(format!("sticker-{i}-{j}")))
                     .role(Role::Button)
                     .aria_label(SharedString::from(sticker.name.to_string()))
-                    .tab_stop(true)
+                    .map(reachable)
                     .relative()
                     .size(px(CELL))
                     .flex()

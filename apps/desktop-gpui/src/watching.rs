@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ObjectFit,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Window, div, img, px,
+    StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{PreviewSize, ScreenShare};
 use yapp_domain::{ChannelId, UserId};
@@ -26,6 +26,7 @@ use crate::icons::{Icon, icon};
 use crate::share_video::{Drawable, Shown};
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 
 /// A share tile's width on the stage; it keeps a 16:9 shape.
@@ -412,7 +413,7 @@ impl Shell {
         let frame = div()
             .id(SharedString::from(format!("share-{user}")))
             .role(Role::Button)
-            .tab_stop(true)
+            .map(reachable)
             .relative()
             .w(px(SHARE_TILE_WIDTH))
             .h(px(SHARE_TILE_WIDTH * 9.0 / 16.0))

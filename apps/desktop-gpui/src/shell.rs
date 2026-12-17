@@ -44,6 +44,7 @@ use crate::text_input::{
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
 use crate::ui::empty_state::empty_state;
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::pill;
 use crate::ui::row::Row;
@@ -1488,7 +1489,7 @@ impl Shell {
                     .id(("ws", i))
                     .role(Role::Button)
                     .aria_label(SharedString::from(aria))
-                    .tab_stop(true)
+                    .map(reachable)
                     .size(px(t.layout.rail_tile))
                     .rounded(px(t.radius.md))
                     .flex()
@@ -1859,7 +1860,7 @@ impl Shell {
             .when(editable, |d| {
                 d.role(Role::Button)
                     .aria_label("Edit the channel topic")
-                    .tab_stop(true)
+                    .map(reachable)
                     .cursor_pointer()
                     .hover(|s| s.text_color(c.text))
                     .focus_visible(|s| s.text_color(c.text))

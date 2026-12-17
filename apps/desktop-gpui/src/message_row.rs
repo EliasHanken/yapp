@@ -30,6 +30,7 @@ use crate::rich_text::RichColors;
 use crate::selectable_text::SelectableText;
 use crate::shell::{Shell, input_colors};
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 use crate::unread;
 
 /// The hover group a row's gutter time follows.
@@ -359,7 +360,7 @@ impl Shell {
                     .id(("msg-author", row.local_id as u64 as usize))
                     .role(Role::Button)
                     .aria_label(SharedString::from(format!("{name}'s profile")))
-                    .tab_stop(true)
+                    .map(reachable)
                     .focus_visible(|s| s.underline())
                     .text_size(px(t.size.body))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -440,7 +441,7 @@ impl Shell {
                             .id(("retry", local_id as u64 as usize))
                             .role(Role::Button)
                             .aria_label("Retry sending")
-                            .tab_stop(true)
+                            .map(reachable)
                             .underline()
                             .cursor_pointer()
                             .focus_visible(|s| s.border_1().border_color(c.focus_ring))

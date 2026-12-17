@@ -17,6 +17,7 @@ use crate::shell::Shell;
 use crate::status;
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
 
@@ -85,7 +86,7 @@ impl Shell {
                 "{}, {caption}. Your profile",
                 me.display_name
             )))
-            .tab_stop(!self.fixture)
+            .when(!self.fixture, reachable)
             .flex_1()
             .min_w_0()
             .flex()
@@ -182,7 +183,7 @@ impl Shell {
                 "{}. Choose a status",
                 status::label(shown)
             )))
-            .tab_stop(!self.fixture)
+            .when(!self.fixture, reachable)
             .absolute()
             .right(px(-ring - 1.0 - DOT_SLACK))
             .bottom(px(-ring - 1.0 - DOT_SLACK))

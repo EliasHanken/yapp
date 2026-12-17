@@ -19,6 +19,7 @@ use crate::shell::Shell;
 use crate::status;
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
+use crate::ui::focus::reachable;
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
 use crate::voice;
@@ -331,7 +332,7 @@ impl Shell {
                         u.display_name,
                         status::label(shown)
                     )))
-                    .tab_stop(true)
+                    .map(reachable)
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))

@@ -734,9 +734,7 @@ impl Render for MembersPanel {
         self.fetch_pictures(cx);
         let t = self.theme;
         let c = t.colors;
-        div()
-            .id("members")
-            .track_focus(&self.focus)
+        form::trap_focus(div().id("members"), &self.focus)
             .role(AriaRole::Dialog)
             .aria_label("Members")
             .w(px(480.0))
@@ -790,7 +788,47 @@ impl Render for MembersPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::form::testing::{distinct, offline_client, tab_stops};
+    use gpui::TestAppContext;
     use yapp_protocol::http::UserDto;
+
+    #[gpui::test]
+    fn tab_walks_the_members_dialog_and_wraps_inside_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            form::bind_keys(cx);
+            crate::text_input::bind_keys(cx);
+        });
+        let (rt, client, _dir) = offline_client();
+        let target = MembersTarget {
+            workspace: WorkspaceId::new(),
+            workspace_name: "Gamers".into(),
+            my_role: Role::Member,
+            private_channel: None,
+        };
+        let handle = rt.handle().clone();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            MembersPanel::new(handle, client, Theme::load(true), target, cx)
+        });
+        // Two members, without asking the (absent) server.
+        view.update(cx, |p, cx| {
+            p._tasks.clear();
+            p.members = Remote::Loaded(vec![member(Role::Owner), member(Role::Member)]);
+            cx.notify();
+        });
+        // Opened as the shell opens it: the dialog itself has focus.
+        let dialog = view.read_with(cx, |p, _| p.focus.clone());
+        cx.update(|window, cx| window.focus(&dialog, cx));
+        cx.run_until_parked();
+
+        let stops = tab_stops(cx, &dialog, 6);
+        assert!(!stops.contains(&dialog), "every Tab lands on a control");
+        let reached = distinct(&stops);
+        assert!(reached >= 2, "Tab reaches more than one control");
+        assert_eq!(
+            stops[reached], stops[0],
+            "and wraps round inside the dialog"
+        );
+    }
 
     fn member(role: Role) -> MemberDto {
         MemberDto {

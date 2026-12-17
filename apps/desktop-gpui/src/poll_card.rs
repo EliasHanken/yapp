@@ -25,6 +25,7 @@ use crate::icons::{Icon, icon};
 use crate::message_actions::can_delete;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
 
@@ -209,7 +210,7 @@ impl Shell {
                     })
                     .aria_label(SharedString::from(spoken))
                     .aria_selected(picked)
-                    .tab_stop(can_vote)
+                    .when(can_vote, reachable)
                     .relative()
                     .overflow_hidden()
                     .rounded(px(t.radius.sm))

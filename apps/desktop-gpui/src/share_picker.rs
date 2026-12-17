@@ -18,6 +18,7 @@ use crate::form;
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::section_label::section_label;
 
@@ -195,7 +196,7 @@ fn source_sections<V: 'static>(
                 } else {
                     Toggled::False
                 })
-                .tab_stop(true)
+                .map(reachable)
                 .flex()
                 .items_center()
                 .gap(Theme::space(2))

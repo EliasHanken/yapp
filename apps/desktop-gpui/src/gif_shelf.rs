@@ -23,6 +23,7 @@ use crate::remote::Remote;
 use crate::shell::Shell;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 
 /// How long typing pauses before the search goes out.
 const SEARCH_AFTER: Duration = Duration::from_millis(350);
@@ -310,7 +311,7 @@ impl GifShelf {
             .group(group.clone())
             .role(Role::Button)
             .aria_label(label)
-            .tab_stop(true)
+            .map(reachable)
             .relative()
             .w(px(COLUMN_W))
             .h(px(height))
@@ -351,7 +352,7 @@ impl GifShelf {
                 .id(("gif-section", i))
                 .role(Role::Tab)
                 .aria_selected(active)
-                .tab_stop(true)
+                .map(reachable)
                 .px(Theme::space(2))
                 .py(px(2.0))
                 .rounded(px(t.radius.sm))
@@ -425,7 +426,7 @@ fn star(
         .id(id)
         .role(Role::Button)
         .aria_label(label)
-        .tab_stop(true)
+        .map(reachable)
         .absolute()
         .top(px(4.0))
         .right(px(4.0))

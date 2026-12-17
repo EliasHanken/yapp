@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 use crate::ui::{shortcut, tooltip};
 
 /// How long a toast stays: long enough to read it and reach Undo.
@@ -154,7 +155,7 @@ pub fn toast(
                     .id("toast-undo")
                     .role(Role::Button)
                     .aria_label("Undo")
-                    .tab_stop(true)
+                    .map(reachable)
                     .px(px(2.0))
                     .rounded(px(t.radius.xs))
                     .font_weight(FontWeight::SEMIBOLD)

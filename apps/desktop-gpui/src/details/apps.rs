@@ -5,7 +5,8 @@
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
+    px,
 };
 use yapp_domain::WorkspaceId;
 use yapp_protocol::http::UserDto;
@@ -14,6 +15,7 @@ use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::avatar::AvatarSize;
+use crate::ui::focus::reachable;
 use crate::ui::pill::bot_tag;
 use crate::ui::section_label::section_label;
 
@@ -59,7 +61,7 @@ impl Shell {
                         "{}, app. What it can do",
                         bot.display_name
                     )))
-                    .tab_stop(true)
+                    .map(reachable)
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))

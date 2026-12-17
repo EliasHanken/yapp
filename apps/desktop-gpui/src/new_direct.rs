@@ -21,6 +21,7 @@ use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::focus::reachable;
 
 pub enum NewDirectEvent {
     Dismiss,
@@ -170,7 +171,7 @@ impl NewDirectDialog {
             .id(("person", ix))
             .role(Role::CheckBox)
             .aria_label(SharedString::from(person.display_name.clone()))
-            .tab_stop(true)
+            .map(reachable)
             .flex()
             .items_center()
             .gap(Theme::space(3))
@@ -240,9 +241,7 @@ impl Render for NewDirectDialog {
             (false, 0 | 1) => "Message".into(),
             (false, n) => format!("Message {n} people").into(),
         };
-        div()
-            .id("new-direct")
-            .track_focus(&self.focus)
+        form::trap_focus(div().id("new-direct"), &self.focus)
             .role(Role::Dialog)
             .aria_label("New message")
             .w(px(400.0))
@@ -301,5 +300,64 @@ impl Render for NewDirectDialog {
                         .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext};
+
+    use super::*;
+    use crate::form::testing::{distinct, offline_client, tab_stops};
+
+    fn person(name: &str) -> UserDto {
+        UserDto {
+            id: UserId::new(),
+            username: name.to_lowercase(),
+            display_name: name.into(),
+            avatar: None,
+            bot: false,
+        }
+    }
+
+    #[gpui::test]
+    fn tab_walks_the_people_and_the_buttons_and_space_chooses_someone(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            form::bind_keys(cx);
+            crate::text_input::bind_keys(cx);
+        });
+        let (rt, client, _dir) = offline_client();
+        let handle = rt.handle().clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            NewDirectDialog::new(handle, client, Theme::load(true), window, cx)
+        });
+        // Two people, without asking the (absent) server.
+        let markus = person("Markus");
+        view.update(cx, |d, cx| {
+            d._tasks.clear();
+            d.people = Remote::Loaded(vec![markus.clone(), person("Ida")]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (dialog, filter) =
+            view.read_with(cx, |d, cx| (d.focus.clone(), d.filter.focus_handle(cx)));
+
+        // Markus, Ida, Cancel, Message, then the filter again.
+        let stops = tab_stops(cx, &dialog, 5);
+        assert_eq!(stops[4], filter, "Tab wraps back to the filter");
+        assert_eq!(distinct(&stops), 5);
+
+        cx.simulate_keystrokes("tab");
+        let space = Keystroke::parse("space").expect("a key");
+        cx.simulate_event(KeyDownEvent {
+            keystroke: space.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke: space });
+        assert!(
+            view.read_with(cx, |d, _| d.chosen.contains(&markus.id)),
+            "Space on Markus chooses Markus"
+        );
     }
 }

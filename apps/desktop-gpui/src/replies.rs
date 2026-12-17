@@ -14,6 +14,7 @@ use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 use crate::ui::keycap::keycap;
 
 /// How much of the original a quote shows.
@@ -153,7 +154,7 @@ impl Shell {
             .id(("quote", local_id as u64 as usize))
             .role(Role::Link)
             .aria_label(format!("Go to the message this answers: {text}"))
-            .tab_stop(true)
+            .map(reachable)
             // A chip above the answer: a hairline frame with the reply mark, the author
             // and the first words; it lights under the pointer (#166).
             .flex()

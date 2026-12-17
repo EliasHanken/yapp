@@ -28,6 +28,7 @@ use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
+use crate::ui::focus::reachable;
 use crate::ui::pill::{bot_tag, tag};
 use crate::ui::section_label::section_label;
 
@@ -227,7 +228,7 @@ fn commands(content: &AppCardContent, on: OnAction, t: &Theme) -> Option<Div> {
                         "Use {typed}: {}",
                         command.description
                     )))
-                    .tab_stop(true)
+                    .map(reachable)
                     .debug_selector({
                         let typed = typed.clone();
                         move || typed.clone()

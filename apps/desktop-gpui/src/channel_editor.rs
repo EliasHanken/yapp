@@ -197,9 +197,7 @@ impl Render for ChannelEditor {
         let too_long = hint.as_ref().is_some_and(|(_, over)| *over);
         let button: SharedString = if self.busy { "Saving…" } else { "Save" }.into();
         let can_save = !self.busy && !too_long && name_problem.is_none();
-        div()
-            .id("channel-editor")
-            .track_focus(&self.focus)
+        form::trap_focus(div().id("channel-editor"), &self.focus)
             .role(Role::Dialog)
             .aria_label(title.clone())
             .w(px(440.0))
@@ -263,7 +261,42 @@ impl Render for ChannelEditor {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
     use super::*;
+    use crate::form::testing::{distinct, offline_client, tab_stops};
+
+    #[gpui::test]
+    fn tab_walks_both_fields_and_the_buttons_and_wraps_inside_the_dialog(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            form::bind_keys(cx);
+            crate::text_input::bind_keys(cx);
+        });
+        let (rt, client, _dir) = offline_client();
+        let target = ChannelTarget {
+            channel: ChannelId::new(),
+            name: "general".into(),
+            topic: String::new(),
+            focus_topic: false,
+        };
+        let handle = rt.handle().clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ChannelEditor::new(handle, client, Theme::load(true), target, window, cx)
+        });
+        cx.run_until_parked();
+        let (dialog, name, topic) = view.read_with(cx, |d, cx| {
+            (
+                d.focus.clone(),
+                d.name.focus_handle(cx),
+                d.topic.focus_handle(cx),
+            )
+        });
+        // Topic, Cancel, Save, Close, then the name again.
+        let stops = tab_stops(cx, &dialog, 5);
+        assert_eq!(stops[0], topic, "Tab goes from the name to the topic");
+        assert_eq!(stops[4], name, "and wraps back to the name");
+        assert_eq!(distinct(&stops), 5);
+    }
 
     #[test]
     fn the_topic_hint_shows_once_room_is_short_and_counts_characters() {

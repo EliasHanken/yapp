@@ -21,6 +21,7 @@ use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::text_input::PastedFile;
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 
 /// The largest an inline image is drawn; smaller images keep their size.
@@ -498,7 +499,7 @@ impl Shell {
                             div()
                                 .id("undo-remove")
                                 .role(Role::Button)
-                                .tab_stop(true)
+                                .map(reachable)
                                 .text_color(c.accent_text)
                                 .cursor_pointer()
                                 .hover(|s| s.underline())

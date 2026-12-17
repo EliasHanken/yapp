@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 
 /// Which of the four looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +79,7 @@ fn button(
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
-        .tab_stop(true)
+        .map(reachable)
         .flex()
         .justify_center()
         .px(Theme::space(3))

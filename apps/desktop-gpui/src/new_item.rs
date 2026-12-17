@@ -17,6 +17,7 @@ use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 
 /// What the dialog creates.
@@ -235,9 +236,7 @@ impl Render for NewItemDialog {
                 .child(name.trim_start_matches('#').to_owned()),
             Err(why) => div().text_color(c.danger).child(why),
         });
-        div()
-            .id("new-item")
-            .track_focus(&self.focus)
+        form::trap_focus(div().id("new-item"), &self.focus)
             .role(Role::Dialog)
             .aria_label(title.clone())
             .w(px(400.0))
@@ -355,7 +354,7 @@ impl Render for NewItemDialog {
                             div()
                                 .id("switch-to-join")
                                 .role(Role::Button)
-                                .tab_stop(true)
+                                .map(reachable)
                                 .flex_1()
                                 .text_color(c.accent_text)
                                 .cursor_pointer()
@@ -376,5 +375,66 @@ impl Render for NewItemDialog {
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+    use yapp_domain::WorkspaceId;
+
+    use super::*;
+    use crate::form::testing::{distinct, offline_client, tab_stops};
+
+    fn open(
+        item: NewItem,
+        cx: &mut TestAppContext,
+    ) -> (Entity<NewItemDialog>, &mut VisualTestContext, impl Sized) {
+        cx.update(|cx| {
+            form::bind_keys(cx);
+            crate::text_input::bind_keys(cx);
+        });
+        let (rt, client, dir) = offline_client();
+        let handle = rt.handle().clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            NewItemDialog::new(handle, client, Theme::load(true), item, window, cx)
+        });
+        cx.run_until_parked();
+        (view, cx, (rt, dir))
+    }
+
+    fn walk(
+        view: &Entity<NewItemDialog>,
+        cx: &mut VisualTestContext,
+        presses: usize,
+    ) -> Vec<FocusHandle> {
+        let (dialog, name) = view.read_with(cx, |d, cx| (d.focus.clone(), d.name.focus_handle(cx)));
+        assert!(
+            cx.update(|window, _| name.is_focused(window)),
+            "opens in the name"
+        );
+        let stops = tab_stops(cx, &dialog, presses);
+        assert_eq!(stops.last(), Some(&name), "and Tab wraps back to it");
+        stops
+    }
+
+    #[gpui::test]
+    fn tab_walks_the_new_channel_dialog_and_wraps_inside_it(cx: &mut TestAppContext) {
+        let item = NewItem::Channel {
+            workspace: WorkspaceId::new(),
+            workspace_name: "Gamers".into(),
+        };
+        let (view, cx, _keep) = open(item, cx);
+        // Text, Voice, Public, Private, Cancel, Create, Close, then the name again.
+        let stops = walk(&view, cx, 8);
+        assert_eq!(distinct(&stops), 8);
+    }
+
+    #[gpui::test]
+    fn tab_walks_the_new_workspace_dialog_and_wraps_inside_it(cx: &mut TestAppContext) {
+        let (view, cx, _keep) = open(NewItem::Workspace, cx);
+        // Join instead, Cancel, Create, Close, then the name again.
+        let stops = walk(&view, cx, 5);
+        assert_eq!(distinct(&stops), 5);
     }
 }

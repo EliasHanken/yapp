@@ -15,6 +15,7 @@ use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::text_input::{Navigate, TextInput};
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 
 actions!(yapp_form, [FocusNextField, FocusPrevField]);
 
@@ -82,8 +83,8 @@ const MAX_TAB_STOPS: usize = 512;
 /// opens so the keys reach it.
 ///
 /// Only controls with a focus handle are tab stops: a [`TextInput`], an element with
-/// `track_focus`, or one with an id and `.focusable()`. `.tab_stop(true)` alone gives an
-/// element no handle, so Tab passes it by (#118).
+/// `track_focus`, or one with an id made [`reachable`] (or `.focusable()`).
+/// `.tab_stop(true)` alone gives an element no handle, so Tab passes it by (#118, #177).
 pub fn trap_focus(dialog: Stateful<Div>, scope: &FocusHandle) -> Stateful<Div> {
     let (next, prev) = (scope.clone(), scope.clone());
     dialog
@@ -177,7 +178,7 @@ pub fn link(
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
-        .tab_stop(true)
+        .map(reachable)
         .text_size(px(t.size.small))
         .text_color(color)
         .cursor_pointer()
@@ -203,7 +204,7 @@ pub fn choice_card(
         .role(Role::RadioButton)
         .aria_label(title)
         .aria_selected(chosen)
-        .tab_stop(true)
+        .map(reachable)
         .flex_1()
         .min_w_0()
         .flex()
@@ -285,6 +286,66 @@ pub fn with_dividers(sections: impl IntoIterator<Item = AnyElement>, t: &Theme) 
         out.push(section);
     }
     out
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    //! Helpers for testing a dialog's keyboard walk (#177).
+
+    use gpui::{FocusHandle, VisualTestContext};
+    use yapp_client_core::ClientHandle;
+    use yapp_domain::UserId;
+
+    /// A client with an empty cache and no network, the runtime it runs on, and the
+    /// folder its cache lives in. Keep all three for the length of the test.
+    pub(crate) fn offline_client() -> (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir) {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let dir = tempfile::tempdir().expect("a folder");
+        let client = rt
+            .block_on(ClientHandle::open_offline(
+                &dir.path().join("cache.db"),
+                UserId::new(),
+            ))
+            .expect("an offline client");
+        (rt, client, dir)
+    }
+
+    /// Press Tab `presses` times and say what had focus after each, checking that focus
+    /// never leaves `dialog`.
+    pub(crate) fn tab_stops(
+        cx: &mut VisualTestContext,
+        dialog: &FocusHandle,
+        presses: usize,
+    ) -> Vec<FocusHandle> {
+        (0..presses)
+            .map(|i| {
+                cx.simulate_keystrokes("tab");
+                cx.update(|window, cx| {
+                    assert!(
+                        dialog.contains_focused(window, cx),
+                        "Tab {} left the dialog",
+                        i + 1
+                    );
+                    window.focused(cx).expect("something has focus")
+                })
+            })
+            .collect()
+    }
+
+    /// How many different controls `stops` reached.
+    pub(crate) fn distinct(stops: &[FocusHandle]) -> usize {
+        let mut seen: Vec<&FocusHandle> = Vec::new();
+        for stop in stops {
+            if !seen.contains(&stop) {
+                seen.push(stop);
+            }
+        }
+        seen.len()
+    }
 }
 
 #[cfg(test)]
