@@ -54,6 +54,7 @@ mod mentions;
 mod message_actions;
 mod message_list;
 mod message_panel;
+mod message_row;
 mod mic_test;
 mod motion;
 mod muting;
@@ -160,6 +161,7 @@ fn main() {
         confirm::bind_keys(cx);
         ui::menu::bind_keys(cx);
         call_controls::bind_keys(cx);
+        message_row::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         cx.open_window(
