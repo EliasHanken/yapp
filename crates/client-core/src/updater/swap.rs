@@ -31,16 +31,95 @@ pub enum InstallKind {
     LinuxAppImage,
 }
 
-/// The running app: its kind and where it is (the bundle, the exe, or the AppImage).
+/// What a new macOS bundle's code signature must satisfy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodeRequirement {
+    /// Signed by our Apple team: `codesign -R` with the designated requirement
+    /// `anchor apple generic and certificate leaf[subject.OU] = "<team>"`.
+    OurTeam(String),
+    /// Any valid signature, checked strictly: dev and ad-hoc builds, which have no
+    /// team ID. Settings › About says "unsigned build".
+    AnyValidSignature,
+}
+
+/// The team ID this build was made with: `YAPP_TEAM_ID` at compile time, set by
+/// `scripts/release-macos.sh` for signed releases. A malformed one fails the build.
+const BUILD_TEAM_ID: Option<&str> = option_env!("YAPP_TEAM_ID");
+const _: () = assert!(
+    match BUILD_TEAM_ID {
+        Some(t) => is_team_id(t),
+        None => true,
+    },
+    "YAPP_TEAM_ID must be an Apple team ID: ten capital letters or digits"
+);
+
+/// Ten capital letters or digits, as Apple writes team IDs.
+const fn is_team_id(text: &str) -> bool {
+    let b = text.as_bytes();
+    if b.len() != 10 {
+        return false;
+    }
+    let mut i = 0;
+    while i < b.len() {
+        if !(b[i].is_ascii_uppercase() || b[i].is_ascii_digit()) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+impl CodeRequirement {
+    /// What this build requires: its team, if it was built with one.
+    pub fn of_this_build() -> CodeRequirement {
+        BUILD_TEAM_ID
+            .and_then(CodeRequirement::team)
+            .unwrap_or(CodeRequirement::AnyValidSignature)
+    }
+
+    /// Our team `id`, if it is one (ten capital letters or digits).
+    pub fn team(id: &str) -> Option<CodeRequirement> {
+        is_team_id(id).then(|| CodeRequirement::OurTeam(id.to_owned()))
+    }
+
+    /// Whether this requires our team (a signed release), not just any signature.
+    pub fn is_ours(&self) -> bool {
+        matches!(self, CodeRequirement::OurTeam(_))
+    }
+
+    /// The designated requirement for `codesign -R`, if any.
+    pub fn designated(&self) -> Option<String> {
+        match self {
+            CodeRequirement::OurTeam(team) => Some(format!(
+                "anchor apple generic and certificate leaf[subject.OU] = \"{team}\""
+            )),
+            CodeRequirement::AnyValidSignature => None,
+        }
+    }
+}
+
+/// The running app: its kind, where it is (the bundle, the exe, or the AppImage), and
+/// (macOS) what an update's signature must satisfy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Install {
     kind: InstallKind,
     app: PathBuf,
+    required: CodeRequirement,
 }
 
 impl Install {
+    /// Requiring what this build requires ([`CodeRequirement::of_this_build`]).
     pub fn new(kind: InstallKind, app: PathBuf) -> Install {
-        Install { kind, app }
+        Install {
+            kind,
+            app,
+            required: CodeRequirement::of_this_build(),
+        }
+    }
+
+    /// The same install, requiring `required` of an update instead.
+    pub fn requiring(self, required: CodeRequirement) -> Install {
+        Install { required, ..self }
     }
 
     fn dir(&self) -> &Path {
@@ -107,8 +186,9 @@ pub trait System {
     fn is_translocated(&self, app: &Path) -> bool;
     /// Put the new app from `download` at `into` (a bundle or an exe).
     fn unpack(&self, download: &Path, kind: InstallKind, into: &Path) -> Result<(), String>;
-    /// macOS: `codesign --verify --strict` on `bundle`.
-    fn verify_signature(&self, bundle: &Path) -> Result<(), String>;
+    /// macOS: `codesign --verify --strict` on `bundle`, and `required`'s designated
+    /// requirement if it has one.
+    fn verify_signature(&self, bundle: &Path, required: &CodeRequirement) -> Result<(), String>;
     fn make_executable(&self, path: &Path) -> io::Result<()>;
 }
 
@@ -157,7 +237,7 @@ fn swap_aside(sys: &dyn System, install: &Install, download: &Path) -> Result<()
         return Err(SwapError::Unpack(e));
     }
     if install.kind == InstallKind::MacBundle
-        && let Err(e) = sys.verify_signature(&staged)
+        && let Err(e) = sys.verify_signature(&staged, &install.required)
     {
         let _ = sys.remove(&staged);
         return Err(SwapError::BadSignature(e));
@@ -186,11 +266,7 @@ pub fn finish_previous(sys: &dyn System, install: &Install) {
 
 /// The real disk and tools. Run only by the app itself, on its own install.
 #[derive(Debug, Default)]
-pub struct RealSystem {
-    /// macOS: the Apple team the new bundle must be signed by (`codesign -R`), once the
-    /// founder's Developer ID is in use; until then, any valid signature.
-    pub team_id: Option<String>,
-}
+pub struct RealSystem;
 
 impl System for RealSystem {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -236,14 +312,12 @@ impl System for RealSystem {
         }
     }
 
-    fn verify_signature(&self, bundle: &Path) -> Result<(), String> {
+    fn verify_signature(&self, bundle: &Path, required: &CodeRequirement) -> Result<(), String> {
         let mut cmd = std::process::Command::new("/usr/bin/codesign");
         cmd.args(["--verify", "--strict", "--deep"]);
-        if let Some(team) = &self.team_id {
+        if let Some(requirement) = required.designated() {
             // Signed by our Developer ID, not just by someone.
-            cmd.arg(format!(
-                "-R=anchor apple generic and certificate leaf[subject.OU] = \"{team}\""
-            ));
+            cmd.arg(format!("-R={requirement}"));
         }
         run(cmd.arg(bundle))
     }

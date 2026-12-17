@@ -287,6 +287,11 @@ beta plan's.
      or in the keychain. It writes the manifest from the release's assets and their
      SHA-256 (from #222's outputs), signs it, and checks it with the app's verifier
      before upload.
+   - `scripts/release-macos.sh` builds with `YAPP_TEAM_ID` set to the team ID in
+     `YAPP_SIGN_IDENTITY` (the `(…)` at its end), so a signed release requires its
+     updates to be signed by our team (`CodeRequirement::OurTeam`, a `codesign -R`
+     designated requirement). Dev and ad-hoc builds have none: they check signatures
+     strictly but accept any team, and Settings › About says "unsigned build".
    - **Publishing order:** upload the download first, then the `.json.sig`, then the
      `.json` (or both to new names and switch atomically, if the host can; *to
      verify*). The app fetches the manifest and then its signature, so a check made

@@ -11,7 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use yapp_client_core::updater::swap::{
-    Install, InstallKind, ManualReason, SwapError, System, finish_previous, swap,
+    CodeRequirement, Install, InstallKind, ManualReason, SwapError, System, finish_previous, swap,
 };
 
 /// A file system in memory: each path holds a label ("old", "new"); a directory's
@@ -109,10 +109,14 @@ impl System for Fake {
         Ok(())
     }
 
-    fn verify_signature(&self, bundle: &Path) -> Result<(), String> {
-        self.log
-            .borrow_mut()
-            .push(format!("codesign {}", bundle.display()));
+    fn verify_signature(&self, bundle: &Path, required: &CodeRequirement) -> Result<(), String> {
+        self.log.borrow_mut().push(format!(
+            "codesign {} {}",
+            bundle.display(),
+            required
+                .designated()
+                .unwrap_or_else(|| "strict-only".into())
+        ));
         self.signature.clone().map_or(Ok(()), Err)
     }
 
@@ -129,6 +133,7 @@ const DMG: &str = "/Applications/update-1.4.0.download";
 
 fn mac() -> Install {
     Install::new(InstallKind::MacBundle, PathBuf::from(APP))
+        .requiring(CodeRequirement::AnyValidSignature)
 }
 
 fn mac_fake() -> Fake {
@@ -349,7 +354,7 @@ use yapp_client_core::updater::swap::RealSystem;
 #[test]
 fn the_real_system_renames_and_removes_in_a_temp_folder() {
     let dir = tempfile::tempdir().unwrap();
-    let sys = RealSystem::default();
+    let sys = RealSystem;
     let bundle = dir.path().join(".YAPP.app.old");
     std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
     std::fs::write(bundle.join("Contents/MacOS/yapp"), b"old").unwrap();
@@ -367,7 +372,7 @@ fn the_real_system_renames_and_removes_in_a_temp_folder() {
 
 #[test]
 fn translocation_is_recognised_by_its_path() {
-    let sys = RealSystem::default();
+    let sys = RealSystem;
     assert!(sys.is_translocated(Path::new(
         "/private/var/folders/xy/abc/T/AppTranslocation/0A1B/d/YAPP.app"
     )));
@@ -382,7 +387,7 @@ fn the_real_system_sees_a_folder_it_cant_write() {
     let locked = dir.path().join("locked");
     std::fs::create_dir(&locked).unwrap();
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let writable = RealSystem::default().can_write(&locked);
+    let writable = RealSystem.can_write(&locked);
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(!writable);
 }
@@ -397,9 +402,63 @@ fn an_appimage_in_a_temp_folder_is_swapped_for_real() {
     std::fs::write(&app, b"old").unwrap();
     std::fs::write(&download, b"new").unwrap();
     let install = Install::new(InstallKind::LinuxAppImage, app.clone());
-    swap(&RealSystem::default(), &install, &download).unwrap();
+    swap(&RealSystem, &install, &download).unwrap();
     assert_eq!(std::fs::read(&app).unwrap(), b"new");
     let mode = std::fs::metadata(&app).unwrap().permissions().mode();
     assert_eq!(mode & 0o111, 0o111, "executable");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_build_with_our_team_id_requires_it_of_the_new_bundle() {
+    let team = CodeRequirement::team("ABCDE12345").unwrap();
+    let install = mac().requiring(team);
+    let f = mac_fake();
+    swap(&f, &install, Path::new(DMG)).unwrap();
+    let log = f.log.borrow().clone();
+    assert!(
+        log.iter().any(|l| l
+            == "codesign /Applications/.YAPP.app.new anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\""),
+        "{log:?}"
+    );
+
+    // A bundle signed by someone else fails that requirement: not swapped.
+    let f = Fake {
+        signature: Some(
+            "test-requirement: code failed to satisfy specified code requirement(s)".into(),
+        ),
+        ..mac_fake()
+    };
+    assert!(matches!(
+        swap(&f, &install, Path::new(DMG)),
+        Err(SwapError::BadSignature(_))
+    ));
+    assert_eq!(f.at(APP), Some("old"));
+}
+
+#[test]
+fn a_build_without_a_team_id_checks_the_signature_strictly_and_says_it_is_unsigned() {
+    let f = mac_fake();
+    swap(&f, &mac(), Path::new(DMG)).unwrap();
+    assert!(
+        f.log
+            .borrow()
+            .contains(&"codesign /Applications/.YAPP.app.new strict-only".to_owned())
+    );
+    assert!(!CodeRequirement::AnyValidSignature.is_ours());
+    assert!(CodeRequirement::team("ABCDE12345").unwrap().is_ours());
+}
+
+#[test]
+fn a_team_id_is_ten_capitals_or_digits() {
+    for bad in [
+        "",
+        "abcde12345",
+        "ABCDE1234",
+        "ABCDE123456",
+        "ABCDE\"1234",
+        "ABCDE 1234",
+    ] {
+        assert!(CodeRequirement::team(bad).is_none(), "{bad:?}");
+    }
 }
