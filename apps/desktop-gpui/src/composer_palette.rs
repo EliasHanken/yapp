@@ -157,13 +157,11 @@ impl Shell {
         offered
     }
 
-    /// The newest message in the channel that can start a thread.
+    /// The newest message in the channel, if it can start a thread.
     fn newest_threadable(&mut self) -> Option<yapp_client_core::cache::MessageView> {
         let threads = self.client.server_has_threads();
-        self.newest_rows(ComposeTarget::Channel)?
-            .into_iter()
-            .rev()
-            .find(|r| crate::thread_summary::can_start_thread(r, threads))
+        let rows = self.newest_rows(ComposeTarget::Channel)?;
+        crate::thread_summary::thread_target(&rows, threads).cloned()
     }
 
     /// The thread in this channel replied to last, as held here.
@@ -171,8 +169,17 @@ impl Shell {
         self.client.latest_thread(self.channel?).ok().flatten()
     }
 
-    /// ⇧⌘T: a thread under the newest message here, with the caret in its reply.
+    /// ⇧⌘T: a thread under the newest message here, with the caret in its reply. Only
+    /// from the channel's composer with nothing over it.
     pub(crate) fn thread_on_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let over_it = self.has_modal()
+            || self.actions.is_some()
+            || self.editing.is_some()
+            || self.confirming.is_some();
+        let from_channel = self.writing_in == ComposeTarget::Channel;
+        if !crate::thread_summary::thread_key_allowed(from_channel, over_it) {
+            return;
+        }
         if let Some(row) = self.newest_threadable() {
             self.open_thread(&row, window, cx);
         }

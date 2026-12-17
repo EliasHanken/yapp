@@ -1330,4 +1330,11 @@ async fn the_latest_thread_is_the_one_replied_to_last_here() {
         .unwrap();
     assert_eq!(f.cache.latest_thread(f.x).unwrap(), Some(new.id));
     assert_eq!(f.cache.latest_thread(f.y).unwrap(), Some(elsewhere.id));
+    // Review of #221: a newer thread whose root isn't held here (only its summary came)
+    // isn't the one: the action would find nothing to open.
+    let unheld = msg(f.x, 9, &f.bob, "not held");
+    let mut newest = summary(&unheld, 1, &[&f.bob], 1);
+    newest.last_reply_at = unheld.created_at + time::Duration::hours(5);
+    f.cache.apply_thread(newest).await.unwrap();
+    assert_eq!(f.cache.latest_thread(f.x).unwrap(), Some(new.id));
 }

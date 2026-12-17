@@ -94,13 +94,14 @@ impl Cache {
     }
 
     /// The message in `channel` whose thread had a reply most recently (one with replies
-    /// left), if any: what "Open the latest thread" opens.
+    /// left, and its root held here), if any: what "Open the latest thread" opens.
     pub fn latest_thread(&self, channel: ChannelId) -> Result<Option<MessageId>> {
         self.inner.reads.with(|conn| {
             let root = conn
                 .prepare_cached(
-                    "SELECT root_id FROM threads WHERE channel_id = ?1 AND reply_count > 0
-                     ORDER BY last_reply_at_ms DESC LIMIT 1",
+                    "SELECT t.root_id FROM threads t JOIN messages m ON m.id = t.root_id
+                     WHERE t.channel_id = ?1 AND t.reply_count > 0
+                     ORDER BY t.last_reply_at_ms DESC LIMIT 1",
                 )?
                 .query_row([blob(channel.as_uuid())], |r| uuid_at(r, 0))
                 .optional()?;

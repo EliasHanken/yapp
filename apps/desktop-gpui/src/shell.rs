@@ -1056,6 +1056,11 @@ impl Shell {
         self.modal.as_ref().is_some_and(|m| m.kind == kind)
     }
 
+    /// Whether a panel (search, settings, a list) is open over the chat.
+    pub(crate) fn has_modal(&self) -> bool {
+        self.modal.is_some()
+    }
+
     pub(crate) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is(ModalKind::Settings) || self.fixture {
             return self.close_modal(window, cx);
