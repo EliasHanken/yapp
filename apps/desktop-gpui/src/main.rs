@@ -171,6 +171,10 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // Before signing in fills the data folder: is this a first install?
+    if let bridge::Source::Live { config } = &source {
+        whats_new::at_launch(&config.data_dir);
+    }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("yapp-client")

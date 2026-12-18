@@ -2,10 +2,11 @@
 //! once per version. The notes are bundled in the app (`assets/whats-new/<version>.md`,
 //! compiled in, never fetched). Which version this device last showed is a small file
 //! in the app's data folder, for the device rather than an account: the app updates
-//! once for everyone signed in on it. A first install has nothing new to tell, so it
-//! only notes the version; an app that was used before this file existed counts as
-//! updated. Settings › About opens the sheet again. How the notes are read is
-//! [`notes`]; the sheet is [`sheet`].
+//! once for everyone signed in on it. A first install has nothing new to tell: at
+//! launch, before signing in fills the data folder, an empty one notes the version
+//! ([`at_launch`]). With nothing noted, the app was used before this file existed, and
+//! counts as updated. Settings › About opens the sheet again. How the notes are read
+//! is [`notes`]; the sheet is [`sheet`].
 
 pub(crate) mod notes;
 pub(crate) mod sheet;
@@ -63,19 +64,22 @@ impl Seen {
         }
     }
 
-    /// Whether to show `version`'s notes now, at start, noting them as shown if so:
-    /// only if it `has_notes` and this device last showed an older version. With
-    /// nothing noted yet, `used_before` (the data folder held the app's data already)
-    /// counts as an update; a first install has nothing new to tell, and only notes
-    /// the version.
-    pub(crate) fn take_due(&self, version: &str, has_notes: bool, used_before: bool) -> bool {
-        let seen = self.read();
-        let due = has_notes
-            && match &seen {
-                Some(seen) => is_older(seen, version),
-                None => used_before,
-            };
-        if due || seen.is_none() {
+    /// At launch, before signing in writes anything: an empty data folder
+    /// (`used_before` false) is a first install, with nothing new to tell, so it notes
+    /// `version` as shown.
+    fn at_launch(&self, version: &str, used_before: bool) {
+        if !used_before && self.read().is_none() {
+            self.mark(version);
+        }
+    }
+
+    /// Whether to show `version`'s notes now, noting them as shown if so: only if it
+    /// `has_notes` and this device last showed an older version, or noted none (the
+    /// app was used before What's new existed; a first install noted its version at
+    /// launch).
+    pub(crate) fn take_due(&self, version: &str, has_notes: bool) -> bool {
+        let due = has_notes && self.read().is_none_or(|seen| is_older(&seen, version));
+        if due {
             self.mark(version);
         }
         due
@@ -98,9 +102,15 @@ fn numbers(version: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(n)
 }
 
+/// At launch, before signing in: note a first install in the data folder `dir`, so it
+/// isn't told what's new.
+pub(crate) fn at_launch(dir: &Path) {
+    Seen::in_dir(dir).at_launch(THIS_VERSION, used_before(dir));
+}
+
 /// Whether the data folder `dir` already held the app's data: then this start is an
 /// update, not a first install.
-pub(crate) fn used_before(dir: &Path) -> bool {
+fn used_before(dir: &Path) -> bool {
     std::fs::read_dir(dir)
         .is_ok_and(|mut entries| entries.any(|e| e.is_ok_and(|e| e.file_name() != SEEN_FILE)))
 }
@@ -113,7 +123,7 @@ impl Shell {
             Err(e) => return log::warn!("What's new: {e}"),
         };
         let has_notes = notes_for(THIS_VERSION).is_some();
-        if Seen::in_dir(&dir).take_due(THIS_VERSION, has_notes, used_before(&dir)) {
+        if Seen::in_dir(&dir).take_due(THIS_VERSION, has_notes) {
             self.open_whats_new(window, cx);
         }
     }
@@ -140,28 +150,33 @@ mod tests {
     fn whats_new_shows_once_per_version() {
         let dir = tempfile::tempdir().unwrap();
         let seen = Seen::in_dir(dir.path());
-        // A first install has nothing new to tell: it only notes its version.
-        assert!(!seen.take_due("0.0.1", true, false));
-        assert!(!seen.take_due("0.0.1", true, true));
+        // A first install has nothing new to tell, even once signing in has made the
+        // cache: launch noted its version first.
+        seen.at_launch("0.0.1", used_before(dir.path()));
+        std::fs::write(dir.path().join("cache.sqlite3"), "").unwrap();
+        assert!(!seen.take_due("0.0.1", true));
         // Updated: shown once, at the first start of the new version.
-        assert!(seen.take_due("0.0.2", true, true));
-        assert!(!seen.take_due("0.0.2", true, true), "once");
+        seen.at_launch("0.0.2", used_before(dir.path()));
+        assert!(seen.take_due("0.0.2", true));
+        assert!(!seen.take_due("0.0.2", true), "once");
         // A version without notes shows nothing; nor does going back to an older one.
-        assert!(!seen.take_due("0.0.3", false, true));
-        assert!(!seen.take_due("0.0.1", true, true));
+        assert!(!seen.take_due("0.0.3", false));
+        assert!(!seen.take_due("0.0.1", true));
         // The next one with notes shows, once.
-        assert!(seen.take_due("0.1.0", true, true));
-        assert!(!seen.take_due("0.1.0", true, true));
+        assert!(seen.take_due("0.1.0", true));
+        assert!(!seen.take_due("0.1.0", true));
     }
 
     #[test]
     fn an_app_used_before_whats_new_existed_counts_as_updated() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!used_before(dir.path()), "empty: a first install");
+        assert!(!used_before(&dir.path().join("missing")));
         std::fs::write(dir.path().join("cache.sqlite3"), "").unwrap();
         assert!(used_before(dir.path()));
-        assert!(Seen::in_dir(dir.path()).take_due("0.0.2", true, true));
-        assert!(!used_before(&dir.path().join("missing")));
+        let seen = Seen::in_dir(dir.path());
+        seen.at_launch("0.0.2", true);
+        assert!(seen.take_due("0.0.2", true));
     }
 
     #[test]
