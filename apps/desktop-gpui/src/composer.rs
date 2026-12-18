@@ -564,18 +564,11 @@ impl Shell {
         let in_channel = target == ComposeTarget::Channel;
         let focused = composer.input.focus_handle(cx).is_focused(window);
         let model = composer.model();
-        let writing = Open {
-            focused,
-            palette: self.actions.as_ref().is_some_and(|a| a.target == target),
-            send_menu: (in_channel && self.send_menu.is_open())
-                || (self.tools_for == target
-                    && (self.add_menu.is_open() || self.format_menu.is_open())),
-            text: !composer.is_blank(cx),
-            extras: model.chip().is_some()
-                || model.form().is_some()
-                || !model.attachments().is_empty(),
+        let writing = self.composer_open(target, window, cx);
+        #[cfg(test)]
+        if target == ComposeTarget::Channel {
+            self.forms_drawn.borrow_mut().push(writing);
         }
-        .opened();
         let status = match target {
             ComposeTarget::Channel => self.render_channel_status(cx),
             ComposeTarget::Thread => self.render_thread_status(cx),
@@ -675,6 +668,30 @@ impl Shell {
 
     /// The row at the foot of `target`'s open composer: what's wrong with a `/name`,
     /// else (in the channel) a command's "who answers" and Run, else the tools and Send.
+    /// Whether `target`'s composer shows open (its text row and tools) rather than
+    /// resting as one slim line, and why.
+    fn composer_opens(&self, target: ComposeTarget, window: &Window, cx: &App) -> Open {
+        let Some(composer) = self.composer(target) else {
+            return Open::default();
+        };
+        let model = composer.model();
+        Open {
+            focused: composer.input.focus_handle(cx).is_focused(window),
+            palette: self.actions.as_ref().is_some_and(|a| a.target == target),
+            send_menu: (target == ComposeTarget::Channel && self.send_menu.is_open())
+                || (self.tools_for == target
+                    && (self.add_menu.is_open() || self.format_menu.is_open())),
+            text: !composer.is_blank(cx),
+            extras: model.chip().is_some()
+                || model.form().is_some()
+                || !model.attachments().is_empty(),
+        }
+    }
+
+    pub(crate) fn composer_open(&self, target: ComposeTarget, window: &Window, cx: &App) -> bool {
+        self.composer_opens(target, window, cx).opened()
+    }
+
     fn render_composer_strip(&self, target: ComposeTarget, cx: &mut Context<Self>) -> AnyElement {
         if let Some(typo) = self.render_typo_line(target, cx) {
             return typo;
@@ -689,7 +706,7 @@ impl Shell {
 }
 
 /// What keeps the channel's composer open rather than resting as one slim line.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Open {
     /// The caret is in it.
     focused: bool,
@@ -877,6 +894,172 @@ mod tests {
 
     fn resting() -> Open {
         Open::default()
+    }
+
+    /// A shell on an offline cache that knows two channels with a few messages each.
+    fn shell_with_two_channels(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<Shell>,
+        &mut gpui::VisualTestContext,
+        [yapp_domain::ChannelId; 2],
+        tokio::runtime::Runtime,
+        tempfile::TempDir,
+    ) {
+        use yapp_client_core::cache::Cache;
+        use yapp_domain::{ChannelKind, ClientMessageId, Role, Seq, UserId, WorkspaceId};
+        use yapp_protocol::http::{ChannelDto, MessageDto, UserDto, WorkspaceDto};
+        // One thread, run only while the test blocks on it: the shell's background work
+        // never wakes the test's scheduler from another thread.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.db");
+        let ws = WorkspaceId::new();
+        let ids = [yapp_domain::ChannelId::new(), yapp_domain::ChannelId::new()];
+        let me = UserDto {
+            id: UserId::new(),
+            username: "me".into(),
+            display_name: "Me".into(),
+            avatar: None,
+            bot: false,
+        };
+        rt.block_on(async {
+            let cache = Cache::open(&path).unwrap();
+            let channel = |id, name: &str| ChannelDto {
+                id,
+                workspace_id: ws,
+                name: name.into(),
+                kind: ChannelKind::Public,
+                medium: Default::default(),
+                latest_seq: Seq::ZERO,
+                last_read_seq: Seq::ZERO,
+                topic: String::new(),
+                muted: false,
+            };
+            let workspace = WorkspaceDto {
+                id: ws,
+                name: "W".into(),
+                role: Role::Member,
+                sign_up_allowed: false,
+                channels: vec![channel(ids[0], "general"), channel(ids[1], "random")],
+            };
+            cache.upsert_directory(vec![workspace], vec![]).await.unwrap();
+            let messages = ids.iter().flat_map(|&ch| {
+                let me = me.clone();
+                (1..=3).map(move |n| MessageDto {
+                    forum_post: None,
+                    components: Vec::new(),
+                    id: MessageId::new(),
+                    channel_id: ch,
+                    seq: Seq::try_from(n).ok(),
+                    author: me.clone(),
+                    client_message_id: ClientMessageId::new(),
+                    body: format!("message {n}"),
+                    created_at: time::macros::datetime!(2026-12-18 10:00 UTC)
+                        + time::Duration::seconds(n),
+                    edited_at: None,
+                    deleted: false,
+                    rev: 0,
+                    attachments: Vec::new(),
+                    reply_to: None,
+                    reactions: None,
+                    gif: None,
+                    call: None,
+                    thread_root: None,
+                    thread_seq: None,
+                    thread: None,
+                    poll: None,
+                    silent: false,
+                })
+            });
+            cache.apply_messages(messages.collect()).await.unwrap();
+            cache.close().await;
+        });
+        let client = rt
+            .block_on(yapp_client_core::ClientHandle::open_offline(&path, me.id))
+            .unwrap();
+        let handle = rt.handle().clone();
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            Shell::new(handle, client, false, None, Default::default(), window, cx)
+        });
+        cx.run_until_parked();
+        (shell, cx, ids, rt, dir)
+    }
+
+    /// Bug: with the composer at rest, switching channels made it flash open and shut.
+    /// A switch you didn't type in leaves it as it was, at every step.
+    #[gpui::test]
+    fn switching_channels_leaves_a_resting_composer_at_rest(cx: &mut gpui::TestAppContext) {
+        let (shell, cx, [general, random], rt, _dir) = shell_with_two_channels(cx);
+        let drawn = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| shell.read(cx).forms_drawn.borrow_mut().drain(..).collect::<Vec<_>>())
+        };
+        // Let the shell's background work (loading the channel's people, commands,
+        // widgets) finish, checking the composer after every step of it.
+        let settle = |cx: &mut gpui::VisualTestContext, what: &str| {
+            for step in 0..20 {
+                rt.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(5)).await });
+                cx.run_until_parked();
+                let now = cx.update(|window, cx| {
+                    shell.read(cx).composer_opens(ComposeTarget::Channel, window, cx)
+                });
+                assert_eq!(now, resting(), "{what}, step {step}");
+            }
+        };
+        let opens = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                shell
+                    .read(cx)
+                    .composer_opens(ComposeTarget::Channel, window, cx)
+            })
+        };
+        // At rest: the caret is in the message list, as after clicking a message.
+        cx.update(|window, cx| window.focus(&shell.read(cx).list_focus.clone(), cx));
+        cx.run_until_parked();
+        assert_eq!(opens(cx), resting());
+        drawn(cx);
+        for to in [random, general, random] {
+            shell.update(cx, |shell, cx| shell.select_channel(to, cx));
+            assert_eq!(opens(cx), resting(), "as the switch lands");
+            settle(cx, "once it has settled");
+        }
+        // And by clicking the sidebar, as you would.
+        for name in ["general", "random", "general"] {
+            let row = cx
+                .debug_bounds(Box::leak(format!("sidebar {name}").into_boxed_str()))
+                .expect("the channel's sidebar row");
+            cx.simulate_mouse_down(row.center(), gpui::MouseButton::Left, Default::default());
+            assert_eq!(opens(cx), resting(), "pressed on {name}");
+            cx.simulate_mouse_up(row.center(), gpui::MouseButton::Left, Default::default());
+            assert_eq!(opens(cx), resting(), "clicked {name}");
+            settle(cx, &format!("{name} settled"));
+            let now = if name == "general" { general } else { random };
+            assert_eq!(cx.read(|cx| shell.read(cx).channel), Some(now));
+        }
+        for start in ["nothing", "shell"] {
+            cx.update(|window, cx| match start {
+                "nothing" => window.blur(cx),
+                _ => window.focus(&shell.read(cx).focus.clone(), cx),
+            });
+            cx.run_until_parked();
+            assert_eq!(opens(cx), resting(), "{start} focused");
+            for name in ["random", "general"] {
+                let row = cx
+                    .debug_bounds(Box::leak(format!("sidebar {name}").into_boxed_str()))
+                    .expect("the channel's sidebar row");
+                cx.simulate_mouse_down(row.center(), gpui::MouseButton::Left, Default::default());
+                assert_eq!(opens(cx), resting(), "{start}: pressed on {name}");
+                cx.simulate_mouse_up(row.center(), gpui::MouseButton::Left, Default::default());
+                assert_eq!(opens(cx), resting(), "{start}: clicked {name}");
+                settle(cx, &format!("{start}: {name} settled"));
+            }
+        }
+        let frames = drawn(cx);
+        assert!(!frames.is_empty(), "frames were drawn");
+        assert!(frames.iter().all(|open| !open), "a frame drew it open: {frames:?}");
     }
 
     /// /remind's pills, then an option-less command picked: none of /remind's carry

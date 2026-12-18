@@ -198,6 +198,8 @@ pub struct Shell {
     pub(crate) ring_clock: crate::stage::RingClock,
     pub(crate) ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
+    #[cfg(test)]
+    pub(crate) forms_drawn: std::cell::RefCell<Vec<bool>>,
     pub(crate) list: Option<MessageList>,
     list_error: Option<String>,
     /// Message jumped to from search, highlighted until the next click.
@@ -293,7 +295,7 @@ pub struct Shell {
     modal: Option<Modal>,
     pub(crate) connection: ConnectionState,
     inspector: bool,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     pub(crate) list_focus: FocusHandle,
     /// The summary under the message whose thread was opened last, which takes focus
     /// back when the thread closes.
@@ -443,6 +445,8 @@ impl Shell {
             ring_clock: Default::default(),
             ws_ix: 0,
             channel: None,
+            #[cfg(test)]
+            forms_drawn: Default::default(),
             list: None,
             list_error: None,
             highlighted: None,
@@ -1949,6 +1953,7 @@ impl Shell {
             }
             Lead::Avatar(avatar) => avatar,
         };
+        let selector = format!("sidebar {label}");
         let mut row = Row::new(id, label)
             .lead(lead)
             .selected(active)
@@ -1964,6 +1969,7 @@ impl Shell {
             row = row.end(badge);
         }
         row.build(&t)
+            .debug_selector(move || selector)
             .role(Role::ListItem)
             .aria_label(SharedString::from(aria))
             .on_click(cx.listener(move |this, _, _, cx| this.select_channel(channel, cx)))
