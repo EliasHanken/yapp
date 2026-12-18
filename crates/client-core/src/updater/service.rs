@@ -123,13 +123,47 @@ pub fn default_channel(running: &Version) -> Channel {
 }
 
 /// Where this build looks for updates and the keys it trusts, compiled in by the
-/// release (`YAPP_UPDATE_SOURCE`, `YAPP_UPDATE_KEY` and optionally
-/// `YAPP_UPDATE_NEXT_KEY`, public keys in base64). A build without them doesn't check.
-pub fn this_build_source() -> Option<(UpdateSource, TrustedKeys)> {
-    let source = UpdateSource::new(option_env!("YAPP_UPDATE_SOURCE")?).ok()?;
-    let current = PublicKey::from_base64(option_env!("YAPP_UPDATE_KEY")?).ok()?;
-    let next = option_env!("YAPP_UPDATE_NEXT_KEY").and_then(|k| PublicKey::from_base64(k).ok());
-    Some((source, TrustedKeys::new(current, next)))
+/// release ([`build_source`] of `YAPP_UPDATE_SOURCE`, `YAPP_UPDATE_KEY` and
+/// `YAPP_UPDATE_NEXT_KEY`).
+pub fn this_build_source() -> Option<Result<(UpdateSource, TrustedKeys), String>> {
+    build_source(
+        option_env!("YAPP_UPDATE_SOURCE"),
+        option_env!("YAPP_UPDATE_KEY"),
+        option_env!("YAPP_UPDATE_NEXT_KEY"),
+    )
+}
+
+/// `value`, unless it's empty.
+fn given(value: Option<&str>) -> Option<&str> {
+    value.filter(|v| !v.is_empty())
+}
+
+/// The update source and keys from what a build was given (public keys in base64; an
+/// empty value is none, as CI passes an unset variable). `None` when neither the source
+/// nor the key is given: the build doesn't check for updates. Anything malformed, or
+/// only one of the two, is an error to show, never silently no updates.
+pub fn build_source(
+    source: Option<&str>,
+    key: Option<&str>,
+    next: Option<&str>,
+) -> Option<Result<(UpdateSource, TrustedKeys), String>> {
+    let (source, key, next) = (given(source), given(key), given(next));
+    if source.is_none() && key.is_none() {
+        return None;
+    }
+    Some((|| {
+        let source = source.ok_or("this build has an update key but no update source")?;
+        let source = UpdateSource::new(source)
+            .map_err(|e| format!("the update source compiled in isn't an https URL: {e}"))?;
+        let key = key.ok_or("this build has an update source but no update key")?;
+        let current = PublicKey::from_base64(key)
+            .map_err(|_| "the update key compiled in isn't a public key".to_owned())?;
+        let next = next
+            .map(PublicKey::from_base64)
+            .transpose()
+            .map_err(|_| "the next update key compiled in isn't a public key".to_owned())?;
+        Ok((source, TrustedKeys::new(current, next)))
+    })())
 }
 
 /// What an [`Updater`] needs.

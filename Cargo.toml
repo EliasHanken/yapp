@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 # Crates are added by the M0 plan (docs/plans/2026-12-13-m0.md) as vertical slices need them.
-members = ["crates/domain", "crates/protocol", "crates/app-manifest", "crates/yapp-bot", "crates/client-core", "crates/updater", "crates/single-instance", "crates/media-livekit", "crates/fixtures", "crates/marks", "apps/server", "apps/cli", "apps/desktop-gpui", "benchmarks/harness", "benchmarks/load", "examples/demo-bot"]
+members = ["crates/domain", "crates/protocol", "crates/app-manifest", "crates/yapp-bot", "crates/client-core", "crates/updater", "crates/update-tool", "crates/single-instance", "crates/media-livekit", "crates/fixtures", "crates/marks", "apps/server", "apps/cli", "apps/desktop-gpui", "benchmarks/harness", "benchmarks/load", "examples/demo-bot"]
 # Others' crates we carry a copy of (each has a README saying why); not ours to lint.
 exclude = ["third_party"]
 

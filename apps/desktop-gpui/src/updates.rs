@@ -227,10 +227,19 @@ impl Global for AppUpdates {}
 impl Updates {
     #[cfg(test)]
     pub fn without_updater() -> Updates {
+        Updates::idle(UpdateStatus::NotChecked)
+    }
+
+    /// No updater, because `why` (a malformed source or key compiled in).
+    pub fn cant_run(why: String) -> Updates {
+        Updates::idle(UpdateStatus::CantRun(why))
+    }
+
+    fn idle(status: UpdateStatus) -> Updates {
         Updates {
             updater: None,
             install: None,
-            status: UpdateStatus::NotChecked,
+            status,
             restarting: false,
             restart_error: None,
             _watch: None,
@@ -238,9 +247,9 @@ impl Updates {
     }
 
     pub fn line(&self) -> UpdateLine {
-        match self.updater {
-            Some(_) => update_line(&self.status),
-            None => no_updates_line(),
+        match (&self.updater, &self.status) {
+            (Some(_), _) | (None, UpdateStatus::CantRun(_)) => update_line(&self.status),
+            (None, _) => no_updates_line(),
         }
     }
 
@@ -311,7 +320,20 @@ impl Updates {
 /// A build without an update source gets an `Updates` that says so.
 pub(crate) fn start(rt: &tokio::runtime::Handle, data_dir: &Path, cx: &mut App) {
     let install = Install::of_this_process();
-    let updater = this_build_source()
+    let (source, cant_run) = match this_build_source() {
+        None => (None, None),
+        Some(Ok(source)) => (Some(source), None),
+        Some(Err(why)) => {
+            log::error!("updates are off: {why}");
+            (None, Some(why))
+        }
+    };
+    if let Some(why) = cant_run {
+        let entity = cx.new(|_| Updates::cant_run(why));
+        cx.set_global(AppUpdates(entity));
+        return;
+    }
+    let updater = source
         .zip(Platform::this())
         .map(|((source, keys), platform)| {
             let system = match &install {
@@ -618,6 +640,16 @@ mod tests {
             updates.begin_restart(),
             "a failed restart can be tried again"
         );
+    }
+
+    #[test]
+    fn a_malformed_compiled_in_source_says_updates_cant_run() {
+        let updates = Updates::cant_run("the update key compiled in isn't a public key".into());
+        assert_eq!(
+            updates.line().text,
+            "Updates can't run in this build: the update key compiled in isn't a public key."
+        );
+        assert_eq!(updates.channel(), None);
     }
 
     #[test]

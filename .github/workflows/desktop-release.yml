@@ -90,7 +90,17 @@ jobs:
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup toolchain install
       - name: Build
-        run: cargo build --profile dist --locked -p yapp-gpui
+        # Public values the app checks for updates with (ADR-0018, docs/ops/releasing.md),
+        # from the repository's variables. Empty until the update host exists (a warning:
+        # the app then doesn't check for updates); malformed fails the build.
+        env:
+          YAPP_UPDATE_SOURCE: ${{ vars.YAPP_UPDATE_SOURCE }}
+          YAPP_UPDATE_KEY: ${{ vars.YAPP_UPDATE_KEY }}
+          YAPP_UPDATE_NEXT_KEY: ${{ vars.YAPP_UPDATE_NEXT_KEY }}
+        shell: bash
+        run: |
+          scripts/check-update-env.sh
+          cargo build --profile dist --locked -p yapp-gpui
       # The PDB, for crash reports (beta slice 8): a workflow artifact, not a public
       # release asset (docs/ops/releasing.md, "Symbols").
       - name: Keep the symbols (yapp_gpui.pdb)
@@ -184,7 +194,16 @@ jobs:
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup toolchain install
       - name: Build
-        run: cargo build --profile dist --locked -p yapp-gpui
+        # Public values the app checks for updates with (ADR-0018, docs/ops/releasing.md),
+        # from the repository's variables. Empty until the update host exists (a warning:
+        # the app then doesn't check for updates); malformed fails the build.
+        env:
+          YAPP_UPDATE_SOURCE: ${{ vars.YAPP_UPDATE_SOURCE }}
+          YAPP_UPDATE_KEY: ${{ vars.YAPP_UPDATE_KEY }}
+          YAPP_UPDATE_NEXT_KEY: ${{ vars.YAPP_UPDATE_NEXT_KEY }}
+        run: |
+          scripts/check-update-env.sh
+          cargo build --profile dist --locked -p yapp-gpui
       # The split debug info, for crash reports (beta slice 8): a workflow artifact, not
       # a public release asset (docs/ops/releasing.md, "Symbols").
       - name: Keep the symbols (yapp-gpui.dwp)

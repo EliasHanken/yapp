@@ -8,8 +8,10 @@ cd "$(dirname "$0")/.."
 say() { echo "  $*"; }
 
 bash -n scripts/release-macos.sh
+bash -n scripts/publish-update.sh
+bash -n scripts/check-update-env.sh
 if command -v shellcheck >/dev/null; then
-    shellcheck -x -S warning scripts/release-macos.sh packaging/check.sh
+    shellcheck -x -S warning scripts/release-macos.sh scripts/publish-update.sh scripts/check-update-env.sh packaging/check.sh
     say "shellcheck: ok"
 fi
 
@@ -57,7 +59,7 @@ assert '--runtime-file "$tools/runtime"' in workflow, "appimagetool must not fet
 assert "appimagetool" not in release, "nothing AppImage runs on the founder's Mac"
 
 # A real release builds what it signs, from a clean tree at the draft's commit.
-real = code.split('if [ "$dry_run" = yes ]; then\n    identity=-\nelse', 1)[1].split("\nfi\n", 1)[0]
+real = code.split('if [ "$dry_run" = yes ]; then\n    identity=-\n    update_envs\nelse', 1)[1].split("\nfi\n", 1)[0]
 assert "YAPP_RELEASE_BINARY" in real and "git status --porcelain" in real, \
     "outside --dry-run: no stand-in binary, and a clean tree"
 assert "targetCommitish" in code and "git rev-parse HEAD" in code, "the DMG's commit is compared with the draft's"
@@ -71,6 +73,28 @@ for path in ("target/dist/yapp_gpui.pdb", "target/dist/yapp-gpui.dwp"):
 action = open(".github/actions/linux-desktop-deps/action.yml").read()
 assert "Room on disk" in action and "/usr/local/lib/android" in action
 assert "uses: ./.github/actions/linux-desktop-deps" in workflow and "uses: ./.github/actions/linux-desktop-deps" in open(".github/workflows/ci.yml").read()
+
+# Updates (ADR-0018): a real release is built with our team ID and the update source and
+# keys; the update signing key never reaches the repository or CI.
+assert 'build_env+=("YAPP_TEAM_ID=' in real and "update_envs" in real, "a real release builds with the team ID and update settings"
+assert '${build_env[@]+"${build_env[@]}"}' in code and "cargo build --profile dist" in code
+publish = open("scripts/publish-update.sh").read()
+pcode = "\n".join(l for l in publish.splitlines() if not l.lstrip().startswith("#"))
+ups = [l.strip() for l in pcode.splitlines() if l.strip().startswith("step scp")]
+assert len(ups) == 3 and "downloads/" in ups[0] and ups[1].endswith('.json.sig"') and ups[2].endswith('.json"'), \
+    f"upload order: download, signature, manifest: {ups}"
+assert "--max-redirs 0" in pcode and "--proto =https" in pcode, "what was published is fetched as the app fetches it"
+import subprocess
+tracked = subprocess.run(["git", "grep", "-l", "-e", "YAPP update signing key", "-e", "BEGIN PRIVATE KEY"],
+                         capture_output=True, text=True).stdout.split()
+assert set(tracked) <= {"crates/update-tool/src/main.rs", "packaging/check.sh"}, \
+    f"a private key in the repository? {tracked}"
+assert workflow.count("YAPP_UPDATE_KEY: ${{ vars.YAPP_UPDATE_KEY }}") == 2, "Windows and Linux are built with the update key"
+assert workflow.count("scripts/check-update-env.sh\n          cargo build --profile dist") == 2, \
+    "the update values are checked before each CI build"
+assert "YAPP_TEAM_ID" not in workflow, "only a macOS release has a team"
+for wf in (workflow, open(".github/workflows/ci.yml").read()):
+    assert "YAPP_UPDATE_SIGNING_KEY" not in wf and "yapp-update sign" not in wf, "updates are never signed in CI"
 
 # Windows signing stays a marked, switched-off hook until an option is chosen.
 assert "vars.YAPP_WINDOWS_SIGNING == 'on'" in workflow and "HOOK" in workflow
@@ -95,6 +119,25 @@ assert "packaging\\windows\\yapp.iss" in workflow and "ISCC.exe isn't on this ru
 assert "-setup.exe" in workflow and "gh release upload" in workflow
 PY
 say "packaging files: ok"
+
+# The update values CI builds with: none is a warning, malformed or half fails.
+good_key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+update_env_check() { # expect(ok|fail), then environment
+    local expect=$1; shift
+    if env -u YAPP_UPDATE_SOURCE -u YAPP_UPDATE_KEY -u YAPP_UPDATE_NEXT_KEY "$@" \
+        scripts/check-update-env.sh >/dev/null 2>&1; then got=ok; else got=fail; fi
+    [ "$got" = "$expect" ] || { echo "check-update-env.sh with $*: $got, wanted $expect" >&2; exit 1; }
+}
+update_env_check ok
+update_env_check ok YAPP_UPDATE_SOURCE= YAPP_UPDATE_KEY=
+update_env_check ok YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/ YAPP_UPDATE_KEY=$good_key
+update_env_check fail YAPP_UPDATE_SOURCE=http://updates.example.org/desktop/ YAPP_UPDATE_KEY=$good_key
+update_env_check fail YAPP_UPDATE_SOURCE=https://updates.example.org/desktop YAPP_UPDATE_KEY=$good_key
+update_env_check fail YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/ YAPP_UPDATE_KEY=short
+update_env_check fail YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/
+update_env_check fail YAPP_UPDATE_KEY=$good_key
+update_env_check fail YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/ YAPP_UPDATE_KEY=$good_key YAPP_UPDATE_NEXT_KEY=nope
+say "check-update-env.sh: ok"
 
 if [ "$(uname)" = Darwin ]; then
     tmp=$(mktemp -d)
@@ -122,5 +165,21 @@ if [ "$(uname)" = Darwin ]; then
         echo "a real release accepted a stand-in binary" >&2; exit 1
     fi
     grep -q "for --dry-run only" "$tmp/real.log" || { cat "$tmp/real.log"; exit 1; }
-    say "release-macos.sh --dry-run, the size gate, no stand-in for real: ok"
+    # A real release refuses to go without its update settings, or without a team ID.
+    real_release() { # log, then environment
+        local log=$1; shift
+        if env -u YAPP_RELEASE_BINARY -u YAPP_UPDATE_SOURCE -u YAPP_UPDATE_KEY -u YAPP_UPDATE_NEXT_KEY \
+            "$@" YAPP_RELEASE_OUT="$tmp/real" scripts/release-macos.sh > "$log" 2>&1; then
+            echo "a real release went ahead: $log" >&2; cat "$log" >&2; exit 1
+        fi
+    }
+    real_release "$tmp/no-source.log" YAPP_SIGN_IDENTITY="Developer ID Application: Nobody (ABCDE12345)"
+    grep -q "set YAPP_UPDATE_SOURCE" "$tmp/no-source.log" || { cat "$tmp/no-source.log"; exit 1; }
+    real_release "$tmp/no-key.log" YAPP_SIGN_IDENTITY="Developer ID Application: Nobody (ABCDE12345)" \
+        YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/
+    grep -q "set YAPP_UPDATE_KEY" "$tmp/no-key.log" || { cat "$tmp/no-key.log"; exit 1; }
+    real_release "$tmp/no-team.log" YAPP_SIGN_IDENTITY="Developer ID Application: Nobody" \
+        YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/ YAPP_UPDATE_KEY=$good_key
+    grep -q "doesn't end in a team ID" "$tmp/no-team.log" || { cat "$tmp/no-team.log"; exit 1; }
+    say "release-macos.sh --dry-run, the size gate, no stand-in for real, update settings and team ID for real: ok"
 fi
