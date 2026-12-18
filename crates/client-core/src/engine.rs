@@ -792,6 +792,16 @@ fn send_backoff_ms(attempts: i64) -> i64 {
 }
 
 async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
+    // Picked: from here on Undo Send can't take it back, whatever the clock says. One
+    // taken back since it was read is not sent.
+    match sh.cache.claim_send(it.local_id).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            tracing::warn!(error = %e, "marking a queued send as on its way failed");
+            return;
+        }
+    }
     let result = sh
         .api
         .post_message(

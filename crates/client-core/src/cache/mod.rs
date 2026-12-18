@@ -1052,10 +1052,10 @@ impl Cache {
     }
 
     /// Take back the message sent as `client_message_id` while it is held: it is
-    /// removed, and what it was is given back. `None` once its hold is over (it may be
-    /// on its way), or if it never was held. Checked against the clock inside the
-    /// write, so a message the outbox has picked up (only once its hold is over) is
-    /// never taken back as well.
+    /// removed, and what it was is given back. `None` once the outbox has picked it
+    /// ([`Cache::claim_send`]; it may be on its way), or if it never was held. Decided
+    /// by that mark, not the clock, and inside the write: a clock stepping back can't
+    /// let a message on its way be taken back too.
     pub async fn take_back(&self, client_message_id: ClientMessageId) -> Result<Option<TakenBack>> {
         self.inner
             .writer
@@ -1065,8 +1065,8 @@ impl Cache {
                     .query_row(
                         "SELECT m.local_id, m.channel_id, m.thread_root, m.also_in_channel, m.body
                          FROM outbox o JOIN messages m ON m.local_id = o.local_id
-                         WHERE m.client_message_id = ?1 AND o.held_until_ms > ?2",
-                        params![blob(client_message_id.as_uuid()), crate::engine::now_ms()],
+                         WHERE m.client_message_id = ?1 AND o.held_until_ms IS NOT NULL",
+                        [blob(client_message_id.as_uuid())],
                         |r| {
                             Ok((
                                 r.get::<_, i64>(0)?,
@@ -1091,6 +1091,22 @@ impl Cache {
             .await
     }
 
+    /// The outbox is about to send the queued message `local_id`: from now on it can't
+    /// be taken back. False if it's no longer queued (taken back since it was read), so
+    /// it must not be sent.
+    pub async fn claim_send(&self, local_id: i64) -> Result<bool> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let claimed = conn.execute(
+                    "UPDATE outbox SET held_until_ms = NULL WHERE local_id = ?1",
+                    [local_id],
+                )?;
+                Ok(claimed == 1)
+            })
+            .await
+    }
+
     /// Let every hold go (when the app starts): its Undo is gone with the window that
     /// showed it, so what was held goes out now.
     pub async fn release_holds(&self, now_ms: i64) -> Result<()> {
@@ -1106,6 +1122,40 @@ impl Cache {
                 Ok(())
             })
             .await
+    }
+
+    /// Let the holds in `channel` (its threads included) go now, as for something sent
+    /// there at once that must not overtake them. Returns the messages let go.
+    pub async fn release_holds_in(&self, channel: ChannelId, now_ms: i64) -> Result<Vec<i64>> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let mut stmt = conn.prepare(
+                    "UPDATE outbox SET held_until_ms = NULL,
+                     next_attempt_ms = min(next_attempt_ms, ?2)
+                     WHERE channel_id = ?1 AND held_until_ms IS NOT NULL
+                     RETURNING local_id",
+                )?;
+                let released = stmt
+                    .query_map(params![blob(channel.as_uuid()), now_ms], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                Ok(released)
+            })
+            .await
+    }
+
+    /// Whether any of the messages `local_ids` is still queued (not sent nor failed).
+    pub fn any_queued(&self, local_ids: &[i64]) -> Result<bool> {
+        let ids =
+            serde_json::to_string(local_ids).map_err(|e| ClientError::Corrupt(e.to_string()))?;
+        self.inner.reads.with(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM outbox WHERE local_id IN
+                 (SELECT value FROM json_each(?1)))",
+                [ids],
+                |r| r.get(0),
+            )?)
+        })
     }
 
     /// [`Cache::enqueue_send`] for a reply in the thread under `root`.

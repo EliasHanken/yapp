@@ -119,7 +119,8 @@ CREATE TABLE outbox (
     attempts        INTEGER NOT NULL DEFAULT 0,
     next_attempt_ms INTEGER NOT NULL,
     last_error      TEXT,
-    -- Undo Send: not sent before this time, and until then it can be taken back.
+    -- Undo Send: not sent before this time. Set while it can be taken back; cleared
+    -- once the outbox picks it to send (or a restart lets it go).
     held_until_ms   INTEGER
 );
 

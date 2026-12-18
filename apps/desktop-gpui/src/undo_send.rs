@@ -1,10 +1,10 @@
 //! Undo Send in the app (beta slice 9): text you send waits in the outbox for this
 //! device's hold (Settings › Messages), with a "Sending" toast whose Undo (or ⌘Z) takes
 //! it back and puts its text back in the composer. The toast goes a moment before the
-//! hold ends, so an Undo it offers still works.
+//! hold ends, timed from when the hold began, so an Undo it offers still works.
 
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{Context, Window};
 use yapp_client_core::TakeBack;
@@ -18,23 +18,29 @@ use crate::ui::toast::OnUndo;
 /// otherwise find the message already on its way.
 const MARGIN: Duration = Duration::from_millis(400);
 
-/// How long the toast offering Undo stays, for a message held `hold`.
-pub(crate) fn offered_for(hold: Duration) -> Duration {
-    hold.saturating_sub(MARGIN)
+/// How long the toast offering Undo stays, shown at `now` for a message that can be
+/// taken back until `until`: timed from the hold itself, so a slow save shortens it.
+pub(crate) fn offered_for(until: Instant, now: Instant) -> Duration {
+    until.saturating_duration_since(now).saturating_sub(MARGIN)
 }
 
 impl Shell {
-    /// `message` was just sent from `timeline`, held `hold`: offer to take it back.
+    /// `message` was just sent from `timeline`, and can be taken back until `until`:
+    /// offer to, unless that's (nearly) over already.
     pub(crate) fn offer_undo_send(
         &mut self,
         timeline: Timeline,
         message: ClientMessageId,
-        hold: Duration,
+        until: Instant,
         cx: &mut Context<Self>,
     ) {
+        let offered = offered_for(until, Instant::now());
+        if offered.is_zero() {
+            return;
+        }
         let undo: OnUndo<Self> =
             Rc::new(move |this, window, cx| this.undo_send(timeline, message, window, cx));
-        self.show_toast_for("Sending", Some(undo), Some(offered_for(hold)), cx);
+        self.show_toast_for("Sending", Some(undo), Some(offered), cx);
     }
 
     fn undo_send(
@@ -75,9 +81,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn undo_is_offered_only_while_it_can_still_work() {
-        assert!(offered_for(Duration::from_secs(5)) < Duration::from_secs(5));
-        assert!(offered_for(Duration::from_secs(5)) >= Duration::from_secs(4));
-        assert_eq!(offered_for(Duration::from_millis(100)), Duration::ZERO);
+    fn undo_is_offered_until_just_before_the_hold_ends_however_slow_the_save() {
+        let sent = Instant::now();
+        let until = sent + Duration::from_secs(5);
+        let offered = offered_for(until, sent);
+        assert!(offered < Duration::from_secs(5) && offered >= Duration::from_secs(4));
+        // Saved slowly: the toast shows later, and goes when the hold does.
+        let shown = sent + Duration::from_secs(3);
+        assert!(shown + offered_for(until, shown) < until);
+        assert!(offered_for(until, shown) >= Duration::from_millis(1500));
+        // Saved too slowly to offer it at all.
+        assert_eq!(
+            offered_for(until, until - Duration::from_millis(100)),
+            Duration::ZERO
+        );
+        assert_eq!(
+            offered_for(until, until + Duration::from_secs(1)),
+            Duration::ZERO
+        );
     }
 }

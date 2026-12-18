@@ -3,14 +3,17 @@
 //! choice. The hold lives in the outbox, so offline works the same, and quitting during
 //! it sends the message when the app next starts (its Undo is gone by then).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use yapp_domain::ClientMessageId;
+use yapp_domain::{ChannelId, ClientMessageId};
 
 use crate::client::ClientHandle;
 use crate::error::ClientError;
 
 const KEY: &str = "undo_send";
+
+/// How long something sent at once waits for the held messages written before it.
+const EARLIER_SENDS_WAIT: Duration = Duration::from_secs(10);
 
 /// How long a message waits before it goes, on this device.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -55,7 +58,7 @@ impl UndoSend {
 pub enum TakeBack {
     /// Taken back before it went: its text, to put back in the composer.
     Taken(String),
-    /// Its hold is over: it's on its way, or sent.
+    /// Too late: the outbox has picked it, so it's on its way or sent.
     TooLate,
 }
 
@@ -78,6 +81,31 @@ impl ClientHandle {
         };
         (self.shared).local_changed(taken.channel, taken.thread_root, taken.also_in_channel);
         Ok(TakeBack::Taken(taken.body))
+    }
+
+    /// Before something that goes at once (a GIF) is sent in `channel`: let the
+    /// messages held there go now and wait until they've left, so it doesn't overtake
+    /// them. They can't be taken back from then on. Offline there's nothing to wait
+    /// for: what goes at once can't go either, and the holds stay.
+    pub(crate) async fn let_holds_go(&self, channel: ChannelId) -> Result<(), ClientError> {
+        if self.connection() != crate::ConnectionState::Online {
+            return Ok(());
+        }
+        let released = (self.shared.cache)
+            .release_holds_in(channel, crate::engine::now_ms())
+            .await?;
+        if released.is_empty() {
+            return Ok(());
+        }
+        self.shared.outbox_wake.notify_one();
+        let deadline = Instant::now() + EARLIER_SENDS_WAIT;
+        while self.shared.cache.any_queued(&released)? {
+            if Instant::now() >= deadline {
+                return Err(ClientError::EarlierStillSending);
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        Ok(())
     }
 }
 

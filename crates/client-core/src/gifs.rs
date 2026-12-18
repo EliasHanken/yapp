@@ -113,6 +113,8 @@ impl ClientHandle {
     /// provider when it's sent. Offline, this fails and nothing is left to go later.
     pub async fn send_gif(&self, channel: ChannelId, message: GifMessage) -> Result<()> {
         let req = message.request(self.server_takes_also_in_channel())?;
+        // Text held for Undo Send goes first: a GIF isn't queued behind it.
+        self.let_holds_go(channel).await?;
         let sent = self.shared.api.post_message(channel, &req).await?;
         let gif = sent.gif.clone();
         self.apply_sent(sent).await?;

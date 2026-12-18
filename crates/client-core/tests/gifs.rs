@@ -400,3 +400,51 @@ async fn a_gif_goes_into_a_thread_with_text_files_and_a_quote(pool: PgPool) {
         .collect();
     assert_eq!(bodies, ["weekend?"], "not in the channel");
 }
+
+/// Undo Send holds text, but a GIF goes at once: one sent during a hold must still
+/// arrive after the text written before it, which can't be taken back from then on.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_gif_sent_during_a_hold_arrives_after_the_held_text(pool: PgPool) {
+    let env = with_gifs(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let ch = env.s.a_general;
+    let held = yapp_client_core::SendOptions {
+        hold: Some(Duration::from_secs(30)),
+        ..Default::default()
+    };
+    let first = alice
+        .send_with(ch, "look at this", Vec::new(), held)
+        .await
+        .unwrap()
+        .message;
+    alice
+        .send_gif(ch, GifMessage::new(gif("wave"), None))
+        .await
+        .unwrap();
+    let order = |who: &ClientHandle| {
+        let view = who.open_channel(ch).unwrap();
+        let rows = view.rows(0..view.len()).unwrap();
+        rows.into_iter()
+            .filter(|r| r.seq.is_some())
+            .map(|r| {
+                if r.gif.is_some() {
+                    "gif".into()
+                } else {
+                    r.body
+                }
+            })
+            .collect::<Vec<String>>()
+    };
+    let both = vec!["look at this".to_string(), "gif".to_string()];
+    assert!(
+        eventually(T, || async { order(&bob) == both }).await,
+        "{:?}",
+        order(&bob)
+    );
+    assert_eq!(
+        alice.take_back(first).await.unwrap(),
+        yapp_client_core::TakeBack::TooLate
+    );
+}

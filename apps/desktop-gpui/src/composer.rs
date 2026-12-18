@@ -386,13 +386,12 @@ impl Shell {
         composer.input.update(cx, |c, cx| c.clear(window, cx));
         let replying_to = composer.take_reply();
         // Undo Send: held as long as this device says, with Undo meanwhile.
-        let hold = self.client.undo_send().hold();
         let options = SendOptions {
             reply_to: replying_to.as_ref().map(|r| r.id),
             thread_root: timeline.thread_root(),
             also_in_channel,
             silent,
-            hold,
+            hold: self.client.undo_send().hold(),
         };
         let client = self.client.clone();
         let channel = timeline.channel();
@@ -404,9 +403,9 @@ impl Shell {
             let _ = this.update(cx, |s, cx| {
                 let at = notice_line(s.composer_showing(timeline));
                 match result {
-                    Ok(Ok(message)) => {
-                        if let Some(hold) = hold {
-                            s.offer_undo_send(timeline, message, hold, cx);
+                    Ok(Ok(queued)) => {
+                        if let Some(until) = queued.undo_until {
+                            s.offer_undo_send(timeline, queued.message, until, cx);
                         }
                         return s.also_send_done(timeline);
                     }

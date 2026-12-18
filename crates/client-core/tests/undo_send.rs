@@ -94,15 +94,18 @@ async fn taken_back_during_its_hold_it_is_gone_with_its_text_given_back() {
 }
 
 #[tokio::test]
-async fn once_its_hold_is_over_it_cant_be_taken_back() {
+async fn once_the_outbox_has_picked_it_it_cant_be_taken_back_whatever_the_clock_says() {
     let (_dir, cache, ch, me) = cache_with_channel().await;
     let held = ClientMessageId::new();
+    // Held until the far future: as if the clock stepped back after the outbox picked it.
     cache
-        .enqueue_held(ch, held, body("too late"), me.clone(), 100, 200)
+        .enqueue_held(ch, held, body("on its way"), me.clone(), 100, i64::MAX)
         .await
         .unwrap();
+    let local_id = cache.open_channel(ch).unwrap().rows(0..1).unwrap()[0].local_id;
+    assert!(cache.claim_send(local_id).await.unwrap(), "picked");
     assert!(cache.take_back(held).await.unwrap().is_none());
-    assert_eq!(cache.next_outbox(200).unwrap().len(), 1, "still going out");
+    assert_eq!(cache.open_channel(ch).unwrap().len(), 1, "still going out");
     // Nor one that was never held.
     let plain = ClientMessageId::new();
     cache
@@ -110,6 +113,23 @@ async fn once_its_hold_is_over_it_cant_be_taken_back() {
         .await
         .unwrap();
     assert!(cache.take_back(plain).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_message_taken_back_after_the_outbox_read_it_isnt_sent() {
+    let (_dir, cache, ch, me) = cache_with_channel().await;
+    let key = ClientMessageId::new();
+    cache
+        .enqueue_held(ch, key, body("never"), me, 100, 200)
+        .await
+        .unwrap();
+    let due = cache.next_outbox(200).unwrap();
+    assert_eq!(due.len(), 1, "read as due");
+    assert!(
+        cache.take_back(key).await.unwrap().is_some(),
+        "not picked yet"
+    );
+    assert!(!cache.claim_send(due[0].local_id).await.unwrap(), "gone");
 }
 
 #[tokio::test]
@@ -159,10 +179,14 @@ async fn undo_removes_it_before_anyone_sees_it(pool: PgPool) {
     online(&alice).await;
     online(&bob).await;
     let ch = env.s.a_general;
-    let oops = alice
+    let before = std::time::Instant::now();
+    let queued = alice
         .send_with(ch, "meant for someone else", Vec::new(), held(30))
         .await
         .unwrap();
+    let until = queued.undo_until.expect("held");
+    assert!(until > before && until <= std::time::Instant::now() + Duration::from_secs(30));
+    let oops = queued.message;
     assert_eq!(
         alice.take_back(oops).await.unwrap(),
         TakeBack::Taken("meant for someone else".into())
@@ -189,7 +213,8 @@ async fn a_message_not_taken_back_goes_out_when_its_hold_ends(pool: PgPool) {
     let sent = alice
         .send_with(ch, "on its way", Vec::new(), held(1))
         .await
-        .unwrap();
+        .unwrap()
+        .message;
     assert!(
         eventually(T, || async {
             bodies(&bob, ch).contains(&"on its way".to_string())
