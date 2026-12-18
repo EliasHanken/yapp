@@ -405,7 +405,7 @@ impl Render for Root {
             .relative()
             .bg(t.colors.bg)
             .text_color(t.colors.text)
-            .font_family(".SystemUIFont")
+            .font(crate::ui_font::ui_font())
             .text_size(px(t.size.body))
             .child(content)
             // Over everything, and nothing under it takes clicks: an invite is answered
