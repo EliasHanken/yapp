@@ -1000,6 +1000,8 @@ pub enum ErrorCode {
     PollClosed,
     /// Someone has voted, so the poll's options can't change any more; its question can.
     PollLocked,
+    /// It was done already: the report was closed (beta slice 5a).
+    Conflict,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -1046,6 +1048,9 @@ pub enum AuditAction {
     /// An instance admin switched the app off everywhere.
     AppKilled,
     AppUnkilled,
+    /// A report was closed; `detail` is what was done (`dismissed`, `message_deleted`,
+    /// `removed` or `banned`), `target` whom it was about (beta slice 5a).
+    ReportResolved,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -1067,7 +1072,9 @@ pub struct AuditEntryDto {
     pub at: OffsetDateTime,
 }
 
-/// `GET /v1/workspaces/{id}/audit[?before=<entry id>]`: newest first, owner and admins.
+/// `GET /v1/workspaces/{id}/audit[?before=<entry id>]`: newest first, owner, admins and
+/// moderators. With `moderation.v1` it also takes `actor=<user>`, `action=<a>,<b>`,
+/// `target=<user>`, `since=` and `until=` (RFC 3339), all of which must hold.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditLogResponse {
     pub entries: Vec<AuditEntryDto>,
@@ -1075,7 +1082,7 @@ pub struct AuditLogResponse {
 }
 
 /// `PUT /v1/workspaces/{id}/bans/{user}`: remove someone and keep them out, even with a
-/// join link, until unbanned (`DELETE` the same path).
+/// join link, until unbanned (`DELETE` the same path, admins and the owner only).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BanRequest {
     /// Shown to moderators, at most 200 characters.
@@ -1093,7 +1100,7 @@ pub struct BanDto {
     pub at: OffsetDateTime,
 }
 
-/// `GET /v1/workspaces/{id}/bans`: owner and admins.
+/// `GET /v1/workspaces/{id}/bans`: owner, admins and moderators.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListBansResponse {
     pub bans: Vec<BanDto>,
@@ -1130,6 +1137,8 @@ pub enum RateLimitKind {
     Votes,
     /// Starting forum posts (forums slice 1), on top of `Messages`.
     ForumPosts,
+    /// Reporting messages and people to moderators (beta slice 5a).
+    Reports,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

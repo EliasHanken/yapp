@@ -795,6 +795,7 @@ fn role_badge(role: Role) -> Option<&'static str> {
     match role {
         Role::Owner => Some("Owner"),
         Role::Admin => Some("Admin"),
+        Role::Moderator => Some("Moderator"),
         // A role a newer server knows shows as a member's.
         Role::Member | Role::Unknown => None,
     }

@@ -130,9 +130,11 @@ pub enum Role {
     Owner,
     /// Manages channels.
     Admin,
+    /// Keeps the peace among members (beta slice 5a): see [`crate::Power`].
+    Moderator,
     Member,
-    /// A role a newer server knows (a moderator, say): shown as a member, and given no
-    /// power by this build. Never stored or accepted.
+    /// A role a newer server knows: shown as a member, and given no power by this build.
+    /// Never stored or accepted.
     #[serde(other)]
     Unknown,
 }
@@ -143,6 +145,7 @@ impl Role {
         match self {
             Role::Owner => "owner",
             Role::Admin => "admin",
+            Role::Moderator => "moderator",
             Role::Member => "member",
             Role::Unknown => "unknown",
         }
@@ -160,6 +163,7 @@ impl Role {
         match s {
             "owner" => Some(Role::Owner),
             "admin" => Some(Role::Admin),
+            "moderator" => Some(Role::Moderator),
             "member" => Some(Role::Member),
             _ => None,
         }
@@ -167,7 +171,7 @@ impl Role {
 
     /// May create channels and manage who is in private ones.
     pub fn manages_channels(self) -> bool {
-        matches!(self, Role::Owner | Role::Admin)
+        self.may(crate::Power::ManageChannels)
     }
 }
 

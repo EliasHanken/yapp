@@ -782,6 +782,14 @@ pub async fn list_bans(
 pub struct AuditQuery {
     before: Option<i64>,
     limit: Option<u16>,
+    actor: Option<UserId>,
+    /// Comma-separated action names.
+    action: Option<String>,
+    target: Option<UserId>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    since: Option<time::OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    until: Option<time::OffsetDateTime>,
 }
 
 pub async fn audit_log(
@@ -792,11 +800,17 @@ pub async fn audit_log(
 ) -> Result<Json<AuditLogResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
+    let filter = moderation::AuditFilter {
+        actor: q.actor,
+        target: q.target,
+        before: q.before,
+        ..moderation::AuditFilter::new(q.action.as_deref(), q.since, q.until)?
+    };
     let (entries, has_more) = moderation::audit_log(
         &state.pool,
         session.user.id,
         workspace,
-        q.before,
+        &filter,
         q.limit.unwrap_or(50),
     )
     .await?;

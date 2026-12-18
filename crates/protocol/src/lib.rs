@@ -22,6 +22,7 @@ pub mod interactions;
 pub mod invite;
 pub mod polls;
 pub mod recovery;
+pub mod reports;
 pub mod scheduled;
 pub mod share;
 pub mod strict;

@@ -13,8 +13,8 @@
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, ChannelKind, ChannelMedium, ChannelName, Known, Role, Seq, UserId, WorkspaceId,
-    WorkspaceName,
+    ChannelId, ChannelKind, ChannelMedium, ChannelName, Known, Power, Role, Seq, UserId,
+    WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::http::{AuditAction, ChannelDto, MemberDto};
 
@@ -328,7 +328,19 @@ pub async fn remove_member(
     target: UserId,
 ) -> Result<UserId, AppError> {
     let mut tx = pool.begin().await?;
-    let actor_role = role_of(&mut tx, actor, workspace)
+    let changed = remove_member_in(&mut tx, actor, workspace, target).await?;
+    tx.commit().await?;
+    Ok(changed)
+}
+
+/// [`remove_member`] in the caller's transaction `tx`, which commits it.
+pub(crate) async fn remove_member_in(
+    tx: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+    target: UserId,
+) -> Result<UserId, AppError> {
+    let actor_role = role_of(&mut *tx, actor, workspace)
         .await?
         .ok_or(AppError::NotFound)?;
     if target == actor {
@@ -338,25 +350,20 @@ pub async fn remove_member(
             ));
         }
     } else {
-        let target_role = role_of(&mut tx, target, workspace)
+        let target_role = role_of(&mut *tx, target, workspace)
             .await?
             .ok_or(AppError::NotFound)?;
-        let allowed = match actor_role {
-            Role::Owner => true,
-            Role::Admin => target_role == Role::Member,
-            Role::Member | Role::Unknown => false,
-        };
-        if !allowed {
+        if !actor_role.may_on(Power::RemoveMember, Some(target_role)) {
             return Err(AppError::Forbidden);
         }
-        if crate::apps::is_bot(&mut tx, target).await? {
+        if crate::apps::is_bot(&mut *tx, target).await? {
             return Err(AppError::UninstallApp);
         }
     }
-    remove_in(&mut tx, actor, workspace, target).await?;
+    remove_in(&mut *tx, actor, workspace, target).await?;
     if target != actor {
         moderation::record(
-            &mut tx,
+            &mut *tx,
             workspace,
             actor,
             AuditAction::MemberRemoved,
@@ -365,7 +372,6 @@ pub async fn remove_member(
         )
         .await?;
     }
-    tx.commit().await?;
     Ok(target)
 }
 

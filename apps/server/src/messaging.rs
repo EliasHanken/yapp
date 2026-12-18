@@ -6,8 +6,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Role, Seq, UserId,
-    WorkspaceId,
+    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Power, Role, Seq,
+    UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
     AttachmentDto, AuditAction, CallRecordDto, ChannelDto, GifDto, MessageDto, ReplyRef, ThreadDto,
@@ -791,7 +791,7 @@ enum Change {
 }
 
 async fn finish_change(
-    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut PgConnection,
     channel: ChannelId,
     message: MessageId,
     rev: i64,
@@ -808,14 +808,13 @@ async fn finish_change(
         .await?;
     let mut changed = row.into_dto()?;
     // A root keeps its thread's summary through an edit or a delete, as history shows it.
-    threads::attach(&mut tx, std::slice::from_mut(&mut changed)).await?;
+    threads::attach(&mut *tx, std::slice::from_mut(&mut changed)).await?;
     match change {
-        Change::Edited => outbox::message_updated(&mut tx, &changed).await?,
+        Change::Edited => outbox::message_updated(&mut *tx, &changed).await?,
         Change::DeletedBy(actor) => {
-            outbox::message_deleted(&mut tx, channel, message, actor).await?;
+            outbox::message_deleted(&mut *tx, channel, message, actor).await?;
         }
     }
-    tx.commit().await?;
     Ok(changed)
 }
 
@@ -937,8 +936,10 @@ pub async fn edit_message(
     .bind(components.as_ref().and_then(components_json))
     .execute(&mut *tx)
     .await?;
+    let message = finish_change(&mut tx, channel, message, found.rev, Change::Edited).await?;
+    tx.commit().await?;
     Ok(Edited {
-        message: finish_change(tx, channel, message, found.rev, Change::Edited).await?,
+        message,
         files: removed.into_iter().map(AttachmentId::from_uuid).collect(),
     })
 }
@@ -968,7 +969,19 @@ pub async fn delete_message(
     message: MessageId,
 ) -> Result<Deleted, AppError> {
     let mut tx = pool.begin().await?;
-    let found = lock_for_change(&mut tx, actor, channel, message).await?;
+    let deleted = delete_message_in(&mut tx, actor, channel, message).await?;
+    tx.commit().await?;
+    Ok(deleted)
+}
+
+/// [`delete_message`] in the caller's transaction `tx`, which commits it.
+pub(crate) async fn delete_message_in(
+    tx: &mut PgConnection,
+    actor: UserId,
+    channel: ChannelId,
+    message: MessageId,
+) -> Result<Deleted, AppError> {
+    let found = lock_for_change(&mut *tx, actor, channel, message).await?;
     if found.call_record {
         return Err(AppError::InvalidRequest(
             "a call's record can't be deleted".into(),
@@ -976,9 +989,11 @@ pub async fn delete_message(
     }
     if found.author != actor {
         let moderates = match found.workspace {
-            Some(ws) => workspaces::role_of(&mut tx, actor, ws)
-                .await?
-                .is_some_and(|r| r.manages_channels()),
+            Some(ws) => {
+                let role = workspaces::role_of(&mut *tx, actor, ws).await?;
+                let author_role = workspaces::role_of(&mut *tx, found.author, ws).await?;
+                role.is_some_and(|r| r.may_on(Power::DeleteOthersMessages, author_role))
+            }
             None => false, // a conversation's messages are their authors' alone
         };
         if !moderates {
@@ -989,13 +1004,14 @@ pub async fn delete_message(
                 .bind(channel.as_uuid())
                 .fetch_one(&mut *tx)
                 .await?;
-            moderation::record(
-                &mut tx,
+            moderation::record_in_channel(
+                &mut *tx,
                 ws,
                 actor,
                 AuditAction::MessageDeleted,
                 Some(found.author),
                 &moderated_where(&name, found.thread_only),
+                channel,
             )
             .await?;
         }
@@ -1039,13 +1055,19 @@ pub async fn delete_message(
     // One reply fewer in its thread; `last_seq` stays, as the thread's cursor.
     let thread = match found.thread_root {
         Some(root) => {
-            threads::reply_deleted(&mut tx, root, found.rev).await?;
-            threads::summary(&mut tx, root).await?
+            threads::reply_deleted(&mut *tx, root, found.rev).await?;
+            threads::summary(&mut *tx, root).await?
         }
         None => None,
     };
-    let tombstone =
-        finish_change(tx, channel, message, found.rev, Change::DeletedBy(actor)).await?;
+    let tombstone = finish_change(
+        &mut *tx,
+        channel,
+        message,
+        found.rev,
+        Change::DeletedBy(actor),
+    )
+    .await?;
     Ok(Deleted {
         tombstone,
         changed: true,

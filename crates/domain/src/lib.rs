@@ -11,6 +11,7 @@ mod known;
 mod mention;
 mod model;
 mod poll;
+mod power;
 mod presence;
 mod reaction;
 mod release;
@@ -27,7 +28,7 @@ pub use forum::{MAX_POST_TITLE_CHARS, PostTitle, PostTitleError};
 pub use ids::{
     AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId, IdParseError,
     InstallationId, InteractionId, InviteId, MessageId, PollOptionId, ProfileImageId,
-    RecoveryBatchId, ScheduledMessageId, SessionId, StickerId, UserId, WorkspaceId,
+    RecoveryBatchId, ReportId, ScheduledMessageId, SessionId, StickerId, UserId, WorkspaceId,
 };
 pub use known::Known;
 pub use mention::{
@@ -42,6 +43,7 @@ pub use poll::{
     MIN_POLL_DURATION, MIN_POLL_OPTIONS, PollChoice, PollDuration, PollError, PollOptions,
     PollQuestion,
 };
+pub use power::Power;
 pub use presence::{Presence, Status};
 pub use reaction::{MAX_REACTIONS_PER_MESSAGE, ReactionEmoji, ReactionError};
 pub use release::release_label;

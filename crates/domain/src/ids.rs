@@ -126,6 +126,10 @@ id_type!(
     ScheduledMessageId
 );
 id_type!(
+    /// A report of a message or a person to moderators (beta slice 5a).
+    ReportId
+);
+id_type!(
     /// Client-generated idempotency key for a message send (ADR-0004).
     ClientMessageId
 );

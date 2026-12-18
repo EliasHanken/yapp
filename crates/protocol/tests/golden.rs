@@ -1958,3 +1958,115 @@ fn an_older_servers_ready_has_no_version() {
     };
     assert_eq!(ready.server_version, None);
 }
+
+#[test]
+fn report_types() {
+    use yapp_domain::ReportId;
+    use yapp_protocol::reports::*;
+    check(
+        "report_message_request",
+        &ReportRequest {
+            message: Some(ReportedMessage {
+                channel_id: ChannelId::from_uuid(uid(3)),
+                message_id: MessageId::from_uuid(uid(4)),
+            }),
+            user: None,
+            reason: ReportReason::Harassment,
+            note: "again".into(),
+            to_instance: false,
+        },
+    );
+    check(
+        "report_user_request",
+        &ReportRequest {
+            message: None,
+            user: Some(ReportedUser {
+                user_id: UserId::from_uuid(uid(1)),
+                workspace_id: WorkspaceId::from_uuid(uid(2)),
+            }),
+            reason: ReportReason::Illegal,
+            note: String::new(),
+            to_instance: true,
+        },
+    );
+    check(
+        "reports_response",
+        &ReportsResponse {
+            groups: vec![ReportGroupDto {
+                workspace_id: Some(WorkspaceId::from_uuid(uid(2))),
+                channel_id: Some(ChannelId::from_uuid(uid(3))),
+                message_id: Some(MessageId::from_uuid(uid(4))),
+                target: Some(user()),
+                status: ReportStatus::Open,
+                reports: vec![ReportEntryDto {
+                    id: ReportId::from_uuid(uid(9)),
+                    reporter: None,
+                    reason: ReportReason::SelfHarm,
+                    note: "worried".into(),
+                    at: datetime!(2026-12-18 09:00:00 UTC),
+                }],
+                snapshot: Some(ReportSnapshotDto {
+                    author: Some(user()),
+                    body: "hello 👋".into(),
+                    files: vec![SnapshotFileDto {
+                        name: "a.png".into(),
+                        size: 1024,
+                    }],
+                    sent_at: datetime!(2026-12-13 10:24:00 UTC),
+                    deleted_since: true,
+                }),
+            }],
+        },
+    );
+    check(
+        "resolve_report_request",
+        &ResolveReportRequest {
+            action: ResolveAction::Ban,
+            reason: "spam".into(),
+        },
+    );
+    check(
+        "frame_reports_changed",
+        &ServerFrame::ReportsChanged {
+            workspace_id: WorkspaceId::from_uuid(uid(2)),
+            open: 3,
+        },
+    );
+    check("rate_limit_reports", &RateLimitKind::Reports);
+    check("role_moderator", &Role::Moderator);
+    check("audit_action_report_resolved", &AuditAction::ReportResolved);
+    check(
+        "error_conflict",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::Conflict,
+                message: "this report was closed already".into(),
+                limit: None,
+            },
+        },
+    );
+}
+
+#[test]
+fn an_app_from_before_moderation_reads_a_moderator_as_a_member_and_skips_the_frame() {
+    // Older apps decode the role as Unknown, shown as a member.
+    let role: Role = serde_json::from_str("\"moderator\"").unwrap();
+    assert_eq!(role, Role::Moderator);
+    let frame = serde_json::to_string(&ServerFrame::ReportsChanged {
+        workspace_id: WorkspaceId::from_uuid(uid(2)),
+        open: 1,
+    })
+    .unwrap();
+    assert_eq!(
+        ServerFrame::decode_knowing(&frame, BEFORE_THREADS).unwrap(),
+        None
+    );
+    assert!(ServerFrame::decode(&frame).unwrap().is_some());
+    // A reason or action this build doesn't know decodes, and the server refuses it.
+    let reason: yapp_protocol::reports::ReportReason = serde_json::from_str("\"doxxing\"").unwrap();
+    assert_eq!(reason, yapp_protocol::reports::ReportReason::Unknown);
+    let req = serde_json::from_value::<yapp_protocol::reports::ReportRequest>(
+        serde_json::json!({ "user": { "user_id": uid(1), "workspace_id": uid(2) }, "reason": "doxxing" }),
+    );
+    assert!(req.is_err());
+}
