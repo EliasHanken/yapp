@@ -1,5 +1,6 @@
-//! Mentions: `@username` in a message's text names that person. Matched where the text is
-//! read (the client), against the reader's own username, so nothing new is stored or sent.
+//! Mentions: `@username` in a message's text, outside its code blocks, names that
+//! person. Matched where the text is read (the client, and the server for who follows a
+//! thread), against the reader's own username, so nothing new is stored or sent.
 //! Usernames are lowercase `[a-z0-9_.-]`; a mention may be typed in any case, and a
 //! sentence's full stop after it doesn't count as part of the name.
 
@@ -9,9 +10,16 @@ fn name_char(c: char) -> bool {
 
 /// Each mention in `text`: its byte range (the `@` included, sentence punctuation after
 /// it not) and the name as typed, in any case. An `@` right after a name character (as
-/// in an e-mail address) isn't a mention.
+/// in an e-mail address) isn't a mention, and nor is one in a code block: that's code.
 pub fn mention_spans(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &str)> {
+    let code: Vec<_> = crate::code_blocks(text)
+        .into_iter()
+        .map(|b| b.range)
+        .collect();
     text.match_indices('@').filter_map(move |(at, _)| {
+        if code.iter().any(|block| block.contains(&at)) {
+            return None;
+        }
         if text[..at].chars().next_back().is_some_and(name_char) {
             return None;
         }
@@ -74,6 +82,20 @@ pub fn mention_at(text: &str, cursor: usize) -> Option<(std::ops::Range<usize>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mention_inside_a_code_block_notifies_no_one() {
+        let text = "@ann look:\n```\nssh @bob@host\nping @carol\n```\nthanks @dave";
+        assert_eq!(mentioned_names(text), ["ann", "dave"]);
+        assert!(!mentions(text, "bob") && !mentions(text, "carol"));
+        assert!(mentions(text, "ann") && mentions(text, "dave"));
+        assert!(
+            !mentions("```\n@bob", "bob"),
+            "a block never closed is code to the end"
+        );
+        assert!(!mentions("```bob\nx\n```", "bob"), "nor is a language");
+        assert!(mentions("say ```@bob``` now", "bob"), "not a block: inline");
+    }
 
     #[test]
     fn mentioned_names_are_lowercase_once_each_and_capped() {
