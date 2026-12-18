@@ -3,8 +3,9 @@
 //! waited too long, "Later"), or it was made before recovery codes. The server says so
 //! (`ClientHandle::recovery_codes_needed`); a hint saved with the session shows the step
 //! at once. This makes new codes with the password and shows them once
-//! (`recovery_sheet`). "Later" opens the chat; the step comes back on the next launch
-//! until codes are saved.
+//! (`recovery_sheet`). It's shown once per account on a device (founder, 2026-12-18):
+//! after that, "Later" or not, only a quiet dot on Settings › Account says codes are
+//! missing, until they're made.
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -56,18 +57,26 @@ pub(crate) enum Showing {
 }
 
 /// Where to go when the server answers whether the account needs codes (`None`: it
-/// can't say): to the step from the chat, unless put off this launch, or back to the
-/// chat when they were saved elsewhere. `None` keeps what's shown.
+/// can't say): to the step from the chat, unless put off this launch or `asked` on this
+/// device before (it asks once; then Settings › Account has a dot), or back to the chat
+/// when they were saved elsewhere. `None` keeps what's shown.
 pub(crate) fn after_check(
     needed: Option<bool>,
     showing: Showing,
     put_off: bool,
+    asked: bool,
 ) -> Option<Showing> {
     match (needed?, showing) {
-        (true, Showing::Chat) if !put_off => Some(Showing::Codes),
+        (true, Showing::Chat) if !put_off && !asked => Some(Showing::Codes),
         (false, Showing::Codes) => Some(Showing::Chat),
         _ => None,
     }
+}
+
+/// Whether to open on the step, before the server answers: the saved hint says codes are
+/// needed, and this device hasn't asked yet.
+pub(crate) fn show_at_start(hint: bool, asked: bool) -> bool {
+    hint && !asked
 }
 
 /// What the step says after the sheet: nothing when the codes were saved (the step is
@@ -224,31 +233,32 @@ mod tests {
     #[test]
     fn the_servers_answer_decides_the_step() {
         use Showing::*;
+        let ask = |needed, showing, put_off| after_check(needed, showing, put_off, false);
+        assert_eq!(ask(Some(true), Chat, false), Some(Codes), "none saved");
+        assert_eq!(ask(Some(true), Chat, true), None, "put off this time");
         assert_eq!(
-            after_check(Some(true), Chat, false),
-            Some(Codes),
-            "none saved"
-        );
-        assert_eq!(
-            after_check(Some(true), Chat, true),
-            None,
-            "put off this time"
-        );
-        assert_eq!(
-            after_check(Some(false), Codes, false),
+            ask(Some(false), Codes, false),
             Some(Chat),
             "saved elsewhere"
         );
-        assert_eq!(after_check(Some(true), Codes, false), None);
-        assert_eq!(after_check(Some(false), Chat, false), None);
+        assert_eq!(ask(Some(true), Codes, false), None);
+        assert_eq!(ask(Some(false), Chat, false), None);
         // Offline, or a server that makes none: the hint stands.
-        assert_eq!(after_check(None, Codes, false), None);
-        assert_eq!(after_check(None, Chat, false), None);
-        assert_eq!(
-            after_check(Some(true), Other, false),
-            None,
-            "not over sign-in"
+        assert_eq!(ask(None, Codes, false), None);
+        assert_eq!(ask(None, Chat, false), None);
+        assert_eq!(ask(Some(true), Other, false), None, "not over sign-in");
+    }
+
+    #[test]
+    fn an_account_is_asked_once_then_left_to_settings() {
+        // Founder 2026-12-18: once, then a quiet dot on Settings › Account.
+        assert_eq!(after_check(Some(true), Showing::Chat, false, true), None);
+        assert!(
+            !show_at_start(true, true),
+            "the saved hint doesn't ask twice either"
         );
+        assert!(show_at_start(true, false));
+        assert!(!show_at_start(false, false));
     }
 
     #[test]

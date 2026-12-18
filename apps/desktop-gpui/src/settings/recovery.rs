@@ -54,6 +54,18 @@ fn codes_done_note(done: CodesDone) -> Result<String, String> {
     }
 }
 
+/// Whether the account has no saved recovery codes: Settings › Account gets a quiet dot
+/// (after the one time the app asked, `codes_step`).
+pub(super) fn needs_codes(left: &Remote<Option<u8>>) -> bool {
+    matches!(left, Remote::Loaded(Some(0)))
+}
+
+impl RecoveryCodesState {
+    pub(super) fn needs_codes(&self) -> bool {
+        needs_codes(&self.left)
+    }
+}
+
 impl SettingsPanel {
     pub(super) fn load_codes_left(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
@@ -161,5 +173,22 @@ impl SettingsPanel {
                     ))
             })
             .children(note)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_account_tab_has_a_dot_while_no_codes_are_saved() {
+        assert!(needs_codes(&Remote::Loaded(Some(0))));
+        assert!(!needs_codes(&Remote::Loaded(Some(3))));
+        assert!(
+            !needs_codes(&Remote::Loaded(None)),
+            "a server that makes none"
+        );
+        assert!(!needs_codes(&Remote::Loading));
+        assert!(!needs_codes(&Remote::Failed("offline".into())));
     }
 }

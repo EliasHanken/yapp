@@ -306,6 +306,9 @@ fn check_origin(origin: &Url) -> Result<()> {
     }
 }
 
+/// The cache preference that says this device asked the account to make recovery codes.
+const CODES_ASKED: &str = "recovery_codes_asked";
+
 fn session_storage(config: &ClientConfig) -> SessionStorage {
     let file = instance_dir(&config.data_dir, &config.server_origin).join("session.token");
     SessionStorage::new(&config.token_store, file, &config.server_origin)
@@ -1509,7 +1512,27 @@ impl ClientHandle {
         self.shared.api.confirm_recovery_codes(batch).await?;
         // The server has them; the hint here is only that.
         self.hint_codes_needed(false);
+        // Running out one day asks again.
+        if let Err(e) = self.shared.cache.set_pref(CODES_ASKED, "").await {
+            tracing::warn!(error = %e, "couldn't clear that recovery codes were asked for");
+        }
         Ok(())
+    }
+
+    /// Whether this device already asked this account to make recovery codes: it asks
+    /// once, then leaves it to a quiet reminder in Settings (founder, 2026-12-18).
+    pub fn recovery_codes_asked(&self) -> bool {
+        self.shared
+            .cache
+            .pref(CODES_ASKED)
+            .ok()
+            .flatten()
+            .is_some_and(|v| v == "yes")
+    }
+
+    /// This device asked this account to make recovery codes.
+    pub async fn mark_recovery_codes_asked(&self) -> Result<()> {
+        self.shared.cache.set_pref(CODES_ASKED, "yes").await
     }
 
     /// A hint, for showing "Make your recovery codes" without waiting: this account's

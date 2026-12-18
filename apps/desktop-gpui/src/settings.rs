@@ -899,6 +899,20 @@ impl SettingsPanel {
                 if selected { c.text } else { c.muted },
             ))
             .child(tab.label())
+            // A quiet reminder: the account has no saved recovery codes.
+            .when(
+                tab == SettingsTab::Account && self.recovery.needs_codes(),
+                |d| {
+                    d.child(
+                        div()
+                            .id("settings-account-dot")
+                            .aria_label("No saved recovery codes")
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(c.accent),
+                    )
+                },
+            )
     }
 
     /// The menu down the left, in sections, with who you are and Sign out at the bottom.

@@ -16,7 +16,7 @@ use yapp_client_core::{ClientConfig, ClientHandle};
 use crate::appearance::{self, Chosen};
 use crate::bench::{self, PaintProbe};
 use crate::bridge::{self, Opened, Source};
-use crate::codes_step::{CodesStep, CodesStepDone, Showing, after_check};
+use crate::codes_step::{CodesStep, CodesStepDone, Showing, after_check, show_at_start};
 use crate::shell::{Shell, SignedOut, centered, mark_at, when_painted};
 use crate::sign_in::{SignIn, SignedIn};
 
@@ -127,7 +127,8 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.codes_put_off = codes_put_off;
-        if client.recovery_codes_unsaved() && !codes_put_off {
+        let asked = client.recovery_codes_asked();
+        if show_at_start(client.recovery_codes_unsaved(), asked) && !codes_put_off {
             self.show_codes(client.clone(), window, cx);
         } else {
             self.show_chat(client.clone(), window, cx);
@@ -151,7 +152,8 @@ impl Root {
                     Screen::Codes { .. } => Showing::Codes,
                     _ => Showing::Other,
                 };
-                match after_check(needed, showing, this.codes_put_off) {
+                let asked = client.recovery_codes_asked();
+                match after_check(needed, showing, this.codes_put_off, asked) {
                     Some(Showing::Codes) => this.show_codes(client, window, cx),
                     Some(Showing::Chat) => this.show_chat(client, window, cx),
                     _ => {}
@@ -161,6 +163,13 @@ impl Root {
     }
 
     fn show_codes(&mut self, client: ClientHandle, window: &mut Window, cx: &mut Context<Self>) {
+        // Asked once on this device; after that, Settings › Account has a dot.
+        let marking = client.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = marking.mark_recovery_codes_asked().await {
+                log::warn!("couldn't keep that recovery codes were asked for: {e}");
+            }
+        });
         let rt = self.rt.clone();
         let for_chat = client.clone();
         let view = cx.new(|cx| CodesStep::new(rt, client, window, cx));

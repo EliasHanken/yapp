@@ -272,3 +272,51 @@ fn find_session_file(dir: &std::path::Path) -> std::path::PathBuf {
     }
     panic!("no session.token under {}", dir.display());
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_account_is_asked_about_codes_once_on_each_device(pool: PgPool) {
+    // Founder 2026-12-18: an account with no codes is asked once, then only reminded
+    // quietly in Settings.
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    assert_eq!(
+        alice.recovery_codes_needed().await,
+        Some(true),
+        "made before codes"
+    );
+    assert!(!alice.recovery_codes_asked());
+    alice.mark_recovery_codes_asked().await.unwrap();
+    assert!(alice.recovery_codes_asked());
+    // Remembered for this account on this device, from one run to the next…
+    alice.shutdown().await;
+    let again = ClientHandle::restore(env.config(env.origin(), "alice"))
+        .await
+        .unwrap()
+        .expect("restored");
+    assert!(again.recovery_codes_asked());
+    // Another device hasn't asked.
+    let laptop = ClientHandle::login(
+        env.config(env.origin(), "alice-laptop"),
+        "alice",
+        support::PW,
+    )
+    .await
+    .unwrap();
+    assert!(!laptop.recovery_codes_asked());
+    // Saving codes clears it: running out one day asks again.
+    let codes = again.new_recovery_codes(support::PW).await.unwrap();
+    again.confirm_recovery_codes(codes.batch()).await.unwrap();
+    assert!(!again.recovery_codes_asked());
+    // …and signing out forgets it, with everything else this device kept for the
+    // account: a new sign-in is asked like a new device.
+    laptop.mark_recovery_codes_asked().await.unwrap();
+    laptop.logout().await.unwrap();
+    let fresh = ClientHandle::login(
+        env.config(env.origin(), "alice-laptop"),
+        "alice",
+        support::PW,
+    )
+    .await
+    .unwrap();
+    assert!(!fresh.recovery_codes_asked());
+}
