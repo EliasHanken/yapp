@@ -8,7 +8,7 @@
 mod support;
 
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use reqwest::StatusCode;
@@ -524,6 +524,25 @@ async fn the_count_of_codes_left_reaches_only_apps_that_ask(pool: PgPool) {
 
 #[derive(Clone, Default)]
 struct Buf(Arc<Mutex<Vec<u8>>>);
+
+/// Everything this test binary logs, from every thread: one global subscriber, set once.
+/// A thread-local one (`set_default`) flaked in CI: tests running beside it could leave a
+/// log line's cached interest at "never", and the line went missing. The global one keeps
+/// every line enabled, so a test looks for its own lines (by user) in the shared buffer.
+fn all_logs() -> &'static Buf {
+    static LOGS: OnceLock<Buf> = OnceLock::new();
+    LOGS.get_or_init(|| {
+        let buf = Buf::default();
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .finish();
+        #[allow(clippy::expect_used)] // once per binary, before any other subscriber
+        tracing::subscriber::set_global_default(subscriber).expect("the only global subscriber");
+        buf
+    })
+}
 impl Write for Buf {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
         self.0.lock().unwrap().extend_from_slice(b);
@@ -541,8 +560,7 @@ async fn recovery_codes_are_never_logged(pool: PgPool) {
     use yapp_server::invites::Registration;
     use yapp_server::sign_up_ceiling::SignUpCeilings;
 
-    // On this thread only (the capture is thread-local), so through the library rather
-    // than the server's tasks, like `logs_never_contain_token`.
+    // Through the library, so the codes and the new password are known here.
     let seeded = yapp_server::testing::seed_basic(&pool).await;
     let new = invites::NewInvite {
         workspace: Some(seeded.ws_a),
@@ -553,13 +571,7 @@ async fn recovery_codes_are_never_logged(pool: PgPool) {
         expires_in_hours: None,
     };
     let (invite, _) = invites::create(&pool, None, &new).await.unwrap();
-    let buf = Buf::default();
-    let writer = buf.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || writer.clone())
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let buf = all_logs();
 
     let registered = invites::register(
         &pool,
@@ -606,9 +618,11 @@ async fn recovery_codes_are_never_logged(pool: PgPool) {
         .unwrap();
 
     let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    let dana = registered.user.id.to_string();
     assert!(
-        logs.contains("recovery code used"),
-        "the use is on record: {logs}"
+        logs.lines()
+            .any(|l| l.contains("recovery code used") && l.contains(&dana)),
+        "dana's use is on record: {logs}"
     );
     for code in codes.shown.iter().chain(&fresh.shown) {
         let bare = code.trim_start_matches(recovery::PREFIX);
