@@ -1213,7 +1213,9 @@ impl Cache {
                 if !channel_exists(&tx, channel)? {
                     return Err(ClientError::UnknownChannel);
                 }
-                upsert_user(&tx, &author)?;
+                // The copy signed in with may be older than what the server has told us
+                // since (a new picture): it only stands in until the cache knows you.
+                insert_user_if_new(&tx, &author)?;
                 let thread_root = thread_root.map(|m| blob(m.as_uuid()));
                 tx.execute(
                     "INSERT INTO messages (channel_id, author_id, client_message_id, body, created_at_ms,
@@ -2044,6 +2046,22 @@ fn channel_exists(tx: &Connection, channel: ChannelId) -> Result<bool> {
         )
         .optional()?
         .is_some())
+}
+
+/// Store `u` unless the cache already knows them.
+fn insert_user_if_new(conn: &Connection, u: &UserDto) -> Result<()> {
+    conn.execute(
+        "INSERT INTO users (id, username, display_name, avatar_id, bot)
+         VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (id) DO NOTHING",
+        params![
+            blob(u.id.as_uuid()),
+            u.username,
+            u.display_name,
+            u.avatar.map(|a| blob(a.as_uuid())),
+            u.bot
+        ],
+    )?;
+    Ok(())
 }
 
 fn upsert_user(conn: &Connection, u: &UserDto) -> Result<()> {
