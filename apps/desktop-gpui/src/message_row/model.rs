@@ -1,5 +1,5 @@
 //! What a message row offers, decided without GPUI: which hover tools it shows on its
-//! bar and which wait under More, their shortcuts, which row the keys act on, and where
+//! bar and which wait under More (which a right-click opens too), their shortcuts, which row the keys act on, and where
 //! a hairline separates one group of messages from the next.
 
 use crate::icons::Icon;
@@ -23,6 +23,10 @@ pub struct RowActions {
     pub report: bool,
     /// You can be reminded of it (`reminders.v1`).
     pub remind: bool,
+    /// Mark unread from it (in a channel's own list, on a server that can).
+    pub mark_unread: bool,
+    /// It has a `yapp://` link to copy.
+    pub link: bool,
 }
 
 impl RowActions {
@@ -131,25 +135,54 @@ pub fn tools(can: &RowActions, saved: bool, pinned: bool) -> Vec<Tool> {
     .collect()
 }
 
-/// What waits under a row's More (⋯).
+/// What waits under a row's More (⋯), which a right-click on the row opens too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoreAction {
-    Edit,
+    /// Mark unread from here.
+    MarkUnread,
     CopyText,
     Forward,
     /// Opens the menu's Remind me page.
     RemindMe,
     Report,
+    /// Copy link to the message.
+    CopyLink,
+    Edit,
     Delete,
 }
 
-/// More's items, in order; Delete last, set apart.
+/// The menu's groups (docs/design/right-click.md): a line goes between two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoreGroup {
+    Everyday,
+    Copy,
+    Settings,
+    Danger,
+}
+
+impl MoreAction {
+    pub fn group(self) -> MoreGroup {
+        match self {
+            MoreAction::MarkUnread | MoreAction::Forward | MoreAction::RemindMe => {
+                MoreGroup::Everyday
+            }
+            MoreAction::CopyText | MoreAction::CopyLink => MoreGroup::Copy,
+            MoreAction::Edit => MoreGroup::Settings,
+            MoreAction::Report | MoreAction::Delete => MoreGroup::Danger,
+        }
+    }
+}
+
+/// More's items, in the design's order: everyday, copy, settings, then Report and
+/// Delete last.
 pub fn more(can: &RowActions) -> Vec<MoreAction> {
     [
-        (can.edit, MoreAction::Edit),
-        (can.copy, MoreAction::CopyText),
+        (can.mark_unread, MoreAction::MarkUnread),
         (can.forward, MoreAction::Forward),
         (can.remind, MoreAction::RemindMe),
+        (can.copy, MoreAction::CopyText),
+        (can.link, MoreAction::CopyLink),
+        (can.edit, MoreAction::Edit),
         (can.report, MoreAction::Report),
         (can.delete, MoreAction::Delete),
     ]
@@ -192,6 +225,8 @@ mod tests {
             forward: true,
             report: true,
             remind: true,
+            mark_unread: true,
+            link: true,
         }
     }
 
@@ -261,14 +296,16 @@ mod tests {
     }
 
     #[test]
-    fn more_holds_edit_copy_forward_remind_and_delete_last() {
+    fn more_follows_the_menu_order_with_delete_last() {
         assert_eq!(
             more(&all()),
             [
-                MoreAction::Edit,
-                MoreAction::CopyText,
+                MoreAction::MarkUnread,
                 MoreAction::Forward,
                 MoreAction::RemindMe,
+                MoreAction::CopyText,
+                MoreAction::CopyLink,
+                MoreAction::Edit,
                 MoreAction::Report,
                 MoreAction::Delete
             ]
@@ -278,6 +315,34 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(more(&theirs), [MoreAction::CopyText]);
+        let in_a_thread = RowActions {
+            mark_unread: false,
+            ..all()
+        };
+        assert!(!more(&in_a_thread).contains(&MoreAction::MarkUnread));
+    }
+
+    #[test]
+    fn a_line_parts_everyday_copy_settings_and_delete() {
+        let lines: Vec<bool> = more(&all())
+            .windows(2)
+            .map(|w| w[0].group() != w[1].group())
+            .collect();
+        assert_eq!(
+            lines,
+            [false, false, true, false, true, true, false],
+            "everyday, the copies, Edit, then Report with Delete"
+        );
+    }
+
+    #[test]
+    fn a_row_offering_only_a_link_still_has_more() {
+        let link_only = RowActions {
+            link: true,
+            ..Default::default()
+        };
+        assert!(link_only.any());
+        assert_eq!(more(&link_only), [MoreAction::CopyLink]);
     }
 
     #[test]

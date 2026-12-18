@@ -38,3 +38,36 @@ pub async fn mark(
         .map(|s| Seq::try_from(s).map_err(|e| AppError::Internal(e.into())))
         .transpose()
 }
+
+/// `user` marked `channel` unread from the message at `from` on: the mark goes to just
+/// before it, but only back (forward would mark more read). Returns the new position if
+/// it moved, `None` if it was already there or before. `from` is a message's place, so
+/// at least 1.
+pub async fn mark_unread(
+    pool: &PgPool,
+    user: UserId,
+    channel: ChannelId,
+    from: Seq,
+) -> Result<Option<Seq>, AppError> {
+    if from == Seq::ZERO {
+        return Err(AppError::InvalidRequest(
+            "marked unread from a message: from is at least 1".into(),
+        ));
+    }
+    let mut conn = pool.acquire().await?;
+    if !authz::can_read(&mut conn, user, channel).await? {
+        return Err(AppError::NotFound);
+    }
+    let moved: Option<i64> = sqlx::query_scalar(
+        "UPDATE read_states SET seq = $3, updated_at = now() \
+         WHERE user_id = $1 AND channel_id = $2 AND seq > $3 RETURNING seq",
+    )
+    .bind(user.as_uuid())
+    .bind(channel.as_uuid())
+    .bind(from.get() - 1)
+    .fetch_optional(&mut *conn)
+    .await?;
+    moved
+        .map(|s| Seq::try_from(s).map_err(|e| AppError::Internal(e.into())))
+        .transpose()
+}

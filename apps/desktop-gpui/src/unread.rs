@@ -1,5 +1,6 @@
 //! Unread state in the desktop app (M1 slice 6): sidebar badges, the "New messages"
-//! line, and marking a channel read while you're looking at its newest messages.
+//! line, and marking a channel read while you're looking at its newest messages, or
+//! unread from a message on (right-click menus, slice 2).
 
 use gpui::Context;
 use yapp_client_core::cache::{ChannelSummary, MessageView};
@@ -91,6 +92,36 @@ pub fn starts_new(
     row.author.id != me && is_new(row) && !prev.is_some_and(is_new)
 }
 
+/// What a Mark unread left, by the channel's unread count after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MarkedUnread {
+    /// Unread from the message on.
+    From,
+    /// Nothing: you wrote after it, which read what came before.
+    Nothing,
+}
+
+impl MarkedUnread {
+    pub(crate) fn of(unread: u32) -> Self {
+        match unread {
+            0 => MarkedUnread::Nothing,
+            _ => MarkedUnread::From,
+        }
+    }
+
+    /// Whether the open channel stays unread while you stay in it.
+    pub(crate) fn keeps_unread(self) -> bool {
+        self == MarkedUnread::From
+    }
+
+    pub(crate) fn toast(self) -> &'static str {
+        match self {
+            MarkedUnread::From => "Marked unread from here",
+            MarkedUnread::Nothing => "Nothing to mark unread: you wrote after it",
+        }
+    }
+}
+
 impl Shell {
     /// Mark every channel of the open workspace read (here and on your other devices).
     pub(crate) fn mark_workspace_read(&mut self, cx: &mut Context<Self>) {
@@ -123,6 +154,58 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Mark the open channel unread from `row` on (right-click menus, slice 2): it
+    /// stays unread while you stay, the "New messages" line moves to it, and a toast says
+    /// so; your own later message still reads what came before it, which the toast says.
+    pub(crate) fn mark_unread_from(&mut self, row: &MessageView, cx: &mut Context<Self>) {
+        let (Some(channel), Some(from)) = (self.channel, row.seq) else {
+            return;
+        };
+        // Held before the server answers, so watching the newest messages meanwhile
+        // doesn't read it again.
+        self.kept_unread = Some(channel);
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.mark_unread(channel, from).await });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                const WHAT: &str = "Not marked unread";
+                match result {
+                    Ok(Ok(())) => {
+                        this.refresh_unread(channel);
+                        let marked = MarkedUnread::of(this.unread_of(channel));
+                        if !marked.keeps_unread() {
+                            this.release_kept_unread(channel);
+                        } else if this.channel == Some(channel) {
+                            this.new_after = this.client.read_up_to(channel).ok();
+                        }
+                        this.show_toast(marked.toast(), None, cx);
+                    }
+                    Ok(Err(e)) => {
+                        this.release_kept_unread(channel);
+                        this.show_failure(Some(WHAT), &e, cx)
+                    }
+                    Err(e) => {
+                        this.release_kept_unread(channel);
+                        this.show_problem(format!("{WHAT}: {e}"))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `channel` is marked read again while you look at its newest messages, unless you
+    /// have since marked another one unread.
+    fn release_kept_unread(&mut self, channel: ChannelId) {
+        if self.kept_unread == Some(channel) {
+            self.kept_unread = None;
+        }
     }
 
     pub(crate) fn unread_of(&self, channel: ChannelId) -> u32 {
@@ -176,6 +259,10 @@ impl Shell {
     pub(crate) fn mark_seen_if_watching(&mut self, cx: &mut Context<Self>) {
         self.read_thread_if_watching(cx);
         let Some(channel) = self.channel else { return };
+        if self.kept_unread == Some(channel) {
+            // You marked it unread: it stays so until you leave it.
+            return;
+        }
         let at_newest = self
             .list
             .as_ref()
@@ -201,6 +288,18 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nothing_marked_unread_lets_the_channel_be_read_again() {
+        use super::MarkedUnread;
+        assert_eq!(MarkedUnread::of(2), MarkedUnread::From);
+        assert!(MarkedUnread::of(2).keeps_unread());
+        assert_eq!(MarkedUnread::of(0), MarkedUnread::Nothing);
+        assert!(
+            !MarkedUnread::of(0).keeps_unread(),
+            "else it stays unmarked while you read on"
+        );
+    }
+
     use super::*;
     use yapp_client_core::cache::DeliveryState;
     use yapp_protocol::http::UserDto;
@@ -271,6 +370,7 @@ mod tests {
             mentions,
             topic: String::new(),
             muted,
+            muted_until: None,
         }
     }
 

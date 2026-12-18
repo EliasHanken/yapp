@@ -944,7 +944,11 @@ async fn a_read_reaches_your_other_devices_and_no_one_else(pool: PgPool) {
     assert_eq!(status, reqwest::StatusCode::NO_CONTENT);
     for ws in [&mut laptop, &mut phone] {
         match next_frame(ws, Duration::from_secs(2)).await {
-            Some(ServerFrame::ReadUpdated { channel_id, seq }) => {
+            Some(ServerFrame::ReadUpdated {
+                channel_id,
+                seq,
+                exact: false,
+            }) => {
                 assert_eq!((channel_id, seq), (ch, Seq::try_from(1).unwrap()))
             }
             other => panic!("expected read.updated, got {other:?}"),
@@ -955,6 +959,68 @@ async fn a_read_reaches_your_other_devices_and_no_one_else(pool: PgPool) {
             .await
             .is_none(),
         "someone else's reading is private"
+    );
+}
+
+/// Mark unread reaches your other devices as an exact mark, so they move theirs back.
+#[sqlx::test(migrations = "./migrations")]
+async fn marking_unread_reaches_your_other_devices_as_an_exact_mark(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.s.alice, c.s.bob);
+    let ch = c.s.a_general;
+    c.post(alice, ch, "m1").await;
+    c.post(alice, ch, "m2").await;
+    let token = c.token(bob).await;
+    let put = |path: &'static str, body: serde_json::Value| {
+        let token = token.clone();
+        let url = format!("http://{}/v1/channels/{ch}/{path}", c.srv().addr);
+        async move {
+            support::http()
+                .put(url)
+                .bearer_auth(token)
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    assert_eq!(
+        put("read", json!({ "seq": 2 })).await,
+        reqwest::StatusCode::NO_CONTENT
+    );
+    let mut phone = c.connect(bob, BTreeMap::new()).await;
+    let mut other = c.connect(alice, BTreeMap::new()).await;
+    assert_eq!(
+        put("unread", json!({ "from": 2 })).await,
+        reqwest::StatusCode::NO_CONTENT
+    );
+    match next_frame(&mut phone, Duration::from_secs(2)).await {
+        Some(ServerFrame::ReadUpdated {
+            channel_id,
+            seq,
+            exact,
+        }) => assert_eq!(
+            (channel_id, seq, exact),
+            (ch, Seq::try_from(1).unwrap(), true)
+        ),
+        other => panic!("expected read.updated, got {other:?}"),
+    }
+    assert!(
+        next_frame(&mut other, Duration::from_millis(300))
+            .await
+            .is_none(),
+        "someone else's reading is private"
+    );
+    assert_eq!(
+        put("unread", json!({ "from": 2 })).await,
+        reqwest::StatusCode::NO_CONTENT
+    );
+    assert!(
+        next_frame(&mut phone, Duration::from_millis(300))
+            .await
+            .is_none(),
+        "unchanged: nothing to tell"
     );
 }
 

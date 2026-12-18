@@ -3,7 +3,8 @@
 //! time in its gutter under the pointer, a message that mentions you tinted with a mark
 //! at its edge, and the day and "New" lines as labels on a hairline. Pressing the
 //! author's picture or name opens their profile card. The hover bar and More are
-//! `toolbar`; what a row offers is decided in `model`.
+//! `toolbar` (a right-click on the row opens More's menu at the pointer); what a row
+//! offers is decided in `model`.
 
 mod cursor;
 mod keyboard;
@@ -315,6 +316,16 @@ impl Shell {
                             .children(thread_summary)
                             .children(delivery),
                     )
+                    // A right-click opens More's menu at the pointer (right-click menus,
+                    // slice 2); not on the row being edited, which has its own controls.
+                    .when(!being_edited && !model::more(&can).is_empty(), |d| {
+                        d.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, press, window, cx| {
+                                this.row_right_clicked(local_id, pane, press, window, cx)
+                            }),
+                        )
+                    })
                     // The row being edited has its own controls; the bar would cover its box.
                     .when(bar_shown, |d| {
                         d.child(self.row_actions(pane, &row, can, cx))
@@ -362,6 +373,14 @@ impl Shell {
             remind: !collapsed
                 && self.offers_reminders()
                 && crate::message_actions::can_remind(row),
+            // From the channel's own list (a thread's replies have their own marks).
+            mark_unread: in_channel
+                && !self.fixture
+                && row.seq.is_some()
+                && self.client.server_has_mark_unread(),
+            link: !self.fixture
+                && (self.channel.zip(row.id))
+                    .is_some_and(|(c, m)| self.client.message_link(c, m).is_some()),
         }
     }
 

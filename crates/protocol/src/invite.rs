@@ -5,6 +5,10 @@
 //! system with whatever a web page put in them, so [`parse_app_link`] takes that one shape
 //! and refuses everything else: no other action, no extra path, query, fragment, user
 //! info, percent-escapes or non-ASCII, and only a host that is plainly one host.
+//!
+//! A channel's link, `yapp://channel/<host>/<channel id>` ([`channel_link`], right-click
+//! menus slice 1), has the same shape. The app only makes it so far; opening one comes
+//! with the next change to how links reach the running app.
 
 /// Prefix of every invite code.
 pub const CODE_PREFIX: &str = "yapp_i_";
@@ -27,13 +31,47 @@ pub fn link(origin: &str, code: &str) -> String {
 /// app takes https, and http only for a loopback host (beta slice 4), so an http origin
 /// elsewhere has no app link. `None` if `origin` isn't such an origin.
 pub fn app_link(origin: &str, code: &str) -> Option<String> {
+    let authority = app_authority(origin)?;
+    Some(format!("yapp://invite/{authority}/{code}"))
+}
+
+/// The link to `channel` on the server at `origin`, `yapp://channel/<host>/<channel id>`
+/// (right-click menus, slice 1): "Copy link" in a channel's menu. Like [`app_link`], `None`
+/// for an origin the app can't open.
+pub fn channel_link(origin: &str, channel: yapp_domain::ChannelId) -> Option<String> {
+    let authority = app_authority(origin)?;
+    Some(format!(
+        "yapp://channel/{authority}/{}",
+        channel.as_uuid().hyphenated()
+    ))
+}
+
+/// The link to `message` in `channel` on the server at `origin`,
+/// `yapp://message/<host>/<channel id>/<message id>` (right-click menus, slice 2): "Copy
+/// link to the message". `None` for an origin the app can't open.
+pub fn message_link(
+    origin: &str,
+    channel: yapp_domain::ChannelId,
+    message: yapp_domain::MessageId,
+) -> Option<String> {
+    let authority = app_authority(origin)?;
+    Some(format!(
+        "yapp://message/{authority}/{}/{}",
+        channel.as_uuid().hyphenated(),
+        message.as_uuid().hyphenated()
+    ))
+}
+
+/// The host (and port) an app link names for the server at `origin`, in lower case:
+/// https, or http only for a loopback host.
+fn app_authority(origin: &str) -> Option<String> {
     let (scheme, authority) = origin.trim_end_matches('/').split_once("://")?;
     let fine = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']');
     let scheme_fits = scheme == "https" || (scheme == "http" && is_loopback(origin));
     if !scheme_fits || authority.is_empty() || !authority.chars().all(fine) {
         return None;
     }
-    Some(format!("yapp://invite/{authority}/{code}"))
+    Some(authority.to_ascii_lowercase())
 }
 
 /// Read a pasted invite link (a web link or an app link) or bare code; `None` if it is

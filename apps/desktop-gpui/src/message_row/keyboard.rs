@@ -336,7 +336,7 @@ impl Shell {
         if super::model::more(&can).is_empty() {
             return;
         }
-        self.open_row_menu(row.local_id, pane, window, cx);
+        self.open_row_menu(row.local_id, pane, None, window, cx);
     }
 
     /// ⌘C with no text selected: the keyboard's row's words (not a folded one's).

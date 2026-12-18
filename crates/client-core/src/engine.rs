@@ -17,8 +17,8 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    FEATURES, FORUM, FORWARD, MODERATION, PROTOCOL_VERSION, REMINDERS, THREADS, THREADS_ALSO,
-    THREADS_FOLLOW,
+    FEATURES, FORUM, FORWARD, MODERATION, MUTE_TIMED, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
+    THREADS, THREADS_ALSO, THREADS_FOLLOW,
 };
 
 use crate::api::{Api, ApiError, Page, code_name};
@@ -47,6 +47,9 @@ pub(crate) struct Shared {
     /// Read marks to send, and the signal that there are some.
     pub(crate) pending_reads: PendingReads,
     pub(crate) reads_wake: Notify,
+    /// Held while read marks go to the server, so a Mark unread and the batch of reads
+    /// before it reach it in the order made.
+    pub(crate) reads_turn: tokio::sync::Mutex<()>,
     pub(crate) cancel: CancellationToken,
     pub(crate) request_timeout: Duration,
     /// How often the gateway link is checked ([`crate::ClientConfig::link_check`]).
@@ -90,6 +93,10 @@ pub(crate) struct Shared {
     pub(crate) open_reports: crate::reports::OpenReports,
     /// Whether it keeps reminders (`reminders.v1`).
     pub(crate) server_reminders: std::sync::atomic::AtomicBool,
+    /// Whether it mutes for a while (`mute.timed.v1`).
+    pub(crate) server_timed_mute: std::sync::atomic::AtomicBool,
+    /// The server marks unread (`read.unread.v1`), as of the last `ready`.
+    pub(crate) server_mark_unread: std::sync::atomic::AtomicBool,
     /// Thread states that came while the followed list was being fetched.
     pub(crate) follow_fetch: crate::follows::Meanwhile,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
@@ -440,6 +447,14 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 ready.features.iter().any(|f| f == THREADS_ALSO),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            sh.server_timed_mute.store(
+                ready.features.iter().any(|f| f == MUTE_TIMED),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_mark_unread.store(
+                ready.features.iter().any(|f| f == READ_UNREAD),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             let follows = ready.features.iter().any(|f| f == THREADS_FOLLOW);
             sh.server_thread_follows
                 .store(follows, std::sync::atomic::Ordering::Relaxed);
@@ -593,8 +608,22 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 return Some(Outcome::Retry);
             }
         }
-        ServerFrame::ReadUpdated { channel_id, seq } => {
-            match sh.cache.set_read(channel_id, seq).await {
+        ServerFrame::ReadUpdated {
+            channel_id,
+            seq,
+            exact,
+        } => {
+            // Exact: marked unread on another device, so the mark moved back, and a read
+            // of ours still waiting goes no further, or it would read it all again.
+            let stored = match exact {
+                true => {
+                    let _turn = sh.reads_turn.lock().await;
+                    sh.pending_reads.no_further_than(channel_id, seq);
+                    sh.cache.set_read_exact(channel_id, seq).await
+                }
+                false => sh.cache.set_read(channel_id, seq).await,
+            };
+            match stored {
                 Ok(true) => {
                     let _ = sh.events.send(ClientEvent::ReadChanged { channel_id });
                 }

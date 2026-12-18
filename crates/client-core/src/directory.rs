@@ -114,6 +114,7 @@ mod tests {
             last_read_seq: Seq::ZERO,
             topic: String::new(),
             muted: false,
+            muted_until: None,
         }
     }
 

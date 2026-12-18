@@ -53,3 +53,31 @@ async fn conversations_mute_too(pool: PgPool) {
     bob.set_muted(dm, true).await.unwrap();
     assert_eq!(muted(&bob, dm), Some(true));
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mute_for_a_while_says_when_it_ends(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let bob = env.client("bob").await;
+    online(&bob).await;
+    assert!(bob.server_has_timed_mute(), "this server mutes for a while");
+    let ch = env.s.a_general;
+    let before = time::OffsetDateTime::now_utc();
+    bob.mute_for(ch, Some(Duration::from_secs(3600)))
+        .await
+        .unwrap();
+    assert_eq!(muted(&bob, ch), Some(true), "at once");
+    let until = muted_until(&bob, ch).expect("says when");
+    assert!(until > before + time::Duration::minutes(59), "{until}");
+    bob.mute_for(ch, None).await.unwrap();
+    assert_eq!(muted(&bob, ch), Some(true));
+    assert_eq!(muted_until(&bob, ch), None, "until unmuted, now");
+}
+
+fn muted_until(c: &ClientHandle, ch: ChannelId) -> Option<time::OffsetDateTime> {
+    c.workspaces()
+        .unwrap()
+        .into_iter()
+        .flat_map(|w| w.channels)
+        .find(|c| c.id == ch)
+        .and_then(|c| c.muted_until)
+}

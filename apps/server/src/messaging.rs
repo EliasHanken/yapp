@@ -1176,6 +1176,7 @@ struct ChannelRow {
     last_read: i64,
     topic: String,
     muted: bool,
+    muted_until: Option<time::OffsetDateTime>,
 }
 
 /// Workspaces `viewer` belongs to, each with only the channels `viewer` may read.
@@ -1197,10 +1198,11 @@ pub async fn list_workspaces(
     let channels: Vec<ChannelRow> = sqlx::query_as(concat!(
         "SELECT c.id, c.workspace_id, c.name, c.kind, c.medium, c.last_seq, \
          coalesce(rs.seq, 0) AS last_read, c.topic, \
-         EXISTS (SELECT 1 FROM channel_mutes cm WHERE cm.channel_id = c.id \
-             AND cm.user_id = $1) AS muted \
+         cm.user_id IS NOT NULL AS muted, cm.until AS muted_until \
          FROM channels c \
          LEFT JOIN read_states rs ON rs.channel_id = c.id AND rs.user_id = $1 \
+         LEFT JOIN channel_mutes cm ON cm.channel_id = c.id AND cm.user_id = $1 \
+             AND (cm.until IS NULL OR cm.until > now()) \
          WHERE c.kind <> 'direct' AND ",
         authz::readable_predicate!("$1"),
         " ORDER BY c.created_at, c.name"
@@ -1235,6 +1237,7 @@ pub async fn list_workspaces(
                             .map_err(|e| AppError::Internal(e.into()))?,
                         topic: c.topic.clone(),
                         muted: c.muted,
+                        muted_until: c.muted_until,
                     })
                 })
                 .collect::<Result<Vec<_>, AppError>>()?;

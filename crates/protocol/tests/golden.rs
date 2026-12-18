@@ -161,6 +161,7 @@ fn golden_workspaces() {
                     last_read_seq: Seq::try_from(40).unwrap(),
                     topic: String::new(),
                     muted: false,
+                    muted_until: None,
                 }],
             }],
             direct: vec![DirectDto {
@@ -169,6 +170,7 @@ fn golden_workspaces() {
                 latest_seq: Seq::try_from(3).unwrap(),
                 last_read_seq: Seq::ZERO,
                 muted: true,
+                muted_until: None,
             }],
         },
     );
@@ -451,6 +453,16 @@ fn negotiation() {
         intersect_features(&["resume.v1".into(), "x.v9".into()]),
         vec!["resume.v1".to_string()]
     );
+    assert_eq!(
+        intersect_features(&["mute.timed.v1".into()]),
+        vec!["mute.timed.v1".to_string()],
+        "a server says it mutes for a while"
+    );
+    assert_eq!(
+        intersect_features(&["read.unread.v1".into()]),
+        vec!["read.unread.v1".to_string()],
+        "a server says it marks unread"
+    );
 }
 
 #[test]
@@ -704,6 +716,7 @@ fn workspace_management_types() {
         last_read_seq: Seq::ZERO,
         topic: String::new(),
         muted: false,
+        muted_until: None,
     };
     check(
         "create_workspace_request",
@@ -767,6 +780,45 @@ fn workspace_management_types() {
     );
 }
 
+/// Muting for a while (`mute.timed.v1`): how long is asked in seconds, and the listing
+/// says when the mute ends.
+#[test]
+fn timed_mute_types() {
+    check(
+        "mute_request_for_an_hour",
+        &MuteRequest {
+            for_seconds: Some(3600),
+        },
+    );
+    check("mute_request_until_unmuted", &MuteRequest::default());
+    check(
+        "channel_muted_for_a_while",
+        &ChannelDto {
+            id: ChannelId::from_uuid(uid(3)),
+            workspace_id: WorkspaceId::from_uuid(uid(2)),
+            name: "general".into(),
+            kind: ChannelKind::Public,
+            medium: ChannelMedium::Text,
+            latest_seq: Seq::ZERO,
+            last_read_seq: Seq::ZERO,
+            topic: String::new(),
+            muted: true,
+            muted_until: Some(datetime!(2026-12-18 17:00 UTC)),
+        },
+    );
+    check(
+        "direct_muted_for_a_while",
+        &DirectDto {
+            id: ChannelId::from_uuid(uid(6)),
+            members: vec![user()],
+            latest_seq: Seq::ZERO,
+            last_read_seq: Seq::ZERO,
+            muted: true,
+            muted_until: Some(datetime!(2026-12-18 17:00 UTC)),
+        },
+    );
+}
+
 #[test]
 fn direct_message_types() {
     let direct = DirectDto {
@@ -775,6 +827,7 @@ fn direct_message_types() {
         latest_seq: Seq::try_from(3).unwrap(),
         last_read_seq: Seq::ZERO,
         muted: false,
+        muted_until: None,
     };
     check(
         "open_direct_request",
@@ -1026,6 +1079,28 @@ fn read_state_types() {
         &ServerFrame::ReadUpdated {
             channel_id: ChannelId::from_uuid(uid(3)),
             seq: Seq::try_from(41).unwrap(),
+            exact: false,
+        },
+    );
+}
+
+/// Mark unread (`read.unread.v1`): from a message on, so the mark goes just before it,
+/// and your other devices hear the mark moved back (`exact`). Older apps ignore `exact`
+/// and keep it read; they never move a mark back.
+#[test]
+fn mark_unread_types() {
+    check(
+        "mark_unread_request",
+        &MarkUnreadRequest {
+            from: Seq::try_from(42).unwrap(),
+        },
+    );
+    check(
+        "frame_read_updated_back",
+        &ServerFrame::ReadUpdated {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            seq: Seq::try_from(41).unwrap(),
+            exact: true,
         },
     );
 }
@@ -1113,6 +1188,7 @@ fn voice_types() {
             last_read_seq: Seq::ZERO,
             topic: String::new(),
             muted: false,
+            muted_until: None,
         },
     );
     check(

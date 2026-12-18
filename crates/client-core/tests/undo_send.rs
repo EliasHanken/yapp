@@ -39,6 +39,7 @@ async fn cache_with_channel() -> (tempfile::TempDir, Cache, ChannelId, UserDto) 
                     last_read_seq: Seq::ZERO,
                     topic: String::new(),
                     muted: false,
+                    muted_until: None,
                 }],
             }],
             vec![],

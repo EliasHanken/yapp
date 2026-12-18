@@ -59,6 +59,36 @@ impl Cache {
             .await
     }
 
+    /// You marked `channel` unread to just after `seq`: the mark goes back to it (never
+    /// forward). Returns whether it moved.
+    pub async fn set_read_back(&self, channel: ChannelId, seq: Seq) -> Result<bool> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let moved = conn.execute(
+                    "UPDATE channels SET last_read_seq = ?2 WHERE id = ?1 AND last_read_seq > ?2",
+                    params![blob(channel.as_uuid()), seq.get()],
+                )?;
+                Ok(moved == 1)
+            })
+            .await
+    }
+
+    /// Another device marked `channel` unread: the mark is `seq` now, wherever it was.
+    /// Returns whether it moved.
+    pub async fn set_read_exact(&self, channel: ChannelId, seq: Seq) -> Result<bool> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let moved = conn.execute(
+                    "UPDATE channels SET last_read_seq = ?2 WHERE id = ?1 AND last_read_seq <> ?2",
+                    params![blob(channel.as_uuid()), seq.get()],
+                )?;
+                Ok(moved == 1)
+            })
+            .await
+    }
+
     /// Others' unread messages in `channel` for `me`; 0 for an unknown channel.
     pub fn unread(&self, channel: ChannelId, me: UserId) -> Result<u32> {
         self.inner.reads.with(|conn| {

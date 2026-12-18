@@ -120,12 +120,14 @@ async fn list_where(
     me: UserId,
     only: Option<ChannelId>,
 ) -> Result<Vec<DirectDto>, AppError> {
-    let chans: Vec<(Uuid, i64, i64, bool)> = sqlx::query_as(
-        "SELECT c.id, c.last_seq, coalesce(rs.seq, 0), \
-         EXISTS (SELECT 1 FROM channel_mutes m WHERE m.channel_id = c.id AND m.user_id = $1) \
+    type Row = (Uuid, i64, i64, bool, Option<time::OffsetDateTime>);
+    let chans: Vec<Row> = sqlx::query_as(
+        "SELECT c.id, c.last_seq, coalesce(rs.seq, 0), m.user_id IS NOT NULL, m.until \
          FROM channels c \
          JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $1 \
          LEFT JOIN read_states rs ON rs.channel_id = c.id AND rs.user_id = $1 \
+         LEFT JOIN channel_mutes m ON m.channel_id = c.id AND m.user_id = $1 \
+             AND (m.until IS NULL OR m.until > now()) \
          WHERE c.kind = 'direct' AND ($2::uuid IS NULL OR c.id = $2) \
          ORDER BY c.created_at DESC, c.id",
     )
@@ -145,7 +147,7 @@ async fn list_where(
     .await?;
     chans
         .into_iter()
-        .map(|(id, last_seq, last_read, muted)| {
+        .map(|(id, last_seq, last_read, muted, muted_until)| {
             Ok(DirectDto {
                 id: ChannelId::from_uuid(id),
                 members: members
@@ -159,6 +161,7 @@ async fn list_where(
                 last_read_seq: Seq::try_from(last_read)
                     .map_err(|e| AppError::Internal(e.into()))?,
                 muted,
+                muted_until,
             })
         })
         .collect()

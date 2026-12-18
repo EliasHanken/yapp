@@ -912,6 +912,16 @@ impl Api {
             .await
     }
 
+    /// Mute `channel` for `seconds` (`mute.timed.v1`).
+    pub(crate) async fn mute_for(&self, channel: ChannelId, seconds: u32) -> Result<(), ApiError> {
+        let body = yapp_protocol::http::MuteRequest {
+            for_seconds: Some(seconds),
+        };
+        let path = format!("/v1/channels/{channel}/mute");
+        self.send_json(reqwest::Method::PUT, &path, &body).await?;
+        Ok(())
+    }
+
     pub(crate) async fn rename_channel(
         &self,
         channel: ChannelId,
@@ -1013,6 +1023,14 @@ impl Api {
     pub(crate) async fn mark_read(&self, channel: ChannelId, seq: Seq) -> Result<(), ApiError> {
         let path = format!("/v1/channels/{channel}/read");
         self.send_json(reqwest::Method::PUT, &path, &MarkReadRequest { seq })
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn mark_unread(&self, channel: ChannelId, from: Seq) -> Result<(), ApiError> {
+        let path = format!("/v1/channels/{channel}/unread");
+        let body = yapp_protocol::http::MarkUnreadRequest { from };
+        self.send_json(reqwest::Method::PUT, &path, &body)
             .await
             .map(drop)
     }

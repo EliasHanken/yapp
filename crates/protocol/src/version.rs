@@ -66,6 +66,17 @@ pub const FORWARD: &str = "forward.v1";
 /// `GET /v1/reminders` and the `reminders.changed` frame. A server without it has none
 /// of these.
 pub const REMINDERS: &str = "reminders.v1";
+/// Muting for a while (right-click menus, slice 1): `PUT /v1/channels/{id}/mute` takes a
+/// [`crate::http::MuteRequest`] saying for how long, and a channel's or conversation's
+/// `muted_until` says when such a mute ends. A server without it ignores a body and mutes
+/// until unmuted, so an app offers only on and off there.
+pub const MUTE_TIMED: &str = "mute.timed.v1";
+
+/// Mark unread (right-click menus, slice 2): `PUT /v1/channels/{id}/unread` moves your
+/// read mark back to just before a message ([`crate::http::MarkUnreadRequest`]), and
+/// `read.updated` says `exact` when a mark moved back, so your other devices follow it.
+/// An app offers Mark unread only on a server with it.
+pub const READ_UNREAD: &str = "read.unread.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -84,6 +95,8 @@ pub const FEATURES: &[&str] = &[
     MODERATION,
     FORWARD,
     REMINDERS,
+    MUTE_TIMED,
+    READ_UNREAD,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP
