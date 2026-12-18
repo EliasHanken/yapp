@@ -89,6 +89,7 @@ mod profile_editor;
 mod push_to_talk;
 mod reactions;
 mod recovery_sheet;
+mod reminders;
 mod remote;
 mod replies;
 mod report_sheet;

@@ -21,6 +21,8 @@ pub struct RowActions {
     pub forward: bool,
     /// Tell the moderators about it (someone else's, on a server that takes reports).
     pub report: bool,
+    /// You can be reminded of it (`reminders.v1`).
+    pub remind: bool,
 }
 
 impl RowActions {
@@ -135,6 +137,8 @@ pub enum MoreAction {
     Edit,
     CopyText,
     Forward,
+    /// Opens the menu's Remind me page.
+    RemindMe,
     Report,
     Delete,
 }
@@ -145,6 +149,7 @@ pub fn more(can: &RowActions) -> Vec<MoreAction> {
         (can.edit, MoreAction::Edit),
         (can.copy, MoreAction::CopyText),
         (can.forward, MoreAction::Forward),
+        (can.remind, MoreAction::RemindMe),
         (can.report, MoreAction::Report),
         (can.delete, MoreAction::Delete),
     ]
@@ -186,6 +191,7 @@ mod tests {
             copy: true,
             forward: true,
             report: true,
+            remind: true,
         }
     }
 
@@ -255,13 +261,14 @@ mod tests {
     }
 
     #[test]
-    fn more_holds_edit_copy_forward_and_delete_last() {
+    fn more_holds_edit_copy_forward_remind_and_delete_last() {
         assert_eq!(
             more(&all()),
             [
                 MoreAction::Edit,
                 MoreAction::CopyText,
                 MoreAction::Forward,
+                MoreAction::RemindMe,
                 MoreAction::Report,
                 MoreAction::Delete
             ]

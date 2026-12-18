@@ -2071,3 +2071,45 @@ fn an_app_from_before_moderation_reads_a_moderator_as_a_member_and_skips_the_fra
     );
     assert!(req.is_err());
 }
+
+#[test]
+fn golden_reminders() {
+    use yapp_protocol::reminders::{ReminderDto, RemindersResponse, SetReminderRequest};
+    check(
+        "set_reminder_request",
+        &SetReminderRequest {
+            remind_at: datetime!(2026-12-18 15:00:00 UTC),
+            only_if_no_reply: true,
+        },
+    );
+    let waiting = ReminderDto {
+        message: message(),
+        remind_at: datetime!(2026-12-18 15:00:00 UTC),
+        only_if_no_reply: false,
+        due_since: None,
+    };
+    check(
+        "reminders_response",
+        &RemindersResponse {
+            reminders: vec![
+                ReminderDto {
+                    only_if_no_reply: true,
+                    due_since: Some(datetime!(2026-12-18 14:30:00 UTC)),
+                    ..waiting.clone()
+                },
+                waiting,
+            ],
+        },
+    );
+    check("frame_reminders_changed", &ServerFrame::RemindersChanged);
+}
+
+#[test]
+fn a_reminder_request_refuses_fields_it_doesnt_know() {
+    use yapp_protocol::reminders::SetReminderRequest;
+    let ok = r#"{"remind_at":"2026-12-18T15:00:00Z"}"#;
+    let set: SetReminderRequest = serde_json::from_str(ok).unwrap();
+    assert!(!set.only_if_no_reply, "off unless asked");
+    let extra = r#"{"remind_at":"2026-12-18T15:00:00Z","repeat":"daily"}"#;
+    assert!(serde_json::from_str::<SetReminderRequest>(extra).is_err());
+}

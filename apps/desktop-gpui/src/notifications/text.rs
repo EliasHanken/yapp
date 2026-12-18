@@ -74,6 +74,22 @@ fn cut(line: &str, max: usize) -> String {
     }
 }
 
+/// A reminder of yours that came due: the title and the body. With previews off, the
+/// body says only that it's a reminder, never what the message says.
+pub fn reminder(
+    sender: &str,
+    place: &Where,
+    content: &Content,
+    previews: bool,
+) -> (String, String) {
+    let title = format!("Reminder: {}", title(sender, place));
+    let body = match previews {
+        true => body(content, false, true),
+        false => "A message you asked to be reminded of".to_owned(),
+    };
+    (title, body)
+}
+
 /// A call ringing you: the title and the body.
 pub fn ring(caller: &str, group: Option<&str>) -> (String, String) {
     let body = match group {

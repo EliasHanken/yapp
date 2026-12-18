@@ -268,6 +268,14 @@ pub enum ClientEvent {
     ScheduledChanged {
         newly_failed: Vec<yapp_protocol::scheduled::ScheduledMessageDto>,
     },
+    /// Your reminders changed (`reminders.v1`): read them with
+    /// [`ClientHandle::reminders`]. `newly_due` came due and this device hasn't told of
+    /// them yet (each is told once per device); `cleared` were due and aren't any more
+    /// (cleared here or on another device, or moved), so their notifications can go.
+    RemindersChanged {
+        newly_due: Vec<yapp_protocol::reminders::ReminderDto>,
+        cleared: Vec<yapp_domain::MessageId>,
+    },
 }
 
 /// How a message goes, beyond its channel and contents.
@@ -627,6 +635,7 @@ impl ClientHandle {
             presence: Default::default(),
             blocks: Default::default(),
             scheduled: Default::default(),
+            reminders: Default::default(),
             voice: Default::default(),
             rings: Default::default(),
             declines: Default::default(),
@@ -639,6 +648,7 @@ impl ClientHandle {
             server_forward: Default::default(),
             server_moderation: Default::default(),
             open_reports: Default::default(),
+            server_reminders: Default::default(),
             follow_fetch: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),

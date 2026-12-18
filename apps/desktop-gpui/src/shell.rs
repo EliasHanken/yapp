@@ -97,6 +97,7 @@ pub(crate) enum ModalKind {
     SharePicker,
     Forward,
     Report,
+    Reminders,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -183,6 +184,8 @@ pub struct Shell {
     pub(crate) rows_focused: Option<ComposeTarget>,
     /// The message menu's highlight and keys.
     pub(crate) row_menu_keys: crate::ui::menu::MenuState,
+    /// On its Remind me page: "Only if nobody replies" is on.
+    pub(crate) remind_unless_replied: bool,
     /// The polls whose voters are shown ("See who voted").
     pub(crate) poll_voters: crate::poll_card::ShownVoters,
     /// The toast over the page ("Muted #general. Undo").
@@ -453,6 +456,7 @@ impl Shell {
             row_menu: None,
             row_cursor: None,
             rows_focused: None,
+            remind_unless_replied: false,
             row_menu_keys: crate::ui::menu::MenuState::new(cx),
             poll_voters: Default::default(),
             toasts: Default::default(),
@@ -721,6 +725,9 @@ impl Shell {
             }
             Some(ClientEvent::ScheduledChanged { newly_failed }) => {
                 self.scheduled_changed(&newly_failed, cx)
+            }
+            Some(ClientEvent::RemindersChanged { newly_due, cleared }) => {
+                self.reminders_changed(&newly_due, &cleared, cx)
             }
             // Who is in voice is read while rendering; it may call for a sound. A share
             // that ended isn't watched any more: its last picture goes.
@@ -1955,6 +1962,9 @@ impl Shell {
                         .aria_label(SharedString::from(name))
                         .on_click(cx.listener(|this, _, window, cx| this.open_threads(window, cx))),
                 )
+            })
+            .when(self.offers_reminders(), |d| {
+                d.child(self.render_reminders_place(cx))
             })
     }
 

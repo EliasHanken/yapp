@@ -17,7 +17,8 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    FEATURES, FORUM, FORWARD, MODERATION, PROTOCOL_VERSION, THREADS, THREADS_ALSO, THREADS_FOLLOW,
+    FEATURES, FORUM, FORWARD, MODERATION, PROTOCOL_VERSION, REMINDERS, THREADS, THREADS_ALSO,
+    THREADS_FOLLOW,
 };
 
 use crate::api::{Api, ApiError, Page, code_name};
@@ -61,6 +62,8 @@ pub(crate) struct Shared {
     pub(crate) blocks: crate::moderation::Blocks,
     /// Your scheduled messages, as the server last said.
     pub(crate) scheduled: crate::scheduled::Scheduled,
+    /// Your reminders, as the server last said.
+    pub(crate) reminders: crate::reminders::Reminders,
     /// Who is in which voice channel, and your mute/deafen choice.
     pub(crate) voice: crate::voice::Voices,
     /// The calls ringing you.
@@ -85,6 +88,8 @@ pub(crate) struct Shared {
     pub(crate) server_moderation: std::sync::atomic::AtomicBool,
     /// How many report groups wait for you, per workspace (`reports.changed`).
     pub(crate) open_reports: crate::reports::OpenReports,
+    /// Whether it keeps reminders (`reminders.v1`).
+    pub(crate) server_reminders: std::sync::atomic::AtomicBool,
     /// Thread states that came while the followed list was being fetched.
     pub(crate) follow_fetch: crate::follows::Meanwhile,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
@@ -447,6 +452,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 std::sync::atomic::Ordering::Relaxed,
             );
             crate::reports::reconnected(sh);
+            let reminders = ready.features.iter().any(|f| f == REMINDERS);
+            sh.server_reminders
+                .store(reminders, std::sync::atomic::Ordering::Relaxed);
             if let Some(limit) = ready.max_attachment_bytes {
                 sh.upload_limit
                     .store(limit, std::sync::atomic::Ordering::Relaxed);
@@ -501,6 +509,17 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                         tracing::debug!(error = %e, "fetching followed threads after connecting failed");
                     }
                 });
+            }
+            // Nor were reminders set, cleared or come due meanwhile.
+            if reminders {
+                let reminders_sh = sh.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = reminders_sh.refresh_reminders().await {
+                        tracing::debug!(error = %e, "fetching reminders after connecting failed");
+                    }
+                });
+            } else {
+                sh.forget_reminders();
             }
             // Scheduled messages changed meanwhile weren't heard: fetch them.
             let scheduled_sh = sh.clone();
@@ -685,6 +704,14 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
         }
         ServerFrame::ScheduledChanged(list) => sh.scheduled_now(list.messages),
+        ServerFrame::RemindersChanged => {
+            let sh = sh.clone();
+            tokio::spawn(async move {
+                if let Err(e) = sh.refresh_reminders().await {
+                    tracing::debug!(error = %e, "fetching reminders after a change failed");
+                }
+            });
+        }
         ServerFrame::VoiceSnapshot { states } => {
             crate::voice::learn_unknown(sh, states.iter().map(|s| s.user_id));
             sh.voice.replace(sh.user.id, states);

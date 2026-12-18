@@ -24,7 +24,7 @@ pub const SEND_EVERY: Duration = Duration::from_secs(1);
 /// The most sent in one round; the rest wait for the next.
 const BATCH: i64 = 100;
 
-/// Send due messages until shutdown.
+/// Send due messages, and bring due reminders, until shutdown.
 pub fn spawn_sender(state: AppState) {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(state.config.scheduled_every);
@@ -36,6 +36,10 @@ pub fn spawn_sender(state: AppState) {
             }
             if let Err(e) = send_due(&state).await {
                 tracing::warn!(error = %e, "sending scheduled messages failed");
+            }
+            // Reminders ride on the same clock (beta slice 9).
+            if let Err(e) = crate::reminders::bring_due(&state).await {
+                tracing::warn!(error = %e, "bringing reminders due failed");
             }
         }
     });

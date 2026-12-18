@@ -339,6 +339,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::ShareChanged
                         | ClientEvent::ShareFrame { .. }
                         | ClientEvent::ScheduledChanged { .. }
+                        | ClientEvent::RemindersChanged { .. }
                         | ClientEvent::RingChanged { .. }
                         | ClientEvent::DeclinesChanged { .. }
                         | ClientEvent::CustomEmojiChanged { .. }

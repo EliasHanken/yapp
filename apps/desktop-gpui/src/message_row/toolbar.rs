@@ -1,6 +1,7 @@
 //! A message's hover bar (#166): its frequent tools as quiet icons whose tooltips name
-//! their key, then More (⋯) with Edit, Copy text, Forward and Delete. While the message list has
-//! the keys, the same keys act on the row whose bar is shown. When the bar shows is
+//! their key, then More (⋯) with Edit, Copy text, Forward, Remind me… (a second page of
+//! the menu, `reminders::menu`) and Delete. While the message list has the keys, the
+//! same keys act on the row whose bar is shown. When the bar shows is
 //! docs/design/hover.md.
 
 use gpui::{
@@ -49,11 +50,12 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new(model::DELETE_KEY, DeleteMessage, context)]);
 }
 
-/// The open More menu: on which row, in which pane.
+/// The open More menu: on which row, in which pane, and whether on its Remind me page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowMenu {
     pub local_id: i64,
     pub pane: ComposeTarget,
+    pub remind: bool,
 }
 
 impl Shell {
@@ -70,7 +72,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.row_menu = Some(RowMenu { local_id, pane });
+        self.row_menu = Some(RowMenu {
+            local_id,
+            pane,
+            remind: false,
+        });
         self.row_menu_keys.opened(window, cx);
         cx.notify();
     }
@@ -193,6 +199,10 @@ impl Shell {
                 cx.write_to_clipboard(ClipboardItem::new_string(row.body.clone()))
             }
             MoreAction::Forward => self.open_forward(row, window, cx),
+            MoreAction::RemindMe => {
+                self.remind_unless_replied = false;
+                self.open_remind_page(row.local_id, pane, window, cx);
+            }
             MoreAction::Report => self.report_row(row, window, cx),
             MoreAction::Delete => self.delete_row(row, window, cx),
         }
@@ -274,6 +284,7 @@ impl Shell {
         let t = self.theme;
         let local_id = row.local_id;
         let open = self.row_menu_open_on(local_id);
+        let reminder = row.id.and_then(|m| self.reminder_said(m));
         let menu = more.iter().fold(
             Menu::new(format!("msg-menu-{local_id}"), "Message"),
             |menu, &action| match action {
@@ -283,6 +294,13 @@ impl Shell {
                 }
                 MoreAction::Forward => {
                     menu.item(MenuItem::new(action, "Forward…").icon(Icon::Forward))
+                }
+                MoreAction::RemindMe => {
+                    let item = MenuItem::new(action, "Remind me…").icon(Icon::Bell);
+                    menu.item(match &reminder {
+                        Some(set) => item.detail(set.clone()),
+                        None => item,
+                    })
                 }
                 MoreAction::Report => {
                     menu.item(MenuItem::new(action, "Report…").icon(Icon::Report))
@@ -312,7 +330,10 @@ impl Shell {
                         cx.notify();
                     })),
             )
-            .when(open, |d| {
+            .when(open && self.row_menu.is_some_and(|m| m.remind), |d| {
+                d.child(self.render_remind_page(pane, &row, cx))
+            })
+            .when(open && !self.row_menu.is_some_and(|m| m.remind), |d| {
                 let built = menu
                     .build(
                         &self.row_menu_keys,

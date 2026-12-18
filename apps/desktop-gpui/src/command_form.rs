@@ -4,7 +4,8 @@
 //! The form is client-core's `ArgForm` (general, any command's); this view keeps the
 //! composer's input in the field the caret is in, routes the keys, draws the chips, and
 //! sends what the form says ([`FormFor`]): a new poll or an edit of one (`polls::form`),
-//! or a message to send later or a change to one (`scheduled::form`, #165).
+//! a message to send later or a change to one (`scheduled::form`, #165), or when to be
+//! reminded of a message (`reminders::form`, beta slice 9).
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -15,9 +16,11 @@ use yapp_client_core::commands::BuiltinCommand;
 use yapp_client_core::composer::{ArgForm, ArgKind, ArgSpec, Field, ListKey};
 use yapp_client_core::polls::form::{new_poll, new_poll_form, poll_edit};
 use yapp_client_core::polls::{PollAt, PollPlace};
+use yapp_client_core::reminders::form::read_remind_form;
 use yapp_client_core::scheduled::form::read_form;
 use yapp_client_core::{ClientError, SendOptions};
-use yapp_domain::ScheduledMessageId;
+use yapp_domain::{MessageId, ScheduledMessageId};
+use yapp_protocol::reminders::ReminderDto;
 use yapp_protocol::scheduled::{EditScheduledRequest, ScheduledMessageDto};
 
 use crate::composer::ComposeTarget;
@@ -39,13 +42,28 @@ pub(crate) enum FormFor {
     SendLater,
     /// Changes this scheduled message.
     EditScheduled(ScheduledMessageId),
+    /// Sets a reminder on this message (beta slice 9).
+    Remind {
+        message: MessageId,
+        unless_replied: bool,
+    },
+}
+
+/// What a form made, to say so.
+enum Made {
+    Nothing,
+    Scheduled(ScheduledMessageDto),
+    Reminder(Box<ReminderDto>),
 }
 
 impl FormFor {
     /// Whether it changes something that exists, rather than sending what was typed:
     /// then what was being written waits under it.
     fn edits(self) -> bool {
-        matches!(self, FormFor::EditPoll(_) | FormFor::EditScheduled(_))
+        matches!(
+            self,
+            FormFor::EditPoll(_) | FormFor::EditScheduled(_) | FormFor::Remind { .. }
+        )
     }
 }
 
@@ -242,7 +260,7 @@ impl Shell {
         };
         let reply_to = composer.replying_to().map(|r| r.id);
         let client = self.client.clone();
-        // What it does, answering the scheduled message it made or changed, if any.
+        // What it does, answering what it made, to say so.
         let job = match purpose {
             FormFor::NewPoll => match new_poll(&form) {
                 Ok(poll) => {
@@ -251,7 +269,8 @@ impl Shell {
                         reply_to,
                     };
                     self.rt.spawn(async move {
-                        client.send_poll(channel, place, poll).await.map(|()| None)
+                        let sent = client.send_poll(channel, place, poll).await;
+                        sent.map(|()| Made::Nothing)
                     })
                 }
                 Err(why) => return self.form_problem(target, why, cx),
@@ -259,7 +278,7 @@ impl Shell {
             FormFor::EditPoll(at) => match poll_edit(&form) {
                 Ok((question, options)) => self.rt.spawn(async move {
                     let edited = client.edit_poll(at, &question, Some(options)).await;
-                    edited.map(|()| None)
+                    edited.map(|()| Made::Nothing)
                 }),
                 Err(why) => return self.form_problem(target, why, cx),
             },
@@ -292,7 +311,23 @@ impl Shell {
                             client.schedule_message(channel, &text, at, options).await
                         }
                     };
-                    done.map(Some)
+                    done.map(Made::Scheduled)
+                })
+            }
+            FormFor::Remind {
+                message,
+                unless_replied,
+            } => {
+                let read = read_remind_form(&form, crate::local_time::now()).and_then(|at| {
+                    crate::local_time::instant(at).ok_or("That time doesn't exist here".into())
+                });
+                let at = match read {
+                    Ok(at) => at,
+                    Err(why) => return self.form_problem(target, why, cx),
+                };
+                self.rt.spawn(async move {
+                    let set = client.remind_me(channel, message, at, unless_replied).await;
+                    set.map(|set| Made::Reminder(Box::new(set)))
                 })
             }
         };
@@ -314,15 +349,20 @@ impl Shell {
                 let what = match purpose {
                     FormFor::NewPoll => "Not posted",
                     FormFor::SendLater => "Not scheduled",
+                    FormFor::Remind { .. } => "No reminder set",
                     FormFor::EditPoll(_) | FormFor::EditScheduled(_) => "Not saved",
                 };
                 match result {
-                    Ok(Ok(scheduled)) => {
+                    Ok(Ok(made)) => {
                         if same {
                             s.form_sent(target, window, cx);
                         }
-                        if let Some(scheduled) = scheduled {
-                            s.scheduled_done(&scheduled, purpose == FormFor::SendLater, cx);
+                        match made {
+                            Made::Nothing => {}
+                            Made::Scheduled(scheduled) => {
+                                s.scheduled_done(&scheduled, purpose == FormFor::SendLater, cx)
+                            }
+                            Made::Reminder(set) => s.reminder_set(&set, cx),
                         }
                     }
                     Ok(Err(e)) => s.show_failure_in(target, what, &e, cx),

@@ -181,5 +181,13 @@ CREATE TRIGGER messages_au AFTER UPDATE OF body ON messages BEGIN
     INSERT INTO messages_fts (rowid, body) VALUES (new.local_id, new.body);
 END;
 
+-- Which due reminders this device has told of (Remind me, beta slice 9): each coming-due
+-- (a message and its time, Unix ms) is told once per device. The list is the server's.
+CREATE TABLE reminder_notices (
+    message_id   BLOB NOT NULL,
+    remind_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (message_id, remind_at_ms)
+) STRICT;
+
 -- This device's preferences for the account (M1.5), such as recently used emoji.
 CREATE TABLE prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;

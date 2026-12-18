@@ -359,6 +359,9 @@ impl Shell {
                 && !self.fixture
                 && crate::message_actions::can_forward(row, self.client.server_has_forward()),
             report: !self.fixture && self.client.server_has_moderation() && can_report(row, me),
+            remind: !collapsed
+                && self.offers_reminders()
+                && crate::message_actions::can_remind(row),
         }
     }
 
