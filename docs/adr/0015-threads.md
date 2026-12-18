@@ -114,8 +114,13 @@ feature negotiation.
 17. **Threads by keyboard** (pulled forward from slice 8): ⌘J offers "Reply in thread to
     the last message" (also ⇧⌘T, Ctrl+Shift+T elsewhere) and "Open the latest thread"
     (the one replied to last here); `t` starts one on the message whose bar shows; and
-    the summary line is a button ("3 replies, last from Carol 2 min ago, open thread")
-    that Tab reaches and Enter or Space opens.
+    the summary line is a button ("3 replies, last from Carol 2 minutes ago, open
+    thread", in words for a screen reader) that Tab reaches and Enter or Space opens.
+    Slice 8: the panel is a region named for its root ("Thread: Bob, lunch?"), "Also
+    send" is a checkbox reporting its state (`ui::check_box::check_row`), and closing a
+    thread returns focus to the summary under its root (scrolled into view), or to the
+    channel's composer when the channel doesn't hold that row. Acting on any message by
+    keyboard (not only the last) is keyboard row navigation, #238.
 18. **Rows render from either list**: `render_row(pane, ix)`. In the thread, rows offer
     quoting only for now; the channel's rows gain "Reply in thread" and the summary line.
 19. **The thread panel takes the details panel's place** while open and closes when you

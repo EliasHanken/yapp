@@ -11,6 +11,7 @@ use jiff::tz::TimeZone;
 use yapp_client_core::cache::{DeliveryState, MessageView, ThreadSummary};
 use yapp_domain::{MessageId, UserId};
 
+use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::message_list::moment_label;
 use crate::search::Reply;
@@ -69,8 +70,49 @@ pub fn summary_label(thread: &ThreadSummary, me: UserId, now_ms: i64, tz: &TimeZ
         Some(u) => u.display_name.clone(),
         None => "someone".to_owned(),
     };
-    let when = ago(thread.last_reply_at_ms, now_ms, tz);
+    let when = ago_spoken(thread.last_reply_at_ms, now_ms, tz);
     format!("{count}, last from {last} {when}, open thread")
+}
+
+/// What a screen reader calls the thread panel: the message it's under, by its author
+/// and the start of its text, or that it's deleted.
+/// A blocked author's message is folded, so its name and words aren't read out either.
+pub fn panel_name(root: Option<&MessageView>, collapsed: bool) -> String {
+    match root {
+        None => "Thread".to_owned(),
+        Some(root) if root.deleted => format!("Thread: {DELETED}"),
+        Some(_) if collapsed => "Thread: message from a blocked user".to_owned(),
+        Some(root) => {
+            let text =
+                crate::replies::preview(&root.body, root.attachments.len(), root.gif.is_some());
+            let who = match root.author.display_name.as_str() {
+                "" => root.author.username.as_str(),
+                name => name,
+            };
+            format!("Thread: {who}, {text}")
+        }
+    }
+}
+
+/// Whether a row draws its thread's summary button: in the channel only (the thread's
+/// own head doesn't open itself), with replies, and unless its author is blocked and it's
+/// folded (a deleted root has nothing to fold).
+pub fn summary_shown(in_channel: bool, replies: u32, deleted: bool, collapsed: bool) -> bool {
+    in_channel && replies > 0 && (deleted || !collapsed)
+}
+
+/// [`ago`] in words, for a screen reader: "just now", "1 minute ago", "3 hours ago",
+/// or the date and time after a day.
+fn ago_spoken(ms: i64, now_ms: i64, tz: &TimeZone) -> String {
+    let minutes = (now_ms - ms).max(0) / 60_000;
+    match minutes {
+        0 => "just now".to_owned(),
+        1 => "1 minute ago".to_owned(),
+        m if m < 60 => format!("{m} minutes ago"),
+        m if m < 120 => "1 hour ago".to_owned(),
+        m if m < 24 * 60 => format!("{} hours ago", m / 60),
+        _ => moment_label(ms, tz),
+    }
 }
 
 /// The people who replied last, newest first, without you.
@@ -128,13 +170,29 @@ pub fn can_start_thread(row: &MessageView, server_has_threads: bool) -> bool {
 }
 
 impl Shell {
-    /// The summary line under `row`, if it has replies; clicking it opens the thread.
+    /// Whether `row` in `pane` draws its summary button ([`summary_shown`]).
+    pub(crate) fn summary_drawn(&self, row: &MessageView, pane: ComposeTarget) -> bool {
+        let replies = row.thread.as_ref().map_or(0, |t| t.reply_count);
+        summary_shown(
+            pane == ComposeTarget::Channel,
+            replies,
+            row.deleted,
+            self.is_collapsed(row),
+        )
+    }
+
+    /// The summary line under `row`, if it draws one in `pane`; clicking it opens the
+    /// thread.
     pub(crate) fn render_thread_summary(
         &mut self,
         row: &MessageView,
+        pane: ComposeTarget,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let thread = row.thread.as_ref().filter(|t| t.reply_count > 0)?;
+        if !self.summary_drawn(row, pane) {
+            return None;
+        }
+        let thread = row.thread.as_ref()?;
         let t = self.theme;
         let c = t.colors;
         let me = self.client.user_id();
@@ -161,6 +219,9 @@ impl Shell {
                 .role(Role::Button)
                 .aria_label(label)
                 .map(reachable)
+                .when(self.thread_return.is(local_id), |d| {
+                    d.track_focus(&self.thread_return.focus)
+                })
                 // A chip under the message: the repliers' faces, the count, the rest
                 // quiet (#166).
                 .mt(px(4.0))
@@ -212,10 +273,11 @@ impl Shell {
     pub(crate) fn render_deleted_root(
         &mut self,
         row: &MessageView,
+        pane: ComposeTarget,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
-        let summary = self.render_thread_summary(row, cx);
+        let summary = self.render_thread_summary(row, pane, cx);
         div()
             .id(("deleted-root", row.local_id as u64 as usize))
             .role(Role::Article)
@@ -329,11 +391,59 @@ mod tests {
         let label = |t: &ThreadSummary| summary_label(t, me.id, NOW, &tz);
         assert_eq!(
             label(&thread(3, &[&carol, &bob], NOW - 2 * 60_000)),
-            "3 replies, last from Carol 2 min ago, open thread"
+            "3 replies, last from Carol 2 minutes ago, open thread"
         );
         assert_eq!(
             label(&thread(1, &[&me], NOW - 20_000)),
             "1 reply, last from you just now, open thread"
+        );
+        // Slice 8: spoken in words, not the line's abbreviations.
+        assert_eq!(
+            label(&thread(2, &[&bob], NOW - 60_000)),
+            "2 replies, last from Bob 1 minute ago, open thread"
+        );
+        assert_eq!(
+            label(&thread(2, &[&bob], NOW - 3 * 3_600_000)),
+            "2 replies, last from Bob 3 hours ago, open thread"
+        );
+    }
+
+    /// Slice 8: the thread panel is a region named for the message it's under.
+    #[test]
+    fn the_thread_panel_is_named_for_its_root() {
+        let mut root = row(DeliveryState::Sent);
+        root.body = "lunch?\nat noon".into();
+        assert_eq!(
+            panel_name(Some(&root), false),
+            "Thread: Bob, lunch?",
+            "its first line"
+        );
+        // #243 review: folded, so neither its author nor its words are read out.
+        assert_eq!(
+            panel_name(Some(&root), true),
+            "Thread: message from a blocked user"
+        );
+        root.deleted = true;
+        assert_eq!(panel_name(Some(&root), false), "Thread: Message deleted");
+        assert_eq!(panel_name(None, false), "Thread");
+    }
+
+    /// #243 review: focus only returns to a summary that's drawn.
+    #[test]
+    fn the_summary_shows_in_the_channel_with_replies_unless_folded() {
+        assert!(summary_shown(true, 2, false, false));
+        assert!(
+            !summary_shown(false, 2, false, false),
+            "not atop its own thread"
+        );
+        assert!(!summary_shown(true, 0, false, false), "no replies");
+        assert!(
+            !summary_shown(true, 2, false, true),
+            "its author is blocked"
+        );
+        assert!(
+            summary_shown(true, 2, true, true),
+            "a deleted root has nothing to fold"
         );
     }
 

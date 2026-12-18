@@ -78,7 +78,7 @@ impl Shell {
                 .flex_col()
                 .when(new_line, |d| d.child(new_divider(&t)))
                 .when_some(layout.day_separator, |d, day| d.child(day_divider(day, &t)))
-                .child(self.render_deleted_root(&row, cx))
+                .child(self.render_deleted_root(&row, pane, cx))
                 .into_any_element();
         }
         let hairline = model::hairline_above(
@@ -131,7 +131,7 @@ impl Shell {
         // A root's summary line, or under a reply also sent here, the way to its thread.
         let thread_summary = (in_channel && !collapsed)
             .then(|| {
-                self.render_thread_summary(&row, cx)
+                self.render_thread_summary(&row, pane, cx)
                     .or_else(|| self.render_replied_in_thread(&row, cx))
             })
             .flatten();
