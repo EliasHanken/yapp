@@ -1184,11 +1184,14 @@ impl Voices {
     pub(crate) fn debug(&self) -> String {
         let state = self.lock();
         format!(
-            "choice {:?} here {:?} joining {:?} leaving {:?} {:?}",
+            "choice {:?} here {:?} joining {:?} leaving {:?} left {:?} conns {} snap {} {:?}",
             state.choice(),
             state.here,
             state.joining,
             state.leaving,
+            state.left,
+            state.connections,
+            state.snapshot_due,
             state.mine
         )
     }

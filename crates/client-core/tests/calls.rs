@@ -1081,7 +1081,7 @@ impl Trail {
                 for (long, short) in [("VoiceChoice ", ""), ("VoiceStateDto ", "")] {
                     now = now.replace(long, short);
                 }
-                if now != last {
+                if true || now != last {
                     let ms = start.elapsed().as_millis();
                     let event: String = event.chars().take(40).collect();
                     held.lock().unwrap().push(format!("{ms:>6} {event}: {now}"));
@@ -1241,19 +1241,28 @@ async fn muting_while_moving_mutes_the_new_seat(pool: PgPool) {
 async fn a_mute_pressed_as_the_join_lands_is_never_lost(pool: PgPool) {
     let (env, _proxy, _engine, alice, bob) = held_back(pool).await;
     let lounge = voice_channel(&env, &alice).await;
+    let trail = Trail::of(&alice, lounge);
     for round in 0..8u64 {
-        alice.set_self_mute(false).await.unwrap();
+        trail.mark(&format!("round {round}: unmute"));
+        let r = alice.set_self_mute(false).await;
+        if r.is_err() { panic!("{r:?}\n{}", trail.dump()); }
         let joining = join_soon(&alice, lounge);
         tokio::time::sleep(Duration::from_millis(round * 4)).await;
+        trail.mark("mute");
         alice.set_self_mute(true).await.unwrap();
+        trail.mark("muted; await join");
         joining.await.unwrap().unwrap();
+        trail.mark("joined");
         let muted = || async {
             seen_by(&bob, &alice, lounge) == Some((true, false)) && alice.voice_choice().self_mute
         };
         assert!(eventually(T, muted).await, "round {round}");
+        trail.mark("leave");
         alice.leave_voice().await.unwrap();
+        trail.mark("left");
         let gone = || async { seen_by(&bob, &alice, lounge).is_none() };
         assert!(eventually(T, gone).await);
+        trail.mark("bob sees gone");
     }
 }
 
