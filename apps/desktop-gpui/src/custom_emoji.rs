@@ -161,12 +161,16 @@ impl Shell {
     }
 
     /// `body` with the open workspace's custom emoji as images, if it has any; `None`
-    /// to show it as plain (selectable) text.
+    /// to show it as plain (selectable) text. A message with a code block always shows
+    /// as text: its block in a box, and nothing in the block an emoji.
     pub(crate) fn render_body_with_emoji(
         &self,
         body: &str,
         color: gpui::Hsla,
     ) -> Option<AnyElement> {
+        if !yapp_client_core::format::code_blocks(body).is_empty() {
+            return None;
+        }
         let set = self.emoji_here()?;
         let known = |name: &str| set.by_name.contains_key(name);
         let lines: Vec<Vec<Piece>> = body.lines().map(|l| pieces(l, known)).collect();

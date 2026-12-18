@@ -20,8 +20,9 @@ pub struct Session {
 impl Session {
     /// The session at `cursor` in `text`, if one is being typed there: a command name
     /// (the whole draft, before any space), else a mention, else an emoji shortcode.
+    /// Nothing in a code block: what's typed there stays as typed.
     pub fn at(text: &str, cursor: usize) -> Option<Session> {
-        if cursor > text.len() {
+        if cursor > text.len() || crate::format::in_code_block(text, cursor) {
             return None;
         }
         let (trigger, range, query) = if let Some(name) = command_being_typed(text) {
@@ -80,6 +81,17 @@ mod tests {
         assert_eq!(at("ok :sm", 6), Some((Trigger::Emoji, 3..6, "sm".into())));
         assert_eq!(at("ok :s", 5), None);
         assert_eq!(at("12:30", 5), None, "not after a word");
+    }
+
+    #[test]
+    fn nothing_is_suggested_in_a_code_block() {
+        assert_eq!(at("```\nhi @al", 10), None);
+        assert_eq!(at("```\nok :sm", 10), None);
+        assert_eq!(
+            at("```\nx\n```\nhi @al", 16),
+            Some((Trigger::Mention, 13..16, "al".into())),
+            "after it"
+        );
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! How formatted text looks (#165 step d): the text runs for the runs of
 //! `client_core::format`, shared by the composer (markers shown, dimmed) and message
 //! bodies (markers already taken out). Bold and italic are the font's; code is the
-//! platform's monospace on a quiet fill; a link is the accent, underlined.
+//! platform's monospace on a quiet fill (a code block's, on its box); a link is the
+//! accent, underlined.
 
 use std::ops::Range;
 
@@ -68,7 +69,8 @@ pub fn styled_runs(segments: &[Segment], font: &Font, colors: &RichColors) -> Ve
                 len: s.range.len(),
                 font,
                 color,
-                background_color: style.code.then_some(colors.code_fill),
+                // A block's code sits on the block's box instead.
+                background_color: (style.code && !style.block).then_some(colors.code_fill),
                 underline: style.link.is_some().then(|| underline(colors.link)),
                 strikethrough: None,
             }
@@ -168,6 +170,16 @@ mod tests {
         assert_eq!(code.font.family.as_ref(), MONO);
         assert_eq!(code.background_color, Some(c.code_fill));
         assert_eq!(runs[0].font.family.as_ref(), "X");
+    }
+
+    #[test]
+    fn a_code_blocks_code_is_monospace_on_its_box_not_a_fill_of_its_own() {
+        let c = colors();
+        let shown = rendered("```\nlet x;\n```");
+        let runs = styled_runs(&shown.segments, &font("X"), &c);
+        assert_eq!(lens(&runs), ["let x;".len()]);
+        assert_eq!(runs[0].font.family.as_ref(), MONO);
+        assert_eq!(runs[0].background_color, None);
     }
 
     #[test]

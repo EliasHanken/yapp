@@ -12,7 +12,7 @@ use gpui::{
 };
 use yapp_client_core::commands::{POLL, apps_of, args_of};
 use yapp_client_core::composer::Visual;
-use yapp_client_core::format::{CODE_BLOCK, Format};
+use yapp_client_core::format::Format;
 use yapp_domain::InstallationId;
 
 use crate::command_chip::key_hint;
@@ -61,7 +61,7 @@ const FORMATS: [(Formatting, &str, Icon, Option<&str>); 5] = [
         Formatting::Format(Format::Code),
         "Code",
         Icon::Code,
-        Some("mod-e"),
+        Some("mod-shift-c"),
     ),
     (
         Formatting::Format(Format::Link),
@@ -77,11 +77,14 @@ const FORMATS: [(Formatting, &str, Icon, Option<&str>); 5] = [
 pub(crate) enum KeyHint {
     CancelReply,
     NewLine,
+    /// In a code block, where Enter starts a new line: ⌘↵ sends.
+    SendFromCode,
 }
 
 /// Which key to teach now, if any: one at a time, only when it's useful.
-pub(crate) fn key_hint_for(replying: bool, has_text: bool) -> Option<KeyHint> {
+pub(crate) fn key_hint_for(replying: bool, has_text: bool, in_code: bool) -> Option<KeyHint> {
     match (replying, has_text) {
+        _ if in_code => Some(KeyHint::SendFromCode),
         (true, _) => Some(KeyHint::CancelReply),
         (false, true) => Some(KeyHint::NewLine),
         (false, false) => None,
@@ -102,8 +105,9 @@ impl Shell {
         };
         let in_channel = target == ComposeTarget::Channel;
         let menus_here = self.tools_for == target;
-        let has_text = !composer.input.read(cx).text().is_empty();
-        let hint = key_hint_for(composer.replying_to().is_some(), has_text);
+        let input = composer.input.read(cx);
+        let (has_text, in_code) = (!input.text().is_empty(), input.in_code_block());
+        let hint = key_hint_for(composer.replying_to().is_some(), has_text, in_code);
         let tool =
             |id: &'static str, glyph: Icon, label: &'static str, keys: Option<&'static str>| {
                 let button = IconButton::new(id, glyph, label);
@@ -177,6 +181,7 @@ impl Shell {
                     .children(hint.map(|hint| match hint {
                         KeyHint::CancelReply => key_hint("escape", "cancel reply", &t),
                         KeyHint::NewLine => key_hint("shift-enter", "new line", &t),
+                        KeyHint::SendFromCode => key_hint("mod-enter", "send", &t),
                     }))
                     .map(|d| match in_channel {
                         true => d
@@ -252,9 +257,8 @@ impl Shell {
             }
             Add::Gif => self.open_gif_picker_for(EmojiTarget::Composer(target), window, cx),
             Add::CodeBlock => {
-                let (open, close) = CODE_BLOCK;
                 if let Some(composer) = self.composer(target) {
-                    (composer.input).update(cx, |input, cx| input.insert_pair(open, close, cx));
+                    (composer.input).update(cx, |input, cx| input.code_block(cx));
                 }
             }
             Add::AppCommands(app) => {
@@ -275,12 +279,17 @@ impl Shell {
             return;
         };
         composer.input.update(cx, |input, cx| match chosen {
-            Formatting::Format(format) if !input.selection().is_empty() => input.format(format, cx),
+            // Code is the one Code action, selection or not: with none, a new block.
+            Formatting::Format(format)
+                if format == Format::Code || !input.selection().is_empty() =>
+            {
+                input.format(format, cx)
+            }
             Formatting::Format(format) => {
                 let (open, close) = format.around_caret();
                 input.insert_pair(open, close, cx)
             }
-            Formatting::CodeBlock => input.insert_pair(CODE_BLOCK.0, CODE_BLOCK.1, cx),
+            Formatting::CodeBlock => input.code_block(cx),
         });
         cx.notify();
     }
@@ -431,13 +440,18 @@ mod tests {
 
     #[test]
     fn one_key_is_taught_at_a_time_and_only_when_useful() {
-        assert_eq!(key_hint_for(false, false), None, "nothing to do yet");
-        assert_eq!(key_hint_for(false, true), Some(KeyHint::NewLine));
+        assert_eq!(key_hint_for(false, false, false), None, "nothing to do yet");
+        assert_eq!(key_hint_for(false, true, false), Some(KeyHint::NewLine));
         assert_eq!(
-            key_hint_for(true, true),
+            key_hint_for(true, true, false),
             Some(KeyHint::CancelReply),
             "a reply's way out first"
         );
-        assert_eq!(key_hint_for(true, false), Some(KeyHint::CancelReply));
+        assert_eq!(key_hint_for(true, false, false), Some(KeyHint::CancelReply));
+        assert_eq!(
+            key_hint_for(true, true, true),
+            Some(KeyHint::SendFromCode),
+            "in a code block Enter is a new line, so how to send comes first"
+        );
     }
 }
