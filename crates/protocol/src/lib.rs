@@ -16,6 +16,7 @@ pub mod bot;
 pub mod bot_gateway;
 pub mod events;
 pub mod forum;
+pub mod forward;
 pub mod gateway;
 pub mod http;
 pub mod interactions;

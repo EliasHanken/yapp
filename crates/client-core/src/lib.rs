@@ -21,6 +21,7 @@ mod engine;
 pub mod error;
 mod follows;
 pub mod format;
+mod forwards;
 pub mod gifs;
 mod input_sensitivity;
 pub mod interactions;

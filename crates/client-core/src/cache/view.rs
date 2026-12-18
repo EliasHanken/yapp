@@ -26,7 +26,8 @@ macro_rules! select_rows {
          coalesce(qu.username, ''), coalesce(qu.display_name, ''), qu.avatar_id, q.body, q.deleted, \
          q.attachments, m.channel_id, m.gif, q.gif IS NOT NULL, m.call, \
          m.thread_root, m.thread_seq, t.reply_count, t.last_reply_at_ms, t.repliers, \
-         m.components, m.poll, m.silent, coalesce(u.bot, 0), coalesce(qu.bot, 0), m.deleted \
+         m.components, m.poll, m.silent, coalesce(u.bot, 0), coalesce(qu.bot, 0), m.deleted, \
+         m.forwarded \
          FROM messages m \
          LEFT JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages q ON q.id = m.reply_to \
@@ -80,6 +81,17 @@ pub struct MessageView {
     pub silent: bool,
     /// Deleted: shown only as a root with replies (ADR-0015), as "Message deleted".
     pub deleted: bool,
+    /// A copy forwarded from elsewhere: shown as "Forwarded", from where if it says.
+    pub forwarded: Option<yapp_protocol::forward::ForwardedDto>,
+}
+
+impl MessageView {
+    /// Whether it mentions `username`. A forwarded copy mentions no one: its `@name`s
+    /// were written for the original's readers, and the copy mustn't ping them again
+    /// under the forwarder's name.
+    pub fn mentions(&self, username: &str) -> bool {
+        self.forwarded.is_none() && yapp_domain::mentions(&self.body, username)
+    }
 }
 
 /// A thread under a message, as its summary line shows it.
@@ -274,6 +286,7 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
         poll: super::polls::poll_from(r.get(34)?),
         silent: r.get(35)?,
         deleted: r.get(38)?,
+        forwarded: super::forwarded_from(r.get(39)?),
     })
 }
 

@@ -12,9 +12,9 @@ pub fn toolbar_shown(row: i64, hovered_row: Option<i64>, over_toolbar: Option<i6
     [hovered_row, over_toolbar].contains(&Some(row))
 }
 
-/// May `me` edit `row`?
+/// May `me` edit `row`? Not a forwarded copy: its words are someone else's.
 pub fn can_edit(row: &MessageView, me: UserId) -> bool {
-    row.author.id == me && is_on_server(row) && !row.deleted
+    row.author.id == me && is_on_server(row) && !row.deleted && row.forwarded.is_none()
 }
 
 /// Sent, so the server knows it (pending and failed rows aren't there yet). A deleted
@@ -35,6 +35,19 @@ pub fn can_delete(row: &MessageView, me: UserId, moderator_role: Option<Role>) -
 /// (oldest first).
 pub fn last_editable(rows: &[MessageView], me: UserId) -> Option<&MessageView> {
     rows.iter().rev().find(|r| can_edit(r, me))
+}
+
+/// Can `row` be forwarded, on a server that forwards (`server_forwards`)? A sent
+/// message with text, a GIF or stickers, and nothing else: no other files, poll or
+/// call record. The server holds the same rule.
+pub fn can_forward(row: &MessageView, server_forwards: bool) -> bool {
+    server_forwards
+        && is_on_server(row)
+        && !row.deleted
+        && row.call.is_none()
+        && row.poll.is_none()
+        && row.attachments.iter().all(|a| a.sticker)
+        && (!row.body.trim().is_empty() || row.gif.is_some() || !row.attachments.is_empty())
 }
 
 /// May you pin in the open channel? `moderator_role` as for [`can_delete`].
@@ -104,7 +117,51 @@ mod tests {
             poll: None,
             silent: false,
             deleted: false,
+            forwarded: None,
         }
+    }
+
+    #[test]
+    fn text_gifs_and_stickers_are_forwarded_and_nothing_else() {
+        let me = UserId::new();
+        let text = row(me, DeliveryState::Sent, "x");
+        assert!(can_forward(&text, true));
+        assert!(!can_forward(&text, false), "a server without forward.v1");
+        assert!(!can_forward(&row(me, DeliveryState::Pending, "x"), true));
+        let file = |sticker| yapp_protocol::http::AttachmentDto {
+            id: yapp_domain::AttachmentId::new(),
+            name: "f.png".into(),
+            size: 1,
+            content_type: "image/png".into(),
+            image: None,
+            sticker,
+        };
+        let sticker = MessageView {
+            attachments: vec![file(true)],
+            ..row(me, DeliveryState::Sent, "")
+        };
+        assert!(can_forward(&sticker, true));
+        let with_file = MessageView {
+            attachments: vec![file(true), file(false)],
+            ..row(me, DeliveryState::Sent, "x")
+        };
+        assert!(!can_forward(&with_file, true));
+        let gone = MessageView {
+            deleted: true,
+            ..text.clone()
+        };
+        assert!(!can_forward(&gone, true));
+    }
+
+    #[test]
+    fn a_forwarded_copy_isnt_edited() {
+        let me = UserId::new();
+        let copy = MessageView {
+            forwarded: Some(yapp_protocol::forward::ForwardedDto { from: None }),
+            ..row(me, DeliveryState::Sent, "x")
+        };
+        assert!(!can_edit(&copy, me));
+        assert!(can_delete(&copy, me, None), "but taken down as any");
     }
 
     #[test]

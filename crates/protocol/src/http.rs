@@ -681,6 +681,10 @@ pub struct MessageDto {
     /// On a forum post's root (`forum.v1`): its title and when it was last active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forum_post: Option<crate::forum::ForumPostDto>,
+    /// A copy forwarded from elsewhere (`forward.v1`), and where from if that may be
+    /// said. An app from before it shows the copy as its forwarder's own message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forwarded: Option<crate::forward::ForwardedDto>,
 }
 
 /// A thread's summary (ADR-0015): what the line under its root shows.

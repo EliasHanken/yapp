@@ -381,6 +381,7 @@ fn ephemeral(
 ) -> MessageDto {
     MessageDto {
         forum_post: None,
+        forwarded: None,
         id: MessageId::new(),
         channel_id: channel,
         seq: None,

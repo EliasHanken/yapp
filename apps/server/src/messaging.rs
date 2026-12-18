@@ -9,6 +9,7 @@ use yapp_domain::{
     MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Power, Role, Seq,
     UserId, WorkspaceId,
 };
+use yapp_protocol::forward::ForwardedDto;
 use yapp_protocol::http::{
     AttachmentDto, AuditAction, CallRecordDto, ChannelDto, GifDto, MessageDto, ReplyRef, ThreadDto,
     WorkspaceDto,
@@ -92,6 +93,7 @@ pub(crate) struct MessageRow {
     /// A forum post's title (NULL once deleted) and activity: set only on a post's root.
     forum_title: Option<String>,
     forum_activity: Option<OffsetDateTime>,
+    forwarded: Option<sqlx::types::Json<ForwardedDto>>,
 }
 
 impl MessageRow {
@@ -146,6 +148,7 @@ impl MessageRow {
             // Without `mine`: `polls::attach_mine` puts that on for answers to one person.
             poll: self.poll.map(|p| p.0.into_dto()).transpose()?,
             silent: self.silent,
+            forwarded: self.forwarded.map(|f| f.0),
         })
     }
 }
@@ -168,7 +171,7 @@ macro_rules! select_messages {
              ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments, \
          m.reply_to, r.seq AS reply_to_seq, m.gif, m.call, r.thread_seq AS reply_to_thread_seq, \
          m.thread_root, m.thread_seq, m.components, m.silent, \
-         fp.title AS forum_title, fp.last_activity_at AS forum_activity, ", $crate::polls::poll_column!(), " \
+         fp.title AS forum_title, fp.last_activity_at AS forum_activity, m.forwarded, ", $crate::polls::poll_column!(), " \
          FROM messages m JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages r ON r.id = m.reply_to \
          LEFT JOIN forum_posts fp ON fp.root_id = m.id ")
@@ -190,6 +193,8 @@ pub struct Content {
     silent: bool,
     /// A forum post's title: a root in a forum must have one, nothing else may.
     title: Option<PostTitle>,
+    /// A forwarded copy's mark ([`crate::forwards`]).
+    forwarded: Option<ForwardedDto>,
 }
 
 impl Content {
@@ -215,6 +220,7 @@ impl Content {
             poll: None,
             silent: false,
             title: None,
+            forwarded: None,
         })
     }
 
@@ -265,6 +271,15 @@ impl Content {
             poll: Some(poll),
             silent: false,
             title: None,
+            forwarded: None,
+        }
+    }
+
+    /// A forwarded copy, marked `forwarded`.
+    pub(crate) fn forwarded_as(self, forwarded: ForwardedDto) -> Self {
+        Content {
+            forwarded: Some(forwarded),
+            ..self
         }
     }
 
@@ -310,6 +325,7 @@ impl From<MessageBody> for Content {
             poll: None,
             silent: false,
             title: None,
+            forwarded: None,
         }
     }
 }
@@ -428,6 +444,7 @@ async fn post_within(
             || row.thread_root != content.thread_root.map(|r| r.as_uuid())
             || row.in_channel() != content.in_channel()
             || row.forum_activity.is_some() != content.title.is_some()
+            || row.forwarded.is_some() != content.forwarded.is_some()
         {
             return Err(PostError::App(AppError::InvalidRequest(
                 "client_message_id reused".to_owned(),
@@ -499,8 +516,8 @@ async fn post_within(
     let id = MessageId::new();
     sqlx::query(
         "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body, reply_to, gif, \
-         thread_root, thread_seq, components, silent) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+         thread_root, thread_seq, components, silent, forwarded) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
     )
     .bind(id.as_uuid())
     .bind(channel.as_uuid())
@@ -514,6 +531,7 @@ async fn post_within(
     .bind(thread_seq)
     .bind(components_json(&content.components))
     .bind(content.silent)
+    .bind(content.forwarded.clone().map(sqlx::types::Json))
     .execute(&mut *tx)
     .await?;
     attach(&mut *tx, id, author, channel, &content.attachments).await?;
@@ -720,6 +738,8 @@ pub(crate) struct Changing {
     pub(crate) thread_only: bool,
     /// The thread it's a reply in, if it is one.
     pub(crate) thread_root: Option<MessageId>,
+    /// A forwarded copy: its text is someone else's words, so it isn't edited.
+    pub(crate) forwarded: bool,
     pub(crate) workspace: Option<WorkspaceId>,
     /// The revision the change takes.
     pub(crate) rev: i64,
@@ -741,15 +761,15 @@ pub(crate) async fn lock_for_change(
             .bind(channel.as_uuid())
             .fetch_one(&mut *tx)
             .await?;
-    let found: Option<(Uuid, bool, bool, bool, Option<Uuid>)> = sqlx::query_as(
-        "SELECT author_id, deleted_at IS NOT NULL, call IS NOT NULL, seq IS NULL, thread_root \
-         FROM messages WHERE id = $1 AND channel_id = $2",
+    let found: Option<(Uuid, bool, bool, bool, Option<Uuid>, bool)> = sqlx::query_as(
+        "SELECT author_id, deleted_at IS NOT NULL, call IS NOT NULL, seq IS NULL, thread_root, \
+         forwarded IS NOT NULL FROM messages WHERE id = $1 AND channel_id = $2",
     )
     .bind(message.as_uuid())
     .bind(channel.as_uuid())
     .fetch_optional(&mut *tx)
     .await?;
-    let (author, deleted, call_record, thread_only, thread_root) =
+    let (author, deleted, call_record, thread_only, thread_root, forwarded) =
         found.ok_or(AppError::NotFound)?;
     Ok(Changing {
         author: UserId::from_uuid(author),
@@ -757,6 +777,7 @@ pub(crate) async fn lock_for_change(
         call_record,
         thread_only,
         thread_root: thread_root.map(MessageId::from_uuid),
+        forwarded,
         workspace: workspace.map(WorkspaceId::from_uuid),
         rev: last_rev + 1,
     })
@@ -870,6 +891,11 @@ pub async fn edit_message(
     if found.call_record {
         return Err(AppError::InvalidRequest(
             "a call's record can't be edited".into(),
+        ));
+    }
+    if found.forwarded {
+        return Err(AppError::InvalidRequest(
+            "a forwarded message can't be edited".into(),
         ));
     }
     // Rewriting an old message is saying something new: a block stops it too.

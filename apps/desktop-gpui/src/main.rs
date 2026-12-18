@@ -47,6 +47,7 @@ mod errors;
 mod escape;
 mod flags;
 mod form;
+mod forward;
 mod gallery;
 mod gif_images;
 mod gif_library;
@@ -311,6 +312,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-c", CopyMessage, Some("MessageList")),
         KeyBinding::new("up", search::SelectPrev, Some("Search")),
         KeyBinding::new("down", search::SelectNext, Some("Search")),
+        KeyBinding::new("up", search::SelectPrev, Some("Forward")),
+        KeyBinding::new("down", search::SelectNext, Some("Forward")),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("escape", CloseTopmost, shell),
     ];

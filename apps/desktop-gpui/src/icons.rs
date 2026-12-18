@@ -93,6 +93,7 @@ icons! {
     Sticker => "sticker",
     Gif => "gif",
     Reply => "reply",
+    Forward => "forward",
     Thread => "messages-square",
     Retry => "rotate-cw",
     Search => "search",

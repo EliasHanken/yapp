@@ -39,6 +39,7 @@ fn user() -> UserDto {
 fn message() -> MessageDto {
     MessageDto {
         forum_post: None,
+        forwarded: None,
         components: Vec::new(),
         id: MessageId::from_uuid(uid(4)),
         channel_id: ChannelId::from_uuid(uid(3)),

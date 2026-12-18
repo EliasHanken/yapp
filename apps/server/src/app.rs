@@ -459,6 +459,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/gifs/search", get(http::search_gifs))
         .route("/v1/gifs/trending", get(http::trending_gifs))
         .route("/v1/channels/{id}/gifs", post(http::send_gif))
+        .route("/v1/channels/{id}/forwards", post(http::forward))
         .route(
             "/v1/workspaces/{id}/bans/{user}",
             axum::routing::put(http::ban_member).delete(http::unban_member),

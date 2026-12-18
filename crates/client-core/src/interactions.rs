@@ -548,6 +548,7 @@ mod tests {
             interaction_id: InteractionId::new(),
             message: MessageDto {
                 forum_post: None,
+                forwarded: None,
                 id: MessageId::new(),
                 channel_id: ch,
                 seq: None,

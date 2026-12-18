@@ -1,5 +1,5 @@
 //! A message's hover bar (#166): its frequent tools as quiet icons whose tooltips name
-//! their key, then More (⋯) with Edit, Copy text and Delete. While the message list has
+//! their key, then More (⋯) with Edit, Copy text, Forward and Delete. While the message list has
 //! the keys, the same keys act on the row whose bar is shown. When the bar shows is
 //! docs/design/hover.md.
 
@@ -163,6 +163,7 @@ impl Shell {
             MoreAction::CopyText => {
                 cx.write_to_clipboard(ClipboardItem::new_string(row.body.clone()))
             }
+            MoreAction::Forward => self.open_forward(row, window, cx),
             MoreAction::Delete => self.delete_row(row, window, cx),
         }
     }
@@ -249,6 +250,9 @@ impl Shell {
                 MoreAction::Edit => menu.item(MenuItem::new(action, "Edit").icon(Icon::Edit)),
                 MoreAction::CopyText => {
                     menu.item(MenuItem::new(action, "Copy text").icon(Icon::Copy))
+                }
+                MoreAction::Forward => {
+                    menu.item(MenuItem::new(action, "Forward…").icon(Icon::Forward))
                 }
                 MoreAction::Delete => menu.separator().item(
                     MenuItem::new(action, "Delete")

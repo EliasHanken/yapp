@@ -208,7 +208,7 @@ fn arrival(m: &MessageView, username: &str, blocked: bool) -> Arrival {
         author: m.author.id,
         sender: person_name(Some(&m.author)),
         blocked,
-        mentions_you: yapp_domain::mentions(&m.body, username),
+        mentions_you: m.mentions(username),
         call_record: m.call.is_some(),
         silent: m.silent,
         content: Content {

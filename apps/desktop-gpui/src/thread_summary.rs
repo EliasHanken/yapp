@@ -469,6 +469,7 @@ mod tests {
             poll: None,
             silent: false,
             deleted: false,
+            forwarded: None,
         }
     }
 

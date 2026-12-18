@@ -58,6 +58,10 @@ pub const FORUM: &str = "forum.v1";
 /// no gate: older apps read it as `Role::Unknown`, a member.
 pub const MODERATION: &str = "moderation.v1";
 
+/// Forwarding (beta slice 9): `POST /v1/channels/{id}/forwards`, and `forwarded` on the
+/// copies. A server without it has no such endpoint.
+pub const FORWARD: &str = "forward.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -73,6 +77,7 @@ pub const FEATURES: &[&str] = &[
     ONBOARDING,
     FORUM,
     MODERATION,
+    FORWARD,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP

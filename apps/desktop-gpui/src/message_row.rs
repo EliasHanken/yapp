@@ -15,6 +15,7 @@ use gpui::{
 };
 use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_client_core::format;
+use yapp_protocol::forward::ForwardedDto;
 
 pub(crate) use model::RowActions;
 pub(crate) use toolbar::{RowMenu, bind_keys};
@@ -86,8 +87,7 @@ impl Shell {
             new_line,
         );
         let highlighted = self.highlighted == Some(row.local_id);
-        let mentions_me =
-            row.author.id != me && yapp_domain::mentions(&row.body, self.client.username());
+        let mentions_me = row.author.id != me && row.mentions(self.client.username());
         let time = time_label(row.created_at_ms, &self.tz);
         let name: SharedString = if row.author.display_name.is_empty() {
             row.author.username.clone().into()
@@ -280,6 +280,9 @@ impl Shell {
                             .when_some(row.reply_to.as_ref().filter(|_| !collapsed), |d, quote| {
                                 d.child(self.render_quote(local_id, quote, cx))
                             })
+                            .when_some(row.forwarded.as_ref().filter(|_| !collapsed), |d, f| {
+                                d.child(forwarded_line(f, &t))
+                            })
                             .child(text)
                             .children(edit_box)
                             .children(gif)
@@ -332,6 +335,9 @@ impl Shell {
             edit: can_edit(row, me),
             delete: can_delete(row, me, self.moderator_role()),
             copy: !collapsed && !row.body.trim().is_empty(),
+            forward: !collapsed
+                && !self.fixture
+                && crate::message_actions::can_forward(row, self.client.server_has_forward()),
         }
     }
 
@@ -531,12 +537,37 @@ fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool) -> Stri
         Some(g) => format!(" (GIF: {})", g.title.trim()),
         None => String::new(),
     };
+    let forwarded = match &row.forwarded {
+        Some(f) => format!("{}: ", forwarded_label(f)),
+        None => String::new(),
+    };
     // As it shows: a screen reader reads no markup or code block fences.
     let text = format::rendered(&row.body).text;
     format!(
-        "{name}, {time}: {}{files}{gif}",
+        "{name}, {time}: {forwarded}{}{files}{gif}",
         text.chars().take(280).collect::<String>()
     )
+}
+
+/// What a forwarded copy says above its text.
+pub(crate) fn forwarded_label(forwarded: &ForwardedDto) -> String {
+    match &forwarded.from {
+        Some(name) => format!("Forwarded from #{name}"),
+        None => "Forwarded".to_owned(),
+    }
+}
+
+/// The quiet line over a forwarded copy: an arrow and where it came from, if it says.
+fn forwarded_line(forwarded: &ForwardedDto, t: &Theme) -> gpui::Div {
+    let c = t.colors;
+    div()
+        .flex()
+        .items_center()
+        .gap(Theme::space(1))
+        .text_size(px(t.size.caption))
+        .text_color(c.muted)
+        .child(icon(Icon::Forward, 12.0, c.muted).flex_none())
+        .child(forwarded_label(forwarded))
 }
 
 /// How a row says it was edited.
@@ -617,6 +648,15 @@ fn new_divider(t: &Theme) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_forwarded_copy_says_from_where_only_if_it_may() {
+        let named = ForwardedDto {
+            from: Some("general".into()),
+        };
+        assert_eq!(forwarded_label(&named), "Forwarded from #general");
+        assert_eq!(forwarded_label(&ForwardedDto { from: None }), "Forwarded");
+    }
 
     #[test]
     fn a_bots_edit_is_in_its_time_tooltip_and_a_persons_under_the_text() {

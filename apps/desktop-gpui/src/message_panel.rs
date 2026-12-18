@@ -369,6 +369,7 @@ mod tests {
                 poll: None,
                 silent: false,
                 deleted: false,
+                forwarded: None,
             },
         }
     }
@@ -435,6 +436,7 @@ mod tests {
     fn message() -> MessageDto {
         MessageDto {
             forum_post: None,
+            forwarded: None,
             components: Vec::new(),
             id: MessageId::new(),
             channel_id: ChannelId::new(),
