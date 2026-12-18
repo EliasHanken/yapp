@@ -58,6 +58,35 @@ pub fn reminder_row(
     Some(row)
 }
 
+/// What Undo does after a reminder was set, by the one it replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UndoSet {
+    /// There was none: clear it.
+    Clear,
+    /// It moved one still waiting: put that back.
+    PutBack {
+        at: OffsetDateTime,
+        only_if_no_reply: bool,
+    },
+    /// It moved one that was due, or whose time has passed: that can't be put back as
+    /// it was, so there's no Undo.
+    Nothing,
+}
+
+impl UndoSet {
+    /// Undo for setting a reminder over `before` (the one there was, if any), at `now`.
+    pub(crate) fn of(before: Option<&ReminderDto>, now: OffsetDateTime) -> UndoSet {
+        match before {
+            None => UndoSet::Clear,
+            Some(r) if r.due_since.is_none() && r.remind_at > now => UndoSet::PutBack {
+                at: r.remind_at,
+                only_if_no_reply: r.only_if_no_reply,
+            },
+            Some(_) => UndoSet::Nothing,
+        }
+    }
+}
+
 impl Shell {
     /// Whether to offer Remind me: on a server that keeps reminders.
     pub(crate) fn offers_reminders(&self) -> bool {
@@ -88,6 +117,8 @@ impl Shell {
             self.show_problem("That time doesn't exist here");
             return cx.notify();
         };
+        let before = self.client.reminder_on(message);
+        let undo = UndoSet::of(before.as_ref(), OffsetDateTime::now_utc());
         let client = self.client.clone();
         let job = self
             .rt
@@ -96,7 +127,7 @@ impl Shell {
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
                 match result {
-                    Ok(Ok(set)) => s.reminder_set(&set, cx),
+                    Ok(Ok(set)) => s.reminder_set(&set, undo, cx),
                     Ok(Err(e)) => s.show_failure(Some("No reminder set"), &e, cx),
                     Err(e) => s.show_problem(format!("No reminder set: {e}")),
                 }
@@ -106,20 +137,64 @@ impl Shell {
         .detach();
     }
 
-    /// `set` was just set: say when, with Undo.
-    pub(crate) fn reminder_set(&mut self, set: &ReminderDto, cx: &mut Context<Self>) {
+    /// `set` was just set: say when, with Undo as `undo` says.
+    pub(crate) fn reminder_set(
+        &mut self,
+        set: &ReminderDto,
+        undo: UndoSet,
+        cx: &mut Context<Self>,
+    ) {
         let when = describe(
             crate::local_time::wall_clock(set.remind_at),
             crate::local_time::now(),
         );
         let (channel, message) = (set.message.channel_id, set.message.id);
-        let undo: OnUndo<Self> =
-            Rc::new(move |this, _, cx| this.clear_reminder(channel, message, cx));
+        let undo: Option<OnUndo<Self>> = match undo {
+            UndoSet::Clear => Some(Rc::new(move |this, _, cx| {
+                this.clear_reminder(channel, message, cx)
+            })),
+            UndoSet::PutBack {
+                at,
+                only_if_no_reply,
+            } => Some(Rc::new(move |this, _, cx| {
+                this.put_back_reminder(channel, message, at, only_if_no_reply, cx)
+            })),
+            UndoSet::Nothing => None,
+        };
         let text = match set.only_if_no_reply {
             true => format!("Reminder set for {when}, if nobody replies"),
             false => format!("Reminder set for {when}"),
         };
-        self.show_toast(text, Some(undo), cx);
+        self.show_toast(text, undo, cx);
+    }
+
+    /// Undo: put back the reminder on `message` that was moved (at `at`).
+    fn put_back_reminder(
+        &mut self,
+        channel: ChannelId,
+        message: MessageId,
+        at: OffsetDateTime,
+        only_if_no_reply: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move {
+            client
+                .remind_me(channel, message, at, only_if_no_reply)
+                .await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |s, cx| {
+                match result {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => s.show_failure(Some("Not put back"), &e, cx),
+                    Err(e) => s.show_problem(format!("Not put back: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Clear your reminder on `message` (in `channel`), on every device.
@@ -337,5 +412,43 @@ impl Shell {
             .role(Role::Button)
             .aria_label(SharedString::from(name))
             .on_click(cx.listener(|this, _, window, cx| this.open_reminders(window, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reminder(at: OffsetDateTime, due: bool) -> ReminderDto {
+        ReminderDto {
+            message: crate::message_panel::tests::message(),
+            remind_at: at,
+            only_if_no_reply: true,
+            due_since: due.then_some(at),
+        }
+    }
+
+    #[test]
+    fn undo_puts_back_the_reminder_that_was_moved() {
+        let now = OffsetDateTime::now_utc();
+        let tomorrow = now + time::Duration::days(1);
+        assert_eq!(UndoSet::of(None, now), UndoSet::Clear, "a new one");
+        assert_eq!(
+            UndoSet::of(Some(&reminder(tomorrow, false)), now),
+            UndoSet::PutBack {
+                at: tomorrow,
+                only_if_no_reply: true
+            }
+        );
+        // A due one, or one whose time has just passed, can't come back as it was.
+        let earlier = now - time::Duration::minutes(5);
+        assert_eq!(
+            UndoSet::of(Some(&reminder(earlier, true)), now),
+            UndoSet::Nothing
+        );
+        assert_eq!(
+            UndoSet::of(Some(&reminder(earlier, false)), now),
+            UndoSet::Nothing
+        );
     }
 }

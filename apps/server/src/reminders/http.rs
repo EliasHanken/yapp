@@ -30,19 +30,13 @@ pub async fn set_reminder(
     let Json(req) = body.map_err(json_error)?;
     let at = store::remind_at(req.remind_at)?;
     let owner = session.user.id;
-    store::set(
-        &state.pool,
-        owner,
-        channel,
-        message,
+    let setting = store::Setting {
         at,
-        req.only_if_no_reply,
-    )
-    .await?;
+        only_if_no_reply: req.only_if_no_reply,
+    };
+    let set = store::set(&state.pool, owner, features, channel, message, setting).await?;
     announce(&state, owner);
-    // Readable a moment ago; gone only if it was deleted or access went since.
-    let set = store::list(&state.pool, owner, features, Some(message)).await?;
-    set.into_iter().next().map(Json).ok_or(AppError::NotFound)
+    Ok(Json(set))
 }
 
 /// `DELETE /v1/channels/{id}/messages/{message_id}/reminder`: done, or not wanted.
@@ -66,7 +60,7 @@ pub async fn list_reminders(
     session: AuthedSession,
     features: ClientFeatures,
 ) -> Result<Json<RemindersResponse>, AppError> {
-    let reminders = store::list(&state.pool, session.user.id, features, None).await?;
+    let reminders = store::list(&state.pool, session.user.id, features).await?;
     Ok(Json(RemindersResponse { reminders }))
 }
 

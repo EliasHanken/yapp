@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, MAX_REMINDERS, MessageId, UserId, check_send_at};
@@ -29,29 +29,45 @@ pub fn remind_at(at: OffsetDateTime) -> Result<OffsetDateTime, AppError> {
     }
 }
 
-/// Set `owner`'s reminder on `message` (in `channel`) for `at`, or move the one there
-/// (a due one waits again). The message must be one they can read and not deleted;
+/// What a reminder is set with.
+pub struct Setting {
+    pub at: OffsetDateTime,
+    pub only_if_no_reply: bool,
+}
+
+/// Set `owner`'s reminder on `message` (in `channel`), or move the one there (a due one
+/// waits again), and answer it as `list` would. The message must be one they can read,
+/// not deleted, and one their app (`features`) can be sent, or nothing is kept;
 /// `only_if_no_reply` only on their own.
 pub async fn set(
     pool: &PgPool,
     owner: UserId,
+    features: ClientFeatures,
     channel: ChannelId,
     message: MessageId,
-    at: OffsetDateTime,
-    only_if_no_reply: bool,
-) -> Result<(), AppError> {
+    setting: Setting,
+) -> Result<ReminderDto, AppError> {
     let mut tx = pool.begin().await?;
     if !authz::can_read(&mut tx, owner, channel).await? {
         return Err(AppError::NotFound);
     }
+    // The same rules as the list's, so a reminder set is one the app is answered.
     let author: Option<Uuid> = sqlx::query_scalar(
-        "SELECT author_id FROM messages WHERE id = $1 AND channel_id = $2 AND deleted_at IS NULL",
+        "SELECT m.author_id FROM messages m JOIN channels c ON c.id = m.channel_id \
+         WHERE m.id = $1 AND m.channel_id = $2 AND m.deleted_at IS NULL \
+         AND ($3 OR m.seq IS NOT NULL) AND ($4 OR c.medium <> 'forum')",
     )
     .bind(message.as_uuid())
     .bind(channel.as_uuid())
+    .bind(features.threads)
+    .bind(features.forum)
     .fetch_optional(&mut *tx)
     .await?;
     let author = author.ok_or(AppError::NotFound)?;
+    let Setting {
+        at,
+        only_if_no_reply,
+    } = setting;
     if only_if_no_reply && author != owner.as_uuid() {
         return Err(AppError::InvalidRequest(
             "only your own messages can wait for a reply".into(),
@@ -62,13 +78,19 @@ pub async fn set(
         .bind(owner.as_uuid())
         .execute(&mut *tx)
         .await?;
-    let others: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM message_reminders WHERE user_id = $1 AND message_id <> $2",
-    )
-    .bind(owner.as_uuid())
-    .bind(message.as_uuid())
-    .fetch_one(&mut *tx)
-    .await?;
+    // Only those the owner can see in a list (any app's) and so clear: one on a message
+    // deleted since, or that they can no longer read, is dropped at its time anyway.
+    const OTHERS: &str = concat!(
+        "SELECT count(*) FROM message_reminders r JOIN messages m ON m.id = r.message_id \
+         JOIN channels c ON c.id = m.channel_id \
+         WHERE r.user_id = $1 AND r.message_id <> $2 AND m.deleted_at IS NULL AND ",
+        readable_predicate!("$1")
+    );
+    let others: i64 = sqlx::query_scalar(OTHERS)
+        .bind(owner.as_uuid())
+        .bind(message.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
     if others >= MAX_REMINDERS as i64 {
         return Err(AppError::InvalidRequest(format!(
             "you can have at most {MAX_REMINDERS} reminders: clear some first"
@@ -86,8 +108,11 @@ pub async fn set(
     .bind(only_if_no_reply)
     .execute(&mut *tx)
     .await?;
+    // Answered as it was set, from the same transaction.
+    let set = list_in(&mut tx, owner, features, Some(message)).await?;
+    let set = set.into_iter().next().ok_or(AppError::NotFound)?;
     tx.commit().await?;
-    Ok(())
+    Ok(set)
 }
 
 /// Clear `owner`'s reminder on `message`; whether there was one.
@@ -112,11 +137,21 @@ struct Held {
 }
 
 /// `owner`'s reminders on messages they can read now, due ones first (the latest
-/// first), then waiting ones (the soonest first); only the one on `only`, if given.
+/// first), then waiting ones (the soonest first).
 /// Replies only in a thread only for apps that speak threads, forums' only for apps
 /// that show forums, as for saved messages.
 pub async fn list(
     pool: &PgPool,
+    owner: UserId,
+    features: ClientFeatures,
+) -> Result<Vec<ReminderDto>, AppError> {
+    let mut conn = pool.acquire().await?;
+    list_in(&mut conn, owner, features, None).await
+}
+
+/// [`list`], on `conn`; only the one on `only`, if given.
+async fn list_in(
+    conn: &mut PgConnection,
     owner: UserId,
     features: ClientFeatures,
     only: Option<MessageId>,
@@ -136,14 +171,17 @@ pub async fn list(
         .bind(features.forum)
         .bind(only.map(|m| m.as_uuid()))
         .bind(MAX_REMINDERS as i64)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
     if held.is_empty() {
         return Ok(Vec::new());
     }
     const MESSAGES: &str = concat!(select_messages!(), "WHERE m.id = ANY($1)");
     let ids: Vec<Uuid> = held.iter().map(|h| h.message_id).collect();
-    let rows: Vec<MessageRow> = sqlx::query_as(MESSAGES).bind(&ids).fetch_all(pool).await?;
+    let rows: Vec<MessageRow> = sqlx::query_as(MESSAGES)
+        .bind(&ids)
+        .fetch_all(&mut *conn)
+        .await?;
     let mut messages = HashMap::with_capacity(rows.len());
     for row in rows {
         let dto = row.into_dto()?;

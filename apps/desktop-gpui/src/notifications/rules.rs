@@ -6,8 +6,8 @@
 //! a direct or group conversation you haven't muted, a mention of you anywhere, a call
 //! ringing you. Never your own messages, those of people you blocked, anything under
 //! Do Not Disturb, or what was already there when the app connected. A reminder you set
-//! (beta slice 9) shows when it comes due, unless Do Not Disturb is on, even with YAPP
-//! in front: you asked for it at that time.
+//! (beta slice 9) shows when it comes due, unless Do Not Disturb is on or notifications
+//! are off, even with YAPP in front: you asked for it at that time.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -324,7 +324,8 @@ impl Notices {
     }
 
     /// Reminders that came due (`due`, each told once) and those no longer due anywhere
-    /// (`cleared`): a notification for each due one unless Do Not Disturb is on, and
+    /// (`cleared`): a notification for each due one unless Do Not Disturb is on or
+    /// notifications are off (the sidebar still counts it), and
     /// away with the cleared ones that showed.
     pub fn reminders(
         &mut self,
@@ -336,7 +337,7 @@ impl Notices {
             .filter_map(|m| Some((*m, self.reminders_shown.remove(m)?)))
             .map(|(message, channel)| Post::Dismiss(Tag::Reminder { channel, message }))
             .collect();
-        if s.dnd {
+        if s.dnd || !s.prefs.on {
             return posts;
         }
         for r in due {
@@ -1001,6 +1002,14 @@ mod tests {
             ..away()
         };
         assert!(n.reminders(&[due(2)], &[], &dnd).is_empty());
+    }
+
+    #[test]
+    fn with_notifications_off_a_reminder_shows_nothing() {
+        let (mut n, _) = online();
+        let mut off = away();
+        off.prefs.on = false;
+        assert!(n.reminders(&[due(1)], &[], &off).is_empty());
     }
 
     #[test]

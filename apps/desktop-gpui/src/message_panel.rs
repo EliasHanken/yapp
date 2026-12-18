@@ -333,7 +333,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use yapp_client_core::cache::{DeliveryState, MessageView};
     use yapp_domain::UserId;
@@ -433,7 +433,7 @@ mod tests {
     }
 
     /// A message with a file, from the server.
-    fn message() -> MessageDto {
+    pub(crate) fn message() -> MessageDto {
         MessageDto {
             forum_post: None,
             forwarded: None,

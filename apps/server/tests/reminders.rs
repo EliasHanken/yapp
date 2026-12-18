@@ -332,3 +332,69 @@ async fn a_reminder_on_a_message_you_lose_access_to_never_reveals_it(pool: PgPoo
         .await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn reminders_you_cant_see_dont_hold_the_cap(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let ch = c.s.a_general;
+    let m = c.say(&alice, ch, json!({"body": "the plan"})).await;
+    // As many reminders as the cap, all on messages deleted since: none listed.
+    sqlx::query(
+        "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body, deleted_at) \
+         SELECT gen_random_uuid(), channel_id, 1000000 + g, author_id, gen_random_uuid(), body, now() \
+         FROM messages, generate_series(1, $2) g WHERE id = $1",
+    )
+    .bind(m.id.as_uuid())
+    .bind(yapp_domain::MAX_REMINDERS as i32)
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO message_reminders (user_id, message_id, remind_at) \
+         SELECT $1, id, now() + interval '1 hour' FROM messages WHERE deleted_at IS NOT NULL",
+    )
+    .bind(c.s.alice.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    assert!(c.reminders(&alice).await.is_empty());
+    // Nothing to clear, so they don't count.
+    let r = c
+        .remind(&alice, ch, m.id, json!({"remind_at": in_ms(60_000)}))
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_reminder_the_app_couldnt_show_is_refused_not_kept(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let root = c.say(&alice, ch, json!({"body": "thoughts?"})).await;
+    let reply = c
+        .say(&bob, ch, json!({"body": "yes", "thread_root": root.id}))
+        .await;
+    // An app without threads can't be sent a reply only in a thread: refused, and
+    // nothing kept that it would never see.
+    let r = c
+        .http
+        .put(c.url(&format!("/v1/channels/{ch}/messages/{}/reminder", reply.id)))
+        .bearer_auth(&alice)
+        .header("yapp-features", "reminders.v1")
+        .json(&json!({"remind_at": in_ms(60_000)}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let held: i64 = sqlx::query_scalar("SELECT count(*) FROM message_reminders")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(held, 0);
+    // With threads, it's set and answered.
+    let r = c
+        .remind(&alice, ch, reply.id, json!({"remind_at": in_ms(60_000)}))
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+}

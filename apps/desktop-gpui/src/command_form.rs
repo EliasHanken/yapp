@@ -25,6 +25,7 @@ use yapp_protocol::scheduled::{EditScheduledRequest, ScheduledMessageDto};
 
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
+use crate::reminders::UndoSet;
 use crate::shell::Shell;
 use crate::text_input::MESSAGE_ROW;
 use crate::theme::Theme;
@@ -53,7 +54,8 @@ pub(crate) enum FormFor {
 enum Made {
     Nothing,
     Scheduled(ScheduledMessageDto),
-    Reminder(Box<ReminderDto>),
+    /// A reminder set, and what Undo does.
+    Reminder(Box<ReminderDto>, UndoSet),
 }
 
 impl FormFor {
@@ -325,9 +327,11 @@ impl Shell {
                     Ok(at) => at,
                     Err(why) => return self.form_problem(target, why, cx),
                 };
+                let before = self.client.reminder_on(message);
+                let undo = UndoSet::of(before.as_ref(), time::OffsetDateTime::now_utc());
                 self.rt.spawn(async move {
                     let set = client.remind_me(channel, message, at, unless_replied).await;
-                    set.map(|set| Made::Reminder(Box::new(set)))
+                    set.map(|set| Made::Reminder(Box::new(set), undo))
                 })
             }
         };
@@ -362,7 +366,7 @@ impl Shell {
                             Made::Scheduled(scheduled) => {
                                 s.scheduled_done(&scheduled, purpose == FormFor::SendLater, cx)
                             }
-                            Made::Reminder(set) => s.reminder_set(&set, cx),
+                            Made::Reminder(set, undo) => s.reminder_set(&set, undo, cx),
                         }
                     }
                     Ok(Err(e)) => s.show_failure_in(target, what, &e, cx),
