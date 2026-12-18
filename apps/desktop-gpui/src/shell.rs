@@ -96,6 +96,7 @@ pub(crate) enum ModalKind {
     ChannelEditor,
     SharePicker,
     Forward,
+    Report,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -688,6 +689,19 @@ impl Shell {
             Some(ClientEvent::PresenceChanged) => self.sounds.status_changed(&self.client),
             // Whose messages are hidden is read while rendering.
             Some(ClientEvent::BlocksChanged) => {}
+            // The Members button's count is read while rendering; an open Members
+            // panel fetches its reports again.
+            Some(ClientEvent::ReportsChanged { workspace_id }) => {
+                let members = self
+                    .modal
+                    .as_ref()
+                    .filter(|m| m.kind == ModalKind::Members)
+                    .and_then(|m| m.view.clone().downcast::<MembersPanel>().ok());
+                if let Some(members) = members {
+                    members.update(cx, |p, cx| p.reports_changed(workspace_id, cx));
+                }
+                cx.notify();
+            }
             Some(ClientEvent::ScheduledChanged { newly_failed }) => {
                 self.scheduled_changed(&newly_failed, cx)
             }
@@ -1315,6 +1329,13 @@ impl Shell {
         self.open_modal(ModalKind::NewDirect, dialog, sub, window, cx);
     }
 
+    /// How many report groups wait for you in the open workspace.
+    fn reports_waiting(&self) -> u32 {
+        self.workspaces
+            .get(self.ws_ix)
+            .map_or(0, |w| self.client.open_reports(w.id))
+    }
+
     fn open_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(w) = self.workspaces.get(self.ws_ix) else {
             return;
@@ -1345,6 +1366,10 @@ impl Shell {
                     this.close_modal(window, cx);
                     this.reload_workspaces();
                     this.select_channel(*channel, cx);
+                }
+                MembersEvent::Report(subject) => {
+                    this.close_modal(window, cx);
+                    this.open_report(subject.clone(), window, cx);
                 }
             },
         );
@@ -2125,10 +2150,36 @@ impl Shell {
                         )
                     })
                     .when(!self.fixture && self.current_channel().is_some(), |d| {
+                        // With the count of reports waiting for you, if you work them.
+                        let waiting = self.reports_waiting();
+                        let label = match waiting {
+                            0 => "Members".to_owned(),
+                            1 => "Members, 1 report waiting".to_owned(),
+                            n => format!("Members, {n} reports waiting"),
+                        };
                         d.child(
-                            icon_button("open-members", Icon::Members, "Members", &t).on_click(
-                                cx.listener(|this, _, window, cx| this.open_members(window, cx)),
-                            ),
+                            div()
+                                .relative()
+                                .child(
+                                    IconButton::new("open-members", Icon::Members, label)
+                                        .build(&t)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_members(window, cx)
+                                        })),
+                                )
+                                .children(crate::unread::badge(waiting).map(|n| {
+                                    div()
+                                        .absolute()
+                                        .top(px(-2.0))
+                                        .right(px(-2.0))
+                                        .px(px(4.0))
+                                        .rounded_full()
+                                        .bg(t.colors.danger)
+                                        .text_color(t.colors.bg)
+                                        .text_size(px(10.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(n)
+                                })),
                         )
                     })
                     .when(self.channel.is_some(), |d| {

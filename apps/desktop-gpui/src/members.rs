@@ -18,8 +18,9 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{ChannelId, Role, Status, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, Power, Role, Status, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditLogResponse, BanDto, InviteDto, MemberDto, UserDto};
+use yapp_protocol::reports::ReportGroupDto;
 
 use crate::avatar::{self, ProfileImages};
 use crate::blocking::shown_name;
@@ -44,6 +45,7 @@ mod emoji;
 mod invite_form;
 mod moderation;
 mod person;
+mod reports;
 
 /// Whose members the panel shows.
 #[derive(Clone)]
@@ -63,6 +65,8 @@ pub enum MembersEvent {
     Confirm(Confirmation),
     /// Show this one-to-one conversation (Message, from a person's menu).
     OpenDirect(ChannelId),
+    /// Open the report sheet for this (Report…, from a person's menu).
+    Report(crate::report_sheet::ReportSubject),
 }
 
 impl EventEmitter<MembersEvent> for MembersPanel {}
@@ -92,9 +96,13 @@ pub struct MembersPanel {
     /// Where the next link opens: "the app's default", then each choice.
     landing_picker: gpui::Entity<Dropdown>,
     landing_choices: Vec<(ChannelId, String)>,
-    /// Who is banned, and the moderation log, for the owner and admins.
+    /// Who is banned, for those who may ban; the moderation log and which of it is
+    /// shown, for those who may read it.
     bans: Option<Remote<Vec<BanDto>>>,
     log: Option<Remote<AuditLogResponse>>,
+    log_kinds: moderation::LogKinds,
+    /// The open reports shown to you, for those who work them.
+    reports: Option<Remote<Vec<ReportGroupDto>>>,
     /// The workspace's custom emoji, for the owner and admins.
     emoji: Option<Remote<Vec<emoji::Listed>>>,
     /// The name for the next emoji added.
@@ -158,6 +166,8 @@ impl MembersPanel {
             },
         )
         .detach();
+        let works_reports =
+            target.my_role.may(Power::WorkReports) && client.server_has_moderation();
         let mut panel = MembersPanel {
             theme,
             rt,
@@ -169,8 +179,16 @@ impl MembersPanel {
             invite_form: invite_form::InviteForm::new(target.my_role),
             landing_picker,
             landing_choices: Vec::new(),
-            bans: target.my_role.manages_channels().then_some(Remote::Loading),
-            log: target.my_role.manages_channels().then_some(Remote::Loading),
+            bans: target
+                .my_role
+                .may(Power::BanMember)
+                .then_some(Remote::Loading),
+            log: target
+                .my_role
+                .may(Power::ReadAudit)
+                .then_some(Remote::Loading),
+            log_kinds: moderation::LogKinds::default(),
+            reports: works_reports.then_some(Remote::Loading),
             emoji: target.my_role.manages_channels().then_some(Remote::Loading),
             emoji_name,
             tz: TimeZone::system(),
@@ -248,8 +266,6 @@ impl MembersPanel {
             let managed = match manages {
                 true => Some((
                     client.workspace_invites(workspace).await,
-                    client.bans(workspace).await,
-                    client.audit_log(workspace, None).await,
                     emoji::load(&client, workspace).await,
                     match owner {
                         // Not offered when the server can't say: making one would fail.
@@ -272,11 +288,9 @@ impl MembersPanel {
                     Ok((members, in_channel, managed)) => {
                         this.members = Remote::from_result(Ok(members));
                         this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
-                        if let Some((invites, bans, log, emoji, sign_up)) = managed {
+                        if let Some((invites, emoji, sign_up)) = managed {
                             this.invite_form.set_allowed(sign_up);
                             this.invites = Some(Remote::from_result(Ok(invites)));
-                            this.bans = Some(Remote::from_result(Ok(bans)));
-                            this.log = Some(Remote::from_result(Ok(log)));
                             this.emoji = Some(Remote::from_result(Ok(emoji)));
                         }
                     }
@@ -285,6 +299,7 @@ impl MembersPanel {
                 cx.notify();
             });
         }));
+        self.load_moderation(cx);
     }
 
     /// Run a change on the server, then reload or report having left.
@@ -736,33 +751,37 @@ impl MembersPanel {
     }
 }
 
-/// What `viewer` (with `viewer_role`) may do to one member, as buttons.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// What `viewer` (with `viewer_role`) may do to one member, as menu items.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemberActions {
-    /// The role a "make admin" / "make member" button would give.
-    pub set_role: Option<Role>,
+    /// The roles they may be given, in the order offered.
+    pub roles: Vec<Role>,
     pub remove: bool,
+    pub ban: bool,
 }
 
-pub fn actions_for(viewer: UserId, viewer_role: Role, member: &MemberDto) -> MemberActions {
+/// `moderation`: the server has moderators (`moderation.v1`), so the role is offered.
+pub fn actions_for(
+    viewer: UserId,
+    viewer_role: Role,
+    member: &MemberDto,
+    moderation: bool,
+) -> MemberActions {
     // An app's bot is installed and uninstalled in Settings → Apps, never promoted.
     if member.user.id == viewer || member.user.bot {
         return MemberActions::default();
     }
-    match (viewer_role, member.role) {
-        (Role::Owner, Role::Member) => MemberActions {
-            set_role: Some(Role::Admin),
-            remove: true,
-        },
-        (Role::Owner, Role::Admin) => MemberActions {
-            set_role: Some(Role::Member),
-            remove: true,
-        },
-        (Role::Admin, Role::Member) => MemberActions {
-            set_role: None,
-            remove: true,
-        },
-        _ => MemberActions::default(),
+    let roles = match viewer_role.may_on(Power::ManageRoles, Some(member.role)) {
+        true => [Role::Admin, Role::Moderator, Role::Member]
+            .into_iter()
+            .filter(|r| *r != member.role && (moderation || *r != Role::Moderator))
+            .collect(),
+        false => Vec::new(),
+    };
+    MemberActions {
+        roles,
+        remove: viewer_role.may_on(Power::RemoveMember, Some(member.role)),
+        ban: viewer_role.may_on(Power::BanMember, Some(member.role)),
     }
 }
 
@@ -912,6 +931,7 @@ impl Render for MembersPanel {
                         .map(IntoElement::into_any_element),
                     self.render_invites(cx).map(IntoElement::into_any_element),
                     self.render_emoji(cx).map(IntoElement::into_any_element),
+                    self.render_reports(cx).map(IntoElement::into_any_element),
                     self.render_bans(cx).map(IntoElement::into_any_element),
                     self.render_log(cx).map(IntoElement::into_any_element),
                 ]
@@ -981,30 +1001,56 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_promotes_demotes_and_removes_everyone_else() {
+    fn the_owner_gives_any_role_and_removes_everyone_else() {
         let me = UserId::new();
-        let m = actions_for(me, Role::Owner, &member(Role::Member));
+        let m = actions_for(me, Role::Owner, &member(Role::Member), true);
         assert_eq!(
             m,
             MemberActions {
-                set_role: Some(Role::Admin),
-                remove: true
+                roles: vec![Role::Admin, Role::Moderator],
+                remove: true,
+                ban: true,
             }
         );
-        let a = actions_for(me, Role::Owner, &member(Role::Admin));
-        assert_eq!(
-            a,
-            MemberActions {
-                set_role: Some(Role::Member),
-                remove: true
-            }
-        );
+        let a = actions_for(me, Role::Owner, &member(Role::Admin), true);
+        assert_eq!(a.roles, [Role::Moderator, Role::Member]);
+        let md = actions_for(me, Role::Owner, &member(Role::Moderator), true);
+        assert_eq!(md.roles, [Role::Admin, Role::Member]);
         let mut myself = member(Role::Owner);
         myself.user.id = me;
         assert_eq!(
-            actions_for(me, Role::Owner, &myself),
+            actions_for(me, Role::Owner, &myself, true),
             MemberActions::default()
         );
+    }
+
+    /// Beta slice 5a: a server without moderators isn't offered one.
+    #[test]
+    fn no_moderator_role_on_a_server_without_moderation() {
+        let m = actions_for(UserId::new(), Role::Owner, &member(Role::Member), false);
+        assert_eq!(m.roles, [Role::Admin]);
+    }
+
+    /// Beta slice 5a: each acts only on those below them; only the owner gives roles.
+    #[test]
+    fn admins_and_moderators_act_on_those_below_them() {
+        let me = UserId::new();
+        let on = |mine, theirs| actions_for(me, mine, &member(theirs), true);
+        let acts = MemberActions {
+            roles: Vec::new(),
+            remove: true,
+            ban: true,
+        };
+        assert_eq!(on(Role::Admin, Role::Member), acts);
+        assert_eq!(on(Role::Admin, Role::Moderator), acts);
+        assert_eq!(on(Role::Admin, Role::Admin), MemberActions::default());
+        assert_eq!(on(Role::Moderator, Role::Member), acts);
+        assert_eq!(
+            on(Role::Moderator, Role::Moderator),
+            MemberActions::default()
+        );
+        assert_eq!(on(Role::Moderator, Role::Admin), MemberActions::default());
+        assert_eq!(on(Role::Member, Role::Member), MemberActions::default());
     }
 
     #[test]
@@ -1012,7 +1058,7 @@ mod tests {
         let mut bot = member(Role::Member);
         bot.user.bot = true;
         assert_eq!(
-            actions_for(UserId::new(), Role::Owner, &bot),
+            actions_for(UserId::new(), Role::Owner, &bot, true),
             MemberActions::default()
         );
     }
@@ -1039,30 +1085,5 @@ mod tests {
         assert_eq!(expires_label(3_600), "expires in 1 hour");
         assert_eq!(expires_label(59 * 60), "expires in under an hour");
         assert_eq!(expires_label(-5), "expired");
-    }
-
-    #[test]
-    fn admins_remove_members_only_and_members_do_nothing() {
-        let me = UserId::new();
-        let remove_only = MemberActions {
-            set_role: None,
-            remove: true,
-        };
-        assert_eq!(
-            actions_for(me, Role::Admin, &member(Role::Member)),
-            remove_only
-        );
-        assert_eq!(
-            actions_for(me, Role::Admin, &member(Role::Admin)),
-            MemberActions::default()
-        );
-        assert_eq!(
-            actions_for(me, Role::Admin, &member(Role::Owner)),
-            MemberActions::default()
-        );
-        assert_eq!(
-            actions_for(me, Role::Member, &member(Role::Member)),
-            MemberActions::default()
-        );
     }
 }

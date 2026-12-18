@@ -17,7 +17,7 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    FEATURES, FORUM, FORWARD, PROTOCOL_VERSION, THREADS, THREADS_ALSO, THREADS_FOLLOW,
+    FEATURES, FORUM, FORWARD, MODERATION, PROTOCOL_VERSION, THREADS, THREADS_ALSO, THREADS_FOLLOW,
 };
 
 use crate::api::{Api, ApiError, Page, code_name};
@@ -81,6 +81,10 @@ pub(crate) struct Shared {
     pub(crate) server_thread_follows: std::sync::atomic::AtomicBool,
     /// Whether it forwards messages (`forward.v1`).
     pub(crate) server_forward: std::sync::atomic::AtomicBool,
+    /// Whether it takes reports and has moderators (`moderation.v1`).
+    pub(crate) server_moderation: std::sync::atomic::AtomicBool,
+    /// How many report groups wait for you, per workspace (`reports.changed`).
+    pub(crate) open_reports: crate::reports::OpenReports,
     /// Thread states that came while the followed list was being fetched.
     pub(crate) follow_fetch: crate::follows::Meanwhile,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
@@ -438,6 +442,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 ready.features.iter().any(|f| f == FORWARD),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            sh.server_moderation.store(
+                ready.features.iter().any(|f| f == MODERATION),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             if let Some(limit) = ready.max_attachment_bytes {
                 sh.upload_limit
                     .store(limit, std::sync::atomic::Ordering::Relaxed);
@@ -608,9 +616,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         }
         // The server closes with RESYNC_REQUIRED next; reconnecting resumes from cursors.
         ServerFrame::ResyncRequired {} => {}
-        // The moderators' queue count: shown once the app has a Reports tab (slice 5a's
-        // second part).
-        ServerFrame::ReportsChanged { .. } => {}
+        ServerFrame::ReportsChanged { workspace_id, open } => {
+            crate::reports::changed(sh, workspace_id, open);
+        }
         ServerFrame::EmojiChanged { workspace_id } => {
             crate::custom_emoji::changed(sh, workspace_id);
         }

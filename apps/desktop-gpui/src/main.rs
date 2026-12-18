@@ -90,6 +90,8 @@ mod reactions;
 mod recovery_sheet;
 mod remote;
 mod replies;
+mod report_sheet;
+mod reporting;
 mod rich_text;
 mod root;
 mod saved;

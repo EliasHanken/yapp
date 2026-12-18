@@ -3,7 +3,7 @@
 //! channel you own or administer. The server enforces the same rules.
 
 use yapp_client_core::cache::{DeliveryState, MessageView};
-use yapp_domain::{Role, UserId};
+use yapp_domain::{Power, Role, UserId};
 
 /// Is row `row`'s toolbar shown: while the pointer is on the row (`hovered_row`) or on
 /// the toolbar itself (`over_toolbar`, which reaches above the row)? Only a shown toolbar
@@ -28,7 +28,13 @@ fn is_on_server(row: &MessageView) -> bool {
 pub fn can_delete(row: &MessageView, me: UserId, moderator_role: Option<Role>) -> bool {
     is_on_server(row)
         && !row.deleted
-        && (row.author.id == me || moderator_role.is_some_and(|r| r.manages_channels()))
+        && (row.author.id == me
+            || moderator_role.is_some_and(|r| r.may(Power::DeleteOthersMessages)))
+}
+
+/// May `me` report `row` to the moderators: someone else's message, on the server.
+pub fn can_report(row: &MessageView, me: UserId) -> bool {
+    is_on_server(row) && !row.deleted && row.author.id != me
 }
 
 /// The message Up in an empty composer edits: your newest editable one among `rows`
@@ -197,11 +203,29 @@ mod tests {
         assert!(!can_delete(&theirs, me, Some(Role::Member)));
         assert!(can_delete(&theirs, me, Some(Role::Admin)));
         assert!(can_delete(&theirs, me, Some(Role::Owner)));
+        // Beta slice 5a: moderators too (the server checks they outrank its author).
+        assert!(can_delete(&theirs, me, Some(Role::Moderator)));
         assert!(!can_delete(
             &row(other, DeliveryState::Pending, "x"),
             me,
             Some(Role::Owner)
         ));
+    }
+
+    #[test]
+    fn others_sent_messages_can_be_reported() {
+        let (me, other) = (UserId::new(), UserId::new());
+        assert!(can_report(&row(other, DeliveryState::Sent, "x"), me));
+        assert!(
+            !can_report(&row(me, DeliveryState::Sent, "x"), me),
+            "your own"
+        );
+        assert!(!can_report(&row(other, DeliveryState::Pending, "x"), me));
+        let gone = MessageView {
+            deleted: true,
+            ..row(other, DeliveryState::Sent, "x")
+        };
+        assert!(!can_report(&gone, me), "deleted");
     }
 
     #[test]

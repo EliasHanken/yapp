@@ -205,6 +205,11 @@ pub enum ClientEvent {
     PresenceChanged,
     /// You blocked or unblocked someone (here, or on another device since connecting).
     BlocksChanged,
+    /// The number of report groups waiting for you in a workspace changed: ask
+    /// [`ClientHandle::open_reports`].
+    ReportsChanged {
+        workspace_id: WorkspaceId,
+    },
     /// Someone joined or left a voice channel you can see, changed their mute or
     /// deafen, or started or stopped sharing; or you did; or we lost track (offline).
     VoiceChanged,
@@ -632,6 +637,8 @@ impl ClientHandle {
             server_threads_also: Default::default(),
             server_thread_follows: Default::default(),
             server_forward: Default::default(),
+            server_moderation: Default::default(),
+            open_reports: Default::default(),
             follow_fetch: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),

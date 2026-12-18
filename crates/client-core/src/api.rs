@@ -16,20 +16,21 @@ use yapp_domain::{
     StickerName, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
-    AccountDto, AttachmentDto, AuditLogResponse, BanDto, BanRequest, ChangePasswordRequest,
-    ConfirmRecoveryCodesRequest, CreateChannelRequest, CreateChannelResponse, CreateInviteRequest,
-    CreateInviteResponse, CreateWorkspaceInviteRequest, CreateWorkspaceRequest,
-    CreateWorkspaceResponse, CustomEmojiDto, CustomEmojiListResponse, EditMessageRequest,
-    ErrorBody, ErrorCode, GifChange, GifPageDto, HistoryResponse, InviteDto, InvitePreviewRequest,
-    InvitePreviewResponse, JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest,
-    JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse, ListChannelMembersResponse,
-    ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
-    ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MemberDto,
-    MessageDto, NewRecoveryCodesRequest, OpenDirectRequest, OpenDirectResponse, PostMessageRequest,
-    ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind, ReactionsResponse,
-    RecoverRequest, RecoveryCodesResponse, RegisterRequest, SearchResponse, SessionDto,
-    SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse,
-    ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto, WorkspaceDto,
+    AccountDto, AttachmentDto, AuditAction, AuditLogResponse, BanDto, BanRequest,
+    ChangePasswordRequest, ConfirmRecoveryCodesRequest, CreateChannelRequest,
+    CreateChannelResponse, CreateInviteRequest, CreateInviteResponse, CreateWorkspaceInviteRequest,
+    CreateWorkspaceRequest, CreateWorkspaceResponse, CustomEmojiDto, CustomEmojiListResponse,
+    EditMessageRequest, ErrorBody, ErrorCode, GifChange, GifPageDto, HistoryResponse, InviteDto,
+    InvitePreviewRequest, InvitePreviewResponse, JoinVoiceRequest, JoinVoiceResponse,
+    JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse,
+    ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
+    ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
+    MediaGrantDto, MemberDto, MessageDto, NewRecoveryCodesRequest, OpenDirectRequest,
+    OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse,
+    RateLimitKind, ReactionsResponse, RecoverRequest, RecoveryCodesResponse, RegisterRequest,
+    SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
+    StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto,
+    WorkspaceDto,
 };
 use yapp_protocol::share::StartShareRequest;
 use yapp_protocol::version::FEATURES_HEADER;
@@ -268,6 +269,14 @@ pub(crate) async fn recover(
     check(resp).await?.json().await.map_err(transport)
 }
 
+/// The name `value` has on the wire, for a query (`None` if it isn't a plain string).
+fn wire_name<T: Serialize>(value: &T) -> Option<String> {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(name)) => Some(name),
+        _ => None,
+    }
+}
+
 fn join(base: &Url, path: &str) -> Url {
     let mut u = base.clone();
     u.set_path(path);
@@ -474,9 +483,23 @@ impl Api {
 
     /// Authenticated GET of `path`, decoding the JSON reply.
     pub(crate) async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
+        self.get_json_query(path, &[]).await
+    }
+
+    /// [`Api::get_json`] with `query`'s pairs after `path` (escaped: a `?` in `path`
+    /// itself would be taken as part of the path).
+    pub(crate) async fn get_json_query<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<T, ApiError> {
+        let mut url = join(&self.base, path);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
         let resp = self
             .http
-            .get(join(&self.base, path))
+            .get(url)
             .bearer_auth(self.token.expose())
             .send()
             .await
@@ -528,16 +551,23 @@ impl Api {
         Ok(r.bans)
     }
 
+    /// `kinds`: only these actions (`moderation.v1` servers), or every one if empty.
     pub(crate) async fn audit_log(
         &self,
         workspace: WorkspaceId,
         before: Option<i64>,
+        kinds: &[AuditAction],
     ) -> Result<AuditLogResponse, ApiError> {
-        let mut path = format!("/v1/workspaces/{workspace}/audit");
+        let mut query = Vec::new();
         if let Some(b) = before {
-            path.push_str(&format!("?before={b}"));
+            query.push(("before", b.to_string()));
         }
-        self.get_json(&path).await
+        let names: Vec<String> = kinds.iter().filter_map(wire_name).collect();
+        if !names.is_empty() {
+            query.push(("action", names.join(",")));
+        }
+        self.get_json_query(&format!("/v1/workspaces/{workspace}/audit"), &query)
+            .await
     }
 
     pub(crate) async fn set_block(&self, user: UserId, on: bool) -> Result<(), ApiError> {

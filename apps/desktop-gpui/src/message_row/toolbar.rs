@@ -164,6 +164,7 @@ impl Shell {
                 cx.write_to_clipboard(ClipboardItem::new_string(row.body.clone()))
             }
             MoreAction::Forward => self.open_forward(row, window, cx),
+            MoreAction::Report => self.report_row(row, window, cx),
             MoreAction::Delete => self.delete_row(row, window, cx),
         }
     }
@@ -253,6 +254,9 @@ impl Shell {
                 }
                 MoreAction::Forward => {
                     menu.item(MenuItem::new(action, "Forward…").icon(Icon::Forward))
+                }
+                MoreAction::Report => {
+                    menu.item(MenuItem::new(action, "Report…").icon(Icon::Report))
                 }
                 MoreAction::Delete => menu.separator().item(
                     MenuItem::new(action, "Delete")

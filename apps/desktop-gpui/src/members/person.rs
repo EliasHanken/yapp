@@ -14,6 +14,7 @@ use super::{MembersEvent, MembersPanel};
 use crate::errors;
 use crate::person_menu::{PersonAction, person_actions, person_menu};
 use crate::popover;
+use crate::report_sheet::ReportSubject;
 use crate::ui::menu::{self, MenuEvent};
 
 /// Whose menu is open, and where: at the pointer after a right-click, or under the
@@ -95,6 +96,11 @@ impl MembersPanel {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))
             }
             PersonAction::Block | PersonAction::Unblock => self.toggle_block(&user, cx),
+            PersonAction::Report => cx.emit(MembersEvent::Report(ReportSubject::Person {
+                workspace: self.target.workspace,
+                user: user.id,
+                name: crate::blocking::shown_name(&user).to_owned(),
+            })),
             PersonAction::SetRole(role) => self.set_role(user.id, role, cx),
             PersonAction::Remove => self.remove(&user, cx),
             PersonAction::Ban => self.ban(&user, cx),
@@ -134,7 +140,14 @@ impl MembersPanel {
             .as_ref()
             .filter(|m| self.person_toggle.is_open() && m.member.user.id == user)?;
         let blocked = self.client.is_blocked(user);
-        let actions = person_actions(self.me, self.target.my_role, &open.member, blocked);
+        let moderation = self.client.server_has_moderation();
+        let actions = person_actions(
+            self.me,
+            self.target.my_role,
+            &open.member,
+            blocked,
+            moderation,
+        );
         let built = person_menu(&open.member.user, &actions)
             .build(
                 &self.person_keys,

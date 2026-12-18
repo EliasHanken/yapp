@@ -23,7 +23,7 @@ pub(crate) use toolbar::{RowMenu, bind_keys};
 use crate::composer::ComposeTarget;
 use crate::form;
 use crate::icons::{Icon, icon};
-use crate::message_actions::{can_delete, can_edit};
+use crate::message_actions::{can_delete, can_edit, can_report};
 use crate::message_body::{OnSelect, Selecting};
 use crate::message_list::{MessageList, layout_for, now_ms, row_before, shows_pending, time_label};
 use crate::profile_card::Opener;
@@ -338,6 +338,7 @@ impl Shell {
             forward: !collapsed
                 && !self.fixture
                 && crate::message_actions::can_forward(row, self.client.server_has_forward()),
+            report: !self.fixture && self.client.server_has_moderation() && can_report(row, me),
         }
     }
 

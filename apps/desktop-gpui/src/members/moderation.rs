@@ -1,11 +1,12 @@
-//! The members panel's moderation (M1 slice 9): banning and blocking, and for the owner
-//! and admins, the people banned from the workspace and the log of what moderators did.
+//! The members panel's moderation (M1 slice 9): banning and blocking, and for those
+//! whose role allows (beta slice 5a), the people banned from the workspace and the log
+//! of what moderators did, which can show one kind of thing at a time.
 
 use gpui::{
     Context, FontWeight, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, div, prelude::FluentBuilder as _,
+    Styled as _, div, prelude::FluentBuilder as _, px,
 };
-use yapp_domain::UserId;
+use yapp_domain::{Power, UserId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, UserDto};
 
 use super::{After, MembersPanel, person_row, section};
@@ -15,9 +16,109 @@ use crate::errors;
 use crate::form;
 use crate::message_list::moment_label;
 use crate::remote::Remote;
+use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
 
+/// Which kinds of the log are shown, by [`LOG_KINDS`]' index.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LogKinds(usize);
+
+/// The log's views: a label, and the actions it shows (none: all of them).
+pub const LOG_KINDS: [(&str, &[AuditAction]); 5] = [
+    ("Everything", &[]),
+    (
+        "Bans and removals",
+        &[
+            AuditAction::MemberBanned,
+            AuditAction::MemberUnbanned,
+            AuditAction::MemberRemoved,
+        ],
+    ),
+    ("Deleted messages", &[AuditAction::MessageDeleted]),
+    ("Roles", &[AuditAction::RoleChanged]),
+    ("Reports", &[AuditAction::ReportResolved]),
+];
+
+impl LogKinds {
+    pub fn actions(self) -> &'static [AuditAction] {
+        LOG_KINDS.get(self.0).map_or(&[], |(_, a)| a)
+    }
+}
+
 impl MembersPanel {
+    /// Fetch what your role lets you see of the workspace's moderation: its bans, its
+    /// log (the kinds picked) and its open reports.
+    pub(super) fn load_moderation(&mut self, cx: &mut Context<Self>) {
+        let (client, ws) = (self.client.clone(), self.target.workspace);
+        let (bans, log, reports) = (
+            self.bans.is_some(),
+            self.log.is_some(),
+            self.reports.is_some(),
+        );
+        let kinds = self.log_kinds.actions();
+        let job = self.rt.spawn(async move {
+            (
+                match bans {
+                    true => Some(client.bans(ws).await),
+                    false => None,
+                },
+                match log {
+                    true => Some(client.audit_log(ws, None, kinds).await),
+                    false => None,
+                },
+                match reports {
+                    true => Some(client.reports(ws, true).await),
+                    false => None,
+                },
+            )
+        });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok((bans, log, reports)) => {
+                        if let Some(r) = bans {
+                            this.bans = Some(Remote::from_result(Ok(r)));
+                        }
+                        if let Some(r) = log {
+                            this.log = Some(Remote::from_result(Ok(r)));
+                        }
+                        if let Some(r) = reports {
+                            this.reports = Some(Remote::from_result(Ok(r)));
+                        }
+                    }
+                    Err(e) => this.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Show the log's `kinds` view.
+    fn pick_log_kinds(&mut self, kinds: LogKinds, cx: &mut Context<Self>) {
+        if kinds == self.log_kinds {
+            return;
+        }
+        self.log_kinds = kinds;
+        let (client, ws) = (self.client.clone(), self.target.workspace);
+        let actions = kinds.actions();
+        self.log = Some(Remote::Loading);
+        let job = self
+            .rt
+            .spawn(async move { client.audit_log(ws, None, actions).await });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let page = job.await;
+            let _ = this.update(cx, |this, cx| {
+                // Only if it's still the view asked for.
+                if this.log_kinds == kinds {
+                    this.log = Some(Remote::from_result(page));
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     /// Remove `user` and keep them out, once you've said yes.
     pub(super) fn ban(&mut self, user: &UserDto, cx: &mut Context<Self>) {
         let ask = asks::ban(shown_name(user), &self.target.workspace_name);
@@ -78,9 +179,10 @@ impl MembersPanel {
         }
         self.busy = true;
         let (client, ws) = (self.client.clone(), self.target.workspace);
+        let kinds = self.log_kinds.actions();
         let job = self
             .rt
-            .spawn(async move { client.audit_log(ws, Some(before)).await });
+            .spawn(async move { client.audit_log(ws, Some(before), kinds).await });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let page = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -101,6 +203,7 @@ impl MembersPanel {
 
     pub(super) fn render_bans(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let bans = self.bans.as_ref()?;
+        let lifts = self.target.my_role.may(Power::LiftBan);
         let t = self.theme;
         let c = t.colors;
         let body = match bans {
@@ -133,11 +236,15 @@ impl MembersPanel {
                                     &self.images,
                                     &t,
                                 )
-                                .child(
-                                    form::link(("unban", i), "Unban", c.accent_text, &t).on_click(
-                                        cx.listener(move |this, _, _, cx| this.unban(id, cx)),
-                                    ),
-                                ),
+                                // Moderators see who's banned; lifting it is for admins.
+                                .when(lifts, |row| {
+                                    row.child(
+                                        form::link(("unban", i), "Unban", c.accent_text, &t)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.unban(id, cx)
+                                            })),
+                                    )
+                                }),
                             )
                             .when(!why.is_empty(), |d| {
                                 d.child(div().pl(Theme::space(8)).text_color(c.muted).child(why))
@@ -189,8 +296,22 @@ impl MembersPanel {
                     })
             }
         };
+        // Servers before beta slice 5a can't filter it.
+        let kinds = self.client.server_has_moderation().then(|| {
+            let chosen = self.log_kinds;
+            segmented("log-kinds", "Show", &t).flex_wrap().children(
+                LOG_KINDS.iter().enumerate().map(|(i, (label, _))| {
+                    segment(("log-kind", i), *label, chosen == LogKinds(i), &t)
+                        .min_w(px(96.0))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.pick_log_kinds(LogKinds(i), cx)),
+                        )
+                }),
+            )
+        });
         Some(
             section("Moderation log".into(), &t)
+                .children(kinds)
                 .child(div().font_weight(FontWeight::NORMAL).child(body)),
         )
     }

@@ -1,7 +1,8 @@
 //! The menu for a person (#144): what you can do with someone from a right-click on their
-//! row, or from its ⋯ button. Everyone gets Message, Copy username and Block (or
-//! Unblock); the owner and admins also get the role, remove and ban actions their role
-//! allows. The menu only offers what the server would allow: the server still checks.
+//! row, or from its ⋯ button. Everyone gets Message, Copy username, Block (or Unblock)
+//! and, where the server takes reports, Report; the owner, admins and moderators also
+//! get the role, remove and ban actions their role allows. The menu only offers what the
+//! server would allow: the server still checks.
 //!
 //! Elsewhere (a message's author, a conversation in the sidebar, a tile in a call) the
 //! same menu offers the everyday actions, [`everyday_actions`], plus View profile and
@@ -31,7 +32,9 @@ pub enum PersonAction {
     CopyUsername,
     Block,
     Unblock,
-    /// Give them a workspace role (admin, or back to member).
+    /// Tell the workspace's moderators about them.
+    Report,
+    /// Give them a workspace role.
     SetRole(Role),
     /// Remove them from the workspace.
     Remove,
@@ -40,13 +43,14 @@ pub enum PersonAction {
 }
 
 /// What `viewer` (with `viewer_role` in the workspace) may do with `member`, in menu
-/// order; `blocked` says whether the viewer has them blocked now. Your own row offers
-/// only Copy username.
+/// order; `blocked` says whether the viewer has them blocked now, `moderation` whether
+/// the server has moderators and reports. Your own row offers only Copy username.
 pub fn person_actions(
     viewer: UserId,
     viewer_role: Role,
     member: &MemberDto,
     blocked: bool,
+    moderation: bool,
 ) -> Vec<PersonAction> {
     if member.user.id == viewer {
         return vec![PersonAction::CopyUsername];
@@ -60,11 +64,13 @@ pub fn person_actions(
             PersonAction::Block
         },
     ];
-    let moderation = actions_for(viewer, viewer_role, member);
-    actions.extend(moderation.set_role.map(PersonAction::SetRole));
-    if moderation.remove {
-        actions.extend([PersonAction::Remove, PersonAction::Ban]);
+    if moderation && !member.user.bot {
+        actions.push(PersonAction::Report);
     }
+    let may = actions_for(viewer, viewer_role, member, moderation);
+    actions.extend(may.roles.into_iter().map(PersonAction::SetRole));
+    actions.extend(may.remove.then_some(PersonAction::Remove));
+    actions.extend(may.ban.then_some(PersonAction::Ban));
     actions
 }
 
@@ -133,7 +139,9 @@ fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
         PersonAction::CopyUsername => (Icon::Copy, "Copy username"),
         PersonAction::Block => (Icon::Block, "Block"),
         PersonAction::Unblock => (Icon::Unblock, "Unblock"),
+        PersonAction::Report => (Icon::Report, "Report…"),
         PersonAction::SetRole(Role::Admin) => (Icon::MakeAdmin, "Make admin"),
+        PersonAction::SetRole(Role::Moderator) => (Icon::MakeAdmin, "Make moderator"),
         PersonAction::SetRole(_) => (Icon::MakeMember, "Make member"),
         PersonAction::Remove => (Icon::RemovePerson, "Remove from the workspace"),
         PersonAction::Ban => (Icon::Ban, "Ban"),
@@ -172,49 +180,86 @@ mod tests {
     }
 
     #[test]
-    fn a_member_can_message_copy_and_block_someone_else_but_not_moderate() {
-        let actions = person_actions(UserId::new(), Role::Member, &member(Role::Member), false);
+    fn a_member_can_message_copy_block_and_report_someone_else_but_not_moderate() {
+        let actions = person_actions(
+            UserId::new(),
+            Role::Member,
+            &member(Role::Member),
+            false,
+            true,
+        );
         assert_eq!(
             actions,
             [
                 PersonAction::Message,
                 PersonAction::CopyUsername,
-                PersonAction::Block
+                PersonAction::Block,
+                PersonAction::Report
             ]
+        );
+        let older = person_actions(
+            UserId::new(),
+            Role::Member,
+            &member(Role::Member),
+            false,
+            false,
+        );
+        assert!(
+            !older.contains(&PersonAction::Report),
+            "a server without reports"
         );
     }
 
     #[test]
     fn someone_you_blocked_offers_unblock_instead() {
-        let actions = person_actions(UserId::new(), Role::Member, &member(Role::Member), true);
+        let actions = person_actions(
+            UserId::new(),
+            Role::Member,
+            &member(Role::Member),
+            true,
+            true,
+        );
         assert!(actions.contains(&PersonAction::Unblock));
         assert!(!actions.contains(&PersonAction::Block));
     }
 
     #[test]
     fn the_owner_also_gets_the_role_remove_and_ban() {
-        let actions = person_actions(UserId::new(), Role::Owner, &member(Role::Member), false);
+        let actions = person_actions(
+            UserId::new(),
+            Role::Owner,
+            &member(Role::Member),
+            false,
+            true,
+        );
         assert_eq!(
-            &actions[3..],
+            &actions[4..],
             [
                 PersonAction::SetRole(Role::Admin),
+                PersonAction::SetRole(Role::Moderator),
                 PersonAction::Remove,
                 PersonAction::Ban
             ]
         );
-        let admin = person_actions(UserId::new(), Role::Owner, &member(Role::Admin), false);
+        let admin = person_actions(
+            UserId::new(),
+            Role::Owner,
+            &member(Role::Admin),
+            false,
+            true,
+        );
         assert!(admin.contains(&PersonAction::SetRole(Role::Member)));
     }
 
     #[test]
     fn an_admin_can_remove_and_ban_members_but_not_other_admins_or_the_owner() {
         let me = UserId::new();
-        let on_member = person_actions(me, Role::Admin, &member(Role::Member), false);
-        assert_eq!(&on_member[3..], [PersonAction::Remove, PersonAction::Ban]);
+        let on_member = person_actions(me, Role::Admin, &member(Role::Member), false, true);
+        assert_eq!(&on_member[4..], [PersonAction::Remove, PersonAction::Ban]);
         for role in [Role::Admin, Role::Owner] {
             assert_eq!(
-                person_actions(me, Role::Admin, &member(role), false).len(),
-                3
+                person_actions(me, Role::Admin, &member(role), false, true).len(),
+                4
             );
         }
     }
@@ -266,7 +311,7 @@ mod tests {
         let me = myself.user.id;
         myself.role = Role::Owner;
         assert_eq!(
-            person_actions(me, Role::Owner, &myself, false),
+            person_actions(me, Role::Owner, &myself, false, true),
             [PersonAction::CopyUsername]
         );
     }
@@ -282,7 +327,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let t = Theme::load(false);
             let markus = member(Role::Member);
-            let actions = person_actions(UserId::new(), Role::Owner, &markus, false);
+            let actions = person_actions(UserId::new(), Role::Owner, &markus, false, true);
             let heard = self.heard.clone();
             person_menu(&markus.user, &actions).build(
                 &self.keys,
@@ -323,7 +368,9 @@ mod tests {
                 "Message",
                 "Copy username",
                 "Block",
+                "Report…",
                 "Make admin",
+                "Make moderator",
                 "Remove from the workspace",
                 "Ban"
             ]

@@ -19,6 +19,8 @@ pub struct RowActions {
     pub copy: bool,
     /// It can be forwarded (`forward.v1`).
     pub forward: bool,
+    /// Tell the moderators about it (someone else's, on a server that takes reports).
+    pub report: bool,
 }
 
 impl RowActions {
@@ -133,6 +135,7 @@ pub enum MoreAction {
     Edit,
     CopyText,
     Forward,
+    Report,
     Delete,
 }
 
@@ -142,6 +145,7 @@ pub fn more(can: &RowActions) -> Vec<MoreAction> {
         (can.edit, MoreAction::Edit),
         (can.copy, MoreAction::CopyText),
         (can.forward, MoreAction::Forward),
+        (can.report, MoreAction::Report),
         (can.delete, MoreAction::Delete),
     ]
     .into_iter()
@@ -177,6 +181,7 @@ mod tests {
             delete: true,
             copy: true,
             forward: true,
+            report: true,
         }
     }
 
@@ -253,6 +258,7 @@ mod tests {
                 MoreAction::Edit,
                 MoreAction::CopyText,
                 MoreAction::Forward,
+                MoreAction::Report,
                 MoreAction::Delete
             ]
         );

@@ -34,6 +34,7 @@ mod presence;
 mod profiles;
 mod reads;
 mod recovery_codes;
+mod reports;
 mod rings;
 pub mod scheduled;
 mod search;
