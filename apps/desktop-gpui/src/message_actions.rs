@@ -180,7 +180,10 @@ mod tests {
             ..row(me, DeliveryState::Sent, "x")
         };
         assert!(!can_edit(&copy, me));
-        assert!(can_delete(&copy, me, None), "but taken down as any");
+        assert!(
+            can_delete(&copy, me, None, RoleHere::Unknown),
+            "but taken down as any"
+        );
     }
 
     #[test]
