@@ -47,6 +47,7 @@ mod moderation;
 mod peace;
 mod person;
 mod reports;
+mod welcome_editor;
 
 /// Whose members the panel shows.
 #[derive(Clone)]
@@ -71,6 +72,8 @@ pub enum MembersEvent {
     OpenDirect(ChannelId),
     /// Open the report sheet for this (Report…, from a person's menu).
     Report(crate::report_sheet::ReportSubject),
+    /// Show the workspace's welcome page (beta slice 6).
+    OpenWelcome,
 }
 
 impl EventEmitter<MembersEvent> for MembersPanel {}
@@ -113,6 +116,9 @@ pub struct MembersPanel {
     emoji: Option<Remote<Vec<emoji::Listed>>>,
     /// The name for the next emoji added.
     emoji_name: gpui::Entity<crate::text_input::TextInput>,
+    /// Whether the server has welcome pages, and their editor for owners and admins.
+    welcome: bool,
+    welcome_editor: Option<gpui::Entity<welcome_editor::WelcomeEditor>>,
     tz: TimeZone,
     busy: bool,
     error: Option<String>,
@@ -177,6 +183,11 @@ impl MembersPanel {
             colors,
             cx,
         );
+        let welcome = client.server_has_welcome();
+        let welcome_editor = (welcome && target.my_role.may(Power::ManageSettings)).then(|| {
+            let (rt, client, ws) = (rt.clone(), client.clone(), target.workspace);
+            cx.new(|cx| welcome_editor::WelcomeEditor::new(rt, client, theme, ws, cx))
+        });
         let mut panel = MembersPanel {
             theme,
             rt,
@@ -205,6 +216,8 @@ impl MembersPanel {
             peace,
             emoji: target.my_role.manages_channels().then_some(Remote::Loading),
             emoji_name,
+            welcome,
+            welcome_editor,
             tz: TimeZone::system(),
             target,
             members: Remote::Loading,
@@ -919,6 +932,7 @@ impl MembersPanel {
             self.render_invites(cx).map(IntoElement::into_any_element),
             self.render_emoji(cx).map(IntoElement::into_any_element),
             self.render_word_filter(cx),
+            self.render_welcome(cx),
             reports_later,
             self.render_bans(cx).map(IntoElement::into_any_element),
             self.render_log(cx).map(IntoElement::into_any_element),
@@ -926,6 +940,30 @@ impl MembersPanel {
         .into_iter()
         .flatten()
         .collect()
+    }
+}
+
+impl MembersPanel {
+    /// "Welcome page": a way to it for everyone, and its editor for owners and admins
+    /// (beta slice 6).
+    fn render_welcome(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !self.welcome {
+            return None;
+        }
+        let t = self.theme;
+        Some(
+            section("Welcome page".to_owned(), &t)
+                .child(
+                    div().flex().child(
+                        button::secondary_button("open-welcome", "Show the welcome page", &t)
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(MembersEvent::OpenWelcome)),
+                            ),
+                    ),
+                )
+                .children(self.welcome_editor.clone())
+                .into_any_element(),
+        )
     }
 }
 

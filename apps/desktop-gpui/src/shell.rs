@@ -102,6 +102,7 @@ pub(crate) enum ModalKind {
     Reminders,
     WhatsNew,
     CrashReport,
+    Welcome,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -240,6 +241,8 @@ pub struct Shell {
     pub(crate) drafts: crate::drafts::DraftStore,
     /// The line under the composer when something didn't work.
     pub(crate) composer_notice: Option<crate::composer_notice::ComposerNotice>,
+    /// The workspaces whose welcome page opened by itself this run (beta slice 6).
+    pub(crate) welcome_shown: crate::welcome_page::ShownThisRun,
     /// Counts a wait under the composer down, and clears it when it's over.
     pub(crate) notice_ticker: Option<Task<()>>,
     /// Redraws while slow mode counts down or a time-out is due to end (beta slice 5b).
@@ -505,6 +508,7 @@ impl Shell {
             forum: None,
             drafts,
             composer_notice: None,
+            welcome_shown: Default::default(),
             notice_ticker: None,
             peace_ticker: None,
             lockdown_suggested: None,
@@ -1562,6 +1566,10 @@ impl Shell {
                     this.close_modal(window, cx);
                     this.open_report(subject.clone(), window, cx);
                 }
+                MembersEvent::OpenWelcome => {
+                    this.close_modal(window, cx);
+                    this.open_welcome(window, cx);
+                }
             },
         );
         self.open_modal(ModalKind::Members, panel, sub, window, cx);
@@ -1683,6 +1691,7 @@ impl Shell {
             Command::NewWorkspace => self.open_new_item(NewItem::Workspace, window, cx),
             Command::JoinWorkspace => self.open_new_item(NewItem::Join, window, cx),
             Command::Members => self.open_members(window, cx),
+            Command::WelcomePage => self.open_welcome(window, cx),
             Command::Mentions => self.open_mentions(window, cx),
             Command::Saved => self.open_saved(window, cx),
             Command::Pins => self.open_pins(window, cx),
@@ -2594,8 +2603,11 @@ impl Render for Shell {
                     (self.enlarged_share_here()).map(|tile| self.render_enlarged_share(tile, cx));
                 let stage = self.render_stage(window, cx);
                 let body = self.render_body(cx);
+                // Rules that wait for you open their page once, and close the composer.
+                self.welcome_when_due(window, cx);
                 let composer = match self
                     .render_blocked_note()
+                    .or_else(|| self.render_rules_note(cx))
                     .or_else(|| self.render_timed_out_note())
                 {
                     Some(note) => note,

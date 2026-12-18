@@ -1,5 +1,7 @@
 //! "New workspace", "Join a workspace" and "New channel" dialogs: a name (for channels,
-//! public or private, text or voice) or an invite link. On success the shell opens the result.
+//! public or private, text or voice) or an invite link. A new workspace may start from a
+//! template (beta slice 6), where the server has them. On success the shell opens the
+//! result.
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -8,7 +10,9 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use yapp_client_core::ClientHandle;
-use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, ChannelName, WorkspaceId};
+use yapp_domain::{
+    ChannelId, ChannelKind, ChannelMedium, ChannelName, WorkspaceId, WorkspaceTemplate,
+};
 
 use crate::errors;
 use crate::form;
@@ -55,6 +59,8 @@ pub struct NewItemDialog {
     private: bool,
     /// Text, voice (it also has a text chat) or a forum.
     medium: ChannelMedium,
+    /// What a new workspace starts with.
+    template: WorkspaceTemplate,
     error: Option<String>,
     busy: bool,
     focus: FocusHandle,
@@ -97,6 +103,7 @@ impl NewItemDialog {
             name,
             private: false,
             medium: ChannelMedium::Text,
+            template: WorkspaceTemplate::Blank,
             error: None,
             busy: false,
             focus: cx.focus_handle(),
@@ -124,15 +131,17 @@ impl NewItemDialog {
             ChannelKind::Public
         };
         let medium = self.medium;
+        let template = self.template;
         let job = match self.item.clone() {
             NewItem::Workspace => self.rt.spawn(async move {
-                client
-                    .create_workspace(&name)
-                    .await
-                    .map(|workspace| NewItemEvent::OpenWorkspace {
-                        workspace,
-                        landing: None,
-                    })
+                let made = match client.server_has_welcome() {
+                    true => client.create_workspace_from(&name, template).await,
+                    false => client.create_workspace(&name).await,
+                };
+                made.map(|workspace| NewItemEvent::OpenWorkspace {
+                    workspace,
+                    landing: None,
+                })
             }),
             NewItem::Join => self.rt.spawn(async move {
                 client
@@ -182,6 +191,65 @@ impl NewItemDialog {
             ChannelName::parse(text)
                 .map(|n| format!("#{}", n.as_str()))
                 .map_err(|e| errors::sentence(&e.to_string())),
+        )
+    }
+}
+
+/// A template's icon in the picker.
+fn template_icon(template: WorkspaceTemplate) -> Icon {
+    match template {
+        WorkspaceTemplate::Blank => Icon::Channel,
+        WorkspaceTemplate::Friends => Icon::Members,
+        WorkspaceTemplate::Gaming => Icon::Voice,
+        WorkspaceTemplate::Study => Icon::File,
+        WorkspaceTemplate::OpenSource => Icon::Code,
+    }
+}
+
+/// The element id of a template's card.
+fn template_id(template: WorkspaceTemplate) -> &'static str {
+    match template {
+        WorkspaceTemplate::Blank => "template-blank",
+        WorkspaceTemplate::Friends => "template-friends",
+        WorkspaceTemplate::Gaming => "template-gaming",
+        WorkspaceTemplate::Study => "template-study",
+        WorkspaceTemplate::OpenSource => "template-open-source",
+    }
+}
+
+impl NewItemDialog {
+    /// For a new workspace on a server with templates: one card per template, Blank
+    /// first and chosen until another is.
+    fn render_templates(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !matches!(self.item, NewItem::Workspace) || !self.client.server_has_welcome() {
+            return None;
+        }
+        let t = self.theme;
+        let cards = WorkspaceTemplate::ALL.into_iter().map(|kind| {
+            let template = kind.template();
+            form::choice_card(
+                template_id(kind),
+                template_icon(kind),
+                template.title,
+                template.summary.into(),
+                self.template == kind,
+                &t,
+            )
+            .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                this.template = kind;
+                cx.notify();
+            }))
+        });
+        Some(
+            div()
+                .id("workspace-template")
+                .role(Role::RadioGroup)
+                .aria_label("Start from")
+                .flex()
+                .flex_col()
+                .gap(Theme::space(1))
+                .child(div().font_weight(FontWeight::MEDIUM).child("Start from"))
+                .children(cards),
         )
     }
 }
@@ -266,6 +334,7 @@ impl Render for NewItemDialog {
             ))
             .child(form::field(field_label, &self.name, &t, window, cx))
             .children(preview)
+            .children(self.render_templates(cx))
             .when_some(audience, |d, workspace_name| {
                 let choose = |private: bool| {
                     cx.listener(move |this: &mut Self, _, _, cx| {
