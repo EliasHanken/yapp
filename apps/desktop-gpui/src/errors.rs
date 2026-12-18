@@ -29,6 +29,9 @@ pub fn user_message(e: &ClientError, server: &str) -> String {
         ClientError::InvalidInvite => {
             "This invite can't be used. It may be used up, revoked or expired.".into()
         }
+        ClientError::InvalidRecovery => "That username and recovery code don't work. Check \
+                                         both; each code works only once."
+            .into(),
         ClientError::NotAnInvite => "That doesn't look like an invite link. Paste the whole \
                                      link, or the code starting with yapp_i_."
             .into(),
@@ -127,6 +130,11 @@ mod tests {
             (
                 ClientError::InvalidInvite,
                 "This invite can't be used. It may be used up, revoked or expired.",
+            ),
+            (
+                ClientError::InvalidRecovery,
+                "That username and recovery code don't work. Check both; each code works only \
+                 once.",
             ),
             (
                 ClientError::NotAnInvite,

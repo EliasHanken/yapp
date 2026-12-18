@@ -40,6 +40,7 @@ pub mod presence;
 pub mod profiles;
 pub mod reactions;
 pub mod reading;
+pub mod recovery;
 pub mod saved;
 pub mod scheduled;
 pub mod search;

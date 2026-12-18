@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "recovery_codes_expired",
+    "message": "those recovery codes are no longer waiting to be saved"
+  }
+}

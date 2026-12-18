@@ -14,12 +14,13 @@ use url::{Host, Url};
 use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ChannelName, ClientMessageId,
     DisplayName, InviteId, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword,
-    ReactionEmoji, Role, Seq, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
+    ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, UserId, Username, WorkspaceId,
+    WorkspaceName,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, CreateInviteRequest, CreateWorkspaceInviteRequest, ErrorCode,
-    GifChange, InviteDto, LoginResponse, MemberDto, MessageDto, RegisterRequest, SessionDto,
-    UserDto,
+    GifChange, InviteDto, LoginResponse, MemberDto, MessageDto, RecoverRequest, RegisterRequest,
+    SessionDto, UserDto,
 };
 
 use crate::api::{self, Api, ApiError, Page, Token};
@@ -31,6 +32,7 @@ use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result, UploadKind};
 use crate::paths::{attachments_dir, cache_path, instance_dir};
 use crate::reads::{self, PendingReads};
+use crate::recovery_codes::RecoveryCodes;
 use crate::session::{SavedSession, SessionStorage, TokenStore};
 
 /// How to reach a server and where to keep local data.
@@ -119,6 +121,22 @@ pub struct JoinedWorkspace {
     pub workspace: WorkspaceId,
     /// The channel the link names, if it's still there and public: open it first.
     pub landing: Option<ChannelId>,
+}
+
+/// A new account, signed in, with its recovery codes to show once (none from a server
+/// that makes none).
+pub struct SignedUp {
+    pub client: ClientHandle,
+    pub recovery_codes: Option<RecoveryCodes>,
+}
+
+impl std::fmt::Debug for SignedUp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignedUp")
+            .field("user", &self.client.user().username)
+            .field("recovery_codes", &self.recovery_codes)
+            .finish()
+    }
 }
 
 /// A new invite. `link` is the secret to share; the server shows it only this once.
@@ -288,6 +306,9 @@ fn check_origin(origin: &Url) -> Result<()> {
     }
 }
 
+/// The cache preference that says this device asked the account to make recovery codes.
+const CODES_ASKED: &str = "recovery_codes_asked";
+
 fn session_storage(config: &ClientConfig) -> SessionStorage {
     let file = instance_dir(&config.data_dir, &config.server_origin).join("session.token");
     SessionStorage::new(&config.token_store, file, &config.server_origin)
@@ -339,13 +360,14 @@ impl ClientHandle {
         let resp = api::login(&http.client, &config.server_origin, username, password)
             .await
             .map_err(login_error)?;
-        Self::signed_in(config, http, resp).await
+        Self::signed_in(config, http, resp, false).await
     }
 
     /// Create an account with an invite, save its session, and start syncing. The
     /// account is created on `config`'s server; an invite link naming another server is
-    /// the caller's to follow.
-    pub async fn register(config: ClientConfig, account: NewAccount<'_>) -> Result<ClientHandle> {
+    /// the caller's to follow. Its recovery codes come with it, this once (none from a
+    /// server that makes none).
+    pub async fn register(config: ClientConfig, account: NewAccount<'_>) -> Result<SignedUp> {
         check_origin(&config.server_origin)?;
         let invite =
             yapp_protocol::invite::parse(account.invite).ok_or(ClientError::NotAnInvite)?;
@@ -361,7 +383,7 @@ impl ClientHandle {
             display_name: display_name.as_str().to_owned(),
             password: password.as_str().to_owned(),
         };
-        let resp = api::register(&http.client, &config.server_origin, &req)
+        let mut resp = api::register(&http.client, &config.server_origin, &req)
             .await
             .map_err(|e| match e {
                 ApiError::Status {
@@ -379,20 +401,62 @@ impl ClientHandle {
                 } => ClientError::InvalidAccount(message),
                 other => other.into(),
             })?;
-        Self::signed_in(config, http, resp).await
+        let codes = resp.recovery_codes.take();
+        let client = Self::signed_in(config, http, resp, codes.is_some()).await?;
+        let recovery_codes = codes.map(|c| RecoveryCodes::new(c.batch, c.recovery_codes));
+        Ok(SignedUp {
+            client,
+            recovery_codes,
+        })
     }
 
-    /// Save a new session and start syncing with it.
+    /// Set a new password with a recovery code, when the old one is forgotten, and sign
+    /// in. Every other session of the account ends. A wrong, used or unknown code and an
+    /// unknown username are all [`ClientError::InvalidRecovery`].
+    pub async fn recover(
+        config: ClientConfig,
+        username: &str,
+        recovery_code: &str,
+        new_password: &str,
+    ) -> Result<ClientHandle> {
+        check_origin(&config.server_origin)?;
+        let new = NewPassword::parse(new_password)
+            .map_err(|e| ClientError::InvalidPassword(e.to_string()))?;
+        let code = yapp_protocol::recovery::canonical(recovery_code)
+            .ok_or(ClientError::InvalidRecovery)?;
+        let http = http_client(&config)?;
+        let req = RecoverRequest {
+            username: username.trim().to_owned(),
+            recovery_code: code,
+            new_password: new.as_str().to_owned(),
+        };
+        let resp = api::recover(&http.client, &config.server_origin, &req)
+            .await
+            .map_err(|e| match e {
+                ApiError::Status {
+                    code: ErrorCode::InvalidRequest,
+                    message,
+                    ..
+                } => ClientError::InvalidPassword(message),
+                other => other.into(),
+            })?;
+        Self::signed_in(config, http, resp, false).await
+    }
+
+    /// Save a new session and start syncing with it. `codes_unsaved`: it just signed up,
+    /// and the recovery codes it was given aren't confirmed as saved yet.
     async fn signed_in(
         config: ClientConfig,
         http: api::Http,
         resp: LoginResponse,
+        codes_unsaved: bool,
     ) -> Result<ClientHandle> {
         let landing = resp.landing_channel_id;
         let saved = SavedSession {
             token: resp.token,
             user: resp.user,
             expires_at: resp.expires_at,
+            recovery_codes_unsaved: codes_unsaved,
         };
         Self::retire_previous_session(&config, &http, saved.user.id).await?;
         let handle = Self::start(&config, http, &saved)?;
@@ -473,6 +537,10 @@ impl ClientHandle {
             tokio::spawn(engine::hole_filler(shared.clone())),
             tokio::spawn(reads::read_sync_loop(shared.clone())),
         ];
+        shared.recovery_codes_unsaved.store(
+            saved.recovery_codes_unsaved,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         if let Some(call_engine) = config.call_engine.clone() {
             let share_commands = shared.calls.set_engine(call_engine.clone());
             tasks.push(tokio::spawn(crate::call::run(
@@ -533,6 +601,7 @@ impl ClientHandle {
             server_version: Default::default(),
             landing: Default::default(),
             directory_stored: Default::default(),
+            recovery_codes_unsaved: Default::default(),
             thread_catch_up: Default::default(),
             typists: Default::default(),
             interactions: Default::default(),
@@ -1418,6 +1487,104 @@ impl ClientHandle {
     }
 
     /// Change the password. Every other session is signed out; this one stays.
+    /// Ten new recovery codes; needs the password. They work, and the earlier ones end,
+    /// once [`Self::confirm_recovery_codes`] says they're saved.
+    pub async fn new_recovery_codes(&self, password: &str) -> Result<RecoveryCodes> {
+        let fresh = self
+            .shared
+            .api
+            .new_recovery_codes(password)
+            .await
+            .map_err(|e| match e {
+                ApiError::Status {
+                    code: ErrorCode::WrongPassword,
+                    ..
+                } => ClientError::WrongPassword,
+                other => other.into(),
+            })?;
+        Ok(RecoveryCodes::new(fresh.batch, fresh.recovery_codes))
+    }
+
+    /// The person saved the codes of `batch`: they work from now on, and the account's
+    /// earlier ones end. Codes that waited too long or were replaced by newer ones are
+    /// [`ClientError::RecoveryCodesExpired`].
+    pub async fn confirm_recovery_codes(&self, batch: RecoveryBatchId) -> Result<()> {
+        self.shared.api.confirm_recovery_codes(batch).await?;
+        // The server has them; the hint here is only that.
+        self.hint_codes_needed(false);
+        // Running out one day asks again.
+        if let Err(e) = self.shared.cache.set_pref(CODES_ASKED, "").await {
+            tracing::warn!(error = %e, "couldn't clear that recovery codes were asked for");
+        }
+        Ok(())
+    }
+
+    /// Whether this device already asked this account to make recovery codes: it asks
+    /// once, then leaves it to a quiet reminder in Settings (founder, 2026-12-18).
+    pub fn recovery_codes_asked(&self) -> bool {
+        self.shared
+            .cache
+            .pref(CODES_ASKED)
+            .ok()
+            .flatten()
+            .is_some_and(|v| v == "yes")
+    }
+
+    /// This device asked this account to make recovery codes.
+    pub async fn mark_recovery_codes_asked(&self) -> Result<()> {
+        self.shared.cache.set_pref(CODES_ASKED, "yes").await
+    }
+
+    /// A hint, for showing "Make your recovery codes" without waiting: this account's
+    /// codes weren't confirmed as saved when this app last knew. The server's answer is
+    /// [`Self::recovery_codes_needed`].
+    pub fn recovery_codes_unsaved(&self) -> bool {
+        self.shared
+            .recovery_codes_unsaved
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the account has no recovery codes it saved (the server counts only
+    /// confirmed ones): signed up without saving them, on this device or another, or made
+    /// before recovery codes. `None` when the server can't say (offline, or it makes
+    /// none). The hint follows the answer.
+    pub async fn recovery_codes_needed(&self) -> Option<bool> {
+        let left = self.account().await.ok()?.recovery_codes_left?;
+        let needed = left == 0;
+        self.hint_codes_needed(needed);
+        Some(needed)
+    }
+
+    /// Set the hint, here and in the saved session. Failing to save it is only logged:
+    /// the server stays the truth, and the next answer from it saves it again.
+    fn hint_codes_needed(&self, needed: bool) {
+        let was = self
+            .shared
+            .recovery_codes_unsaved
+            .swap(needed, std::sync::atomic::Ordering::Relaxed);
+        if was != needed
+            && let Err(e) = self.save_codes_hint(needed)
+        {
+            tracing::warn!(error = %e, "couldn't save whether recovery codes are needed");
+        }
+    }
+
+    /// The saved session's [`SavedSession::recovery_codes_unsaved`], if the saved session
+    /// is still this account's.
+    fn save_codes_hint(&self, needed: bool) -> Result<()> {
+        let Some(storage) = &self.shared.storage else {
+            return Ok(());
+        };
+        let Some(mut saved) = storage.load()? else {
+            return Ok(());
+        };
+        if saved.user.id != self.user().id || saved.recovery_codes_unsaved == needed {
+            return Ok(());
+        }
+        saved.recovery_codes_unsaved = needed;
+        storage.save(&saved)
+    }
+
     pub async fn change_password(&self, current: &str, new: &str) -> Result<()> {
         let new =
             NewPassword::parse(new).map_err(|e| ClientError::InvalidPassword(e.to_string()))?;

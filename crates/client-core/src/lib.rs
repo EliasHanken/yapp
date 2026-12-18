@@ -32,6 +32,7 @@ pub mod polls;
 mod presence;
 mod profiles;
 mod reads;
+mod recovery_codes;
 mod rings;
 pub mod scheduled;
 mod search;
@@ -49,13 +50,14 @@ pub use appearance::Appearance;
 pub use call::NoiseSuppression;
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, JoinedWorkspace,
-    NewAccount, SendOptions, WorkspaceInvite,
+    NewAccount, SendOptions, SignedUp, WorkspaceInvite,
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::{ClientError, UploadKind, size_text};
 pub use input_sensitivity::{InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};
 pub use notification_prefs::NotificationPrefs;
 pub use profiles::ProfileImage;
+pub use recovery_codes::RecoveryCodes;
 pub use rings::IncomingCall;
 pub use search::{MAX_REVEAL_PAGES, ParsedQuery, Revealed, SearchScope};
 pub use session::TokenStore;

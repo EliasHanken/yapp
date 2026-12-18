@@ -13,7 +13,8 @@ use uuid::Uuid;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
     CustomEmojiName, InviteId, MessageId, PollChoice, PollOptionId, Presence, ProfileImageId,
-    ReactionEmoji, Role, Seq, SessionId, Status, StickerId, StickerName, UserId, WorkspaceId,
+    ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, Status, StickerId, StickerName, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::gateway::{
     ClientFrame, Hello, PresenceEntry, ReactionChange, Ready, ServerFrame,
@@ -94,6 +95,7 @@ fn golden_login() {
             expires_at: datetime!(2026-12-20 10:00:00 UTC),
             user: user(),
             landing_channel_id: None,
+            recovery_codes: None,
         },
     );
     check(
@@ -103,6 +105,37 @@ fn golden_login() {
             expires_at: datetime!(2026-12-20 10:00:00 UTC),
             user: user(),
             landing_channel_id: Some(ChannelId::from_uuid(uid(3))),
+            recovery_codes: Some(RecoveryCodesResponse {
+                batch: RecoveryBatchId::from_uuid(uid(9)),
+                recovery_codes: vec!["yapp_r_0000-0000-0000-0001".into()],
+            }),
+        },
+    );
+    check(
+        "recover_request",
+        &RecoverRequest {
+            username: "alice".into(),
+            recovery_code: "yapp_r_0000-0000-0000-0001".into(),
+            new_password: "pw".into(),
+        },
+    );
+    check(
+        "new_recovery_codes_request",
+        &NewRecoveryCodesRequest {
+            password: "pw".into(),
+        },
+    );
+    check(
+        "recovery_codes_response",
+        &RecoveryCodesResponse {
+            batch: RecoveryBatchId::from_uuid(uid(9)),
+            recovery_codes: vec!["yapp_r_0000-0000-0000-0001".into()],
+        },
+    );
+    check(
+        "confirm_recovery_codes_request",
+        &ConfirmRecoveryCodesRequest {
+            batch: RecoveryBatchId::from_uuid(uid(9)),
         },
     );
 }
@@ -524,6 +557,15 @@ fn golden_invites_and_registration() {
         &AccountDto {
             user: user(),
             instance_admin: true,
+            recovery_codes_left: None,
+        },
+    );
+    check(
+        "account_response_onboarding",
+        &AccountDto {
+            user: user(),
+            instance_admin: false,
+            recovery_codes_left: Some(9),
         },
     );
     for (name, code, message) in [
@@ -531,6 +573,16 @@ fn golden_invites_and_registration() {
             "error_invalid_invite",
             ErrorCode::InvalidInvite,
             "invite is invalid, used or expired",
+        ),
+        (
+            "error_invalid_recovery",
+            ErrorCode::InvalidRecovery,
+            "that username and recovery code don't work",
+        ),
+        (
+            "error_recovery_codes_expired",
+            ErrorCode::RecoveryCodesExpired,
+            "those recovery codes are no longer waiting to be saved",
         ),
         (
             "error_username_taken",
@@ -567,6 +619,22 @@ fn secrets_never_appear_in_debug_output() {
         expires_at: datetime!(2026-12-20 10:00:00 UTC),
         user: user(),
         landing_channel_id: None,
+        recovery_codes: Some(RecoveryCodesResponse {
+            batch: RecoveryBatchId::from_uuid(uid(9)),
+            recovery_codes: vec!["yapp_r_LOGIN-SECRET".into()],
+        }),
+    };
+    let recover = RecoverRequest {
+        username: "alice".into(),
+        recovery_code: "yapp_r_RECOVER-SECRET".into(),
+        new_password: "recover-pw-secret".into(),
+    };
+    let renew = NewRecoveryCodesRequest {
+        password: "renew-pw-secret".into(),
+    };
+    let codes = RecoveryCodesResponse {
+        batch: RecoveryBatchId::from_uuid(uid(9)),
+        recovery_codes: vec!["yapp_r_CODES-SECRET".into()],
     };
     let register = RegisterRequest {
         invite: "yapp_i_invite-secret".into(),
@@ -592,8 +660,16 @@ fn secrets_never_appear_in_debug_output() {
     let join = JoinWorkspaceRequest {
         code: "yapp_i_join-secret".into(),
     };
-    let all = format!("{login:?} {change:?} {response:?} {register:?} {created:?} {join:?}");
+    let all = format!(
+        "{login:?} {change:?} {response:?} {register:?} {created:?} {join:?} {recover:?} \
+         {renew:?} {codes:?}"
+    );
     for secret in [
+        "LOGIN-SECRET",
+        "RECOVER-SECRET",
+        "recover-pw-secret",
+        "renew-pw-secret",
+        "CODES-SECRET",
         "hunter2-secret",
         "yapp_i_join-secret",
         "old-secret",

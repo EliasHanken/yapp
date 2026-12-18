@@ -92,6 +92,9 @@ pub(crate) struct Shared {
     pub(crate) landing: std::sync::Mutex<Option<crate::landing::Landing>>,
     /// The workspace list has been stored here since this session started.
     pub(crate) directory_stored: std::sync::atomic::AtomicBool,
+    /// The account's sign-up recovery codes weren't confirmed as saved
+    /// ([`crate::session::SavedSession::recovery_codes_unsaved`]).
+    pub(crate) recovery_codes_unsaved: std::sync::atomic::AtomicBool,
     /// Threads to catch up unopened: the one shown and those you're in.
     pub(crate) thread_catch_up: std::sync::Mutex<crate::threads::CatchUp>,
     /// Who is typing where, and when you last said you were.

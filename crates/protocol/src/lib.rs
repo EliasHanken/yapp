@@ -21,6 +21,7 @@ pub mod http;
 pub mod interactions;
 pub mod invite;
 pub mod polls;
+pub mod recovery;
 pub mod scheduled;
 pub mod share;
 pub mod strict;
