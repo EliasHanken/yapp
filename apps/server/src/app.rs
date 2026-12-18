@@ -113,7 +113,8 @@ pub struct Config {
     pub bot_limits: crate::apps::limits::Budget,
     /// How events reach bots (ADR-0016 section 6).
     pub delivery: crate::apps::delivery::DeliveryConfig,
-    /// How often scheduled messages that are due go out (#165).
+    /// How often scheduled messages that are due go out (#165), and reminders come due
+    /// (beta slice 9).
     pub scheduled_every: Duration,
     /// Tests only: holds joins of conversations' calls between their checks and the hub.
     pub call_join_pause: Option<Arc<crate::calls::JoinPause>>,
@@ -586,6 +587,12 @@ pub fn router(state: AppState) -> Router {
             post(crate::scheduled::schedule_message),
         )
         .route("/v1/scheduled", get(crate::scheduled::list_scheduled))
+        .route(
+            "/v1/channels/{id}/messages/{message_id}/reminder",
+            axum::routing::put(crate::reminders::set_reminder)
+                .delete(crate::reminders::clear_reminder),
+        )
+        .route("/v1/reminders", get(crate::reminders::list_reminders))
         .route(
             "/v1/scheduled/{id}",
             axum::routing::patch(crate::scheduled::edit_scheduled)

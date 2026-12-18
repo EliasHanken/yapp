@@ -62,6 +62,11 @@ pub const MODERATION: &str = "moderation.v1";
 /// copies. A server without it has no such endpoint.
 pub const FORWARD: &str = "forward.v1";
 
+/// Remind me (beta slice 9): `PUT`/`DELETE /v1/channels/{id}/messages/{message_id}/reminder`,
+/// `GET /v1/reminders` and the `reminders.changed` frame. A server without it has none
+/// of these.
+pub const REMINDERS: &str = "reminders.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -78,6 +83,7 @@ pub const FEATURES: &[&str] = &[
     FORUM,
     MODERATION,
     FORWARD,
+    REMINDERS,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP

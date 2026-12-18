@@ -76,6 +76,11 @@ pub fn can_forward(row: &MessageView, server_forwards: bool) -> bool {
         && (!row.body.trim().is_empty() || row.gif.is_some() || !row.attachments.is_empty())
 }
 
+/// Can you be reminded of `row`? Any message the server has and that isn't deleted.
+pub fn can_remind(row: &MessageView) -> bool {
+    is_on_server(row) && !row.deleted
+}
+
 /// May you pin in the open channel? `moderator_role` as for [`can_delete`].
 pub fn may_pin(moderator_role: Option<Role>) -> bool {
     moderator_role.is_none_or(|r| r.manages_channels())
@@ -195,6 +200,21 @@ mod tests {
             ..text.clone()
         };
         assert!(!can_forward(&gone, true));
+    }
+
+    #[test]
+    fn any_message_on_the_server_can_remind_you() {
+        let me = UserId::new();
+        assert!(can_remind(&row(UserId::new(), DeliveryState::Sent, "x")));
+        assert!(
+            !can_remind(&row(me, DeliveryState::Pending, "x")),
+            "not sent yet"
+        );
+        let gone = MessageView {
+            deleted: true,
+            ..row(me, DeliveryState::Sent, "x")
+        };
+        assert!(!can_remind(&gone));
     }
 
     #[test]

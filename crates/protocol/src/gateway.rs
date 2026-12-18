@@ -151,6 +151,11 @@ pub enum ServerFrame {
         workspace_id: WorkspaceId,
         open: u32,
     },
+    /// Your reminders changed (`reminders.v1`, beta slice 9): one was set, moved,
+    /// cleared, came due or was dropped. Read the list again (`GET /v1/reminders`).
+    /// Sent only to your own devices that speak reminders.
+    #[serde(rename = "reminders.changed")]
+    RemindersChanged,
     /// A workspace you're in gained or lost a custom emoji (M1.5): fetch its list again.
     #[serde(rename = "emoji.changed")]
     EmojiChanged { workspace_id: WorkspaceId },
@@ -320,6 +325,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "reaction.changed",
     "poll.changed",
     "scheduled.changed",
+    "reminders.changed",
     "emoji.changed",
     "stickers.changed",
     "reports.changed",

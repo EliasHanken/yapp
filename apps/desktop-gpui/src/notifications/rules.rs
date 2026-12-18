@@ -5,13 +5,15 @@
 //! The rules follow the `message` and `ring_incoming` sounds (docs/design/sounds.md):
 //! a direct or group conversation you haven't muted, a mention of you anywhere, a call
 //! ringing you. Never your own messages, those of people you blocked, anything under
-//! Do Not Disturb, or what was already there when the app connected.
+//! Do Not Disturb, or what was already there when the app connected. A reminder you set
+//! (beta slice 9) shows when it comes due, unless Do Not Disturb is on or notifications
+//! are off, even with YAPP in front: you asked for it at that time.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use yapp_client_core::NotificationPrefs;
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, MessageId, UserId};
 
 use super::text::{self, Content, Where};
 
@@ -25,6 +27,11 @@ pub const BURST: Duration = Duration::from_secs(5);
 pub enum Tag {
     Message(ChannelId),
     Call(RingId),
+    /// A reminder of yours that came due: its message, and where.
+    Reminder {
+        channel: ChannelId,
+        message: MessageId,
+    },
 }
 
 /// One call ringing you: its conversation, and when it started ringing (the server's
@@ -40,6 +47,7 @@ impl Tag {
         match self {
             Tag::Message(ch) => format!("message:{ch}"),
             Tag::Call(c) => format!("call:{}:{}", c.channel, c.since_ms),
+            Tag::Reminder { channel, message } => format!("reminder:{channel}:{message}"),
         }
     }
 
@@ -53,6 +61,13 @@ impl Tag {
                     channel: channel.parse().ok()?,
                     since_ms: since.parse().ok()?,
                 }))
+            }
+            "reminder" => {
+                let (channel, message) = rest.split_once(':')?;
+                Some(Tag::Reminder {
+                    channel: channel.parse().ok()?,
+                    message: message.parse().ok()?,
+                })
             }
             _ => None,
         }
@@ -132,6 +147,17 @@ pub struct Ring {
     pub group: Option<String>,
 }
 
+/// A reminder of yours that just came due.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DueReminder {
+    pub channel: ChannelId,
+    pub message: MessageId,
+    /// Who wrote the message, as shown.
+    pub sender: String,
+    pub at: Where,
+    pub content: Content,
+}
+
 /// What a click on a notification asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Click {
@@ -141,6 +167,11 @@ pub enum Click {
     ShowCall(RingId),
     Answer(RingId),
     Decline(RingId),
+    /// Go to the message a reminder is about.
+    Reminder {
+        channel: ChannelId,
+        message: MessageId,
+    },
 }
 
 impl Click {
@@ -160,7 +191,7 @@ pub const DECLINE: &str = "decline";
 pub fn still_current(click: Click, ringing: &[RingId]) -> Option<Click> {
     let ringing_now = |id: RingId| ringing.contains(&id);
     match click {
-        Click::Open(_) => Some(click),
+        Click::Open(_) | Click::Reminder { .. } => Some(click),
         Click::ShowCall(id) | Click::Answer(id) if !ringing_now(id) => {
             Some(Click::Open(id.channel))
         }
@@ -176,6 +207,7 @@ pub fn clicked(tag: &str, action: Option<&str>) -> Option<Click> {
         (Tag::Call(c), None) => Some(Click::ShowCall(c)),
         (Tag::Call(c), Some(ANSWER)) => Some(Click::Answer(c)),
         (Tag::Call(c), Some(DECLINE)) => Some(Click::Decline(c)),
+        (Tag::Reminder { channel, message }, None) => Some(Click::Reminder { channel, message }),
         _ => None,
     }
 }
@@ -198,6 +230,8 @@ pub struct Notices {
     ringing: BTreeSet<RingId>,
     /// Those that showed a notification.
     rings_shown: HashSet<RingId>,
+    /// Reminders whose notification may still be up, and where each is.
+    reminders_shown: HashMap<MessageId, ChannelId>,
 }
 
 impl Notices {
@@ -286,6 +320,38 @@ impl Notices {
             }));
         }
         self.ringing = ringing;
+        posts
+    }
+
+    /// Reminders that came due (`due`, each told once) and those no longer due anywhere
+    /// (`cleared`): a notification for each due one unless Do Not Disturb is on or
+    /// notifications are off (the sidebar still counts it), and
+    /// away with the cleared ones that showed.
+    pub fn reminders(
+        &mut self,
+        due: &[DueReminder],
+        cleared: &[MessageId],
+        s: &Situation,
+    ) -> Vec<Post> {
+        let mut posts: Vec<Post> = (cleared.iter())
+            .filter_map(|m| Some((*m, self.reminders_shown.remove(m)?)))
+            .map(|(message, channel)| Post::Dismiss(Tag::Reminder { channel, message }))
+            .collect();
+        if s.dnd || !s.prefs.on {
+            return posts;
+        }
+        for r in due {
+            let (title, body) = text::reminder(&r.sender, &r.at, &r.content, s.prefs.previews);
+            self.reminders_shown.insert(r.message, r.channel);
+            posts.push(Post::Show(Notice {
+                tag: Tag::Reminder {
+                    channel: r.channel,
+                    message: r.message,
+                },
+                title,
+                body,
+            }));
+        }
         posts
     }
 
@@ -900,5 +966,93 @@ mod tests {
         assert!(!Click::Decline(c).brings_back());
         assert!(Click::Answer(c).brings_back());
         assert!(Click::Open(channel(8)).brings_back());
+    }
+
+    fn due(n: u128) -> DueReminder {
+        DueReminder {
+            channel: channel(50),
+            message: MessageId::from_uuid(id(n)),
+            sender: "Bob".into(),
+            at: general().at,
+            content: Content {
+                text: "the deploy plan".into(),
+                ..Content::default()
+            },
+        }
+    }
+
+    #[test]
+    fn a_reminder_shows_even_while_you_look_but_not_under_do_not_disturb() {
+        let (mut n, _) = online();
+        let looking = Situation {
+            focused: true,
+            open: Some(channel(50)),
+            ..away()
+        };
+        let posts = n.reminders(&[due(1)], &[], &looking);
+        assert_eq!(
+            shown(&posts),
+            [(
+                "Reminder: Bob in #general (Acme)".to_owned(),
+                "the deploy plan".to_owned()
+            )]
+        );
+        let dnd = Situation {
+            dnd: true,
+            ..away()
+        };
+        assert!(n.reminders(&[due(2)], &[], &dnd).is_empty());
+    }
+
+    #[test]
+    fn with_notifications_off_a_reminder_shows_nothing() {
+        let (mut n, _) = online();
+        let mut off = away();
+        off.prefs.on = false;
+        assert!(n.reminders(&[due(1)], &[], &off).is_empty());
+    }
+
+    #[test]
+    fn a_reminder_cleared_anywhere_takes_its_notification_away() {
+        let (mut n, _) = online();
+        n.reminders(&[due(1)], &[], &away());
+        let gone = MessageId::from_uuid(id(1));
+        let posts = n.reminders(&[], &[gone, MessageId::from_uuid(id(2))], &away());
+        assert_eq!(
+            posts,
+            [Post::Dismiss(Tag::Reminder {
+                channel: channel(50),
+                message: gone
+            })],
+            "only the one that showed"
+        );
+        assert!(n.reminders(&[], &[gone], &away()).is_empty(), "once");
+    }
+
+    #[test]
+    fn a_reminder_without_previews_says_nothing_of_the_message() {
+        let (mut n, _) = online();
+        let mut quiet = away();
+        quiet.prefs.previews = false;
+        let posts = n.reminders(&[due(1)], &[], &quiet);
+        assert_eq!(shown(&posts)[0].1, "A message you asked to be reminded of");
+    }
+
+    #[test]
+    fn a_reminders_notification_opens_its_message() {
+        let tag = Tag::Reminder {
+            channel: channel(50),
+            message: MessageId::from_uuid(id(7)),
+        };
+        assert_eq!(Tag::parse(&tag.encode()), Some(tag));
+        let click = clicked(&tag.encode(), None).unwrap();
+        assert_eq!(
+            click,
+            Click::Reminder {
+                channel: channel(50),
+                message: MessageId::from_uuid(id(7))
+            }
+        );
+        assert_eq!(still_current(click, &[]), Some(click));
     }
 }

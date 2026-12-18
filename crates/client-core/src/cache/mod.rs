@@ -10,6 +10,7 @@ mod polls;
 mod prefs;
 mod read;
 mod read_state;
+mod reminders;
 mod threads;
 mod view;
 mod writer;
@@ -38,7 +39,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 27;
+const SCHEMA_VERSION: i64 = 28;
 
 /// Whether the queued message `o` (its row `m`) is first in line: in its channel's queue
 /// if it shows in the channel (not a reply only in a thread), and in its thread's queue
@@ -369,6 +370,20 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        27 => {
+            // v28: Remind me (beta slice 9): which due reminders this device has told of.
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE reminder_notices (
+                     message_id   BLOB NOT NULL,
+                     remind_at_ms INTEGER NOT NULL,
+                     PRIMARY KEY (message_id, remind_at_ms)
+                 ) STRICT;
+                 PRAGMA user_version = 28;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         26 => {

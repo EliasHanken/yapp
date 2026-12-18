@@ -9,6 +9,9 @@ pub const MAX_SCHEDULE_AHEAD: Duration = Duration::from_secs(366 * 24 * 60 * 60)
 /// How many messages one person may have waiting at once.
 pub const MAX_SCHEDULED_PER_AUTHOR: usize = 100;
 
+/// How many reminders one person may have at once, waiting or due (beta slice 9).
+pub const MAX_REMINDERS: usize = 200;
+
 /// Why a time can't be when a message goes out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SendAtError {

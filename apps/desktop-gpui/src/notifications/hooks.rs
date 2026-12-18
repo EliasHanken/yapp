@@ -6,9 +6,10 @@ use std::time::Instant;
 use gpui::Context;
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::{ConnectionState, IncomingCall};
-use yapp_domain::{ChannelId, Seq, Status};
+use yapp_domain::{ChannelId, MessageId, Seq, Status};
+use yapp_protocol::reminders::ReminderDto;
 
-use super::rules::{Arrival, Click, Place, Ring, RingId, Situation};
+use super::rules::{Arrival, Click, DueReminder, Place, Ring, RingId, Situation};
 use super::text::{Content, Where};
 use super::{deliver, rules};
 use crate::calls::person_name;
@@ -122,6 +123,44 @@ impl Shell {
         deliver(posts, &mut **cx);
     }
 
+    /// Reminders came due (`newly_due`, each told once on this device) or stopped being
+    /// due anywhere (`cleared`): notify the first, take the others' notifications away.
+    pub(crate) fn notify_reminders(
+        &mut self,
+        newly_due: &[ReminderDto],
+        cleared: &[MessageId],
+        cx: &mut Context<Self>,
+    ) {
+        if self.notifications.is_none() {
+            return;
+        }
+        let due: Vec<DueReminder> = (newly_due.iter())
+            .map(|r| {
+                let m = &r.message;
+                // A conversation the sidebar doesn't hold yet: the sender's name is enough.
+                let at = (self.notice_place(m.channel_id)).map_or(Where::Direct, |p| p.at);
+                DueReminder {
+                    channel: m.channel_id,
+                    message: m.id,
+                    sender: person_name(Some(&m.author)),
+                    at,
+                    content: Content {
+                        text: yapp_client_core::format::rendered(&m.body).text,
+                        gif: m.gif.is_some(),
+                        files: m.attachments.len(),
+                        sticker: m.attachments.iter().any(|a| a.sticker),
+                    },
+                }
+            })
+            .collect();
+        let situation = self.notice_situation();
+        let Some(notices) = self.notifications.as_mut() else {
+            return;
+        };
+        let posts = notices.reminders(&due, cleared, &situation);
+        deliver(posts, &mut **cx);
+    }
+
     /// You read `channel`: its notification goes.
     pub(crate) fn notification_read(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         let Some(notices) = self.notifications.as_mut() else {
@@ -146,6 +185,17 @@ impl Shell {
                 let client = self.client.clone();
                 let channel = ring.channel;
                 self.voice_job(async move { client.decline_call(channel).await }, cx);
+            }
+            // Its message, while you can read it there: at its place in the channel, or
+            // the channel for a reply only in a thread (opening a thread needs a window).
+            Click::Reminder { channel, message } => {
+                if self.notice_place(channel).is_some() {
+                    self.select_channel(channel, cx);
+                    let at = self.client.reminder_on(message);
+                    if let Some(seq) = at.and_then(|r| r.message.seq) {
+                        self.reveal_remote(channel, message, seq, cx);
+                    }
+                }
             }
         }
         cx.notify();

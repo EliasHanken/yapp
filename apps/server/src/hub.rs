@@ -102,6 +102,8 @@ struct Conn {
     forums: bool,
     /// Negotiated `moderation.v1`.
     moderation: bool,
+    /// Negotiated `reminders.v1`.
+    reminders: bool,
 }
 
 /// Which of a channel's connections a frame may reach.
@@ -119,6 +121,8 @@ pub enum Audience {
     ForumFollows,
     /// Only connections that negotiated `moderation.v1`: a `reports.changed`.
     Moderation,
+    /// Only connections that negotiated `reminders.v1`: `reminders.changed`.
+    Reminders,
 }
 
 impl Audience {
@@ -137,6 +141,7 @@ impl Audience {
             Audience::ThreadFollows => conn.thread_follows,
             Audience::ForumFollows => conn.thread_follows && conn.forums,
             Audience::Moderation => conn.moderation,
+            Audience::Reminders => conn.reminders,
         }
     }
 }
@@ -165,6 +170,7 @@ pub struct Registration {
     pub wants_thread_follows: bool,
     pub wants_forums: bool,
     pub wants_moderation: bool,
+    pub wants_reminders: bool,
 }
 
 struct ConnEntry {
@@ -304,6 +310,7 @@ impl Hub {
             wants_thread_follows,
             wants_forums,
             wants_moderation,
+            wants_reminders,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -317,6 +324,7 @@ impl Hub {
             thread_follows: wants_thread_follows,
             forums: wants_forums,
             moderation: wants_moderation,
+            reminders: wants_reminders,
         };
         let mut out = voice::Outbox::default();
         let mut inner = self.write();

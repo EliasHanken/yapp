@@ -1,0 +1,300 @@
+//! Remind me from the client (`reminders.v1`, beta slice 9). Setting and clearing need
+//! a connection: they go straight to the server, which keeps the reminders and brings
+//! them due at their time. Your list is held here, fetched on connecting and again
+//! whenever the server says it changed (`reminders.changed`, from any of your devices
+//! or from a reminder coming due). Each change is a [`ClientEvent::RemindersChanged`]
+//! naming the reminders that came due and that this device hasn't told of yet (kept in
+//! the cache, so a restart doesn't tell again), and those no longer due anywhere, so
+//! the app can take their notifications away. "Pick a time…" is [`form`].
+
+pub mod form;
+
+use std::collections::HashSet;
+use std::sync::Mutex;
+use std::sync::atomic::Ordering;
+
+use time::OffsetDateTime;
+use yapp_domain::{ChannelId, MessageId};
+use yapp_protocol::reminders::{ReminderDto, RemindersResponse, SetReminderRequest};
+
+use crate::api::{Api, ApiError, transport};
+use crate::client::{ClientEvent, ClientHandle};
+use crate::engine::Shared;
+use crate::error::Result;
+
+/// Your reminders as last heard, due ones first.
+#[derive(Default)]
+pub(crate) struct Reminders {
+    held: Mutex<Held>,
+    /// One read of the list at a time, so an older answer never replaces a newer one.
+    reading: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+struct Held {
+    list: Vec<ReminderDto>,
+    /// How many changes were made here (set or cleared from this device): a read of
+    /// the server's list that began before one may not have it, so it's read again.
+    changes: u64,
+}
+
+impl Reminders {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn list(&self) -> Vec<ReminderDto> {
+        self.lock().list.clone()
+    }
+
+    /// How many changes were made here so far: note it before reading the list.
+    fn changes(&self) -> u64 {
+        self.lock().changes
+    }
+
+    /// A change made here, held at once (the server's word follows as
+    /// `reminders.changed`); answers the messages no longer due.
+    fn change(&self, change: impl FnOnce(&mut Vec<ReminderDto>)) -> Vec<MessageId> {
+        let mut held = self.lock();
+        held.changes += 1;
+        let before = held.list.clone();
+        change(&mut held.list);
+        held.list.sort_by_key(order);
+        no_longer_due(&before, &held.list)
+    }
+
+    /// Hold `list`, the server's, read after `changes` changes here: answers the
+    /// messages no longer due, or `None` (and holds what it had) if a change was made
+    /// here since the read began, which it may not have: read again.
+    fn replace(&self, changes: u64, list: Vec<ReminderDto>) -> Option<Vec<MessageId>> {
+        let mut held = self.lock();
+        if held.changes != changes {
+            return None;
+        }
+        let cleared = no_longer_due(&held.list, &list);
+        held.list = list;
+        Some(cleared)
+    }
+}
+
+/// How long a told coming-due is remembered once its reminder is gone from the list:
+/// gone that long, it was cleared (or moved), not just missing from one read.
+const NOTICES_KEPT: time::Duration = time::Duration::days(30);
+
+/// Which coming-due a reminder is: its message and its time. Set again after it came
+/// due, it's a new one, told of again.
+pub(crate) type DueKey = (MessageId, i64);
+
+fn due_key(r: &ReminderDto) -> Option<DueKey> {
+    r.due_since?;
+    let ms = r.remind_at.unix_timestamp_nanos() / 1_000_000;
+    Some((r.message.id, i64::try_from(ms).unwrap_or_default()))
+}
+
+/// The messages whose reminder was due in `before` and isn't in `after`.
+fn no_longer_due(before: &[ReminderDto], after: &[ReminderDto]) -> Vec<MessageId> {
+    let due_now: HashSet<MessageId> = (after.iter())
+        .filter(|r| r.due_since.is_some())
+        .map(|r| r.message.id)
+        .collect();
+    (before.iter())
+        .filter(|r| r.due_since.is_some() && !due_now.contains(&r.message.id))
+        .map(|r| r.message.id)
+        .collect()
+}
+
+impl Shared {
+    /// Read the list from the server and say what changed.
+    pub(crate) async fn refresh_reminders(&self) -> Result<()> {
+        let _turn = self.reminders.reading.lock().await;
+        let (list, cleared) = loop {
+            let changes = self.reminders.changes();
+            let list = self.api.reminders().await?;
+            if let Some(cleared) = self.reminders.replace(changes, list.clone()) {
+                break (list, cleared);
+            }
+        };
+        let due: Vec<DueKey> = list.iter().filter_map(due_key).collect();
+        let forget_before = OffsetDateTime::now_utc() - NOTICES_KEPT;
+        let forget_before_ms = forget_before.unix_timestamp_nanos() / 1_000_000;
+        let forget_before_ms = i64::try_from(forget_before_ms).unwrap_or_default();
+        let fresh = (self.cache)
+            .claim_reminder_notices(due, forget_before_ms)
+            .await?;
+        let newly_due = (list.iter())
+            .filter(|r| due_key(r).is_some_and(|k| fresh.contains(&k)))
+            .cloned()
+            .collect();
+        let _ = self
+            .events
+            .send(ClientEvent::RemindersChanged { newly_due, cleared });
+        Ok(())
+    }
+
+    /// The server has no reminders (or this one forgot them): hold none.
+    pub(crate) fn forget_reminders(&self) {
+        let before = std::mem::take(&mut self.reminders.lock().list);
+        if !before.is_empty() {
+            let cleared = no_longer_due(&before, &[]);
+            let _ = (self.events).send(ClientEvent::RemindersChanged {
+                newly_due: Vec::new(),
+                cleared,
+            });
+        }
+    }
+}
+
+impl ClientHandle {
+    /// Whether the server keeps reminders (`reminders.v1`), as of the last connection:
+    /// offer Remind me only then.
+    pub fn server_has_reminders(&self) -> bool {
+        self.shared.server_reminders.load(Ordering::Relaxed)
+    }
+
+    /// Your reminders, due ones first (the latest first), then waiting ones (the
+    /// soonest first).
+    pub fn reminders(&self) -> Vec<ReminderDto> {
+        self.shared.reminders.list()
+    }
+
+    /// Your reminder on `message`, if you have one.
+    pub fn reminder_on(&self, message: MessageId) -> Option<ReminderDto> {
+        (self.shared.reminders.lock().list.iter())
+            .find(|r| r.message.id == message)
+            .cloned()
+    }
+
+    /// Remind you of `message` (in `channel`) at `at`, moving the reminder there is.
+    /// `only_if_no_reply`, for your own messages: only if nobody else has written after
+    /// it by then.
+    pub async fn remind_me(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        at: OffsetDateTime,
+        only_if_no_reply: bool,
+    ) -> Result<ReminderDto> {
+        let req = SetReminderRequest {
+            remind_at: at,
+            only_if_no_reply,
+        };
+        let set = self.shared.api.set_reminder(channel, message, &req).await?;
+        let cleared = self.shared.reminders.change(|list| {
+            list.retain(|r| r.message.id != message);
+            list.push(set.clone());
+        });
+        let _ = (self.shared.events).send(ClientEvent::RemindersChanged {
+            newly_due: Vec::new(),
+            cleared,
+        });
+        Ok(set)
+    }
+
+    /// Clear your reminder on `message` (in `channel`): done, or not wanted. On every
+    /// device.
+    pub async fn clear_reminder(&self, channel: ChannelId, message: MessageId) -> Result<()> {
+        self.shared.api.clear_reminder(channel, message).await?;
+        let cleared =
+            (self.shared.reminders).change(|list| list.retain(|r| r.message.id != message));
+        let _ = (self.shared.events).send(ClientEvent::RemindersChanged {
+            newly_due: Vec::new(),
+            cleared,
+        });
+        Ok(())
+    }
+}
+
+/// The list's order: due ones first, the latest first; then waiting ones, the soonest
+/// first.
+fn order(r: &ReminderDto) -> (bool, i128, MessageId) {
+    match r.due_since {
+        Some(since) => (false, -since.unix_timestamp_nanos(), r.message.id),
+        None => (true, r.remind_at.unix_timestamp_nanos(), r.message.id),
+    }
+}
+
+impl Api {
+    async fn reminders(&self) -> Result<Vec<ReminderDto>, ApiError> {
+        let r: RemindersResponse = self.get_json("/v1/reminders").await?;
+        Ok(r.reminders)
+    }
+
+    async fn set_reminder(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        req: &SetReminderRequest,
+    ) -> Result<ReminderDto, ApiError> {
+        let path = format!("/v1/channels/{channel}/messages/{message}/reminder");
+        let resp = self.send_json(reqwest::Method::PUT, &path, req).await?;
+        resp.json().await.map_err(transport)
+    }
+
+    async fn clear_reminder(&self, channel: ChannelId, message: MessageId) -> Result<(), ApiError> {
+        let path = format!("/v1/channels/{channel}/messages/{message}/reminder");
+        self.send(reqwest::Method::DELETE, &path).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use yapp_domain::{ClientMessageId, UserId};
+    use yapp_protocol::http::{MessageDto, UserDto};
+
+    use super::*;
+
+    fn reminder() -> ReminderDto {
+        ReminderDto {
+            message: MessageDto {
+                forum_post: None,
+                forwarded: None,
+                id: MessageId::new(),
+                channel_id: ChannelId::new(),
+                seq: None,
+                author: UserDto {
+                    id: UserId::new(),
+                    username: "bob".into(),
+                    display_name: "Bob".into(),
+                    avatar: None,
+                    bot: false,
+                },
+                client_message_id: ClientMessageId::new(),
+                body: "the plan".into(),
+                created_at: OffsetDateTime::UNIX_EPOCH,
+                edited_at: None,
+                deleted: false,
+                rev: 0,
+                attachments: Vec::new(),
+                reply_to: None,
+                reactions: None,
+                gif: None,
+                call: None,
+                thread_root: None,
+                thread_seq: None,
+                thread: None,
+                components: Vec::new(),
+                poll: None,
+                silent: false,
+            },
+            remind_at: OffsetDateTime::UNIX_EPOCH,
+            only_if_no_reply: false,
+            due_since: None,
+        }
+    }
+
+    #[test]
+    fn a_read_from_before_a_change_here_doesnt_undo_it() {
+        let r = Reminders::default();
+        let set = reminder();
+        // A read begins; meanwhile a reminder is set here; the read's answer, without
+        // it, comes back: it's read again, and the reminder is kept.
+        let read_began = r.changes();
+        r.change(|list| list.push(set.clone()));
+        assert_eq!(r.replace(read_began, Vec::new()), None);
+        assert_eq!(r.list(), std::slice::from_ref(&set));
+        // A read that began after it is the server's word.
+        let read_began = r.changes();
+        assert_eq!(r.replace(read_began, Vec::new()), Some(Vec::new()));
+        assert!(r.list().is_empty());
+    }
+}
