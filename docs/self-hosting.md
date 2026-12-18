@@ -227,6 +227,20 @@ the app's downloads and opens the link in the app. Set `YAPP_DOWNLOADS_URL` to w
 get the app (an https address, such as your releases page); without it the page has no
 download links.
 
+Apps send crash reports to the server they're signed in to, and only if the person agreed
+(Settings › Privacy). A report holds the app version, the system, and where in the app it
+stopped, with nothing about who sent it; the server keeps reports 90 days and takes at
+most 10 an hour and 20 a day per account, and 500 a day from everyone
+(`YAPP_MAX_CRASH_REPORTS_PER_HOUR`, `YAPP_MAX_CRASH_REPORTS_PER_DAY`). The same crash again
+from the same account that day is counted, not kept twice. Read them grouped by bug, and delete a group once it's
+fixed:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin crashes --since 7d'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin crashes --show <fingerprint>'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin crashes --delete <fingerprint>'
+```
+
 ## 7. Backups
 
 `scripts/backup.sh` writes the database (a `pg_dump`) and the data directory, with

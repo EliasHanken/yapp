@@ -65,6 +65,7 @@ pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
         Some(RateLimitKind::Voice) => "Too many mute and share changes",
         Some(RateLimitKind::Interactions) => "You're using apps too fast",
         Some(RateLimitKind::SlowMode) => "This channel is in slow mode",
+        Some(RateLimitKind::CrashReports) => "Too many crash reports for now",
         Some(RateLimitKind::Unknown) | None => "Too many attempts",
     }
 }

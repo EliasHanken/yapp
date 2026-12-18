@@ -120,6 +120,13 @@ enum Command {
             default_value_t = 10
         )]
         max_sign_ups_per_workspace_per_hour: usize,
+        /// The most crash reports one account sends in an hour (beta slice 8).
+        #[arg(long, env = "YAPP_MAX_CRASH_REPORTS_PER_HOUR", default_value_t = 10)]
+        max_crash_reports_per_hour: usize,
+        /// The most crash reports the server takes in a day from everyone together: a
+        /// bound on the disk they fill (each at most 32 KiB, kept 90 days).
+        #[arg(long, env = "YAPP_MAX_CRASH_REPORTS_PER_DAY", default_value_t = 500)]
+        max_crash_reports_per_day: usize,
     },
     /// Insert development data (applies migrations first).
     Seed {
@@ -171,6 +178,25 @@ enum AdminCommand {
         workspace: String,
         #[arg(long)]
         revoke: bool,
+    },
+    /// List the crash reports apps sent (beta slice 8), one group per bug, most recently
+    /// seen first; or show or delete one group.
+    Crashes {
+        /// Only reports from the last this long: `7d`, `24h`.
+        #[arg(long)]
+        since: Option<String>,
+        /// Only reports from this app version.
+        #[arg(long)]
+        version: Option<String>,
+        /// Only `panic` or `native` reports.
+        #[arg(long)]
+        kind: Option<String>,
+        /// Print this group's newest report in full (JSON).
+        #[arg(long, conflicts_with = "delete")]
+        show: Option<String>,
+        /// Delete every report in this group (a fixed bug).
+        #[arg(long)]
+        delete: Option<String>,
     },
     /// Create an invite and print its link.
     Invite {
@@ -229,6 +255,8 @@ async fn main() -> anyhow::Result<()> {
             workspace_sign_up,
             max_sign_ups_per_hour,
             max_sign_ups_per_workspace_per_hour,
+            max_crash_reports_per_hour,
+            max_crash_reports_per_day,
         } => {
             if dev_webhooks {
                 tracing::warn!(
@@ -321,6 +349,11 @@ async fn main() -> anyhow::Result<()> {
                 workspace_sign_up,
                 workspace_sign_ups_per_hour: max_sign_ups_per_hour,
                 sign_ups_per_workspace_per_hour: max_sign_ups_per_workspace_per_hour,
+                crash_reports_per_user: (
+                    max_crash_reports_per_hour,
+                    std::time::Duration::from_secs(60 * 60),
+                ),
+                crash_reports_per_day: max_crash_reports_per_day,
                 delivery: yapp_server::apps::delivery::DeliveryConfig {
                     development: dev_webhooks,
                     ..Default::default()
@@ -425,6 +458,51 @@ async fn main() -> anyhow::Result<()> {
                     .map(|w| format!(", joins {w}"))
                     .unwrap_or_default()
             );
+            Ok(())
+        }
+        Command::Admin {
+            command:
+                AdminCommand::Crashes {
+                    since,
+                    version,
+                    kind,
+                    show,
+                    delete,
+                },
+        } => {
+            use yapp_server::crash_reports;
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            if let Some(fingerprint) = delete {
+                let n = crash_reports::delete_group(&pool, &fingerprint).await?;
+                println!("deleted {n} report(s) in {fingerprint}");
+                return Ok(());
+            }
+            let filter = crash_reports::CrashFilter {
+                since: since
+                    .as_deref()
+                    .map(crash_reports::parse_age)
+                    .transpose()
+                    .map_err(anyhow::Error::msg)?
+                    .map(|age| time::OffsetDateTime::now_utc() - age),
+                version,
+                kind: kind
+                    .as_deref()
+                    .map(crash_reports::parse_kind)
+                    .transpose()
+                    .map_err(anyhow::Error::msg)?,
+            };
+            let groups = crash_reports::groups(&pool, &filter).await?;
+            match show {
+                Some(fingerprint) => {
+                    let group = groups
+                        .iter()
+                        .find(|g| g.fingerprint == fingerprint)
+                        .with_context(|| format!("no reports in {fingerprint}"))?;
+                    print!("{}", crash_reports::show(&group.latest));
+                }
+                None => print!("{}", crash_reports::describe(&groups)),
+            }
             Ok(())
         }
         Command::Admin {

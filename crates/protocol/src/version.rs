@@ -83,6 +83,10 @@ pub const READ_UNREAD: &str = "read.unread.v1";
 /// without it has no such endpoint, and an app without it isn't answered there.
 pub const ACCOUNT: &str = "account.v1";
 
+/// Crash reports (beta slice 8, docs/plans/2026-12-18-beta-slice8.md):
+/// `POST /v1/crash-reports`. An app sends a report only to a server that lists it.
+pub const CRASH_REPORTS: &str = "crash_reports.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -103,6 +107,7 @@ pub const FEATURES: &[&str] = &[
     MUTE_TIMED,
     READ_UNREAD,
     ACCOUNT,
+    CRASH_REPORTS,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP

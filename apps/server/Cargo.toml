@@ -15,6 +15,7 @@ testing = []
 [dependencies]
 yapp-domain = { path = "../../crates/domain" }
 yapp-protocol = { path = "../../crates/protocol" }
+yapp-crash = { path = "../../crates/crash" }
 yapp-app-manifest = { path = "../../crates/app-manifest" }
 anyhow = "1"
 argon2 = "0.6"
