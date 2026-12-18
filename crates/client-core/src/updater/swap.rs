@@ -20,6 +20,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use yapp_updater::Platform;
+
 /// What kind of install the running app is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallKind {
@@ -173,6 +175,31 @@ impl Install {
         std::iter::once(self.beside(suffix))
             .chain((1..SPARE_NAMES).map(|n| self.beside(&format!("{suffix}-{n}"))))
             .collect()
+    }
+}
+
+/// The install the app runs from, on `platform`, given its executable `exe` and (Linux)
+/// the `APPIMAGE` it was started from. `None` when it isn't one that can update itself:
+/// a build folder, or a Linux app not run from an AppImage.
+pub fn install_of(platform: Platform, exe: &Path, appimage: Option<&Path>) -> Option<Install> {
+    match platform {
+        Platform::MacosAarch64 => exe
+            .ancestors()
+            .find(|p| p.extension().is_some_and(|e| e == "app"))
+            .map(|app| Install::new(InstallKind::MacBundle, app.to_owned())),
+        Platform::WindowsX86_64 => Some(Install::new(InstallKind::WindowsExe, exe.to_owned())),
+        Platform::LinuxX86_64 => {
+            appimage.map(|a| Install::new(InstallKind::LinuxAppImage, a.to_owned()))
+        }
+    }
+}
+
+impl Install {
+    /// The install this process runs from ([`install_of`]).
+    pub fn of_this_process() -> Option<Install> {
+        let exe = std::env::current_exe().ok()?;
+        let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+        install_of(Platform::this()?, &exe, appimage.as_deref())
     }
 }
 

@@ -122,6 +122,7 @@ mod toasting;
 mod typing;
 mod ui;
 mod unread;
+mod updates;
 mod user_card;
 mod views;
 mod voice;
@@ -198,6 +199,10 @@ fn main() {
         call_controls::bind_keys(cx);
         message_row::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
+        match bridge::data_dir() {
+            Ok(dir) => updates::start(&handle, &dir, cx),
+            Err(e) => log::warn!("updates are off: {e}"),
+        }
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         cx.open_window(
             WindowOptions {

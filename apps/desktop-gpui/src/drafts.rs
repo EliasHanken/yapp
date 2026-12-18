@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::Context;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use yapp_client_core::ClientHandle;
 use yapp_client_core::cache::Timeline;
 use yapp_domain::ChannelId;
@@ -22,16 +22,29 @@ const SAVE_AFTER: Duration = Duration::from_secs(1);
 /// save lands, and saves reach the cache one at a time in the order they were made.
 pub(crate) struct DraftStore {
     known: HashMap<Timeline, String>,
-    saves: mpsc::UnboundedSender<(Timeline, String)>,
+    saves: mpsc::UnboundedSender<Save>,
+}
+
+enum Save {
+    Draft(Timeline, String),
+    /// Answered once every save before it has landed.
+    Flush(oneshot::Sender<()>),
 }
 
 impl DraftStore {
     pub(crate) fn new(rt: &tokio::runtime::Handle, client: ClientHandle) -> Self {
-        let (saves, mut queue) = mpsc::unbounded_channel::<(Timeline, String)>();
+        let (saves, mut queue) = mpsc::unbounded_channel::<Save>();
         rt.spawn(async move {
-            while let Some((timeline, text)) = queue.recv().await {
-                if let Err(e) = client.save_draft(timeline, &text).await {
-                    log::warn!("saving a draft: {e}");
+            while let Some(save) = queue.recv().await {
+                match save {
+                    Save::Draft(timeline, text) => {
+                        if let Err(e) = client.save_draft(timeline, &text).await {
+                            log::warn!("saving a draft: {e}");
+                        }
+                    }
+                    Save::Flush(done) => {
+                        let _ = done.send(());
+                    }
                 }
             }
         });
@@ -56,7 +69,14 @@ impl DraftStore {
             return;
         }
         self.known.insert(timeline, text.clone());
-        let _ = self.saves.send((timeline, text));
+        let _ = self.saves.send(Save::Draft(timeline, text));
+    }
+
+    /// Resolves once every draft put so far is saved (before a restart).
+    pub(crate) fn flush(&self) -> oneshot::Receiver<()> {
+        let (done, landed) = oneshot::channel();
+        let _ = self.saves.send(Save::Flush(done));
+        landed
     }
 }
 
@@ -163,9 +183,87 @@ impl Shell {
         }
     }
 
+    /// Save what's typed in the composers now, without waiting for a pause in typing
+    /// (before a restart).
+    pub(crate) fn keep_drafts_now(&mut self, cx: &mut Context<Self>) {
+        if let Some(timeline) = self.timeline_of(ComposeTarget::Channel) {
+            self.composer.draft_save = None;
+            let typed = self.composer.draft_text(cx);
+            self.drafts.put(timeline, typed);
+        }
+        self.keep_thread_draft(cx);
+    }
+
     /// `timeline`'s draft was sent after you left it: forget the text saved for it, so
     /// it isn't brought back.
     pub(crate) fn forget_draft(&mut self, timeline: Timeline) {
         self.drafts.put(timeline, String::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use yapp_client_core::cache::Cache;
+    use yapp_domain::{ChannelKind, Role, Seq, UserId, WorkspaceId};
+    use yapp_protocol::http::{ChannelDto, WorkspaceDto};
+
+    use super::*;
+
+    /// A cache at `path` that knows `channel` (drafts are kept on cached channels).
+    async fn cache_with(path: &std::path::Path, channel: ChannelId) {
+        let cache = Cache::open(path).unwrap();
+        let ws = WorkspaceId::new();
+        cache
+            .upsert_directory(
+                vec![WorkspaceDto {
+                    id: ws,
+                    name: "W".into(),
+                    role: Role::Member,
+                    sign_up_allowed: false,
+                    channels: vec![ChannelDto {
+                        id: channel,
+                        workspace_id: ws,
+                        name: "general".into(),
+                        kind: ChannelKind::Public,
+                        medium: Default::default(),
+                        latest_seq: Seq::ZERO,
+                        last_read_seq: Seq::ZERO,
+                        topic: String::new(),
+                        muted: false,
+                    }],
+                }],
+                vec![],
+            )
+            .await
+            .unwrap();
+        cache.close().await;
+    }
+
+    #[test]
+    fn the_draft_survives_the_restart() {
+        // One thread: the saves run only while the test waits on something, so a flush
+        // that answered early would be caught.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache.db");
+        let me = UserId::new();
+        let id = ChannelId::new();
+        let channel = Timeline::Channel(id);
+        rt.block_on(cache_with(&cache, id));
+
+        let client = rt.block_on(ClientHandle::open_offline(&cache, me)).unwrap();
+        let mut drafts = DraftStore::new(rt.handle(), client);
+        drafts.put(channel, "half a thought".to_owned());
+        // "Restart to update" waits for this before quitting.
+        rt.block_on(drafts.flush()).unwrap();
+
+        // What the restarted app reads, without running anything of this one.
+        assert_eq!(
+            Cache::open(&cache).unwrap().draft(channel).unwrap(),
+            "half a thought"
+        );
     }
 }

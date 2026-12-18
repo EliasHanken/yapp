@@ -152,6 +152,8 @@ pub enum SettingsEvent {
     SignOut,
     /// Ask this before doing it (the shell shows the question).
     Confirm(Confirmation),
+    /// Restart into the update that's in place (the shell keeps the drafts first).
+    RestartToUpdate,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
@@ -195,6 +197,8 @@ pub struct SettingsPanel {
     profile: Entity<ProfileEditor>,
     /// The open workspace's apps; `None` unless you own or administer it.
     apps: Option<Entity<apps::AppsPage>>,
+    /// The app's updater, for About (none in tests).
+    updates: Option<Entity<crate::updates::Updates>>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
@@ -261,6 +265,7 @@ impl SettingsPanel {
         let confirm = cx.new(|cx| TextInput::new("Repeat the new password", colors, cx).masked());
         let profile =
             cx.new(|cx| ProfileEditor::new(rt.clone(), client.clone(), theme, window, cx));
+        let updates = crate::updates::updates(cx);
         let mut subs = vec![cx.subscribe(&profile, |_, _, _: &Dismiss, cx| {
             cx.emit(SettingsEvent::Dismiss)
         })];
@@ -273,6 +278,9 @@ impl SettingsPanel {
             subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| {
                 cx.emit(SettingsEvent::Dismiss)
             }));
+        }
+        if let Some(updates) = &updates {
+            subs.push(cx.observe(updates, |_, _, cx| cx.notify()));
         }
         // Owners and admins manage apps, as they do channels (the server checks again).
         let apps = workspace
@@ -318,6 +326,7 @@ impl SettingsPanel {
             profile,
             apps,
             focus: cx.focus_handle(),
+            updates,
             _subs: subs,
             _tasks: Vec::new(),
         };
@@ -913,6 +922,9 @@ impl SettingsPanel {
                     )
                 },
             )
+            .when(tab == SettingsTab::About && crate::updates::dot(cx), |d| {
+                d.child(crate::updates::quiet_dot(&t))
+            })
     }
 
     /// The menu down the left, in sections, with who you are and Sign out at the bottom.
@@ -1006,7 +1018,7 @@ impl Render for SettingsPanel {
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
             SettingsTab::Notifications => self.render_notifications(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits(cx).into_any_element(),
-            SettingsTab::About => self.render_about().into_any_element(),
+            SettingsTab::About => self.render_about(cx).into_any_element(),
             SettingsTab::Apps => match &self.apps {
                 Some(apps) => apps.clone().into_any_element(),
                 None => div().into_any_element(),

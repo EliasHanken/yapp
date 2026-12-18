@@ -278,7 +278,19 @@ beta plan's.
        (`ManualReason::LeftoverInTheWay`).
      - `can_swap` is asked before downloading, so an app that can't update itself
        fetches nothing.
-6. **The UI** (desktop).
+6. **The UI** (desktop; built 2026-12-17: `client-core/src/updater/service.rs` runs the
+   checks and says an `UpdateStatus`, `apps/desktop-gpui/src/updates.rs` shows it).
+   - The updater runs for the whole app, not per account. A build without
+     `YAPP_UPDATE_SOURCE` and `YAPP_UPDATE_KEY` compiled in says "This build doesn't
+     check for updates." The first check is a minute after start, then on the schedule.
+   - The channel is kept in the data folder (`updates/channel`); a pre-release starts on
+     beta. Switching checks the new channel at once.
+   - Every state has its line and at most one action (Check now, Restart to update,
+     Download); only a check that worked says "up to date"
+     (`only_a_check_that_worked_says_up_to_date`).
+   - "Restart to update" saves every composer's draft and waits for the saves, then a
+     shell waits for this process to end and opens the new app (Windows starts the new
+     exe at once). The download page is a constant (*to decide: a site of our own*).
    - Settings → About: the channel picker, "Check now", and the state (up to date,
      downloading, "Restart to update", "update information expired").
    - The quiet dot.

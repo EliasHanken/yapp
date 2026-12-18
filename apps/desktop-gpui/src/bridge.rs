@@ -42,19 +42,23 @@ pub fn source_from_env() -> Result<Source, String> {
     }
     let server = std::env::var("YAPP_SERVER").unwrap_or_else(|_| "http://127.0.0.1:7171".into());
     let server = Url::parse(&server).map_err(|e| format!("YAPP_SERVER: {e}"))?;
-    let data_dir = match std::env::var_os("YAPP_DATA_DIR") {
-        Some(d) => PathBuf::from(d),
-        None => dirs::data_dir()
-            .ok_or("no platform data directory; set YAPP_DATA_DIR")?
-            .join("yapp"),
-    };
-    let mut config = ClientConfig::new(server, data_dir);
+    let mut config = ClientConfig::new(server, data_dir()?);
     config.client_name = "YAPP desktop".into();
     config.token_store = token_store();
     // Voice audio through the microphone and speakers (M2a slice 3a): client-core
     // connects it while this device holds a voice seat.
     config.call_engine = Some(Arc::new(LiveKitEngine::devices()));
     Ok(Source::Live { config })
+}
+
+/// Where this device keeps the app's data: `YAPP_DATA_DIR`, else the platform's.
+pub fn data_dir() -> Result<PathBuf, String> {
+    match std::env::var_os("YAPP_DATA_DIR") {
+        Some(d) => Ok(PathBuf::from(d)),
+        None => dirs::data_dir()
+            .map(|d| d.join("yapp"))
+            .ok_or_else(|| "no platform data directory; set YAPP_DATA_DIR".to_owned()),
+    }
 }
 
 /// The OS keychain unless `YAPP_TOKEN_STORE=file`. Without a usable keychain (e.g. no

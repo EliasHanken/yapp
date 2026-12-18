@@ -13,7 +13,14 @@
 //! //! made from different addresses. Bodies are capped, and a check that fails returns at
 //! once or at its timeout; when to try again is [`yapp_updater::Schedule`]'s.
 
+mod service;
 pub mod swap;
+
+pub use service::{
+    Failure, ManualWhy, Pause, UpdateStatus, Updater, UpdaterConfig, default_channel,
+    this_build_source,
+};
+pub use yapp_updater::{Channel, Platform, Version};
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -21,8 +28,8 @@ use std::time::Duration;
 
 use tokio::io::AsyncWriteExt as _;
 use yapp_updater::{
-    Channel, DownloadCheck, DownloadError, Manifest, ManifestError, Platform, Serials, TrustedKeys,
-    Update, UpdateSource, Version, verify,
+    DownloadCheck, DownloadError, Manifest, ManifestError, Serials, TrustedKeys, Update,
+    UpdateSource, verify,
 };
 
 use crate::error::ClientError;

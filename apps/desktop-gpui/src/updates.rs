@@ -1,0 +1,629 @@
+//! Updates in the desktop app (beta slice 3, step 6; ADR-0018): the updater runs for the
+//! whole app (not per account), Settings › About shows its state with the channel and
+//! "Check now", and a quiet dot on the settings button says an update waits for you.
+//! "Restart to update" never interrupts a call or a share, and keeps your drafts.
+
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use yapp_client_core::call::{CallState, ScreenShare};
+use yapp_client_core::updater::swap::{
+    CodeRequirement, Install, InstallKind, ManualReason, RealSystem,
+};
+use yapp_client_core::updater::{
+    Channel, Failure, ManualWhy, Pause, Platform, UpdateCheckConfig, UpdateStatus, Updater,
+    UpdaterConfig, Version, this_build_source,
+};
+
+use crate::theme::Theme;
+
+/// Where a person downloads YAPP by hand (*to decide: a site of our own*).
+pub(crate) const DOWNLOAD_PAGE: &str = "https://github.com/EliasHanken/yapp/releases";
+
+/// The first check, a little after start so it doesn't compete with signing in.
+const FIRST_CHECK: Duration = Duration::from_secs(60);
+
+/// What About offers next to the state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UpdateAction {
+    CheckNow,
+    Restart,
+    Download,
+}
+
+/// What About says about updates, and the one thing it offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UpdateLine {
+    pub text: String,
+    pub action: Option<UpdateAction>,
+}
+
+fn line(text: impl Into<String>, action: Option<UpdateAction>) -> UpdateLine {
+    UpdateLine {
+        text: text.into(),
+        action,
+    }
+}
+
+/// The line for `status`. Only [`UpdateStatus::UpToDate`] says "up to date": a check
+/// that failed or was refused says so.
+pub(crate) fn update_line(status: &UpdateStatus) -> UpdateLine {
+    use UpdateAction::{CheckNow, Download, Restart};
+    let later = "YAPP will try again later.";
+    match status {
+        UpdateStatus::NotChecked => line("Not checked yet.", Some(CheckNow)),
+        UpdateStatus::Checking => line("Checking for updates…", None),
+        UpdateStatus::UpToDate => line("YAPP is up to date.", Some(CheckNow)),
+        UpdateStatus::Downloading(v) => line(format!("Downloading version {v}…"), None),
+        UpdateStatus::ReadyToRestart(v) => line(
+            format!("Version {v} is ready. Restart YAPP to use it."),
+            Some(Restart),
+        ),
+        UpdateStatus::Manual { version, why } => line(manual_text(version, why), Some(Download)),
+        UpdateStatus::Paused(Pause::WrongClock) => line(
+            "Updates are paused: your computer's clock looks wrong. Fix the date and time \
+             to get updates.",
+            Some(CheckNow),
+        ),
+        UpdateStatus::Paused(Pause::DamagedSerials) => line(
+            "Updates are paused: YAPP's record of past updates can't be read. Download \
+             YAPP again to fix it.",
+            Some(Download),
+        ),
+        UpdateStatus::CantRun(why) => {
+            line(format!("Updates can't run in this build: {why}."), None)
+        }
+        UpdateStatus::Failed(failure) => match failure {
+            Failure::Unreachable => line(
+                format!("Couldn't reach the update server. {later}"),
+                Some(CheckNow),
+            ),
+            Failure::Changing => line(
+                "A new version was being published. YAPP will check again shortly.",
+                Some(CheckNow),
+            ),
+            Failure::Expired => line(
+                format!("The update information has expired. {later}"),
+                Some(CheckNow),
+            ),
+            Failure::Refused => line(
+                format!(
+                    "The update information didn't check out, so nothing was installed. {later}"
+                ),
+                Some(CheckNow),
+            ),
+            Failure::Download => line(
+                format!("The download failed, so nothing was installed. {later}"),
+                Some(CheckNow),
+            ),
+            Failure::Disk => line(
+                format!("YAPP couldn't write to disk, so nothing was installed. {later}"),
+                Some(CheckNow),
+            ),
+            Failure::Install => line(
+                format!("The update couldn't be put in place; this version still works. {later}"),
+                Some(CheckNow),
+            ),
+            Failure::Stranded(old_app) => line(
+                format!(
+                    "The update failed, and the previous app is at {}. Download YAPP again \
+                     to fix it.",
+                    old_app.display()
+                ),
+                Some(Download),
+            ),
+        },
+    }
+}
+
+fn manual_text(version: &Version, why: &ManualWhy) -> String {
+    let download = "Download it to update.";
+    match why {
+        ManualWhy::TooOld => {
+            format!("Version {version} is out and needs a fresh install. {download}")
+        }
+        ManualWhy::Swap(ManualReason::Translocated) => format!(
+            "Version {version} is out. Move YAPP to your Applications folder so it can update \
+             itself, or download it."
+        ),
+        ManualWhy::Swap(ManualReason::ReadOnly) => format!(
+            "Version {version} is out, but YAPP can't update itself in the folder it's in. \
+             {download}"
+        ),
+        ManualWhy::Swap(ManualReason::NotInstalled) => format!(
+            "Version {version} is out, but this copy of YAPP can't update itself. {download}"
+        ),
+        ManualWhy::Swap(ManualReason::UnsignedBuild) => format!(
+            "Version {version} is out. This is an unsigned build, which doesn't update \
+             itself. {download}"
+        ),
+        ManualWhy::Swap(ManualReason::LeftoverInTheWay) => format!(
+            "Version {version} is out, but files from earlier updates are in the way. \
+             {download}"
+        ),
+    }
+}
+
+/// The line for a build that has no update source compiled in (a dev build).
+pub(crate) fn no_updates_line() -> UpdateLine {
+    line("This build doesn't check for updates.", None)
+}
+
+/// "Unsigned build" on macOS when this build doesn't require our team's signature of
+/// its updates (and so doesn't update itself).
+pub(crate) fn signing_note(
+    platform: Option<Platform>,
+    required: &CodeRequirement,
+) -> Option<&'static str> {
+    (platform == Some(Platform::MacosAarch64) && !required.is_ours()).then_some("unsigned build")
+}
+
+/// Why "Restart to update" waits, if it does: never in the middle of a call or a share.
+pub(crate) fn restart_blocked(call: CallState, share: &ScreenShare) -> Option<&'static str> {
+    if share.target().is_some() {
+        return Some("Restart once you stop sharing your screen.");
+    }
+    (call != CallState::Idle).then_some("Restart once you leave the call.")
+}
+
+/// Whether the settings button wears the quiet dot: an update waits for you.
+pub(crate) fn shows_dot(status: &UpdateStatus) -> bool {
+    matches!(
+        status,
+        UpdateStatus::ReadyToRestart(_) | UpdateStatus::Manual { .. }
+    )
+}
+
+/// How to start the new app once this one (process `pid`) has quit: a shell (PowerShell
+/// on Windows) waits for the old process to end, then opens the new app.
+pub(crate) fn relaunch(install: &Install, pid: u32) -> Command {
+    let wait_then = |open: &str| {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(format!(
+                "while kill -0 \"$0\" 2>/dev/null; do sleep 0.2; done; exec {open} \"$1\""
+            ))
+            .arg(pid.to_string())
+            .arg(install.app());
+        cmd
+    };
+    match install.kind() {
+        InstallKind::MacBundle => wait_then("/usr/bin/open"),
+        InstallKind::LinuxAppImage => wait_then(""),
+        InstallKind::WindowsExe => {
+            // Windows' own PowerShell waits for this process, so two never share the
+            // cache and session (*to verify on the beta's Windows versions*).
+            let app = install.app().to_string_lossy().replace('\'', "''");
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command"])
+                .arg(format!(
+                    "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
+                 Start-Process -FilePath '{app}'"
+                ));
+            cmd
+        }
+    }
+}
+
+/// The app's updater and what it last said.
+pub(crate) struct Updates {
+    updater: Option<Updater>,
+    install: Option<Install>,
+    status: UpdateStatus,
+    /// A restart is under way: further clicks do nothing.
+    restarting: bool,
+    /// Why the last "Restart to update" didn't restart.
+    restart_error: Option<String>,
+    _watch: Option<Task<()>>,
+}
+
+struct AppUpdates(Entity<Updates>);
+
+impl Global for AppUpdates {}
+
+impl Updates {
+    #[cfg(test)]
+    pub fn without_updater() -> Updates {
+        Updates {
+            updater: None,
+            install: None,
+            status: UpdateStatus::NotChecked,
+            restarting: false,
+            restart_error: None,
+            _watch: None,
+        }
+    }
+
+    pub fn line(&self) -> UpdateLine {
+        match self.updater {
+            Some(_) => update_line(&self.status),
+            None => no_updates_line(),
+        }
+    }
+
+    pub fn status(&self) -> &UpdateStatus {
+        &self.status
+    }
+
+    /// The channel followed, as the updater keeps it; none when there's no updater
+    /// running (a build without updates, or one that can't run).
+    pub fn channel(&self) -> Option<Channel> {
+        match (&self.updater, &self.status) {
+            (_, UpdateStatus::CantRun(_)) | (None, _) => None,
+            (Some(u), _) => Some(u.channel()),
+        }
+    }
+
+    pub fn check_now(&mut self) {
+        if let Some(u) = &self.updater {
+            u.check_now();
+        }
+    }
+
+    /// Ask the updater to follow `channel`; About shows it once the updater has it.
+    pub fn set_channel(&mut self, channel: Channel) {
+        if let Some(u) = &self.updater {
+            u.set_channel(channel);
+        }
+    }
+
+    pub fn restart_error(&self) -> Option<&str> {
+        self.restart_error.as_deref()
+    }
+
+    /// Claim the restart: false if one is already under way.
+    pub fn begin_restart(&mut self) -> bool {
+        !std::mem::replace(&mut self.restarting, true)
+    }
+
+    /// The restart didn't happen, for `why`: say so, and let it be tried again.
+    pub fn restart_failed(&mut self, why: String) {
+        self.restarting = false;
+        self.restart_error = Some(why);
+    }
+
+    /// Start the new app after this one quits, then quit. A failure is kept for About.
+    pub fn restart(&mut self, cx: &mut Context<Self>) {
+        let Some(install) = &self.install else {
+            self.restart_failed(
+                "YAPP doesn't know where it's installed. Quit and open it again.".into(),
+            );
+            cx.notify();
+            return;
+        };
+        match relaunch(install, std::process::id()).spawn() {
+            Ok(_) => cx.quit(),
+            Err(e) => {
+                log::warn!("restarting for the update: {e}");
+                self.restart_failed(format!(
+                    "YAPP couldn't restart itself: {e}. Quit and open it again."
+                ));
+                cx.notify();
+            }
+        }
+    }
+}
+
+/// Start the updater for the whole app, on `rt`, keeping its files under `data_dir`.
+/// A build without an update source gets an `Updates` that says so.
+pub(crate) fn start(rt: &tokio::runtime::Handle, data_dir: &Path, cx: &mut App) {
+    let install = Install::of_this_process();
+    let updater = this_build_source()
+        .zip(Platform::this())
+        .map(|((source, keys), platform)| {
+            let system = match &install {
+                // Made now, before any swap, so it knows which file the running app is.
+                Some(i) => RealSystem::for_this_process(i),
+                None => RealSystem::default(),
+            };
+            Updater::start(
+                rt,
+                UpdaterConfig {
+                    check: UpdateCheckConfig {
+                        source,
+                        keys,
+                        app_version: Version::parse(env!("CARGO_PKG_VERSION"))
+                            .unwrap_or_else(|_| Version::new(0, 0, 0)),
+                        timeout: Duration::from_secs(30),
+                        extra_root_certs: Vec::new(),
+                    },
+                    platform,
+                    install: install.clone(),
+                    system: Arc::new(system),
+                    state_dir: data_dir.join("updates"),
+                    first_check: Some(FIRST_CHECK),
+                },
+            )
+        });
+    let entity = cx.new(|cx| {
+        let watch = updater.as_ref().map(|u| {
+            let mut changes = u.subscribe();
+            cx.spawn(async move |this, cx| {
+                while changes.changed().await.is_ok() {
+                    let status = changes.borrow_and_update().clone();
+                    let updated = this.update(cx, |this: &mut Updates, cx| {
+                        this.status = status;
+                        cx.notify();
+                    });
+                    if updated.is_err() {
+                        return;
+                    }
+                }
+            })
+        });
+        Updates {
+            status: updater
+                .as_ref()
+                .map_or(UpdateStatus::NotChecked, Updater::status),
+            updater,
+            install,
+            restarting: false,
+            restart_error: None,
+            _watch: watch,
+        }
+    });
+    cx.set_global(AppUpdates(entity));
+}
+
+/// The app's updates, once [`start`]ed.
+pub(crate) fn updates(cx: &App) -> Option<Entity<Updates>> {
+    cx.try_global::<AppUpdates>().map(|u| u.0.clone())
+}
+
+/// The quiet dot: small, in the accent colour, and named for assistive technology.
+pub(crate) fn quiet_dot(t: &Theme) -> gpui::Div {
+    use gpui::{Styled as _, div, px};
+    div()
+        .size(px(7.0))
+        .flex_none()
+        .rounded_full()
+        .bg(t.colors.accent)
+}
+
+/// Whether the settings button wears the quiet dot now.
+pub(crate) fn dot(cx: &App) -> bool {
+    updates(cx).is_some_and(|u| shows_dot(u.read(cx).status()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use yapp_client_core::call::{ShareStop, ShareTarget};
+
+    use super::*;
+
+    fn v(text: &str) -> Version {
+        text.parse().unwrap()
+    }
+
+    /// Every state, refusals included.
+    fn every_status() -> Vec<UpdateStatus> {
+        let mut all = vec![
+            UpdateStatus::NotChecked,
+            UpdateStatus::Checking,
+            UpdateStatus::UpToDate,
+            UpdateStatus::Downloading(v("1.4.0")),
+            UpdateStatus::ReadyToRestart(v("1.4.0")),
+            UpdateStatus::Paused(Pause::WrongClock),
+            UpdateStatus::Paused(Pause::DamagedSerials),
+            UpdateStatus::Manual {
+                version: v("1.4.0"),
+                why: ManualWhy::TooOld,
+            },
+        ];
+        for reason in [
+            ManualReason::Translocated,
+            ManualReason::ReadOnly,
+            ManualReason::NotInstalled,
+            ManualReason::UnsignedBuild,
+            ManualReason::LeftoverInTheWay,
+        ] {
+            all.push(UpdateStatus::Manual {
+                version: v("1.4.0"),
+                why: ManualWhy::Swap(reason),
+            });
+        }
+        for failure in [
+            Failure::Unreachable,
+            Failure::Changing,
+            Failure::Expired,
+            Failure::Refused,
+            Failure::Download,
+            Failure::Disk,
+            Failure::Install,
+            Failure::Stranded(PathBuf::from("/Applications/.YAPP.app.old")),
+        ] {
+            all.push(UpdateStatus::Failed(failure));
+        }
+        all.push(UpdateStatus::CantRun("no TLS roots".into()));
+        all
+    }
+
+    #[test]
+    fn a_clock_far_behind_says_updates_are_paused() {
+        assert_eq!(
+            update_line(&UpdateStatus::Paused(Pause::WrongClock)).text,
+            "Updates are paused: your computer's clock looks wrong. Fix the date and time to \
+             get updates."
+        );
+    }
+
+    #[test]
+    fn only_a_check_that_worked_says_up_to_date() {
+        for status in every_status() {
+            let text = update_line(&status).text;
+            assert_eq!(
+                text.contains("up to date"),
+                status == UpdateStatus::UpToDate,
+                "{status:?}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_state_offers_what_can_be_done() {
+        for status in every_status() {
+            let action = update_line(&status).action;
+            let expected = match &status {
+                UpdateStatus::Checking
+                | UpdateStatus::Downloading(_)
+                | UpdateStatus::CantRun(_) => None,
+                UpdateStatus::ReadyToRestart(_) => Some(UpdateAction::Restart),
+                UpdateStatus::Manual { .. }
+                | UpdateStatus::Paused(Pause::DamagedSerials)
+                | UpdateStatus::Failed(Failure::Stranded(_)) => Some(UpdateAction::Download),
+                _ => Some(UpdateAction::CheckNow),
+            };
+            assert_eq!(action, expected, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn a_manual_install_says_why_and_offers_the_download() {
+        let line = update_line(&UpdateStatus::Manual {
+            version: v("1.4.0"),
+            why: ManualWhy::Swap(ManualReason::Translocated),
+        });
+        assert_eq!(
+            line.text,
+            "Version 1.4.0 is out. Move YAPP to your Applications folder so it can update \
+             itself, or download it."
+        );
+        assert_eq!(line.action, Some(UpdateAction::Download));
+    }
+
+    #[test]
+    fn an_unsigned_mac_build_says_so() {
+        let mac = Some(Platform::MacosAarch64);
+        assert_eq!(
+            signing_note(mac, &CodeRequirement::Unsigned),
+            Some("unsigned build")
+        );
+        assert_eq!(
+            signing_note(mac, &CodeRequirement::AnyValidSignature),
+            Some("unsigned build")
+        );
+        assert_eq!(
+            signing_note(mac, &CodeRequirement::team("ABCDE12345").unwrap()),
+            None
+        );
+        assert_eq!(
+            signing_note(Some(Platform::LinuxX86_64), &CodeRequirement::Unsigned),
+            None
+        );
+    }
+
+    #[test]
+    fn no_restart_while_in_a_call() {
+        let off = ScreenShare::Off;
+        for call in [
+            CallState::Connecting,
+            CallState::Connected,
+            CallState::Reconnecting,
+            CallState::Unavailable,
+        ] {
+            assert_eq!(
+                restart_blocked(call, &off),
+                Some("Restart once you leave the call."),
+                "{call:?}"
+            );
+        }
+        assert_eq!(
+            restart_blocked(
+                CallState::Connected,
+                &ScreenShare::On(ShareTarget::Screen(1))
+            ),
+            Some("Restart once you stop sharing your screen.")
+        );
+        assert_eq!(restart_blocked(CallState::Idle, &off), None);
+        assert_eq!(
+            restart_blocked(CallState::Idle, &ScreenShare::Stopped(ShareStop::You)),
+            None,
+            "a share that stopped doesn't hold the restart"
+        );
+    }
+
+    #[test]
+    fn the_dot_shows_only_when_an_update_waits_for_you() {
+        for status in every_status() {
+            assert_eq!(
+                shows_dot(&status),
+                matches!(
+                    status,
+                    UpdateStatus::ReadyToRestart(_) | UpdateStatus::Manual { .. }
+                ),
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_restart_waits_for_this_app_to_quit_then_opens_the_new_one() {
+        let mac = Install::new(
+            InstallKind::MacBundle,
+            PathBuf::from("/Applications/YAPP.app"),
+        );
+        let cmd = relaunch(&mac, 4242);
+        assert_eq!(cmd.get_program(), "/bin/sh");
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "-c",
+                "while kill -0 \"$0\" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \"$1\"",
+                "4242",
+                "/Applications/YAPP.app",
+            ]
+        );
+    }
+
+    #[test]
+    fn on_windows_the_new_exe_starts_only_after_this_one_has_quit() {
+        let windows = Install::new(
+            InstallKind::WindowsExe,
+            PathBuf::from("C:/Users/O'Neil/YAPP/YAPP.exe"),
+        );
+        let cmd = relaunch(&windows, 4242);
+        assert_eq!(cmd.get_program(), "powershell.exe");
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Wait-Process -Id 4242 -ErrorAction SilentlyContinue; \
+                 Start-Process -FilePath 'C:/Users/O''Neil/YAPP/YAPP.exe'",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_second_click_on_restart_does_nothing() {
+        let mut updates = Updates::without_updater();
+        assert!(updates.begin_restart());
+        assert!(!updates.begin_restart(), "already restarting");
+        updates.restart_failed("no shell".into());
+        assert!(
+            updates.begin_restart(),
+            "a failed restart can be tried again"
+        );
+    }
+
+    #[test]
+    fn an_updater_that_cant_run_says_why_and_offers_nothing() {
+        let line = update_line(&UpdateStatus::CantRun("no TLS roots".into()));
+        assert_eq!(line.text, "Updates can't run in this build: no TLS roots.");
+        assert_eq!(line.action, None);
+    }
+}
