@@ -1,9 +1,11 @@
-//! What you may do to a message: edit your own sent messages; delete your own, or any in
-//! a workspace channel you own or administer; pin in a conversation, or in a workspace
-//! channel you own or administer. The server enforces the same rules.
+//! What you may do to a message: edit your own sent messages; delete your own, or, in a
+//! workspace channel you moderate, those of people you outrank; pin in a conversation,
+//! or in a workspace channel you own or administer. The server enforces the same rules.
 
 use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_domain::{Power, Role, UserId};
+
+use crate::member_roles::RoleHere;
 
 /// Is row `row`'s toolbar shown: while the pointer is on the row (`hovered_row`) or on
 /// the toolbar itself (`over_toolbar`, which reaches above the row)? Only a shown toolbar
@@ -24,12 +26,21 @@ fn is_on_server(row: &MessageView) -> bool {
 }
 
 /// May `me` delete `row`? `moderator_role` is your role in the channel's workspace, or
-/// `None` in a conversation.
-pub fn can_delete(row: &MessageView, me: UserId, moderator_role: Option<Role>) -> bool {
+/// `None` in a conversation; `author_role` is its author's there. Someone else's message
+/// needs outranking its author, so it waits until their role is known.
+pub fn can_delete(
+    row: &MessageView,
+    me: UserId,
+    moderator_role: Option<Role>,
+    author_role: RoleHere,
+) -> bool {
+    let theirs_allowed = |r: Role| match author_role {
+        RoleHere::Known(author) => r.may_on(Power::DeleteOthersMessages, author),
+        RoleHere::Unknown => false,
+    };
     is_on_server(row)
         && !row.deleted
-        && (row.author.id == me
-            || moderator_role.is_some_and(|r| r.may(Power::DeleteOthersMessages)))
+        && (row.author.id == me || moderator_role.is_some_and(theirs_allowed))
 }
 
 /// May `me` report `row` to the moderators: someone else's message, on the server.
@@ -127,6 +138,8 @@ mod tests {
         }
     }
 
+    const MEMBER: RoleHere = RoleHere::Known(Some(Role::Member));
+
     #[test]
     fn text_gifs_and_stickers_are_forwarded_and_nothing_else() {
         let me = UserId::new();
@@ -173,6 +186,7 @@ mod tests {
     #[test]
     fn you_edit_only_your_own_sent_messages() {
         let (me, other) = (UserId::new(), UserId::new());
+        let member = MEMBER;
         assert!(can_edit(&row(me, DeliveryState::Sent, "x"), me));
         assert!(
             !can_edit(&row(me, DeliveryState::Pending, "x"), me),
@@ -186,29 +200,47 @@ mod tests {
         assert!(!can_edit(&gone, me), "a deleted root (#237 review)");
         assert_eq!(last_editable(std::slice::from_ref(&gone), me), None);
         assert!(
-            !can_delete(&gone, me, Some(Role::Owner)),
+            !can_delete(&gone, me, Some(Role::Owner), member),
             "it's gone already"
         );
     }
 
     #[test]
-    fn owners_and_admins_delete_others_messages_outside_conversations() {
+    fn owners_admins_and_moderators_delete_messages_of_those_they_outrank() {
         let (me, other) = (UserId::new(), UserId::new());
         let theirs = row(other, DeliveryState::Sent, "x");
-        assert!(can_delete(&row(me, DeliveryState::Sent, "x"), me, None));
+        let mine = row(me, DeliveryState::Sent, "x");
+        assert!(can_delete(&mine, me, None, RoleHere::Unknown));
         assert!(
-            !can_delete(&theirs, me, None),
+            !can_delete(&theirs, me, None, MEMBER),
             "a conversation: only the author"
         );
-        assert!(!can_delete(&theirs, me, Some(Role::Member)));
-        assert!(can_delete(&theirs, me, Some(Role::Admin)));
-        assert!(can_delete(&theirs, me, Some(Role::Owner)));
-        // Beta slice 5a: moderators too (the server checks they outrank its author).
-        assert!(can_delete(&theirs, me, Some(Role::Moderator)));
+        assert!(!can_delete(&theirs, me, Some(Role::Member), MEMBER));
+        assert!(can_delete(&theirs, me, Some(Role::Admin), MEMBER));
+        assert!(can_delete(&theirs, me, Some(Role::Owner), MEMBER));
+        // Beta slice 5a: moderators too, on those they outrank, as the server checks.
+        assert!(can_delete(&theirs, me, Some(Role::Moderator), MEMBER));
+        let admin = RoleHere::Known(Some(Role::Admin));
+        assert!(!can_delete(&theirs, me, Some(Role::Moderator), admin));
+        assert!(!can_delete(&theirs, me, Some(Role::Admin), admin));
+        assert!(can_delete(&theirs, me, Some(Role::Owner), admin));
+        assert!(
+            can_delete(&theirs, me, Some(Role::Moderator), RoleHere::Known(None)),
+            "someone who left"
+        );
+        assert!(
+            !can_delete(&theirs, me, Some(Role::Owner), RoleHere::Unknown),
+            "not until their role is known"
+        );
+        assert!(
+            can_delete(&mine, me, Some(Role::Member), RoleHere::Unknown),
+            "your own, always"
+        );
         assert!(!can_delete(
             &row(other, DeliveryState::Pending, "x"),
             me,
-            Some(Role::Owner)
+            Some(Role::Owner),
+            MEMBER
         ));
     }
 

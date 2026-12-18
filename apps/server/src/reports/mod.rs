@@ -10,7 +10,10 @@
 mod http;
 mod store;
 
-pub use http::{file_report, instance_reports, resolve_report, workspace_reports};
+pub use http::{
+    counts_on_connect, file_report, instance_reports, resolve_report, tell_role_changed,
+    workspace_reports,
+};
 pub use store::{KEEP_CLOSED, sweep_snapshots};
 
 /// How often expired snapshots are swept.

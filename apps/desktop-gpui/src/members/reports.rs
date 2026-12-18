@@ -8,24 +8,32 @@ use gpui::{
     Context, FontWeight, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
     Styled as _, div, prelude::FluentBuilder as _,
 };
-use yapp_domain::{Power, ReportId, Role, UserId};
+use yapp_domain::{Power, ReportId, Role};
 use yapp_protocol::reports::{ReportEntryDto, ReportGroupDto, ReportReason, ResolveAction};
 
 use super::{MembersPanel, section};
 use crate::blocking::shown_name;
 use crate::confirm::{Ask, asks};
+use crate::member_roles::RoleHere;
 use crate::remote::Remote;
 use crate::report_sheet::REASONS;
 use crate::theme::Theme;
 use crate::ui::button;
 
 /// What resolving one group may do, for someone with `role`: `target_role` is the
-/// reported person's role here (`None` if they're not in the workspace).
+/// reported person's role here. Closing it at all needs outranking them, as the server
+/// checks, so nothing is offered until their role is known, nor to those who don't.
 pub fn resolutions(
     group: &ReportGroupDto,
     role: Role,
-    target_role: Option<Role>,
+    target_role: RoleHere,
 ) -> Vec<ResolveAction> {
+    let RoleHere::Known(target_role) = target_role else {
+        return Vec::new();
+    };
+    if !role.outranks(target_role) {
+        return Vec::new();
+    }
     let mut can = vec![ResolveAction::Dismiss];
     let deleted = group.snapshot.as_ref().is_some_and(|s| s.deleted_since);
     if group.message_id.is_some()
@@ -84,11 +92,17 @@ impl MembersPanel {
         }
     }
 
-    /// The reported person's role here, from the member list, once loaded.
-    fn role_of(&self, user: UserId) -> Option<Role> {
+    /// The reported person's role here, from the member list, once loaded. A deleted
+    /// account is in no workspace.
+    fn target_role(&self, group: &ReportGroupDto) -> RoleHere {
+        let Some(target) = &group.target else {
+            return RoleHere::Known(None);
+        };
         match &self.members {
-            Remote::Loaded(list) => list.iter().find(|m| m.user.id == user).map(|m| m.role),
-            _ => None,
+            Remote::Loaded(list) => {
+                RoleHere::Known(list.iter().find(|m| m.user.id == target.id).map(|m| m.role))
+            }
+            _ => RoleHere::Unknown,
         }
     }
 
@@ -161,8 +175,10 @@ impl MembersPanel {
     ) -> gpui::AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let target_role = group.target.as_ref().and_then(|u| self.role_of(u.id));
+        let target_role = self.target_role(group);
         let actions = resolutions(group, self.target.my_role, target_role);
+        // Known, but not someone you outrank: say why there's nothing to press.
+        let above_you = actions.is_empty() && target_role != RoleHere::Unknown;
         let snapshot = group.snapshot.as_ref().map(|s| {
             let files = s
                 .files
@@ -225,6 +241,13 @@ impl MembersPanel {
                     .gap(Theme::space(2))
                     .children(buttons),
             )
+            .when(above_you, |d| {
+                d.child(
+                    div()
+                        .text_color(c.muted)
+                        .child("Only someone above them can close this."),
+                )
+            })
             .into_any_element()
     }
 }
@@ -232,7 +255,7 @@ impl MembersPanel {
 #[cfg(test)]
 mod tests {
     use time::OffsetDateTime;
-    use yapp_domain::{ChannelId, MessageId, WorkspaceId};
+    use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId};
     use yapp_protocol::http::UserDto;
     use yapp_protocol::reports::{ReportSnapshotDto, ReportStatus};
 
@@ -277,27 +300,36 @@ mod tests {
     }
 
     #[test]
-    fn a_moderator_may_act_on_a_member_s_message_but_only_dismiss_an_admin_s() {
+    fn a_moderator_may_act_on_a_member_s_message_but_not_on_an_admin_s() {
         use ResolveAction::*;
         let g = message_group(false);
+        let known = |r: Role| RoleHere::Known(Some(r));
         assert_eq!(
-            resolutions(&g, Role::Moderator, Some(Role::Member)),
+            resolutions(&g, Role::Moderator, known(Role::Member)),
             [Dismiss, DeleteMessage, Remove, Ban]
         );
         assert_eq!(
-            resolutions(&g, Role::Moderator, Some(Role::Admin)),
-            [Dismiss]
+            resolutions(&g, Role::Moderator, known(Role::Admin)),
+            [],
+            "not even Dismiss: closing it needs outranking them"
         );
+        assert_eq!(resolutions(&g, Role::Admin, known(Role::Admin)), []);
         assert_eq!(
-            resolutions(&message_group(true), Role::Admin, Some(Role::Member)),
+            resolutions(&message_group(true), Role::Admin, known(Role::Member)),
             [Dismiss, Remove, Ban],
             "a message deleted since isn't deleted again"
         );
         assert_eq!(
-            resolutions(&g, Role::Admin, None),
+            resolutions(&g, Role::Admin, RoleHere::Known(None)),
             [Dismiss, DeleteMessage, Ban],
             "someone who's left can't be removed, but can be banned"
         );
+    }
+
+    #[test]
+    fn nothing_is_offered_until_their_role_is_known() {
+        let g = message_group(false);
+        assert_eq!(resolutions(&g, Role::Owner, RoleHere::Unknown), []);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use gpui::{
     Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use yapp_domain::{Power, UserId};
-use yapp_protocol::http::{AuditAction, AuditEntryDto, UserDto};
+use yapp_protocol::http::{AuditAction, AuditEntryDto, AuditLogResponse, UserDto};
 
 use super::{After, MembersPanel, person_row, section};
 use crate::blocking::shown_name;
@@ -45,6 +45,30 @@ impl LogKinds {
     }
 }
 
+/// What a page of the log was asked for: its view, and the entry it's older than
+/// (`None`: the newest page).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogPage {
+    kinds: LogKinds,
+    before: Option<i64>,
+}
+
+impl LogPage {
+    /// Whether the page still belongs in `log`, shown as `shown`: the same view and,
+    /// for an older page, still older than the list's last entry. Otherwise it's from
+    /// before another view was picked (or the log reloaded), and is dropped.
+    pub fn fits(self, shown: LogKinds, log: Option<&Remote<AuditLogResponse>>) -> bool {
+        self.kinds == shown
+            && match self.before {
+                None => true,
+                Some(before) => matches!(
+                    log,
+                    Some(Remote::Loaded(l)) if l.entries.last().map(|e| e.id) == Some(before)
+                ),
+            }
+    }
+}
+
 impl MembersPanel {
     /// Fetch what your role lets you see of the workspace's moderation: its bans, its
     /// log (the kinds picked) and its open reports.
@@ -55,7 +79,11 @@ impl MembersPanel {
             self.log.is_some(),
             self.reports.is_some(),
         );
-        let kinds = self.log_kinds.actions();
+        let page = LogPage {
+            kinds: self.log_kinds,
+            before: None,
+        };
+        let kinds = page.kinds.actions();
         let job = self.rt.spawn(async move {
             (
                 match bans {
@@ -80,7 +108,9 @@ impl MembersPanel {
                         if let Some(r) = bans {
                             this.bans = Some(Remote::from_result(Ok(r)));
                         }
-                        if let Some(r) = log {
+                        if let Some(r) = log
+                            && page.fits(this.log_kinds, this.log.as_ref())
+                        {
                             this.log = Some(Remote::from_result(Ok(r)));
                         }
                         if let Some(r) = reports {
@@ -101,17 +131,20 @@ impl MembersPanel {
         }
         self.log_kinds = kinds;
         let (client, ws) = (self.client.clone(), self.target.workspace);
+        let page = LogPage {
+            kinds,
+            before: None,
+        };
         let actions = kinds.actions();
         self.log = Some(Remote::Loading);
         let job = self
             .rt
             .spawn(async move { client.audit_log(ws, None, actions).await });
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let page = job.await;
+            let result = job.await;
             let _ = this.update(cx, |this, cx| {
-                // Only if it's still the view asked for.
-                if this.log_kinds == kinds {
-                    this.log = Some(Remote::from_result(page));
+                if page.fits(this.log_kinds, this.log.as_ref()) {
+                    this.log = Some(Remote::from_result(result));
                 }
                 cx.notify();
             });
@@ -179,7 +212,11 @@ impl MembersPanel {
         }
         self.busy = true;
         let (client, ws) = (self.client.clone(), self.target.workspace);
-        let kinds = self.log_kinds.actions();
+        let asked = LogPage {
+            kinds: self.log_kinds,
+            before: Some(before),
+        };
+        let kinds = asked.kinds.actions();
         let job = self
             .rt
             .spawn(async move { client.audit_log(ws, Some(before), kinds).await });
@@ -187,6 +224,10 @@ impl MembersPanel {
             let page = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
+                // Dropped if another view was picked (or the log reloaded) meanwhile.
+                if !asked.fits(this.log_kinds, this.log.as_ref()) {
+                    return cx.notify();
+                }
                 match (page, &mut this.log) {
                     (Ok(Ok(page)), Some(Remote::Loaded(log))) => {
                         log.entries.extend(page.entries);
@@ -524,5 +565,41 @@ mod tests {
         let mut gone = entry(MemberRemoved, Some("Bob"), "");
         gone.actor = None;
         assert_eq!(describe(&gone), "A deleted account removed Bob");
+    }
+
+    /// #274 review: a page that arrives after you picked another view is dropped, not
+    /// shown under the wrong one.
+    #[test]
+    fn a_log_page_lands_only_in_the_view_it_was_asked_for() {
+        let (all, bans) = (LogKinds(0), LogKinds(1));
+        let first = |kinds| LogPage {
+            kinds,
+            before: None,
+        };
+        let mut shown = AuditLogResponse {
+            entries: vec![entry(AuditAction::MemberBanned, Some("Bob"), "")],
+            has_more: true,
+        };
+        shown.entries[0].id = 7;
+        let loaded = Some(Remote::Loaded(shown));
+        assert!(first(all).fits(all, loaded.as_ref()));
+        assert!(
+            !first(bans).fits(all, loaded.as_ref()),
+            "picked another view since"
+        );
+        let older = |kinds, before| LogPage {
+            kinds,
+            before: Some(before),
+        };
+        assert!(older(all, 7).fits(all, loaded.as_ref()));
+        assert!(!older(bans, 7).fits(all, loaded.as_ref()));
+        assert!(
+            !older(all, 3).fits(all, loaded.as_ref()),
+            "older than what no longer ends the list"
+        );
+        assert!(
+            !older(all, 7).fits(all, Some(&Remote::Loading)),
+            "the view is loading afresh"
+        );
     }
 }

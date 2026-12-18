@@ -1,6 +1,7 @@
 //! Reports (beta slice 5b): anyone reports a message or a person; moderators see a
 //! workspace's queue, grouped by what it's about, and resolve it. The server says how
-//! many groups wait for each moderator (`reports.changed`), kept here for a badge.
+//! many groups wait for each moderator (`reports.changed`, also as the app connects and
+//! when their role changes), kept here for a badge.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -32,6 +33,18 @@ impl OpenReports {
         self.lock().get(&workspace).copied().unwrap_or(0)
     }
 
+    /// Forget every count. Returns the workspaces whose count that changed.
+    fn clear(&self) -> Vec<WorkspaceId> {
+        let mut counts = self.lock();
+        let had: Vec<_> = counts
+            .iter()
+            .filter(|(_, open)| **open > 0)
+            .map(|(ws, _)| *ws)
+            .collect();
+        counts.clear();
+        had
+    }
+
     /// Returns whether it changed.
     fn set(&self, workspace: WorkspaceId, open: u32) -> bool {
         self.lock().insert(workspace, open).unwrap_or(0) != open
@@ -41,6 +54,17 @@ impl OpenReports {
 /// `reports.changed`: `open` groups wait for you in `workspace`.
 pub(crate) fn changed(sh: &Shared, workspace: WorkspaceId, open: u32) {
     if sh.open_reports.set(workspace, open) {
+        let _ = sh.events.send(ClientEvent::ReportsChanged {
+            workspace_id: workspace,
+        });
+    }
+}
+
+/// Connected again (`ready`): the counts are the server's to tell anew, as it does right
+/// after, so the ones held may be stale (a role lost while away, a server without
+/// moderation now).
+pub(crate) fn reconnected(sh: &Shared) {
+    for workspace in sh.open_reports.clear() {
         let _ = sh.events.send(ClientEvent::ReportsChanged {
             workspace_id: workspace,
         });
@@ -171,5 +195,16 @@ mod tests {
         assert!(open.set(ws, 2));
         assert!(!open.set(ws, 2));
         assert_eq!(open.get(ws), 2);
+    }
+
+    #[test]
+    fn clearing_forgets_every_count_and_says_which_went() {
+        let open = OpenReports::default();
+        let (busy, quiet) = (WorkspaceId::new(), WorkspaceId::new());
+        open.set(busy, 3);
+        open.set(quiet, 0);
+        assert_eq!(open.clear(), [busy]);
+        assert_eq!(open.get(busy), 0);
+        assert!(open.clear().is_empty());
     }
 }

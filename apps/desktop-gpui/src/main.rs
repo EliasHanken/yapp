@@ -62,6 +62,7 @@ mod lifecycle;
 mod links;
 mod list_scroll;
 mod local_time;
+mod member_roles;
 mod members;
 mod mention_pills;
 mod mentions;

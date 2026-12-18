@@ -168,6 +168,52 @@ async fn act(
     })
 }
 
+/// What `user`'s app (with `moderation.v1`) is told as it connects: how many groups
+/// wait for them in each workspace whose reports they work, so its badge starts right.
+/// None waiting goes unsaid: the app starts each connection at none.
+pub async fn counts_on_connect(
+    pool: &sqlx::PgPool,
+    user: UserId,
+) -> Result<Vec<ServerFrame>, AppError> {
+    let mut frames = Vec::new();
+    for (workspace, worker) in store::queues_of(pool, user).await? {
+        let open = store::open_groups(pool, Queue::Workspace(workspace), worker).await?;
+        if open == 0 {
+            continue;
+        }
+        frames.push(ServerFrame::ReportsChanged {
+            workspace_id: workspace,
+            open,
+        });
+    }
+    Ok(frames)
+}
+
+/// `user`'s role in `workspace` changed: tell them how many groups wait for them there
+/// now, none if they no longer work its reports. Best effort, like [`tell_workers`].
+pub async fn tell_role_changed(state: &AppState, workspace: WorkspaceId, user: UserId) {
+    let queues = match store::queues_of(&state.pool, user).await {
+        Ok(queues) => queues,
+        Err(e) => return tracing::warn!(error = %e, "listing report queues failed"),
+    };
+    let open = match queues.into_iter().find(|(ws, _)| *ws == workspace) {
+        None => 0,
+        Some((_, worker)) => {
+            match store::open_groups(&state.pool, Queue::Workspace(workspace), worker).await {
+                Ok(open) => open,
+                Err(e) => return tracing::warn!(error = %e, "counting open reports failed"),
+            }
+        }
+    };
+    let frame = ServerFrame::ReportsChanged {
+        workspace_id: workspace,
+        open,
+    };
+    state
+        .hub
+        .send_to_user_as(user, &frame, Audience::Moderation);
+}
+
 /// Tell everyone who works `queue` (on an app with `moderation.v1`) how many groups wait
 /// that they are shown. Best effort: the queue itself is the truth.
 async fn tell_workers(state: &AppState, queue: Queue) {

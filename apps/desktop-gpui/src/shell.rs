@@ -262,6 +262,8 @@ pub struct Shell {
     /// Local copies of profile pictures and banners, as fetched.
     pub(crate) profile_images: ProfileImages,
     pub(crate) channel_members: crate::details::ChannelMembers,
+    /// The open channel's workspace's roles, for deleting others' messages.
+    pub(crate) member_roles: crate::member_roles::MemberRoles,
     /// The open channel's workspace's apps, for their cards.
     pub(crate) workspace_apps: crate::workspace_apps::WorkspaceApps,
     /// GIF files, in memory only, shared with the picker.
@@ -494,6 +496,7 @@ impl Shell {
             local_files: HashMap::new(),
             profile_images: ProfileImages::default(),
             channel_members: Default::default(),
+            member_roles: Default::default(),
             workspace_apps: Default::default(),
             gif_images,
             gif_library,
@@ -781,10 +784,14 @@ impl Shell {
                 if ev.is_none() {
                     self.follows_changed(cx);
                 }
-                // Who can read a channel may have changed with it.
+                // Who can read a channel may have changed with it, and roles.
                 self.channel_members.forget();
+                self.member_roles.forget();
                 self.workspace_apps.forget();
                 self.channels_changed(cx);
+                if let Some(channel) = self.channel {
+                    self.load_member_roles(channel, cx);
+                }
                 self.observe_sounds(cx);
                 self.notify_rings(cx);
                 // Events were dropped: your share's news among them, perhaps.
@@ -885,6 +892,7 @@ impl Shell {
         }
         self.ensure_stickers_for(channel, cx);
         self.load_channel_people(channel, cx);
+        self.load_member_roles(channel, cx);
         self.load_channel_commands(channel, cx);
         self.answer_cards_held = false;
         self.fade_answer_cards(cx);

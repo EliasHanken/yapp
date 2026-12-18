@@ -446,6 +446,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 ready.features.iter().any(|f| f == MODERATION),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            crate::reports::reconnected(sh);
             if let Some(limit) = ready.max_attachment_bytes {
                 sh.upload_limit
                     .store(limit, std::sync::atomic::Ordering::Relaxed);

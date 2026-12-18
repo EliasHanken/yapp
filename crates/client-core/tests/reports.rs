@@ -109,3 +109,30 @@ async fn a_person_can_be_reported_once_while_it_is_open(pool: PgPool) {
     assert_eq!(queue.len(), 1);
     assert_eq!(queue[0].target.as_ref().map(|t| t.id), Some(env.s.carol));
 }
+
+/// The badge's count is there when a moderator's app starts, not only after the next
+/// change, and goes once they're no longer a moderator.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_count_is_there_on_start_and_gone_once_demoted(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let ws = env.s.ws_a;
+    yapp_server::testing::add_member(&env.pool, ws, env.s.carol, "member").await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    alice
+        .set_role(ws, env.s.bob, Role::Moderator)
+        .await
+        .unwrap();
+    alice
+        .report_person(ws, env.s.carol, ReportReason::Spam, "", false)
+        .await
+        .unwrap();
+
+    let bob = env.client("bob").await;
+    online(&bob).await;
+    let told = || async { bob.open_reports(ws) == 1 };
+    assert!(eventually(T, told).await, "counted as the app connects");
+    alice.set_role(ws, env.s.bob, Role::Member).await.unwrap();
+    let gone = || async { bob.open_reports(ws) == 0 };
+    assert!(eventually(T, gone).await, "nothing waits for a member");
+}
