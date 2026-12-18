@@ -242,7 +242,7 @@ async fn server_restart_resumes_without_loss_or_dupes(pool: PgPool) {
     assert!(eventually(T, || async { all_sent(&bob, env.s.a_general, 1) }).await);
 
     env.stop_server().await;
-    assert!(eventually(T, || async { bob.connection() != ConnectionState::Online }).await);
+    support::gone_offline(&[&bob]).await;
     for i in 1..=10 {
         yapp_server::messaging::post_message(
             &env.pool,
@@ -508,7 +508,15 @@ async fn a_link_that_goes_silent_is_noticed_and_reconnected(pool: PgPool) {
         "still {:?}",
         alice.connection()
     );
+    // Stay silent past her first retries (each waits at most a second here), so one of
+    // them is lost in the silence, as a real outage would lose it.
+    tokio::time::sleep(Duration::from_secs(2)).await;
 
+    // The link answers again. A connection whose replies were eaten stays broken (TCP
+    // would have resent them; the proxy threw them away), so it goes too: otherwise
+    // her retry waits out its whole request timeout (30 s here) and the check below
+    // measures that, not the reconnect.
     proxy.set_blackhole_downstream(false);
+    proxy.cut_all().await;
     online(&alice).await;
 }

@@ -77,10 +77,7 @@ async fn leaving_your_device_alone_shows_idle_even_after_reconnecting(pool: PgPo
     assert!(eventually(T, || async { bob.status_of(a) == Status::Idle }).await);
 
     env.stop_server().await;
-    let offline = || async {
-        alice.connection() != ConnectionState::Online && bob.connection() != ConnectionState::Online
-    };
-    assert!(eventually(T, offline).await, "both notice");
+    support::gone_offline(&[&alice, &bob]).await;
     env.start_server().await;
     support::back_online(&[&alice, &bob]).await;
     assert!(

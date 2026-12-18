@@ -132,14 +132,23 @@ pub const BACK_ONLINE: Duration = Duration::from_secs(35);
 pub async fn cut_off(proxy: &proxy::FaultProxy, c: &ClientHandle) {
     proxy.set_accepting(false);
     proxy.cut_all().await;
-    let offline = || async { c.connection() != ConnectionState::Online };
-    assert!(
-        eventually(Duration::from_secs(10), offline).await,
-        "offline"
-    );
+    gone_offline(&[c]).await;
+}
+
+/// Wait until every one of `clients` knows it lost the server, after
+/// `Env::stop_server` or a cut. Do so before [`back_online`]: until then a client
+/// still shows Online from the connection that just died, and that passes it at once.
+pub async fn gone_offline(clients: &[&ClientHandle]) {
+    let all = || async {
+        clients
+            .iter()
+            .all(|c| c.connection() != ConnectionState::Online)
+    };
+    assert!(eventually(Duration::from_secs(10), all).await, "offline");
 }
 
 /// Wait until every one of `clients` is connected again after `Env::start_server`.
+/// Only meaningful once they noticed the server was gone ([`gone_offline`]).
 pub async fn back_online(clients: &[&ClientHandle]) {
     let all = || async {
         clients

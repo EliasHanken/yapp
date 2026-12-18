@@ -961,6 +961,7 @@ async fn a_thread_reply_queues_while_offline(pool: PgPool) {
     let ch = env.s.a_general;
     let root = sent(&alice, alice.send_message(ch, "root").await.unwrap()).await;
     env.stop_server().await;
+    support::gone_offline(&[&alice]).await;
     let key = alice.send_in_thread(ch, root, "later", None).await.unwrap();
     let pending = alice.sent_message(key).unwrap().unwrap();
     assert_eq!(pending.state, DeliveryState::Pending);
@@ -985,13 +986,6 @@ async fn device(env: &Env, via: &FaultProxy, user: &str) -> ClientHandle {
         .unwrap();
     online(&c).await;
     c
-}
-
-/// Cut `proxy`'s connections and refuse new ones until [`reconnect`].
-async fn disconnect(proxy: &FaultProxy, c: &ClientHandle) {
-    proxy.set_accepting(false);
-    proxy.cut_all().await;
-    assert!(eventually(T, || async { c.connection() != ConnectionState::Online }).await);
 }
 
 async fn reconnect(proxy: &FaultProxy, c: &ClientHandle) {
@@ -1019,7 +1013,7 @@ async fn a_summary_ahead_of_the_cache_makes_a_hole_that_opening_fills(pool: PgPo
     reply_in(&alice, ch, root, "seen").await;
     assert!(eventually(T, || async { thread_bodies(&bob, ch, root) == ["seen"] }).await);
 
-    disconnect(&proxy, &bob).await;
+    support::cut_off(&proxy, &bob).await;
     reply_in(&alice, ch, root, "missed 1").await;
     reply_in(&alice, ch, root, "missed 2").await;
     reconnect(&proxy, &bob).await;
@@ -1069,7 +1063,7 @@ async fn the_open_thread_and_threads_you_are_in_backfill_on_reconnect(pool: PgPo
     reply_in(&bob, ch, replied, "bob was here").await;
     bob.show_thread(Some((ch, open)));
 
-    disconnect(&proxy, &bob).await;
+    support::cut_off(&proxy, &bob).await;
     for root in [mine, open, other, replied] {
         reply_in(&alice, ch, root, "while bob was away").await;
     }
@@ -1102,7 +1096,7 @@ async fn replies_queued_offline_send_in_order_per_thread(pool: PgPool) {
     let (a, b) = (say(&bob, ch, "a").await, say(&bob, ch, "b").await);
     assert!(eventually(T, || async { alice.message(b).unwrap().is_some() }).await);
 
-    disconnect(&proxy, &alice).await;
+    support::cut_off(&proxy, &alice).await;
     let mut keys = Vec::new();
     for (root, text) in [(a, "a1"), (b, "b1"), (a, "a2"), (b, "b2"), (a, "a3")] {
         keys.push(alice.send_in_thread(ch, root, text, None).await.unwrap());
@@ -1136,7 +1130,7 @@ async fn a_reply_to_a_root_deleted_meanwhile_still_sends(pool: PgPool) {
     let root = say(&bob, ch, "soon gone").await;
     assert!(eventually(T, || async { alice.message(root).unwrap().is_some() }).await);
 
-    disconnect(&proxy, &alice).await;
+    support::cut_off(&proxy, &alice).await;
     let key = alice
         .send_in_thread(ch, root, "still here", None)
         .await
