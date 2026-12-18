@@ -189,6 +189,26 @@ fn quote(text: &str) -> String {
     }
 }
 
+/// Before a lockdown (beta slice 5b): everything it does, said up front.
+pub fn lock_down(workspace: &str) -> Ask {
+    Ask {
+        title: format!("Lock {workspace} down?"),
+        detail: "Pause every invite, make people who joined in the last hour read-only, and \
+                 slow every channel to 30 s? Everyone sees a banner until it's lifted."
+            .into(),
+        action: "Lock down",
+    }
+}
+
+/// Before deleting a message held for review: it never reached anyone.
+pub fn delete_held(name: &str) -> Ask {
+    Ask {
+        title: format!("Delete {name}'s held message?"),
+        detail: "No one else ever sees it. Its author isn't told.".into(),
+        action: "Delete",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -57,7 +57,7 @@ impl Command {
             Command::Mentions => "Show your mentions",
             Command::Saved => "Show saved messages",
             Command::Pins => "Show pinned messages",
-            Command::EditChannel => "Edit the channel's name or topic",
+            Command::EditChannel => "Edit the channel: name, topic or slow mode",
             Command::ToggleMuted => "Mute or unmute this channel or conversation",
             Command::MarkWorkspaceRead => "Mark this workspace as read",
             Command::ToggleMute => "Mute or unmute your microphone",

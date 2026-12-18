@@ -141,10 +141,20 @@ impl From<crate::api::ApiError> for ClientError {
                 ..
             } => ClientError::NameTaken,
             ApiError::Status {
-                code: ErrorCode::InvalidRequest | ErrorCode::PollClosed | ErrorCode::PollLocked,
+                code:
+                    ErrorCode::InvalidRequest
+                    | ErrorCode::PollClosed
+                    | ErrorCode::PollLocked
+                    // The workspace's note says why (beta slice 5b).
+                    | ErrorCode::Filtered,
                 message,
                 ..
             } => ClientError::Refused(message),
+            // Its until is in UTC; the app says it in local time where it shows it.
+            ApiError::Status {
+                code: ErrorCode::TimedOut,
+                ..
+            } => ClientError::Refused("You're timed out here for now".into()),
             ApiError::Status {
                 code: ErrorCode::InvalidInvite,
                 ..

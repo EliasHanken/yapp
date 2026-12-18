@@ -76,6 +76,7 @@ impl MembersPanel {
                 name: crate::blocking::shown_name(&user).to_owned(),
             })),
             PersonAction::SetRole(role) => self.set_role(user.id, role, cx),
+            PersonAction::TimeOut => self.start_time_out(user, cx),
             PersonAction::Remove => self.remove(&user, cx),
             PersonAction::Ban => self.ban(&user, cx),
             // Not offered in the panel: its rows have no profile card or composer.
