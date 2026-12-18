@@ -90,6 +90,11 @@ enum Command {
         /// app is connected to, which is `127.0.0.1` behind a proxy on the same machine.
         #[arg(long, env = "YAPP_PUBLIC_ORIGIN")]
         public_origin: Option<String>,
+        /// Where the invite page sends people to download the app, such as the releases
+        /// page; the page adds `#macos`, `#windows` or `#linux`. Without it, the page has
+        /// no download links.
+        #[arg(long, env = "YAPP_DOWNLOADS_URL")]
+        downloads_url: Option<String>,
         /// Development only: let apps' webhooks use plain `http://` and loopback or
         /// private addresses (a bot on this machine or network). Never on a server
         /// others use: a webhook could then reach anything this server can.
@@ -219,6 +224,7 @@ async fn main() -> anyhow::Result<()> {
             trusted_proxies,
             per_address_ipv6,
             public_origin,
+            downloads_url,
             dev_webhooks,
             workspace_sign_up,
             max_sign_ups_per_hour,
@@ -231,6 +237,8 @@ async fn main() -> anyhow::Result<()> {
             }
             let public_origin = config::public_origin(public_origin.as_deref())
                 .context("--public-origin / YAPP_PUBLIC_ORIGIN")?;
+            let downloads_url = config::downloads_url(downloads_url.as_deref())
+                .context("--downloads-url / YAPP_DOWNLOADS_URL")?;
             match &public_origin {
                 Some(origin) if yapp_protocol::invite::is_loopback(origin) => tracing::warn!(
                     %origin,
@@ -309,6 +317,7 @@ async fn main() -> anyhow::Result<()> {
                 trusted_proxies,
                 per_address_ipv6,
                 public_origin,
+                downloads_url,
                 workspace_sign_up,
                 workspace_sign_ups_per_hour: max_sign_ups_per_hour,
                 sign_ups_per_workspace_per_hour: max_sign_ups_per_workspace_per_hour,

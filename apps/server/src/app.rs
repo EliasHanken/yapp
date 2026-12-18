@@ -67,6 +67,9 @@ pub struct Config {
     /// `ready` so clients put it in invite links. A bare origin: `config::public_origin`
     /// checks it.
     pub public_origin: Option<String>,
+    /// Where the invite page sends people to download the app (`--downloads-url`,
+    /// checked by `config::downloads_url`); none leaves the download links out.
+    pub downloads_url: Option<String>,
     /// Owners of workspaces an instance admin allowed may make sign-up links
     /// (`--workspace-sign-up`, beta slice 4).
     pub workspace_sign_up: bool,
@@ -133,6 +136,7 @@ impl Default for Config {
             max_attachment_bytes: 25 * 1024 * 1024,
             public_origin: None,
             workspace_sign_up: false,
+            downloads_url: None,
             workspace_sign_ups_per_hour: 30,
             sign_ups_per_workspace_per_hour: 10,
             voice_grace: crate::voice::DEFAULT_GRACE,
@@ -648,13 +652,8 @@ pub fn router(state: AppState) -> Router {
         .merge(api)
         .merge(uploads)
         .route("/healthz", get(|| async { "ok" }))
-        // An invite link opened in a browser: explain, without saying if the code works.
-        .route(
-            "/i/{code}",
-            get(|| async {
-                "This is an invite to a YAPP server.\n\nOpen the YAPP app, choose \"Create an account\", and paste this link.\n"
-            }),
-        )
+        // The page an invite link opens in a browser (beta slice 4).
+        .route("/i/{code}", get(crate::invite_page::show))
         .route("/v1/gateway", get(crate::gateway::upgrade))
         .fallback(|| async { AppError::UnknownEndpoint })
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
