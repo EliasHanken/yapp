@@ -20,6 +20,13 @@ use crate::report_sheet::REASONS;
 use crate::theme::Theme;
 use crate::ui::button;
 
+/// Whether the sheet leads with Reports: only while some are open, since the red
+/// count on Members is what brought a moderator here. Loading, failed or empty, the
+/// section keeps its quiet place after the workspace's settings.
+pub(super) fn reports_go_first(reports: Option<&Remote<Vec<ReportGroupDto>>>) -> bool {
+    matches!(reports, Some(Remote::Loaded(list)) if !list.is_empty())
+}
+
 /// What resolving one group may do, for someone with `role`: `target_role` is the
 /// reported person's role here. Closing it at all needs outranking them, as the server
 /// checks, so nothing is offered until their role is known, nor to those who don't.
@@ -297,6 +304,19 @@ mod tests {
                 deleted_since,
             }),
         }
+    }
+
+    #[test]
+    fn the_sheet_leads_with_reports_only_while_some_are_open() {
+        let open = Remote::Loaded(vec![message_group(false)]);
+        assert!(reports_go_first(Some(&open)));
+        assert!(!reports_go_first(Some(&Remote::Loaded(Vec::new()))));
+        assert!(!reports_go_first(Some(&Remote::Loading)));
+        assert!(!reports_go_first(Some(&Remote::Failed("offline".into()))));
+        assert!(
+            !reports_go_first(None),
+            "nor for those who don't work reports"
+        );
     }
 
     #[test]

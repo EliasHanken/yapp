@@ -878,6 +878,34 @@ fn person_row(
     )
 }
 
+impl MembersPanel {
+    /// The sheet's sections in order; Reports leads while some are open
+    /// ([`reports::reports_go_first`]).
+    fn sections(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let reports = self.render_reports(cx).map(IntoElement::into_any_element);
+        let (reports_first, reports_later) = if reports::reports_go_first(self.reports.as_ref()) {
+            (reports, None)
+        } else {
+            (None, reports)
+        };
+        [
+            reports_first,
+            self.render_channel(cx).map(IntoElement::into_any_element),
+            Some(self.render_workspace(cx).into_any_element()),
+            self.render_workspace_apps(cx)
+                .map(IntoElement::into_any_element),
+            self.render_invites(cx).map(IntoElement::into_any_element),
+            self.render_emoji(cx).map(IntoElement::into_any_element),
+            reports_later,
+            self.render_bans(cx).map(IntoElement::into_any_element),
+            self.render_log(cx).map(IntoElement::into_any_element),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
 impl Focusable for MembersPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -923,22 +951,7 @@ impl Render for MembersPanel {
                         .child(e),
                 )
             })
-            .children(form::with_dividers(
-                [
-                    self.render_channel(cx).map(IntoElement::into_any_element),
-                    Some(self.render_workspace(cx).into_any_element()),
-                    self.render_workspace_apps(cx)
-                        .map(IntoElement::into_any_element),
-                    self.render_invites(cx).map(IntoElement::into_any_element),
-                    self.render_emoji(cx).map(IntoElement::into_any_element),
-                    self.render_reports(cx).map(IntoElement::into_any_element),
-                    self.render_bans(cx).map(IntoElement::into_any_element),
-                    self.render_log(cx).map(IntoElement::into_any_element),
-                ]
-                .into_iter()
-                .flatten(),
-                &t,
-            ))
+            .children(form::with_dividers(self.sections(cx), &t))
     }
 }
 
