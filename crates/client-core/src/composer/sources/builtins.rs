@@ -187,11 +187,11 @@ impl<'a> Builtins<'a> {
 }
 
 impl ActionSource for Builtins<'_> {
-    fn actions(&self, query: Query<'_>, _: &ActionContext) -> Vec<Action> {
+    fn actions(&self, query: Query<'_>, cx: &ActionContext) -> Vec<Action> {
         if query.trigger != Trigger::Palette {
             return Vec::new();
         }
-        self.offered.iter().map(action).collect()
+        self.offered.iter().map(|b| action(b, cx)).collect()
     }
 
     fn preview(&self, action: &Action, cx: &ActionContext) -> Option<Preview> {
@@ -219,7 +219,10 @@ fn times(now: time::PrimitiveDateTime) -> Vec<(&'static str, String)> {
     quick.chain([("Pick a time…", String::new())]).collect()
 }
 
-fn action(builtin: &Builtin) -> Action {
+/// The key a command's chip takes for itself while one is being written.
+const CHIP_KEY: &str = "shift-tab";
+
+fn action(builtin: &Builtin, cx: &ActionContext) -> Action {
     Action {
         key: builtin.key(),
         section: Section::Commands,
@@ -230,7 +233,10 @@ fn action(builtin: &Builtin) -> Action {
         visual: Visual::Symbol(builtin.symbol),
         heading: None,
         spoken: format!("{}, {}", builtin.name, builtin.description),
-        keys: builtin.keys,
+        // Not offered while a command's chip would take it instead.
+        keys: builtin
+            .keys
+            .filter(|k| !(cx.writing_command && *k == CHIP_KEY)),
         terms: vec![builtin.name.to_owned()],
         effect: Effect::Run,
     }
@@ -359,6 +365,21 @@ mod tests {
             ]
         );
         assert_eq!(THREAD_LAST.keys, Some("mod-shift-t"));
+    }
+
+    /// #245 review: while a command is being written its chip takes ⇧Tab, so ⌘J
+    /// doesn't offer ⇧Tab as the way to the messages then.
+    #[test]
+    fn the_messages_key_hides_while_a_command_takes_it() {
+        let builtins = Builtins::new(vec![GO_TO_MESSAGES]);
+        let query = Query {
+            trigger: Trigger::Palette,
+            text: "messages",
+        };
+        let mut cx = in_channel();
+        assert_eq!(builtins.actions(query, &cx)[0].keys, Some("shift-tab"));
+        cx.writing_command = true;
+        assert_eq!(builtins.actions(query, &cx)[0].keys, None);
     }
 
     /// #238: the message keys are found in ⌘J by what you'd look for.

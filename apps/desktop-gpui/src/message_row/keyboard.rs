@@ -1,7 +1,8 @@
 //! Moving through a message list by keyboard (#238). ⇧Tab in a composer puts the
 //! keyboard on its list's newest row; ↑ ↓ Home End move; the row reached shows its bar
 //! and the bar's keys act on it (`toolbar.rs`); Enter opens its thread, ⌘E edits it, M
-//! opens More, and Escape goes back to the composer (Tab moves focus on). Focus stays on the list, and
+//! opens More, and Escape closes what's open, else goes back to the composer (Tab
+//! moves focus on). Focus stays on the list, and
 //! the row is reported to screen readers as the focused item (`aria_active_descendant`).
 
 use gpui::{
@@ -30,10 +31,22 @@ actions!(
     ]
 );
 
-/// What a screen reader says the list's keys are.
-pub const KEYS_HINT: &str = "Up and Down move through messages. Enter opens a thread. \
-     E reacts, R replies, T replies in a thread, S saves, P pins, Command E edits, \
-     M opens more, Backspace deletes. Escape goes back to writing.";
+/// What a screen reader says `pane`'s list's keys are: a thread's replies have no
+/// threads of their own.
+pub fn keys_hint(pane: ComposeTarget) -> &'static str {
+    match pane {
+        ComposeTarget::Channel => {
+            "Up and Down move through messages. Enter opens a thread. \
+             E reacts, R replies, T replies in a thread, S saves, P pins, Command E edits, \
+             M opens more, Backspace deletes. Escape goes back to writing."
+        }
+        ComposeTarget::Thread => {
+            "Up and Down move through replies. \
+             E reacts, R replies, S saves, P pins, Command E edits, \
+             M opens more, Backspace deletes. Escape goes back to writing."
+        }
+    }
+}
 
 /// The key context word a message composer's input carries ([`TextInput::of_kind`]).
 ///
@@ -145,10 +158,14 @@ impl Shell {
         ))
         .on_action(Self::row_key::<EditRow>(pane, Self::edit_cursor_row, cx))
         .on_action(Self::row_key::<RowMore>(pane, Self::open_cursor_more, cx))
+        // Escape closes what's open first, as anywhere (`escape.rs`); with nothing
+        // open, it goes back to writing.
         .on_action(Self::row_key::<LeaveRows>(
             pane,
             |s, p, window, cx| {
-                s.focus_composer_of(p, window, cx);
+                if !s.escape(window, cx) {
+                    s.focus_composer_of(p, window, cx);
+                }
                 cx.notify();
             },
             cx,
@@ -327,8 +344,8 @@ impl Shell {
         let Some(row) = self.cursor_row(pane) else {
             return false;
         };
-        if !row.body.is_empty() && !self.is_collapsed(&row) {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(row.body));
+        if let Some(text) = copied_text(&row.body, self.is_collapsed(&row)) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         }
         true
     }
@@ -352,6 +369,13 @@ impl Shell {
             self.row_cursor = None;
         }
     }
+}
+
+/// What ⌘C copies of a row saying `body`: its words as shown (markup taken out, as a
+/// selection copies them), none if it's folded or says nothing.
+fn copied_text(body: &str, collapsed: bool) -> Option<String> {
+    let text = yapp_client_core::format::rendered(body).text;
+    (!collapsed && !text.is_empty()).then_some(text)
 }
 
 #[cfg(test)]
@@ -434,6 +458,27 @@ mod tests {
 
     fn heard(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Vec<&'static str> {
         pane.read_with(cx, |p, _| p.heard.take())
+    }
+
+    /// #245 review: a thread's replies have no threads, so their hint says no thread keys.
+    #[test]
+    fn each_list_s_hint_says_only_its_own_keys() {
+        let channel = keys_hint(ComposeTarget::Channel);
+        assert!(channel.contains("Enter opens a thread") && channel.contains("T replies"));
+        let thread = keys_hint(ComposeTarget::Thread);
+        assert!(!thread.contains("thread"), "{thread}");
+        assert!(thread.contains("R replies") && thread.contains("Escape"));
+    }
+
+    /// #245 review: ⌘C on a row copies its words as shown, without the markup.
+    #[test]
+    fn a_row_copies_as_shown() {
+        assert_eq!(
+            copied_text("**bold** and `code`", false).as_deref(),
+            Some("bold and code")
+        );
+        assert_eq!(copied_text("folded", true), None, "a folded row's words");
+        assert_eq!(copied_text("", false), None);
     }
 
     /// #238: ⇧Tab in a composer asks for the list, unless a command's chip takes it.

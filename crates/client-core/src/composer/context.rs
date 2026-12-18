@@ -59,6 +59,8 @@ pub struct ActionContext {
     pub now: Option<time::PrimitiveDateTime>,
     /// Only this app's commands are offered: the composer's + menu opened `/` for it.
     pub only_app: Option<InstallationId>,
+    /// A command is being written, its name a chip, which takes ⇧Tab.
+    pub writing_command: bool,
 }
 
 impl ActionContext {
@@ -70,6 +72,7 @@ impl ActionContext {
             audience: None,
             now: None,
             only_app: None,
+            writing_command: false,
         }
     }
 

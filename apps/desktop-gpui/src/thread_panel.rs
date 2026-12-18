@@ -19,7 +19,7 @@ use yapp_domain::{ChannelId, MessageId};
 use crate::composer::{ComposeTarget, ComposerState};
 use crate::errors;
 use crate::icons::Icon;
-use crate::message_list::{MessageList, time_label};
+use crate::message_list::{MessageList, Refreshed, time_label};
 use crate::search::Reply;
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{
@@ -384,6 +384,10 @@ impl Shell {
         {
             self.row_cursor = None;
         }
+        // Its list goes without a blur to say so.
+        if self.rows_focused == Some(ComposeTarget::Thread) {
+            self.rows_focused = None;
+        }
         if let Some(panel) = self.thread.take() {
             let timeline = Timeline::Thread {
                 channel: panel.channel,
@@ -456,15 +460,21 @@ impl Shell {
         let Some(panel) = self.thread.as_mut() else {
             return;
         };
-        if let Err(e) = panel.list.refresh() {
-            panel.error = Some(format!("Could not refresh the replies: {e}"));
-        }
+        // Older replies loaded above move the keyboard's row down with them.
+        let prepended = match panel.list.refresh() {
+            Ok(Refreshed::Kept { prepended }) => prepended,
+            Ok(Refreshed::Reset) => 0,
+            Err(e) => {
+                panel.error = Some(format!("Could not refresh the replies: {e}"));
+                0
+            }
+        };
         match client.message(panel.root) {
             Ok(Some(root)) => panel.root_row = Some(root),
             Ok(None) => {}
             Err(e) => log::warn!("reading a thread's root: {e}"),
         }
-        self.settle_cursor(ComposeTarget::Thread, 0);
+        self.settle_cursor(ComposeTarget::Thread, prepended);
     }
 
     pub(crate) fn render_thread_panel(
@@ -579,7 +589,7 @@ impl Shell {
                     )
                     .role(Role::List)
                     .aria_label("Replies")
-                    .aria_description(crate::message_row::KEYS_HINT)
+                    .aria_description(crate::message_row::keys_hint(ComposeTarget::Thread))
                     .flex_1()
                     .min_h_0()
                     .flex()

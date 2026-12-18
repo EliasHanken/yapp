@@ -1550,7 +1550,6 @@ impl Shell {
         .detach();
     }
 
-    /// ⌘C: the text selected in the message list.
     /// ⌘C in the channel's list: the selected text, or with none, the keyboard's row's
     /// text (#238).
     fn copy_selection(&mut self, cx: &mut Context<Self>) {
@@ -2204,7 +2203,7 @@ impl Shell {
                 self.on_row_keys(messages, ComposeTarget::Channel, cx)
                     .role(Role::List)
                     .aria_label("Messages")
-                    .aria_description(crate::message_row::KEYS_HINT)
+                    .aria_description(crate::message_row::keys_hint(ComposeTarget::Channel))
                     .flex_1()
                     .min_h_0()
                     .flex()
