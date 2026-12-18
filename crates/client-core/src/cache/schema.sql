@@ -86,6 +86,9 @@ CREATE TABLE messages (
     -- row is local (pending or failed) when state <> 'sent'.
     thread_root       BLOB,
     thread_seq        INTEGER,
+    -- A reply in a thread also sent to the channel: shown in both while it's pending
+    -- (once sent, its seq says so).
+    also_in_channel   INTEGER NOT NULL DEFAULT 0,
     -- A poll (#161) as you see it (JSON, the protocol's PollDto with your picks), and
     -- the revision it's from: versioned apart from the text, as reactions are.
     poll              TEXT,
@@ -115,7 +118,10 @@ CREATE TABLE outbox (
     thread_root     BLOB,
     attempts        INTEGER NOT NULL DEFAULT 0,
     next_attempt_ms INTEGER NOT NULL,
-    last_error      TEXT
+    last_error      TEXT,
+    -- Undo Send: not sent before this time. Set while it can be taken back; cleared
+    -- once the outbox picks it to send (or a restart lets it go).
+    held_until_ms   INTEGER
 );
 
 -- Each thread's summary as the server last sent it (ADR-0015), shown under its root.
@@ -139,6 +145,16 @@ CREATE INDEX threads_behind ON threads (last_reply_at_ms) WHERE contiguous_seq <
 -- Who replied in each thread: whether you're in one, without reading its replies.
 CREATE INDEX messages_thread_author ON messages (thread_root, author_id)
     WHERE thread_root IS NOT NULL;
+
+-- Which threads you follow and how far you've read each (a thread seq), as the server
+-- last said or as read here (ADR-0015, threads slice 6).
+CREATE TABLE thread_follows (
+    root_id    BLOB PRIMARY KEY,
+    channel_id BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+    -- NULL until the server says (a read mark kept only here).
+    following  INTEGER,
+    read_seq   INTEGER NOT NULL DEFAULT 0
+);
 
 -- What you typed in a thread's composer and haven't sent (this device only), as
 -- channels.draft is for a channel's.

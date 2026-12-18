@@ -14,12 +14,13 @@ use url::{Host, Url};
 use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ChannelName, ClientMessageId,
     DisplayName, InviteId, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword,
-    ReactionEmoji, Role, Seq, SessionId, UserId, Username, WorkspaceId, WorkspaceName,
+    ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, UserId, Username, WorkspaceId,
+    WorkspaceName,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, CreateInviteRequest, CreateWorkspaceInviteRequest, ErrorCode,
-    GifChange, InviteDto, LoginResponse, MemberDto, MessageDto, RegisterRequest, SessionDto,
-    UserDto,
+    GifChange, InviteDto, InvitePreviewRequest, InvitePreviewResponse, LoginResponse, MemberDto,
+    MessageDto, RecoverRequest, RegisterRequest, SessionDto, UserDto,
 };
 
 use crate::api::{self, Api, ApiError, Page, Token};
@@ -31,6 +32,7 @@ use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result, UploadKind};
 use crate::paths::{attachments_dir, cache_path, instance_dir};
 use crate::reads::{self, PendingReads};
+use crate::recovery_codes::RecoveryCodes;
 use crate::session::{SavedSession, SessionStorage, TokenStore};
 
 /// How to reach a server and where to keep local data.
@@ -79,6 +81,62 @@ pub struct NewAccount<'a> {
     pub username: &'a str,
     pub display_name: &'a str,
     pub password: &'a str,
+}
+
+/// A link a workspace's owner or admin makes ([`ClientHandle::create_workspace_invite`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceInvite {
+    pub max_uses: u32,
+    pub expires_in_hours: u32,
+    /// It also creates accounts: the owner only, where
+    /// [`may_make_sign_up_links`](ClientHandle::may_make_sign_up_links) says so.
+    pub creates_accounts: bool,
+    /// The public channel people who use it open first.
+    pub landing: Option<ChannelId>,
+}
+
+impl WorkspaceInvite {
+    /// A link that lets existing accounts join.
+    pub fn join_link(max_uses: u32, expires_in_hours: u32) -> WorkspaceInvite {
+        WorkspaceInvite {
+            max_uses,
+            expires_in_hours,
+            creates_accounts: false,
+            landing: None,
+        }
+    }
+
+    /// A link that also lets people without an account sign up.
+    pub fn sign_up_link(max_uses: u32, expires_in_hours: u32) -> WorkspaceInvite {
+        WorkspaceInvite {
+            creates_accounts: true,
+            ..WorkspaceInvite::join_link(max_uses, expires_in_hours)
+        }
+    }
+}
+
+/// A workspace joined with a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JoinedWorkspace {
+    pub workspace: WorkspaceId,
+    /// The channel the link names, if it's still there and public: open it first.
+    pub landing: Option<ChannelId>,
+}
+
+/// A new account, signed in, with its recovery codes to show once (none from a server
+/// that makes none).
+pub struct SignedUp {
+    pub client: ClientHandle,
+    pub recovery_codes: Option<RecoveryCodes>,
+}
+
+impl std::fmt::Debug for SignedUp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignedUp")
+            .field("user", &self.client.user().username)
+            .field("recovery_codes", &self.recovery_codes)
+            .finish()
+    }
 }
 
 /// A new invite. `link` is the secret to share; the server shows it only this once.
@@ -131,6 +189,10 @@ pub enum ClientEvent {
         root: MessageId,
     },
     ChannelsChanged,
+    /// Which threads you follow, or how far you've read one, changed (here, on another
+    /// device, or in the list fetched on connecting); also when a followed thread's
+    /// unread may have changed by reading it here.
+    ThreadFollowsChanged,
     /// Where you have read the channel up to moved (here or on another device).
     ReadChanged {
         channel_id: ChannelId,
@@ -210,8 +272,24 @@ pub struct SendOptions {
     pub reply_to: Option<MessageId>,
     /// In the thread under this message.
     pub thread_root: Option<MessageId>,
+    /// With `thread_root`: in the channel too, as one message shown in both.
+    pub also_in_channel: bool,
     /// Without notifying anyone (#165): no ping or mention badge; still unread.
     pub silent: bool,
+    /// Undo Send: held in the outbox this long, during which
+    /// [`take_back`](ClientHandle::take_back) can still stop it. Text alone: a message
+    /// with files goes at once.
+    pub hold: Option<Duration>,
+}
+
+/// A message just queued by [`ClientHandle::send_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Queued {
+    pub message: ClientMessageId,
+    /// Held for Undo Send: until when, on this computer's steady clock, it can surely
+    /// still be taken back (the hold started before it was saved). Offer Undo until
+    /// then, however long the save took.
+    pub undo_until: Option<std::time::Instant>,
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
@@ -241,6 +319,9 @@ fn check_origin(origin: &Url) -> Result<()> {
         )),
     }
 }
+
+/// The cache preference that says this device asked the account to make recovery codes.
+const CODES_ASKED: &str = "recovery_codes_asked";
 
 fn session_storage(config: &ClientConfig) -> SessionStorage {
     let file = instance_dir(&config.data_dir, &config.server_origin).join("session.token");
@@ -293,13 +374,14 @@ impl ClientHandle {
         let resp = api::login(&http.client, &config.server_origin, username, password)
             .await
             .map_err(login_error)?;
-        Self::signed_in(config, http, resp).await
+        Self::signed_in(config, http, resp, false).await
     }
 
     /// Create an account with an invite, save its session, and start syncing. The
     /// account is created on `config`'s server; an invite link naming another server is
-    /// the caller's to follow.
-    pub async fn register(config: ClientConfig, account: NewAccount<'_>) -> Result<ClientHandle> {
+    /// the caller's to follow. Its recovery codes come with it, this once (none from a
+    /// server that makes none).
+    pub async fn register(config: ClientConfig, account: NewAccount<'_>) -> Result<SignedUp> {
         check_origin(&config.server_origin)?;
         let invite =
             yapp_protocol::invite::parse(account.invite).ok_or(ClientError::NotAnInvite)?;
@@ -315,7 +397,7 @@ impl ClientHandle {
             display_name: display_name.as_str().to_owned(),
             password: password.as_str().to_owned(),
         };
-        let resp = api::register(&http.client, &config.server_origin, &req)
+        let mut resp = api::register(&http.client, &config.server_origin, &req)
             .await
             .map_err(|e| match e {
                 ApiError::Status {
@@ -333,22 +415,92 @@ impl ClientHandle {
                 } => ClientError::InvalidAccount(message),
                 other => other.into(),
             })?;
-        Self::signed_in(config, http, resp).await
+        let codes = resp.recovery_codes.take();
+        let client = Self::signed_in(config, http, resp, codes.is_some()).await?;
+        let recovery_codes = codes.map(|c| RecoveryCodes::new(c.batch, c.recovery_codes));
+        Ok(SignedUp {
+            client,
+            recovery_codes,
+        })
     }
 
-    /// Save a new session and start syncing with it.
+    /// What the invite `code` on `config`'s server is for, asked before joining or signing
+    /// up with it; nothing is used. `Ok(None)` from a server too old to say; an unusable
+    /// code is [`ClientError::InvalidInvite`].
+    pub async fn preview_invite(
+        config: ClientConfig,
+        code: &str,
+    ) -> Result<Option<InvitePreviewResponse>> {
+        check_origin(&config.server_origin)?;
+        let http = http_client(&config)?;
+        let req = InvitePreviewRequest {
+            code: code.to_owned(),
+        };
+        match api::preview_invite(&http.client, &config.server_origin, &req).await {
+            Ok(preview) => Ok(Some(preview)),
+            Err(e) => match ClientError::from(e) {
+                ClientError::ServerOutdated => Ok(None),
+                other => Err(other),
+            },
+        }
+    }
+
+    /// Set a new password with a recovery code, when the old one is forgotten, and sign
+    /// in. Every other session of the account ends. A wrong, used or unknown code and an
+    /// unknown username are all [`ClientError::InvalidRecovery`].
+    pub async fn recover(
+        config: ClientConfig,
+        username: &str,
+        recovery_code: &str,
+        new_password: &str,
+    ) -> Result<ClientHandle> {
+        check_origin(&config.server_origin)?;
+        let new = NewPassword::parse(new_password)
+            .map_err(|e| ClientError::InvalidPassword(e.to_string()))?;
+        let code = yapp_protocol::recovery::canonical(recovery_code)
+            .ok_or(ClientError::InvalidRecovery)?;
+        let http = http_client(&config)?;
+        let req = RecoverRequest {
+            username: username.trim().to_owned(),
+            recovery_code: code,
+            new_password: new.as_str().to_owned(),
+        };
+        let resp = api::recover(&http.client, &config.server_origin, &req)
+            .await
+            .map_err(|e| match e {
+                ApiError::Status {
+                    code: ErrorCode::InvalidRequest,
+                    message,
+                    ..
+                } => ClientError::InvalidPassword(message),
+                other => other.into(),
+            })?;
+        Self::signed_in(config, http, resp, false).await
+    }
+
+    /// Save a new session and start syncing with it. `codes_unsaved`: it just signed up,
+    /// and the recovery codes it was given aren't confirmed as saved yet.
     async fn signed_in(
         config: ClientConfig,
         http: api::Http,
         resp: LoginResponse,
+        codes_unsaved: bool,
     ) -> Result<ClientHandle> {
+        let landing = resp.landing_channel_id;
         let saved = SavedSession {
             token: resp.token,
             user: resp.user,
             expires_at: resp.expires_at,
+            recovery_codes_unsaved: codes_unsaved,
         };
         Self::retire_previous_session(&config, &http, saved.user.id).await?;
         let handle = Self::start(&config, http, &saved)?;
+        *handle
+            .shared
+            .landing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            landing.map(|channel| crate::landing::Landing::new(channel, std::time::Instant::now()));
         session_storage(&config).save(&saved)?;
         Ok(handle)
     }
@@ -420,6 +572,10 @@ impl ClientHandle {
             tokio::spawn(engine::hole_filler(shared.clone())),
             tokio::spawn(reads::read_sync_loop(shared.clone())),
         ];
+        shared.recovery_codes_unsaved.store(
+            saved.recovery_codes_unsaved,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         if let Some(call_engine) = config.call_engine.clone() {
             let share_commands = shared.calls.set_engine(call_engine.clone());
             tasks.push(tokio::spawn(crate::call::run(
@@ -473,8 +629,14 @@ impl ClientHandle {
             custom_emoji: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),
+            server_threads_also: Default::default(),
+            server_thread_follows: Default::default(),
+            follow_fetch: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),
+            landing: Default::default(),
+            directory_stored: Default::default(),
+            recovery_codes_unsaved: Default::default(),
             thread_catch_up: Default::default(),
             typists: Default::default(),
             interactions: Default::default(),
@@ -573,6 +735,22 @@ impl ClientHandle {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// The message in `channel` whose thread had a reply most recently, as held here.
+    pub fn latest_thread(&self, channel: ChannelId) -> Result<Option<MessageView>> {
+        match self.shared.cache.latest_thread(channel)? {
+            Some(root) => self.message(root),
+            None => Ok(None),
+        }
+    }
+
+    /// Whether the server takes a thread reply also sent to the channel
+    /// (`threads.also.v1`): offer "Also send to #channel" only then.
+    pub fn server_takes_also_in_channel(&self) -> bool {
+        self.shared
+            .server_threads_also
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Catch the thread under `root` up, with its root's summary: on opening it, since
     /// replies sent while this app was away aren't replayed (only their summary is).
     /// Show the thread from the cache first: this needs a connection. Returns how many
@@ -614,8 +792,8 @@ impl ClientHandle {
         text: &str,
         attachments: Vec<AttachmentDto>,
     ) -> Result<ClientMessageId> {
-        self.send_with(channel, text, attachments, SendOptions::default())
-            .await
+        let queued = self.send_with(channel, text, attachments, SendOptions::default());
+        Ok(queued.await?.message)
     }
 
     /// [`send_message_with`](Self::send_message_with), answering the message `to` in
@@ -631,7 +809,10 @@ impl ClientHandle {
             reply_to: Some(to),
             ..SendOptions::default()
         };
-        self.send_with(channel, text, attachments, options).await
+        Ok(self
+            .send_with(channel, text, attachments, options)
+            .await?
+            .message)
     }
 
     /// Queue a reply in the thread under `root` (a message in `channel`), quoting
@@ -647,9 +828,12 @@ impl ClientHandle {
         let options = SendOptions {
             reply_to: quote,
             thread_root: Some(root),
-            silent: false,
+            ..SendOptions::default()
         };
-        self.send_with(channel, text, Vec::new(), options).await
+        Ok(self
+            .send_with(channel, text, Vec::new(), options)
+            .await?
+            .message)
     }
 
     /// Queue text, files or both in `channel`, as `options` say: the one way every send
@@ -660,7 +844,7 @@ impl ClientHandle {
         text: &str,
         attachments: Vec<AttachmentDto>,
         options: SendOptions,
-    ) -> Result<ClientMessageId> {
+    ) -> Result<Queued> {
         let invalid = |why: String| ClientError::InvalidMessage(why);
         let body = MessageBody::parse_optional(text).map_err(|e| invalid(e.to_string()))?;
         if body.is_none() && attachments.is_empty() {
@@ -671,14 +855,26 @@ impl ClientHandle {
                 "a message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
             )));
         }
+        let hold = options.hold.filter(|_| attachments.is_empty());
+        // Read together: the hold ends at the same moment by both clocks.
+        let (started, started_ms) = (std::time::Instant::now(), now_ms());
+        let held_until_ms = hold.map(|hold| {
+            started_ms.saturating_add(i64::try_from(hold.as_millis()).unwrap_or(i64::MAX))
+        });
         let draft = crate::cache::Draft {
             body: body.map(MessageBody::into_string).unwrap_or_default(),
             attachments,
             reply_to: options.reply_to,
             thread_root: options.thread_root,
+            also_in_channel: options.thread_root.is_some() && options.also_in_channel,
             silent: options.silent,
+            held_until_ms,
         };
-        self.enqueue(channel, draft).await
+        let message = self.enqueue(channel, draft).await?;
+        Ok(Queued {
+            message,
+            undo_until: hold.and_then(|hold| started.checked_add(hold)),
+        })
     }
 
     /// The server this client talks to, as an origin (`https://chat.example.org`).
@@ -920,7 +1116,9 @@ impl ClientHandle {
             attachments: Vec::new(),
             reply_to: None,
             thread_root: None,
+            also_in_channel: false,
             silent: false,
+            held_until_ms: None,
         };
         self.enqueue(channel, draft).await
     }
@@ -931,20 +1129,12 @@ impl ClientHandle {
         draft: crate::cache::Draft,
     ) -> Result<ClientMessageId> {
         let key = ClientMessageId::new();
-        let thread_root = draft.thread_root;
+        let (thread_root, also) = (draft.thread_root, draft.also_in_channel);
         self.shared
             .cache
             .enqueue_text(channel, key, draft, self.shared.user.clone(), now_ms())
             .await?;
-        match thread_root {
-            Some(root) => {
-                let _ = self.shared.events.send(ClientEvent::ThreadChanged {
-                    channel_id: channel,
-                    root,
-                });
-            }
-            None => self.shared.messages_changed(channel),
-        }
+        self.shared.local_changed(channel, thread_root, also);
         self.shared.outbox_wake.notify_one();
         Ok(key)
     }
@@ -1009,6 +1199,18 @@ impl ClientHandle {
         let blocked = |author| sh.blocks.contains(author);
         sh.cache
             .mentions(sh.user.id, &sh.user.username, limit, blocked)
+    }
+
+    /// The newest message mentioning you in `scope` (a channel's own messages, or one
+    /// thread's), not from people you've blocked.
+    pub fn newest_mention_in(
+        &self,
+        scope: crate::cache::MentionScope,
+    ) -> Result<Option<crate::cache::Mention>> {
+        let sh = &self.shared;
+        let blocked = |author| sh.blocks.contains(author);
+        let found = (sh.cache).mentions_in(sh.user.id, &sh.user.username, 1, scope, blocked)?;
+        Ok(found.into_iter().next())
     }
 
     /// The current state of one of this user's sends (pending, sent with a seq, or failed).
@@ -1192,17 +1394,17 @@ impl ClientHandle {
         Ok(self.shared.refresh_directory().await?)
     }
 
-    /// Invites that can still create accounts (instance admins).
-    /// A link that lets existing accounts join `workspace` (owner and admins).
+    /// A link to `workspace` (owner and admins; a sign-up link, the owner only).
     pub async fn create_workspace_invite(
         &self,
         workspace: WorkspaceId,
-        max_uses: u32,
-        expires_in_hours: u32,
+        invite: &WorkspaceInvite,
     ) -> Result<CreatedInvite> {
         let req = CreateWorkspaceInviteRequest {
-            max_uses: Some(max_uses),
-            expires_in_hours: Some(expires_in_hours),
+            max_uses: Some(invite.max_uses),
+            expires_in_hours: Some(invite.expires_in_hours),
+            creates_accounts: invite.creates_accounts,
+            landing_channel_id: invite.landing,
         };
         let created = self
             .shared
@@ -1234,7 +1436,7 @@ impl ClientHandle {
 
     /// Join a workspace with a pasted invite link (or bare code) for this server; it is in
     /// [`workspaces`](Self::workspaces) when this returns.
-    pub async fn join_workspace(&self, invite: &str) -> Result<WorkspaceId> {
+    pub async fn join_workspace(&self, invite: &str) -> Result<JoinedWorkspace> {
         let parsed = yapp_protocol::invite::parse(invite).ok_or(ClientError::NotAnInvite)?;
         if let Some(server) = parsed.server
             && !self.is_this_server(&server)
@@ -1243,9 +1445,72 @@ impl ClientHandle {
                 "this invite is for another server ({server})"
             )));
         }
-        let workspace = self.shared.api.join_workspace(&parsed.code).await?;
+        let joined = self.shared.api.join_workspace(&parsed.code).await?;
         self.refresh_workspaces().await?;
-        Ok(workspace)
+        Ok(JoinedWorkspace {
+            workspace: joined.workspace_id,
+            landing: joined.landing_channel_id,
+        })
+    }
+
+    /// Where to open first after signing up with an invite that names a channel: given
+    /// once the workspace list is held here (so the channel is too, if it still exists),
+    /// and only soon after signing up; once, then `None`. Ask again on
+    /// [`ClientEvent::ChannelsChanged`] until then.
+    pub fn take_landing(&self) -> Option<ChannelId> {
+        use crate::landing::Step;
+        let listed = self
+            .shared
+            .directory_stored
+            .load(std::sync::atomic::Ordering::Acquire);
+        let mut landing = self
+            .shared
+            .landing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match landing.map(|l| l.step(listed, std::time::Instant::now()))? {
+            Step::Wait => None,
+            Step::Open(channel) => {
+                *landing = None;
+                Some(channel)
+            }
+            Step::Drop => {
+                *landing = None;
+                None
+            }
+        }
+    }
+
+    /// Whether you may make sign-up links in `workspace` now: you're its owner, and the
+    /// server and an instance admin allow it there. Asked of the server each time.
+    pub async fn may_make_sign_up_links(&self, workspace: WorkspaceId) -> Result<bool> {
+        let listed = self.shared.api.workspaces().await?;
+        Ok(listed
+            .workspaces
+            .iter()
+            .any(|w| w.id == workspace && w.sign_up_allowed))
+    }
+
+    /// Whether `origin` (`https://chat.example.org`) is this client's server, as it
+    /// reaches it or as people outside do.
+    pub fn serves(&self, origin: &str) -> bool {
+        self.is_this_server(origin)
+    }
+
+    /// This server's host (and port) as people know it: the public origin's when the
+    /// server says one, else the one this client reaches.
+    pub fn server_host(&self) -> String {
+        let origin = self.public_origin().unwrap_or_else(|| self.origin());
+        Url::parse(&origin)
+            .ok()
+            .and_then(|u| {
+                let host = u.host_str()?.to_owned();
+                Some(match u.port() {
+                    Some(p) => format!("{host}:{p}"),
+                    None => host,
+                })
+            })
+            .unwrap_or(origin)
     }
 
     /// This server's origin, as this client reaches it.
@@ -1297,6 +1562,104 @@ impl ClientHandle {
     }
 
     /// Change the password. Every other session is signed out; this one stays.
+    /// Ten new recovery codes; needs the password. They work, and the earlier ones end,
+    /// once [`Self::confirm_recovery_codes`] says they're saved.
+    pub async fn new_recovery_codes(&self, password: &str) -> Result<RecoveryCodes> {
+        let fresh = self
+            .shared
+            .api
+            .new_recovery_codes(password)
+            .await
+            .map_err(|e| match e {
+                ApiError::Status {
+                    code: ErrorCode::WrongPassword,
+                    ..
+                } => ClientError::WrongPassword,
+                other => other.into(),
+            })?;
+        Ok(RecoveryCodes::new(fresh.batch, fresh.recovery_codes))
+    }
+
+    /// The person saved the codes of `batch`: they work from now on, and the account's
+    /// earlier ones end. Codes that waited too long or were replaced by newer ones are
+    /// [`ClientError::RecoveryCodesExpired`].
+    pub async fn confirm_recovery_codes(&self, batch: RecoveryBatchId) -> Result<()> {
+        self.shared.api.confirm_recovery_codes(batch).await?;
+        // The server has them; the hint here is only that.
+        self.hint_codes_needed(false);
+        // Running out one day asks again.
+        if let Err(e) = self.shared.cache.set_pref(CODES_ASKED, "").await {
+            tracing::warn!(error = %e, "couldn't clear that recovery codes were asked for");
+        }
+        Ok(())
+    }
+
+    /// Whether this device already asked this account to make recovery codes: it asks
+    /// once, then leaves it to a quiet reminder in Settings (founder, 2026-12-18).
+    pub fn recovery_codes_asked(&self) -> bool {
+        self.shared
+            .cache
+            .pref(CODES_ASKED)
+            .ok()
+            .flatten()
+            .is_some_and(|v| v == "yes")
+    }
+
+    /// This device asked this account to make recovery codes.
+    pub async fn mark_recovery_codes_asked(&self) -> Result<()> {
+        self.shared.cache.set_pref(CODES_ASKED, "yes").await
+    }
+
+    /// A hint, for showing "Make your recovery codes" without waiting: this account's
+    /// codes weren't confirmed as saved when this app last knew. The server's answer is
+    /// [`Self::recovery_codes_needed`].
+    pub fn recovery_codes_unsaved(&self) -> bool {
+        self.shared
+            .recovery_codes_unsaved
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the account has no recovery codes it saved (the server counts only
+    /// confirmed ones): signed up without saving them, on this device or another, or made
+    /// before recovery codes. `None` when the server can't say (offline, or it makes
+    /// none). The hint follows the answer.
+    pub async fn recovery_codes_needed(&self) -> Option<bool> {
+        let left = self.account().await.ok()?.recovery_codes_left?;
+        let needed = left == 0;
+        self.hint_codes_needed(needed);
+        Some(needed)
+    }
+
+    /// Set the hint, here and in the saved session. Failing to save it is only logged:
+    /// the server stays the truth, and the next answer from it saves it again.
+    fn hint_codes_needed(&self, needed: bool) {
+        let was = self
+            .shared
+            .recovery_codes_unsaved
+            .swap(needed, std::sync::atomic::Ordering::Relaxed);
+        if was != needed
+            && let Err(e) = self.save_codes_hint(needed)
+        {
+            tracing::warn!(error = %e, "couldn't save whether recovery codes are needed");
+        }
+    }
+
+    /// The saved session's [`SavedSession::recovery_codes_unsaved`], if the saved session
+    /// is still this account's.
+    fn save_codes_hint(&self, needed: bool) -> Result<()> {
+        let Some(storage) = &self.shared.storage else {
+            return Ok(());
+        };
+        let Some(mut saved) = storage.load()? else {
+            return Ok(());
+        };
+        if saved.user.id != self.user().id || saved.recovery_codes_unsaved == needed {
+            return Ok(());
+        }
+        saved.recovery_codes_unsaved = needed;
+        storage.save(&saved)
+    }
+
     pub async fn change_password(&self, current: &str, new: &str) -> Result<()> {
         let new =
             NewPassword::parse(new).map_err(|e| ClientError::InvalidPassword(e.to_string()))?;

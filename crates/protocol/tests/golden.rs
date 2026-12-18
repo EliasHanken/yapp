@@ -13,7 +13,8 @@ use uuid::Uuid;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
     CustomEmojiName, InviteId, MessageId, PollChoice, PollOptionId, Presence, ProfileImageId,
-    ReactionEmoji, Role, Seq, SessionId, Status, StickerId, StickerName, UserId, WorkspaceId,
+    ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, Status, StickerId, StickerName, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::gateway::{
     ClientFrame, Hello, PresenceEntry, ReactionChange, Ready, ServerFrame,
@@ -37,6 +38,7 @@ fn user() -> UserDto {
 
 fn message() -> MessageDto {
     MessageDto {
+        forum_post: None,
         components: Vec::new(),
         id: MessageId::from_uuid(uid(4)),
         channel_id: ChannelId::from_uuid(uid(3)),
@@ -92,6 +94,48 @@ fn golden_login() {
             token: "yapp_s_example".into(),
             expires_at: datetime!(2026-12-20 10:00:00 UTC),
             user: user(),
+            landing_channel_id: None,
+            recovery_codes: None,
+        },
+    );
+    check(
+        "login_response_onboarding",
+        &LoginResponse {
+            token: "yapp_s_example".into(),
+            expires_at: datetime!(2026-12-20 10:00:00 UTC),
+            user: user(),
+            landing_channel_id: Some(ChannelId::from_uuid(uid(3))),
+            recovery_codes: Some(RecoveryCodesResponse {
+                batch: RecoveryBatchId::from_uuid(uid(9)),
+                recovery_codes: vec!["yapp_r_0000-0000-0000-0001".into()],
+            }),
+        },
+    );
+    check(
+        "recover_request",
+        &RecoverRequest {
+            username: "alice".into(),
+            recovery_code: "yapp_r_0000-0000-0000-0001".into(),
+            new_password: "pw".into(),
+        },
+    );
+    check(
+        "new_recovery_codes_request",
+        &NewRecoveryCodesRequest {
+            password: "pw".into(),
+        },
+    );
+    check(
+        "recovery_codes_response",
+        &RecoveryCodesResponse {
+            batch: RecoveryBatchId::from_uuid(uid(9)),
+            recovery_codes: vec!["yapp_r_0000-0000-0000-0001".into()],
+        },
+    );
+    check(
+        "confirm_recovery_codes_request",
+        &ConfirmRecoveryCodesRequest {
+            batch: RecoveryBatchId::from_uuid(uid(9)),
         },
     );
 }
@@ -105,6 +149,7 @@ fn golden_workspaces() {
                 id: WorkspaceId::from_uuid(uid(2)),
                 name: "Dev Collective".into(),
                 role: Role::Member,
+                sign_up_allowed: false,
                 channels: vec![ChannelDto {
                     id: ChannelId::from_uuid(uid(3)),
                     workspace_id: WorkspaceId::from_uuid(uid(2)),
@@ -139,6 +184,7 @@ fn golden_messages() {
             reply_to: None,
             gif: None,
             thread_root: None,
+            also_in_channel: false,
             poll: None,
             silent: false,
         },
@@ -153,6 +199,7 @@ fn golden_messages() {
             reply_to: Some(MessageId::from_uuid(uid(4))),
             gif: None,
             thread_root: None,
+            also_in_channel: false,
             poll: None,
             silent: false,
         },
@@ -176,6 +223,49 @@ fn golden_messages() {
         &SearchResponse {
             messages: vec![message()],
             has_more: false,
+        },
+    );
+}
+
+/// Forums (`forum.v1`, forum slice 1): a new post, a post's root, and a page of them.
+#[test]
+fn golden_forums() {
+    use yapp_protocol::forum::{CreatePostRequest, ForumPageResponse, ForumPostDto};
+    check(
+        "create_post_request",
+        &CreatePostRequest {
+            client_message_id: ClientMessageId::from_uuid(uid(5)),
+            title: "ALSA crackles after the update".into(),
+            body: "Since 6.8 every call crackles.".into(),
+            attachment_ids: Vec::new(),
+            reply_to: None,
+            gif: None,
+        },
+    );
+    let post = MessageDto {
+        forum_post: Some(ForumPostDto {
+            title: Some("ALSA crackles after the update".into()),
+            last_activity_at: datetime!(2026-12-17 09:30:00 UTC),
+        }),
+        ..message()
+    };
+    check("message_forum_post", &post);
+    check("rate_limit_forum_posts", &RateLimitKind::ForumPosts);
+    let deleted = MessageDto {
+        body: String::new(),
+        deleted: true,
+        forum_post: Some(ForumPostDto {
+            title: None,
+            last_activity_at: datetime!(2026-12-17 09:30:00 UTC),
+        }),
+        ..message()
+    };
+    check(
+        "forum_page_response",
+        &ForumPageResponse {
+            pinned: Vec::new(),
+            posts: vec![post, deleted],
+            next_cursor: Some("a.1797500000000000000.1797499800000000000.0190".into()),
         },
     );
 }
@@ -415,12 +505,20 @@ fn golden_invites_and_registration() {
         created_at: datetime!(2026-12-13 10:00:00 UTC),
         expires_at: datetime!(2026-12-20 10:00:00 UTC),
         created_by: None,
+        landing_channel_id: None,
     };
     check(
         "invite_with_maker",
         &InviteDto {
             created_by: Some(user()),
             creates_accounts: false,
+            ..invite.clone()
+        },
+    );
+    check(
+        "invite_onboarding",
+        &InviteDto {
+            landing_channel_id: Some(ChannelId::from_uuid(uid(3))),
             ..invite.clone()
         },
     );
@@ -459,6 +557,15 @@ fn golden_invites_and_registration() {
         &AccountDto {
             user: user(),
             instance_admin: true,
+            recovery_codes_left: None,
+        },
+    );
+    check(
+        "account_response_onboarding",
+        &AccountDto {
+            user: user(),
+            instance_admin: false,
+            recovery_codes_left: Some(9),
         },
     );
     for (name, code, message) in [
@@ -466,6 +573,16 @@ fn golden_invites_and_registration() {
             "error_invalid_invite",
             ErrorCode::InvalidInvite,
             "invite is invalid, used or expired",
+        ),
+        (
+            "error_invalid_recovery",
+            ErrorCode::InvalidRecovery,
+            "that username and recovery code don't work",
+        ),
+        (
+            "error_recovery_codes_expired",
+            ErrorCode::RecoveryCodesExpired,
+            "those recovery codes are no longer waiting to be saved",
         ),
         (
             "error_username_taken",
@@ -501,6 +618,23 @@ fn secrets_never_appear_in_debug_output() {
         token: "yapp_s_secret".into(),
         expires_at: datetime!(2026-12-20 10:00:00 UTC),
         user: user(),
+        landing_channel_id: None,
+        recovery_codes: Some(RecoveryCodesResponse {
+            batch: RecoveryBatchId::from_uuid(uid(9)),
+            recovery_codes: vec!["yapp_r_LOGIN-SECRET".into()],
+        }),
+    };
+    let recover = RecoverRequest {
+        username: "alice".into(),
+        recovery_code: "yapp_r_RECOVER-SECRET".into(),
+        new_password: "recover-pw-secret".into(),
+    };
+    let renew = NewRecoveryCodesRequest {
+        password: "renew-pw-secret".into(),
+    };
+    let codes = RecoveryCodesResponse {
+        batch: RecoveryBatchId::from_uuid(uid(9)),
+        recovery_codes: vec!["yapp_r_CODES-SECRET".into()],
     };
     let register = RegisterRequest {
         invite: "yapp_i_invite-secret".into(),
@@ -519,16 +653,29 @@ fn secrets_never_appear_in_debug_output() {
             created_at: datetime!(2026-12-13 10:00:00 UTC),
             expires_at: datetime!(2026-12-20 10:00:00 UTC),
             created_by: None,
+            landing_channel_id: None,
         },
         code: "yapp_i_created-secret".into(),
     };
     let join = JoinWorkspaceRequest {
         code: "yapp_i_join-secret".into(),
     };
-    let all = format!("{login:?} {change:?} {response:?} {register:?} {created:?} {join:?}");
+    let preview = InvitePreviewRequest {
+        code: "yapp_i_preview-secret".into(),
+    };
+    let all = format!(
+        "{login:?} {change:?} {response:?} {register:?} {created:?} {join:?} {recover:?} \
+         {renew:?} {codes:?} {preview:?}"
+    );
     for secret in [
+        "LOGIN-SECRET",
+        "RECOVER-SECRET",
+        "recover-pw-secret",
+        "renew-pw-secret",
+        "CODES-SECRET",
         "hunter2-secret",
         "yapp_i_join-secret",
+        "yapp_i_preview-secret",
         "old-secret",
         "new-secret",
         "yapp_s_secret",
@@ -571,7 +718,18 @@ fn workspace_management_types() {
                 name: "Board Games".into(),
                 role: Role::Owner,
                 channels: vec![channel.clone()],
+                sign_up_allowed: false,
             },
+        },
+    );
+    check(
+        "workspace_onboarding",
+        &WorkspaceDto {
+            id: WorkspaceId::from_uuid(uid(2)),
+            name: "Board Games".into(),
+            role: Role::Owner,
+            channels: vec![],
+            sign_up_allowed: true,
         },
     );
     check(
@@ -639,6 +797,18 @@ fn workspace_invite_types() {
         &CreateWorkspaceInviteRequest {
             max_uses: Some(25),
             expires_in_hours: Some(168),
+            creates_accounts: false,
+            landing_channel_id: None,
+        },
+    );
+    // Beta slice 4 (`onboarding.v1`): a sign-up link that lands in a channel.
+    check(
+        "create_workspace_invite_request_onboarding",
+        &CreateWorkspaceInviteRequest {
+            max_uses: Some(25),
+            expires_in_hours: Some(168),
+            creates_accounts: true,
+            landing_channel_id: Some(ChannelId::from_uuid(uid(3))),
         },
     );
     check(
@@ -651,6 +821,27 @@ fn workspace_invite_types() {
         "join_workspace_response",
         &JoinWorkspaceResponse {
             workspace_id: WorkspaceId::from_uuid(uid(2)),
+            landing_channel_id: None,
+        },
+    );
+    check(
+        "join_workspace_response_onboarding",
+        &JoinWorkspaceResponse {
+            workspace_id: WorkspaceId::from_uuid(uid(2)),
+            landing_channel_id: Some(ChannelId::from_uuid(uid(3))),
+        },
+    );
+    check(
+        "invite_preview_request",
+        &InvitePreviewRequest {
+            code: "yapp_i_code".into(),
+        },
+    );
+    check(
+        "invite_preview_response",
+        &InvitePreviewResponse {
+            workspace_name: Some("Dev Collective".into()),
+            creates_accounts: true,
         },
     );
 }
@@ -814,6 +1005,7 @@ fn attachment_types() {
             reply_to: None,
             gif: None,
             thread_root: None,
+            also_in_channel: false,
             poll: None,
             silent: false,
         },
@@ -1260,6 +1452,7 @@ fn gif_types() {
                 query: Some("happy cat".into()),
             }),
             thread_root: None,
+            also_in_channel: false,
             poll: None,
             silent: false,
         },
@@ -1397,6 +1590,21 @@ fn thread_types() {
             reply_to: None,
             gif: None,
             thread_root: Some(MessageId::from_uuid(uid(4))),
+            also_in_channel: false,
+            poll: None,
+            silent: false,
+        },
+    );
+    check(
+        "post_message_request_also_in_channel",
+        &PostMessageRequest {
+            client_message_id: ClientMessageId::from_uuid(uid(6)),
+            body: "here and there".into(),
+            attachment_ids: Vec::new(),
+            reply_to: Some(MessageId::from_uuid(uid(4))),
+            gif: None,
+            thread_root: Some(MessageId::from_uuid(uid(4))),
+            also_in_channel: true,
             poll: None,
             silent: false,
         },
@@ -1422,6 +1630,26 @@ fn thread_types() {
     check(
         "frame_thread_updated",
         &ServerFrame::ThreadUpdated { thread: thread() },
+    );
+    let state = ThreadStateDto {
+        channel_id: ChannelId::from_uuid(uid(2)),
+        root_id: MessageId::from_uuid(uid(4)),
+        following: true,
+        read_seq: Seq::try_from(2).unwrap(),
+    };
+    check("frame_thread_state", &ServerFrame::ThreadState(state));
+    check(
+        "followed_threads_response",
+        &FollowedThreadsResponse {
+            threads: vec![FollowedThreadDto {
+                root: MessageDto {
+                    components: Vec::new(),
+                    thread: Some(thread()),
+                    ..message()
+                },
+                read_seq: Seq::try_from(2).unwrap(),
+            }],
+        },
     );
     check(
         "thread_page_response",
@@ -1555,6 +1783,7 @@ fn poll_types() {
             reply_to: None,
             gif: None,
             thread_root: None,
+            also_in_channel: false,
             poll: Some(NewPoll {
                 question: "Lunch on Friday?".into(),
                 options: vec!["Pizza".into(), "Sushi".into()],

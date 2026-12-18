@@ -11,16 +11,37 @@
 //! the decoder's I420, converted to BGRA here, on the reader's task: the UI thread only
 //! wraps the bytes. (A frame replaced before it is drawn was converted for nothing; a
 //! share is converted only while watched.)
+//!
+//! On a lossy network a lost packet freezes the picture until the next keyframe, so a
+//! watched share that loses packets gets repair packets (FlexFEC, [`REPAIRS`]) that
+//! rebuild lost packets without asking again ([`super::repairs`]), and a picture that
+//! stalls anyway asks for a keyframe within about a second ([`super::stall`]). See
+//! docs/research/share-loss.md.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt as _;
+use livekit::options::{FecProtection, FecProtectionLevel};
 use livekit::prelude::*;
 use livekit::webrtc::prelude::{BoxVideoFrame, I420Buffer, VideoBuffer, VideoFormatType};
+use livekit::webrtc::stats::RtcStats;
 use livekit::webrtc::video_stream::native::NativeVideoStream;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{Picture, ShareFrame, ShareFrames};
+
+use super::repairs::Repairs;
+use super::stall::{self, Stall, Totals};
+
+/// The repair packets asked of the media server with a watched share while it loses
+/// packets: a quarter of its packets at least, more when loss is high. Only that
+/// watcher's own downlink carries them; the server sends them only if it has downstream
+/// FlexFEC on (`rtc.flexfec.downstream_enabled`).
+const REPAIRS: FecProtection = FecProtection::minimum(FecProtectionLevel::Medium);
+
+/// How long a stalled share's subscription is paused before it resumes: resuming makes
+/// the media server ask the sharer for a keyframe.
+const PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The shares watched in one call, by their sharer's identity.
 #[derive(Default)]
@@ -87,7 +108,8 @@ impl Watchers {
         let mut watched = self.lock();
         match watched.get_mut(by.identity().as_str()) {
             Some(watch) => {
-                if let Some(old) = watch.reader.replace(read(video, watch.frames.clone())) {
+                let reader = read(video, publication, watch.frames.clone());
+                if let Some(old) = watch.reader.replace(reader) {
                     old.abort();
                 }
             }
@@ -143,16 +165,105 @@ fn shares_of(room: &Room, identity: &str) -> Vec<RemoteTrackPublication> {
         .collect()
 }
 
-/// Hand each decoded frame of `track` to `frames`, until the track ends. The stream
-/// keeps only the newest frame while this is busy, so a slow reader drops frames
-/// instead of falling behind.
-fn read(track: &RemoteVideoTrack, frames: ShareFrames) -> JoinHandle<()> {
+/// Hand each decoded frame of `track` to `frames`, until the track ends; ask for repairs
+/// while it loses packets, and for a keyframe when its picture stalls. The stream keeps
+/// only the newest frame while this is busy, so a slow reader drops frames instead of
+/// falling behind.
+fn read(
+    track: &RemoteVideoTrack,
+    publication: &RemoteTrackPublication,
+    frames: ShareFrames,
+) -> JoinHandle<()> {
     let mut stream = NativeVideoStream::new(track.rtc_track());
+    let (track, publication) = (track.clone(), publication.clone());
     tokio::spawn(async move {
-        while let Some(frame) = stream.next().await {
-            frames.send(share_frame(&frame));
+        let mut stall = Stall::default();
+        // No repairs to start with (a setting kept from an earlier subscription
+        // included), and received: a pause an earlier reader left may still stand on
+        // the media server.
+        let mut repairs = Repairs::default();
+        publication.set_fec_protection(FecProtection::DISABLED);
+        receive(&publication);
+        let mut check = tokio::time::interval(stall::CHECK_EVERY);
+        check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                frame = stream.next() => match frame {
+                    Some(frame) => frames.send(share_frame(&frame)),
+                    None => return,
+                },
+                _ = check.tick() => {
+                    let Some(totals) = totals(&track).await else { continue };
+                    let now = std::time::Instant::now();
+                    let stalled = stall.check(now, totals);
+                    let mut change =
+                        repairs.check(now, totals.packets_received, totals.packets_lost);
+                    if stalled {
+                        change = repairs.stalled().or(change);
+                    }
+                    if let Some(on) = change {
+                        tracing::debug!(on, "repairs for a watched share");
+                        let fec = if on { REPAIRS } else { FecProtection::DISABLED };
+                        publication.set_fec_protection(fec);
+                    }
+                    if stalled {
+                        tracing::debug!("a watched share stalled: asking for a keyframe");
+                        ask_keyframe(&publication).await;
+                    }
+                }
+            }
         }
     })
+}
+
+/// `track`'s totals as received, if its stats have them.
+async fn totals(track: &RemoteVideoTrack) -> Option<Totals> {
+    let stats = track.get_stats().await.ok()?;
+    stats.iter().find_map(|s| match s {
+        RtcStats::InboundRtp(seen) if seen.stream.kind == "video" => Some(Totals {
+            frames_decoded: u64::from(seen.inbound.frames_decoded),
+            bytes_received: seen.inbound.bytes_received,
+            packets_received: seen.received.packets_received,
+            packets_lost: seen.received.packets_lost,
+        }),
+        _ => None,
+    })
+}
+
+/// Pause and resume receiving `share`: the media server then asks its sharer for a
+/// keyframe. libwebrtc has no call to ask for one itself, and asks only after a stall of
+/// about 3 s.
+async fn ask_keyframe(share: &RemoteTrackPublication) {
+    let _paused = Paused::new(share);
+    tokio::time::sleep(PAUSE).await;
+}
+
+/// Receive `share`, and tell the media server so even if nothing changes here.
+/// `set_enabled` tells it only when the track it has now changes: a track that replaced
+/// a paused one (resubscribed, or reconnected) is enabled already, while the server may
+/// still hold the pause. Restating the size sends the whole setting, enabled included;
+/// the server keeps the repairs as they were.
+fn receive(share: &RemoteTrackPublication) {
+    share.set_enabled(true);
+    share.update_video_dimensions(share.dimension());
+}
+
+/// A share's subscription paused: it resumes when this is dropped, also if the reader is
+/// aborted meanwhile (unwatched, or the track replaced; the new track's reader resumes
+/// it too, see [`receive`]).
+struct Paused<'a>(&'a RemoteTrackPublication);
+
+impl<'a> Paused<'a> {
+    fn new(share: &'a RemoteTrackPublication) -> Self {
+        share.set_enabled(false);
+        Paused(share)
+    }
+}
+
+impl Drop for Paused<'_> {
+    fn drop(&mut self) {
+        receive(self.0);
+    }
 }
 
 fn share_frame(frame: &BoxVideoFrame) -> ShareFrame {

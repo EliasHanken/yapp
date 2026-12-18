@@ -78,6 +78,10 @@ id_type!(
     InviteId
 );
 id_type!(
+    /// One set of new recovery codes, confirmed together once they're saved.
+    RecoveryBatchId
+);
+id_type!(
     /// A file uploaded to be sent with a message.
     AttachmentId
 );

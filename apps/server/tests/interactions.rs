@@ -241,6 +241,37 @@ async fn commands_are_offered_where_their_bot_can_read(pool: PgPool) {
     assert!(c.command_names(&bob, c.s.a_general).await.is_empty());
 }
 
+/// A manifest stored by a newer server (read after a rollback) may have fields this one
+/// doesn't know: the commands it can read are still offered, one it can't is left out,
+/// and the list never fails for it.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_stored_manifest_from_a_newer_server_still_lists_what_it_can(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    c.command_app(&alice, "com.example.poll", &[], POLL).await;
+    let newer =
+        r#"[{"name":"zap","description":"Zap","options":[{"name":"x","kind":"hologram"}]}]"#;
+    sqlx::query(
+        "UPDATE app_versions SET manifest = jsonb_set(
+             jsonb_set(manifest::jsonb || '{\"newer\": true}', '{commands,0,later}', '1'),
+             '{commands}', (manifest::jsonb -> 'commands') || $1::jsonb)::text",
+    )
+    .bind(newer)
+    .execute(&c.pool)
+    .await
+    .unwrap();
+
+    assert_eq!(c.command_names(&alice, c.s.a_general).await, ["poll"]);
+    let r = c
+        .get(&alice, &format!("/v1/workspaces/{}/apps", c.s.ws_a))
+        .await;
+    assert_eq!(r.status(), StatusCode::OK, "the workspace's apps too");
+    let r = c
+        .get(&alice, &format!("/v1/workspaces/{}/apps/summary", c.s.ws_a))
+        .await;
+    assert_eq!(r.status(), StatusCode::OK, "and what they offer");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_command_reaches_its_bot_whose_answer_posts_in_the_channel(pool: PgPool) {
     let c = Ctx::with_config(pool, quick()).await;

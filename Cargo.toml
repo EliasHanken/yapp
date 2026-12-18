@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 # Crates are added by the M0 plan (docs/plans/2026-12-13-m0.md) as vertical slices need them.
-members = ["crates/domain", "crates/protocol", "crates/app-manifest", "crates/yapp-bot", "crates/client-core", "crates/media-livekit", "crates/fixtures", "crates/marks", "apps/server", "apps/cli", "apps/desktop-gpui", "benchmarks/harness", "benchmarks/load", "examples/demo-bot"]
+members = ["crates/domain", "crates/protocol", "crates/app-manifest", "crates/yapp-bot", "crates/client-core", "crates/updater", "crates/single-instance", "crates/media-livekit", "crates/fixtures", "crates/marks", "apps/server", "apps/cli", "apps/desktop-gpui", "benchmarks/harness", "benchmarks/load", "examples/demo-bot"]
 # Others' crates we carry a copy of (each has a README saying why); not ours to lint.
 exclude = ["third_party"]
 
@@ -23,6 +23,16 @@ all = { level = "warn", priority = -1 }
 dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
+
+# Every integration test is its own binary, and with full debug info for every
+# dependency each one weighs hundreds of MB: build folders reached 80–200 GB each and
+# filled the disk (2026-12-18). Line tables keep file and line in our backtraces;
+# dependencies carry none.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 # Password hashing (Argon2id) is deliberately expensive; unoptimised it is several times
 # slower still, which makes dev logins and tests sluggish on small machines and CI.
@@ -80,3 +90,15 @@ lto = "thin"
 codegen-units = 1
 debug = "line-tables-only"
 strip = "debuginfo"
+
+# What we ship (beta slice 2): scripts/release-macos.sh and .github/workflows/desktop-release.yml
+# build with `--profile dist`. Fat LTO for size, and no symbols in the shipped binary;
+# the debug line tables go to a separate file instead (a dSYM on macOS, a PDB on
+# Windows), kept with the release to read crash reports (beta slice 8). On macOS the
+# dSYM keeps the symbols the binary loses (checked 2026-12-17: 62.4 MB, against 67.2 MB
+# for `release`).
+[profile.dist]
+inherits = "release"
+lto = "fat"
+split-debuginfo = "packed"
+strip = "symbols"

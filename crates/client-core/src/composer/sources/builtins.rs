@@ -1,6 +1,7 @@
 //! The app's own actions, for the ⌘J palette (#165): attach a file, insert an emoji, a
-//! GIF or a sticker, mention someone, edit your last message, reply to the last one,
-//! create a poll, send later and send silently. Each is data: a name,
+//! GIF or a sticker, mention someone, edit your last message, reply to the last one (or
+//! in a thread under it), open the latest thread, create a poll, send later and send
+//! silently. Each is data: a name,
 //! what it does, its picture and its shortcut. The desktop app says which it offers
 //! where (only what works there), and runs the one picked.
 
@@ -104,6 +105,26 @@ pub const REPLY_LAST: Builtin = Builtin {
     name: "Reply to the last message",
     description: "Answer the newest message here. It's quoted above yours.",
     symbol: Symbol::Reply,
+    keys: None,
+    hints_presence: false,
+    shows_times: false,
+};
+
+pub const THREAD_LAST: Builtin = Builtin {
+    id: "thread-last",
+    name: "Reply in thread to the last message",
+    description: "Open a thread under the newest message here, with the caret in its reply.",
+    symbol: Symbol::Thread,
+    keys: Some("mod-shift-t"),
+    hints_presence: false,
+    shows_times: false,
+};
+
+pub const OPEN_LATEST_THREAD: Builtin = Builtin {
+    id: "latest-thread",
+    name: "Open the latest thread",
+    description: "Open the thread here that had a reply most recently.",
+    symbol: Symbol::Thread,
     keys: None,
     hints_presence: false,
     shows_times: false,
@@ -307,6 +328,25 @@ mod tests {
         );
         let no_clock = registry.preview(later, &in_channel()).expect("a preview");
         assert!(no_clock.facts.is_empty());
+    }
+
+    /// Threads by keyboard (on-screen finding): "thread" in ⌘J finds starting one on
+    /// the newest message and opening the latest, and the first names its shortcut.
+    #[test]
+    fn thread_finds_the_thread_actions() {
+        let registry = Registry::new().with(Builtins::new(vec![
+            REPLY_LAST,
+            THREAD_LAST,
+            OPEN_LATEST_THREAD,
+        ]));
+        assert_eq!(
+            labels(&ask(&registry, Trigger::Palette, "thread")),
+            [
+                "Reply in thread to the last message",
+                "Open the latest thread"
+            ]
+        );
+        assert_eq!(THREAD_LAST.keys, Some("mod-shift-t"));
     }
 
     #[test]

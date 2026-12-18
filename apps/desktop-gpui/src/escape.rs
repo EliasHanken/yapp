@@ -102,7 +102,7 @@ impl Shell {
             }
             Layer::CommandForm => self.close_form(self.writing_in(), cx),
             Layer::Command => self.cancel_command(self.writing_in(), window, cx),
-            Layer::DraftGif => self.remove_draft_gif(cx),
+            Layer::DraftGif => self.remove_draft_gif(self.writing_in(), cx),
             Layer::Reply => {
                 self.cancel_reply(self.writing_in(), cx);
             }

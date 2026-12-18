@@ -11,6 +11,7 @@ use yapp_protocol::http::UserDto;
 use yapp_protocol::interactions::{CommandDto, CommandOptionDto};
 
 use crate::apps::outbox::Interacted;
+use crate::apps::registry;
 use crate::authz::readable_predicate;
 use crate::error::AppError;
 use crate::profiles::user_dto;
@@ -57,8 +58,7 @@ const ONE: &str = concat!(reachable!(), " AND i.id = $3");
 
 impl Row {
     fn into_reachable(self) -> Result<Reachable, AppError> {
-        let manifest = Manifest::from_json(&self.manifest)
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("a stored manifest: {e}")))?;
+        let manifest = registry::shown(&self.manifest)?;
         Ok(Reachable {
             to: Interacted {
                 installation: InstallationId::from_uuid(self.installation),
@@ -88,7 +88,7 @@ pub async fn reachable(
         .bind(scope.as_str())
         .fetch_all(conn)
         .await?;
-    rows.into_iter().map(Row::into_reachable).collect()
+    Ok(registry::readable(rows, Row::into_reachable))
 }
 
 /// `installation`, if it may get interactions in `channel` by `scope`.

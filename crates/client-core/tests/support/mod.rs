@@ -4,6 +4,7 @@ pub mod proxy;
 
 use std::future::Future;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::PgPool;
@@ -11,12 +12,15 @@ use url::Url;
 use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::auth::hash_password;
+use yapp_server::hub::Hub;
 use yapp_server::testing::{Seeded, seed_basic_with_hash};
 
 pub const PW: &str = "pw-e2e-123";
 
 pub struct Env {
     pub srv: Option<RunningServer>,
+    /// The running server's hub, to send its connections what a test needs.
+    pub hub: Arc<Hub>,
     pub addr: SocketAddr,
     pub pool: PgPool,
     pub s: Seeded,
@@ -38,13 +42,11 @@ impl Env {
     #[allow(dead_code)]
     pub async fn with_config(pool: PgPool, config: Config) -> Env {
         let s = seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
-        let srv = spawn(
-            AppState::with_config(pool.clone(), config),
-            "127.0.0.1:0".parse().unwrap(),
-        )
-        .await
-        .unwrap();
+        let state = AppState::with_config(pool.clone(), config);
+        let hub = state.hub.clone();
+        let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
         Env {
+            hub,
             addr: srv.addr,
             srv: Some(srv),
             pool,
@@ -78,6 +80,15 @@ impl Env {
             .unwrap()
     }
 
+    /// `user`'s device, talking to the server through `proxy`, so that it alone can be
+    /// taken offline ([`cut_off`]).
+    pub async fn client_via(&self, proxy: &proxy::FaultProxy, user: &str) -> ClientHandle {
+        let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+        ClientHandle::login(self.config(origin, user), user, PW)
+            .await
+            .unwrap()
+    }
+
     /// Shut the test server down gracefully. A test that ends with calls or rings still
     /// going should end with this: otherwise the server's tasks are still running when
     /// `#[sqlx::test]` deletes the test database, and with several tests in parallel
@@ -89,14 +100,26 @@ impl Env {
     }
 
     pub async fn start_server(&mut self) {
-        let srv = spawn(
-            AppState::with_config(self.pool.clone(), server_config()),
-            self.addr,
-        )
-        .await
-        .unwrap();
+        let state = AppState::with_config(self.pool.clone(), server_config());
+        self.hub = state.hub.clone();
+        let srv = spawn(state, self.addr).await.unwrap();
         self.srv = Some(srv);
     }
+}
+
+/// Plain HTTP, for playing someone without a client: an admin, a bot, a newer app
+/// (reqwest is built without a default crypto provider, so it gets one).
+pub fn http() -> reqwest::Client {
+    let config =
+        rustls::ClientConfig::builder_with_provider(Arc::new(yapp_server::tls::crypto_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(config)
+        .build()
+        .unwrap()
 }
 
 /// How long a client may take to be back after the test server was down: past the
@@ -104,7 +127,28 @@ impl Env {
 /// wait (#33). Only a failing test waits this long.
 pub const BACK_ONLINE: Duration = Duration::from_secs(35);
 
+/// Take `c`, behind `proxy`, offline, and wait until it knows: what happens from here
+/// on is missed until `proxy.set_accepting(true)` lets it back ([`back_online`]).
+pub async fn cut_off(proxy: &proxy::FaultProxy, c: &ClientHandle) {
+    proxy.set_accepting(false);
+    proxy.cut_all().await;
+    gone_offline(&[c]).await;
+}
+
+/// Wait until every one of `clients` knows it lost the server, after
+/// `Env::stop_server` or a cut. Do so before [`back_online`]: until then a client
+/// still shows Online from the connection that just died, and that passes it at once.
+pub async fn gone_offline(clients: &[&ClientHandle]) {
+    let all = || async {
+        clients
+            .iter()
+            .all(|c| c.connection() != ConnectionState::Online)
+    };
+    assert!(eventually(Duration::from_secs(10), all).await, "offline");
+}
+
 /// Wait until every one of `clients` is connected again after `Env::start_server`.
+/// Only meaningful once they noticed the server was gone ([`gone_offline`]).
 pub async fn back_online(clients: &[&ClientHandle]) {
     let all = || async {
         clients

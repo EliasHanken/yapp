@@ -15,7 +15,7 @@ use yapp_protocol::apps::{
 use yapp_protocol::http::AuditAction;
 
 use crate::apps::outbox;
-use crate::apps::registry::{manifest_value, stored};
+use crate::apps::registry::{manifest_value, needs_newer_server, shown, stored};
 use crate::apps::rules::{self, Upgrade};
 use crate::auth::{random_token, token_hash};
 use crate::error::AppError;
@@ -263,6 +263,22 @@ struct Managed {
     bot_id: Uuid,
     version_id: Uuid,
     manifest: String,
+    bot_name: String,
+}
+
+impl Managed {
+    /// The app's name for the audit log: from its manifest, or its bot's name if this
+    /// server can't read that at all (a newer server's), so admins can always switch it
+    /// off and remove it.
+    fn audit_name(&self) -> String {
+        match shown(&self.manifest) {
+            Ok(manifest) => manifest.name().to_owned(),
+            Err(e) => {
+                tracing::warn!(error = %e, "an app named by its bot in the audit log");
+                self.bot_name.clone()
+            }
+        }
+    }
 }
 
 /// Lock `installation` for a change by `actor`, who must manage its workspace.
@@ -272,8 +288,10 @@ async fn managed(
     installation: InstallationId,
 ) -> Result<Managed, AppError> {
     let row: Option<Managed> = sqlx::query_as(
-        "SELECT i.workspace_id, i.bot_id, i.version_id, v.manifest \
+        "SELECT i.workspace_id, i.bot_id, i.version_id, v.manifest, \
+                u.display_name AS bot_name \
          FROM app_installations i JOIN app_versions v ON v.id = i.version_id \
+         JOIN users u ON u.id = i.bot_id \
          WHERE i.id = $1 FOR UPDATE OF i",
     )
     .bind(installation.as_uuid())
@@ -357,7 +375,7 @@ pub async fn set_enabled(
         } else {
             AuditAction::AppDisabled
         };
-        let name = stored(&row.manifest)?.name().to_owned();
+        let name = row.audit_name();
         let workspace = WorkspaceId::from_uuid(row.workspace_id);
         moderation::record(
             &mut tx,
@@ -382,7 +400,7 @@ pub async fn rotate_token(
     let mut tx = pool.begin().await?;
     let row = managed(&mut tx, actor, installation).await?;
     let token = set_token(&mut tx, installation).await?;
-    let name = stored(&row.manifest)?.name().to_owned();
+    let name = row.audit_name();
     let workspace = WorkspaceId::from_uuid(row.workspace_id);
     let bot = Some(UserId::from_uuid(row.bot_id));
     moderation::record(
@@ -417,7 +435,7 @@ pub async fn uninstall(
         .execute(&mut *tx)
         .await?;
     workspaces::remove_in(&mut tx, actor, workspace, bot).await?;
-    let name = stored(&row.manifest)?.name().to_owned();
+    let name = row.audit_name();
     moderation::record(
         &mut tx,
         workspace,
@@ -508,6 +526,7 @@ impl InstallationRow {
                 at,
                 error: self.last_delivery_error,
             }),
+            needs_newer_server: needs_newer_server(&self.manifest),
         })
     }
 }

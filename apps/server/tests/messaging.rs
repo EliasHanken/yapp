@@ -131,12 +131,12 @@ async fn non_member_cannot_read_or_post(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn list_workspaces_hides_foreign_and_private(pool: PgPool) {
     let s = seed_basic(&pool).await;
-    let bob = list_workspaces(&pool, s.bob).await.unwrap();
+    let bob = list_workspaces(&pool, s.bob, false).await.unwrap();
     assert_eq!(bob.len(), 1);
     assert_eq!(bob[0].id, s.ws_a);
     let names: Vec<_> = bob[0].channels.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, vec!["general"]);
-    let alice = list_workspaces(&pool, s.alice).await.unwrap();
+    let alice = list_workspaces(&pool, s.alice, false).await.unwrap();
     assert_eq!(alice[0].channels.len(), 2);
     assert!(
         alice[0]
@@ -144,7 +144,7 @@ async fn list_workspaces_hides_foreign_and_private(pool: PgPool) {
             .iter()
             .any(|c| c.kind == ChannelKind::Private)
     );
-    let carol = list_workspaces(&pool, s.carol).await.unwrap();
+    let carol = list_workspaces(&pool, s.carol, false).await.unwrap();
     assert_eq!(carol.len(), 1);
     assert_eq!(carol[0].id, s.ws_b);
 }

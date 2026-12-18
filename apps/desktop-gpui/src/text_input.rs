@@ -12,7 +12,9 @@
 //! - colors come from the YAPP theme;
 //! - message inputs can be [formatted](TextInput::formatted): bold, italic, code and
 //!   links show as they will look, markers dimmed, and ⌘B ⌘I ⌘E ⌘K toggle them on a
-//!   selection ([`TextInput::format`]);
+//!   selection ([`TextInput::format`]); a code block shows in its box, ⌘⇧C is the Code
+//!   action with or without a selection, and Enter in a block starts a new line (⌘Enter
+//!   sends);
 //! - a faint [ghost](TextInput::set_ghost) after the text (a command's usage), and
 //!   ⌫ at the very start reported to an owner that asks ([`BackspaceAtStart`]);
 //! - a public API ([`TextInput::new`], [`TextInput::text`], [`TextInput::clear`]);
@@ -36,7 +38,7 @@ use unicode_segmentation::*;
 mod a11y;
 
 use crate::text_layout::{
-    LaidLine, Layout, MeasureKey, TextMetrics, lay_out, runs_for, selection_quads,
+    LaidLine, Layout, MeasureKey, TextMetrics, block_quad, lay_out, runs_for, selection_quads,
 };
 use crate::text_model::{BULLET, Mask, line_for_offset, line_starts, normalize_pasted, reveal};
 use yapp_client_core::composer::ListKey;
@@ -61,6 +63,7 @@ actions!(
         Cut,
         Copy,
         Enter,
+        SendNow,
         Escape,
         Newline,
         Up,
@@ -159,6 +162,8 @@ pub fn bind_keys(cx: &mut App) {
         // Multi-line only, so single-line inputs inside other contexts (the search overlay
         // uses Up/Down for its results) keep their parents' bindings.
         KeyBinding::new("shift-enter", Newline, Some(MULTILINE)),
+        KeyBinding::new("cmd-enter", SendNow, Some(MULTILINE)),
+        KeyBinding::new("ctrl-enter", SendNow, Some(MULTILINE)),
         KeyBinding::new("up", Up, Some(MULTILINE)),
         KeyBinding::new("down", Down, Some(MULTILINE)),
         KeyBinding::new("shift-up", SelectUp, Some(MULTILINE)),
@@ -175,9 +180,14 @@ const MULTILINE: &str = "TextInput && multiline";
 /// nothing selected ⌘K stays search and ⌘I the inspector.
 const FORMATTING: &str = "TextInput && formatting && selected";
 
+/// A formatted input, selection or not: ⌘⇧C, the Code action, also starts a block.
+const CODE_KEY: &str = "TextInput && formatting";
+
 /// The formatting keys, on both modifier keys like the other editing keys.
 fn bind_format_keys(cx: &mut App) {
     cx.bind_keys([
+        KeyBinding::new("cmd-shift-c", FormatCode, Some(CODE_KEY)),
+        KeyBinding::new("ctrl-shift-c", FormatCode, Some(CODE_KEY)),
         KeyBinding::new("cmd-b", FormatBold, Some(FORMATTING)),
         KeyBinding::new("ctrl-b", FormatBold, Some(FORMATTING)),
         KeyBinding::new("cmd-i", FormatItalic, Some(FORMATTING)),
@@ -710,13 +720,35 @@ impl TextInput {
     }
 
     /// Toggle `format` on the selection: wrap it in markers, or take them off; what
-    /// was selected stays selected (a new link selects its address, to type). Only in
-    /// a formatted input, and not while an IME composes.
+    /// was selected stays selected (a new link selects its address, to type). Code is
+    /// the one Code action ([`format::code`]): inline on part of a line, a block over
+    /// lines or with nothing selected. Only in a formatted input, and not while an IME
+    /// composes.
     pub fn format(&mut self, format: Format, cx: &mut Context<Self>) {
+        let selection = self.selected_range.clone();
+        self.apply(cx, |text| match format {
+            Format::Code => format::code(text, selection),
+            other => format::toggle(text, selection, other),
+        })
+    }
+
+    /// Make the selection a code block, even on one line; with nothing selected, start
+    /// one on a line of its own with the caret inside.
+    pub fn code_block(&mut self, cx: &mut Context<Self>) {
+        let selection = self.selected_range.clone();
+        self.apply(cx, |text| format::code_block(text, selection))
+    }
+
+    /// Put in what `change` makes of the text, with its selection, if it makes anything.
+    fn apply(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&str) -> Option<format::Toggled>,
+    ) {
         if self.formatting.is_none() || self.marked_range.is_some() {
             return;
         }
-        let Some(done) = format::toggle(&self.content, self.selected_range.clone(), format) else {
+        let Some(done) = change(&self.content) else {
             return;
         };
         self.content = done.text.into();
@@ -820,10 +852,30 @@ impl TextInput {
         cx.emit(BackTabbed);
     }
 
-    fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+    fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.is_some() || self.send_to_list(ListKey::Enter, cx) {
+            return;
+        }
+        if self.in_code_block() {
+            self.replace_text_in_range(None, "\n", window, cx);
+        } else {
+            cx.emit(Submit);
+        }
+    }
+
+    /// ⌘Enter: send, even from inside a code block.
+    fn send_now(&mut self, _: &SendNow, _: &mut Window, cx: &mut Context<Self>) {
         if self.marked_range.is_none() && !self.send_to_list(ListKey::Enter, cx) {
             cx.emit(Submit);
         }
+    }
+
+    /// Whether the caret is in a code block of a formatted multi-line input, where
+    /// Enter starts a new line.
+    pub fn in_code_block(&self) -> bool {
+        self.multiline
+            && self.formatting.is_some()
+            && format::in_code_block(&self.content, self.cursor_offset())
     }
 
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
@@ -1022,6 +1074,8 @@ struct PrepaintState {
     content_height: Pixels,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
+    /// The code blocks' boxes, behind their rows.
+    blocks: Vec<PaintQuad>,
     /// The ghost after the text, shaped, and where it starts in content coordinates.
     ghost: Option<(gpui::ShapedLine, Point<Pixels>)>,
 }
@@ -1144,6 +1198,18 @@ impl Element for TextElement {
             height: content_height,
         };
         let ghost = ghost_after(input, &layout, bounds.size.width, metrics, window);
+        // Code blocks get a box while they're written, as they will in the message.
+        let block_rows: Vec<(Range<usize>, Hsla)> = match input.formatting {
+            Some(rich) if !input.content.is_empty() && !input.masked => {
+                (format::code_blocks(&input.content).into_iter())
+                    .map(|b| {
+                        let rows = input.shown(b.range.start)..input.shown(b.range.end);
+                        (rows, rich.code_fill)
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
 
         // Keep the cursor in view when the text is taller than the input.
         let cursor_pos = layout.position_for(cursor);
@@ -1157,6 +1223,9 @@ impl Element for TextElement {
         self.input.update(cx, |input, _| input.scroll_y = scroll);
         let origin = point(bounds.left(), bounds.top() - scroll);
 
+        let blocks = (block_rows.into_iter())
+            .map(|(rows, fill)| block_quad(&layout, rows, origin, bounds.size.width, fill))
+            .collect();
         let (selections, cursor) = if selected_range.is_empty() {
             let quad = fill(
                 Bounds::new(origin + cursor_pos, size(px(2.), line_height)),
@@ -1178,6 +1247,7 @@ impl Element for TextElement {
             content_height,
             cursor,
             selections,
+            blocks,
             ghost,
         }
     }
@@ -1203,6 +1273,9 @@ impl Element for TextElement {
         let line_height = window.line_height();
         let lines = std::mem::take(&mut prepaint.lines);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for quad in prepaint.blocks.drain(..) {
+                window.paint_quad(quad);
+            }
             for quad in prepaint.selections.drain(..) {
                 window.paint_quad(quad);
             }
@@ -1312,6 +1385,7 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_action(cx.listener(Self::enter))
+            .on_action(cx.listener(Self::send_now))
             .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::back_tab))
             .on_action(cx.listener(Self::escape))
@@ -1581,6 +1655,75 @@ mod tests {
             1,
             "a selection: a link"
         );
+    }
+
+    /// A formatted multi-line input holding `text`, focused, its caret at the end.
+    fn message_input<'a>(
+        cx: &'a mut TestAppContext,
+        text: &'static str,
+    ) -> (Entity<TextInput>, &'a mut gpui::VisualTestContext) {
+        cx.update(bind_keys);
+        let (input, cx) = show(cx, move |cx| {
+            TextInput::new("Message", colors(), cx)
+                .multiline(5)
+                .formatted(rich())
+                .with_text(text)
+        });
+        cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
+        (input, cx)
+    }
+
+    #[gpui::test]
+    fn the_code_key_makes_inline_code_on_a_line_and_a_block_over_lines(cx: &mut TestAppContext) {
+        let (input, cx) = message_input(cx, "run ls now");
+        cx.simulate_keystrokes("left left left left shift-left shift-left cmd-shift-c");
+        input.read_with(cx, |i, _| assert_eq!(i.text(), "run `ls` now"));
+        cx.simulate_keystrokes("cmd-shift-c");
+        input.read_with(cx, |i, _| assert_eq!(i.text(), "run ls now", "off again"));
+
+        input.update(cx, |i, cx| i.set_text("fn a()\nfn b()", cx));
+        cx.simulate_keystrokes("cmd-a cmd-shift-c");
+        input.read_with(cx, |i, _| {
+            assert_eq!(i.text(), "```\nfn a()\nfn b()\n```");
+            assert_eq!(&i.text()[i.selection()], "fn a()\nfn b()");
+        });
+
+        input.update(cx, |i, cx| i.set_text("look:", cx));
+        cx.simulate_keystrokes("cmd-shift-c");
+        input.read_with(cx, |i, _| {
+            assert_eq!(
+                i.text(),
+                "look:\n```\n\n```",
+                "nothing selected: a new block"
+            );
+            assert_eq!(i.selection(), 10..10, "the caret inside it");
+        });
+        // ⌘E, the old key, does the same with a selection.
+        input.update(cx, |i, cx| i.set_text("run ls", cx));
+        cx.simulate_keystrokes("shift-left shift-left cmd-e");
+        input.read_with(cx, |i, _| assert_eq!(i.text(), "run `ls`"));
+    }
+
+    #[gpui::test]
+    fn enter_in_a_code_block_starts_a_line_and_cmd_enter_sends(cx: &mut TestAppContext) {
+        let (input, cx) = message_input(cx, "```");
+        assert_eq!(heard(&input, cx, "enter"), Vec::<String>::new());
+        input.read_with(cx, |i, _| assert_eq!(i.text(), "```\n"));
+        cx.simulate_keystrokes("x");
+        assert_eq!(heard(&input, cx, "enter"), Vec::<String>::new());
+        assert_eq!(heard(&input, cx, "cmd-enter"), ["Submit"]);
+        input.update(cx, |i, cx| i.set_text("```\nx\n```", cx));
+        assert_eq!(heard(&input, cx, "enter"), ["Submit"], "after the block");
+        input.update(cx, |i, cx| i.set_text("plain", cx));
+        assert_eq!(heard(&input, cx, "enter"), ["Submit"]);
+    }
+
+    #[gpui::test]
+    fn a_code_block_can_be_asked_for_by_name(cx: &mut TestAppContext) {
+        let (input, cx) = message_input(cx, "say hi");
+        cx.simulate_keystrokes("shift-left shift-left");
+        input.update(cx, |i, cx| i.code_block(cx));
+        input.read_with(cx, |i, _| assert_eq!(i.text(), "say \n```\nhi\n```"));
     }
 
     #[gpui::test]

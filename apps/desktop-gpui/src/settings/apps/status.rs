@@ -11,6 +11,8 @@ pub enum State {
     Disabled,
     /// An instance admin switched the app off everywhere.
     SwitchedOff,
+    /// Its version is a newer server's: it runs, but offers less or nothing here.
+    NeedsNewerServer,
 }
 
 impl State {
@@ -19,6 +21,8 @@ impl State {
             State::SwitchedOff
         } else if !installation.enabled {
             State::Disabled
+        } else if installation.needs_newer_server {
+            State::NeedsNewerServer
         } else {
             State::Running
         }
@@ -29,6 +33,7 @@ impl State {
             State::Running => "Running",
             State::Disabled => "Disabled",
             State::SwitchedOff => "Switched off by an instance admin",
+            State::NeedsNewerServer => "Needs a newer server: it offers less here",
         }
     }
 }
@@ -53,6 +58,19 @@ mod tests {
     use time::macros::datetime;
 
     use super::*;
+
+    #[test]
+    fn an_app_for_a_newer_server_says_so_unless_off() {
+        let mut app = crate::settings::apps::tests::poll();
+        app.needs_newer_server = true;
+        assert_eq!(State::of(&app), State::NeedsNewerServer);
+        assert_eq!(
+            State::of(&app).label(),
+            "Needs a newer server: it offers less here"
+        );
+        app.enabled = false;
+        assert_eq!(State::of(&app), State::Disabled, "off says off");
+    }
 
     #[test]
     fn the_last_delivery_says_when_and_why_it_failed() {

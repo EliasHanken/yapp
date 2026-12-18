@@ -24,6 +24,7 @@ yapp-domain = { path = "../../crates/domain" }
 yapp-marks = { path = "../../crates/marks" }
 yapp-media-livekit = { path = "../../crates/media-livekit" }
 yapp-protocol = { path = "../../crates/protocol" }
+yapp-single-instance = { path = "../../crates/single-instance" }
 # Plays the app's sounds (src/sounds/) and the microphone test on the Voice
 # settings page (src/mic_test/): the thinnest cross-platform capture and output
 # there is (CoreAudio, WASAPI, ALSA), with no decoders; our own reader handles the WAVs.

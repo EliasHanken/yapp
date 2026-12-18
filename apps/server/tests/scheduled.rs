@@ -357,12 +357,22 @@ async fn a_cancel_or_edit_racing_the_send_either_wins_or_finds_it_gone(pool: PgP
     let c = Ctx::with_config(pool, quick()).await;
     let bob = c.login("bob").await;
     let ch = c.s.a_general;
-    let due = in_ms(600);
+    // Due far enough out that all 16 are scheduled before it even on a busy machine,
+    // and the race starts just before it, timed from the same moment.
+    const AHEAD: Duration = Duration::from_secs(3);
+    let start = tokio::time::Instant::now();
+    let due = in_ms(i64::try_from(AHEAD.as_millis()).unwrap());
     let mut waiting = Vec::new();
     for i in 0..16 {
         waiting.push(c.scheduled(&bob, ch, &format!("race {i}"), due).await);
     }
-    tokio::time::sleep_until(tokio::time::Instant::now() + Duration::from_millis(560)).await;
+    let race = start + AHEAD - Duration::from_millis(40);
+    assert!(
+        tokio::time::Instant::now() < race,
+        "scheduling took {:?}",
+        start.elapsed()
+    );
+    tokio::time::sleep_until(race).await;
     // Half cancelled, half edited, all around the moment they're due.
     let answers = futures_util::future::join_all(waiting.iter().enumerate().map(|(i, w)| {
         let c = &c;

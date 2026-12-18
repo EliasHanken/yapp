@@ -36,37 +36,45 @@ pub struct PanelRow {
     pub when: String,
 }
 
-fn title(who: &str, place: Option<&ChannelEntry>) -> String {
+fn title(who: &str, place: Option<&ChannelEntry>, in_thread: bool) -> String {
+    let thread = if in_thread { " in a thread" } else { "" };
     match place {
-        Some(p) => format!("{who} in {}", p.label),
-        None => who.to_owned(),
+        Some(p) => format!("{who}{thread} in {}", p.label),
+        None => format!("{who}{thread}"),
     }
 }
 
 /// The listed form of `mention`, `place` being its channel as the sidebar names it.
 pub fn mention_row(mention: &Mention, place: Option<&ChannelEntry>, tz: &TimeZone) -> PanelRow {
     let m = &mention.message;
+    // A reply only in a thread opens there (threads slice 6b), at its row here.
+    let in_thread = match (m.seq, m.thread_root) {
+        (None, Some(root)) => Some(Target::InThread {
+            root,
+            reply: crate::search::Reply::Held(m.local_id),
+        }),
+        _ => None,
+    };
     PanelRow {
         channel: mention.channel_id,
-        target: Target::Local(m.local_id),
+        target: in_thread.unwrap_or(Target::Local(m.local_id)),
         message: m.id,
-        title: title(&m.author.display_name, place),
+        title: title(&m.author.display_name, place, in_thread.is_some()),
         text: preview(&m.body, m.attachments.len(), m.gif.is_some()),
         when: moment_label(m.created_at_ms, tz),
     }
 }
 
-/// The listed form of a message from the server (saved or pinned); `None` for a reply
-/// only in a thread, which the app can't open in place yet (ADR-0015).
+/// The listed form of a message from the server (saved or pinned). A reply only in a
+/// thread says so, and opens in its thread (ADR-0015); `None` for a message that has
+/// neither a seq nor a thread.
 pub fn server_row(m: &MessageDto, place: Option<&ChannelEntry>, tz: &TimeZone) -> Option<PanelRow> {
+    let target = Target::of_server(m)?;
     Some(PanelRow {
         channel: m.channel_id,
-        target: Target::Remote {
-            message: m.id,
-            seq: m.seq?,
-        },
+        target,
         message: Some(m.id),
-        title: title(&m.author.display_name, place),
+        title: title(&m.author.display_name, place, m.thread_root.is_some()),
         text: preview(&m.body, m.attachments.len(), m.gif.is_some()),
         when: moment_label((m.created_at.unix_timestamp_nanos() / 1_000_000) as i64, tz),
     })
@@ -311,6 +319,9 @@ impl Shell {
                         Target::Remote { message, seq } => {
                             this.reveal_remote(channel, message, seq, cx)
                         }
+                        Target::InThread { root, reply } => {
+                            this.open_thread_at(channel, root, reply, window, cx)
+                        }
                     }
                 }
                 PanelEvent::Remove { channel, message } => remove(this, channel, message, cx),
@@ -357,6 +368,7 @@ mod tests {
                 thread: None,
                 poll: None,
                 silent: false,
+                deleted: false,
             },
         }
     }
@@ -378,9 +390,51 @@ mod tests {
         assert_eq!(mention_row(&m, None, &TimeZone::UTC).title, "Alice");
     }
 
+    /// Threads slice 6b: a mention in a reply only in a thread says so and opens there;
+    /// one also sent to the channel opens in the channel.
+    #[test]
+    fn a_mention_in_a_thread_opens_the_thread() {
+        let (root, id) = (MessageId::new(), MessageId::new());
+        let mut m = mention("@bob noon?");
+        m.message.id = Some(id);
+        m.message.thread_root = Some(root);
+        m.message.thread_seq = Some(yapp_domain::Seq::try_from(1).unwrap());
+        let row = mention_row(&m, None, &TimeZone::UTC);
+        assert_eq!(
+            row.target,
+            Target::InThread {
+                root,
+                reply: crate::search::Reply::Held(m.message.local_id)
+            }
+        );
+        assert_eq!(row.title, "Alice in a thread");
+        m.message.seq = Some(yapp_domain::Seq::try_from(4).unwrap());
+        assert_eq!(
+            mention_row(&m, None, &TimeZone::UTC).target,
+            Target::Local(7)
+        );
+    }
+
     #[test]
     fn a_saved_message_opens_from_the_server() {
-        let m = MessageDto {
+        let m = message();
+        let row = server_row(&m, None, &TimeZone::UTC).unwrap();
+        assert_eq!(
+            row.target,
+            Target::Remote {
+                message: m.id,
+                seq: m.seq.unwrap()
+            }
+        );
+        assert_eq!((row.message, row.text.as_str()), (Some(m.id), "A file"));
+        assert_eq!(row.when, "1 Jan 1970, 00:00");
+        assert_eq!(row.title, m.author.display_name, "not in a thread");
+    }
+
+    /// A message with a file, from the server.
+    fn message() -> MessageDto {
+        MessageDto {
+            forum_post: None,
             components: Vec::new(),
             id: MessageId::new(),
             channel_id: ChannelId::new(),
@@ -409,25 +463,43 @@ mod tests {
             thread: None,
             poll: None,
             silent: false,
+        }
+    }
+
+    /// Pinned and saved replies in a thread are listed "in a thread", and open there
+    /// (threads slice 4).
+    #[test]
+    fn a_pinned_or_saved_thread_reply_says_so_and_opens_its_thread() {
+        let root = MessageId::new();
+        let m = MessageDto {
+            seq: None,
+            thread_root: Some(root),
+            thread_seq: Some(yapp_domain::Seq::try_from(1).unwrap()),
+            ..message()
         };
-        let row = server_row(&m, None, &TimeZone::UTC).unwrap();
+        let place = ChannelEntry {
+            id: m.channel_id,
+            label: "# general".into(),
+            context: String::new(),
+            kind: crate::search::EntryKind::Conversation(Vec::new()),
+        };
+        let row = server_row(&m, Some(&place), &TimeZone::UTC).unwrap();
         assert_eq!(
             row.target,
-            Target::Remote {
-                message: m.id,
-                seq: m.seq.unwrap()
+            Target::InThread {
+                root,
+                reply: crate::search::Reply::Server(m.id)
             }
         );
-        assert_eq!((row.message, row.text.as_str()), (Some(m.id), "A file"));
-        assert_eq!(row.when, "1 Jan 1970, 00:00");
-        // A reply only in a thread isn't listed: it can't be opened in place yet.
-        let in_thread = MessageDto {
-            components: Vec::new(),
-            seq: None,
-            thread_root: Some(MessageId::new()),
-            thread_seq: Some(yapp_domain::Seq::try_from(1).unwrap()),
+        let who = &m.author.display_name;
+        assert_eq!(row.title, format!("{who} in a thread in # general"));
+        let lost = MessageDto {
+            thread_root: None,
             ..m
         };
-        assert!(server_row(&in_thread, None, &TimeZone::UTC).is_none());
+        assert!(
+            server_row(&lost, None, &TimeZone::UTC).is_none(),
+            "nowhere to open it"
+        );
     }
 }

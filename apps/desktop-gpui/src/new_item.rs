@@ -34,8 +34,11 @@ pub enum NewItem {
 
 pub enum NewItemEvent {
     Dismiss,
-    /// Created or joined: open it.
-    OpenWorkspace(WorkspaceId),
+    /// Created or joined: open it, in `landing` if the link named a channel.
+    OpenWorkspace {
+        workspace: WorkspaceId,
+        landing: Option<ChannelId>,
+    },
     CreatedChannel(ChannelId),
     /// Show this dialog instead (e.g. from New workspace to Join).
     SwitchTo(NewItem),
@@ -130,13 +133,19 @@ impl NewItemDialog {
                 client
                     .create_workspace(&name)
                     .await
-                    .map(NewItemEvent::OpenWorkspace)
+                    .map(|workspace| NewItemEvent::OpenWorkspace {
+                        workspace,
+                        landing: None,
+                    })
             }),
             NewItem::Join => self.rt.spawn(async move {
                 client
                     .join_workspace(&name)
                     .await
-                    .map(NewItemEvent::OpenWorkspace)
+                    .map(|joined| NewItemEvent::OpenWorkspace {
+                        workspace: joined.workspace,
+                        landing: joined.landing,
+                    })
             }),
             NewItem::Channel { workspace, .. } => self.rt.spawn(async move {
                 client

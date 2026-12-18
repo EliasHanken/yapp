@@ -4,8 +4,9 @@
 //! in each person's menu (right-click the row, or its ⋯ button; `person`). Removing,
 //! banning, blocking, leaving, revoking a link and deleting an emoji ask first, in the
 //! confirm dialog the shell shows (#143). The owner and admins also make invite
-//! links that existing accounts use to join, and see who is banned and the moderation
-//! log (`moderation`). Apps' bots are listed apart, after the people, with no status
+//! links that existing accounts use to join, naming the channel they open in; the owner,
+//! where the server allows it, links that also make accounts (`invite_form`). They see
+//! who is banned and the moderation log (`moderation`). Apps' bots are listed apart, after the people, with no status
 //! and no role or remove buttons: an app is managed in Settings → Apps.
 
 use std::future::Future;
@@ -23,6 +24,7 @@ use yapp_protocol::http::{AuditLogResponse, BanDto, InviteDto, MemberDto, UserDt
 use crate::avatar::{self, ProfileImages};
 use crate::blocking::shown_name;
 use crate::confirm::{Ask, Confirmation, asks};
+use crate::dropdown::{Dropdown, DropdownOption, Picked};
 use crate::errors;
 use crate::form;
 use crate::icons::Icon;
@@ -34,13 +36,14 @@ use crate::ui::button;
 use crate::ui::icon_button::{IconButton, danger_icon_button, icon_button};
 use crate::ui::section_label::section_label;
 
-/// How many people one join link admits, and for how long.
+/// Said when the channel a link was to open in is gone.
+const LANDING_GONE: &str =
+    "The channel the link was to open in is gone. Pick another, or leave the app's default.";
+
 mod emoji;
+mod invite_form;
 mod moderation;
 mod person;
-
-const JOIN_LINK_USES: u32 = 25;
-const JOIN_LINK_HOURS: u32 = 7 * 24;
 
 /// Whose members the panel shows.
 #[derive(Clone)]
@@ -84,6 +87,11 @@ pub struct MembersPanel {
     invites: Option<Remote<Vec<InviteDto>>>,
     /// What happened to the last link made or revoked.
     invite_note: Option<Result<String, String>>,
+    /// What the next link will be.
+    invite_form: invite_form::InviteForm,
+    /// Where the next link opens: "the app's default", then each choice.
+    landing_picker: gpui::Entity<Dropdown>,
+    landing_choices: Vec<(ChannelId, String)>,
     /// Who is banned, and the moderation log, for the owner and admins.
     bans: Option<Remote<Vec<BanDto>>>,
     log: Option<Remote<AuditLogResponse>>,
@@ -137,6 +145,19 @@ impl MembersPanel {
         let colors = crate::shell::input_colors(&theme);
         let emoji_name =
             cx.new(|cx| crate::text_input::TextInput::new("Name, like party_parrot", colors, cx));
+        let landing_picker = cx.new(|cx| Dropdown::new("invite-landing", "Opens in", theme, cx));
+        cx.subscribe(
+            &landing_picker,
+            |this: &mut Self, _, Picked(i): &Picked, cx| {
+                let landing = i
+                    .checked_sub(1)
+                    .and_then(|i| this.landing_choices.get(i))
+                    .map(|(id, _)| *id);
+                this.invite_form.set_landing(landing);
+                cx.notify();
+            },
+        )
+        .detach();
         let mut panel = MembersPanel {
             theme,
             rt,
@@ -145,6 +166,9 @@ impl MembersPanel {
             channel_members: target.private_channel.as_ref().map(|_| Remote::Loading),
             invites: target.my_role.manages_channels().then_some(Remote::Loading),
             invite_note: None,
+            invite_form: invite_form::InviteForm::new(target.my_role),
+            landing_picker,
+            landing_choices: Vec::new(),
             bans: target.my_role.manages_channels().then_some(Remote::Loading),
             log: target.my_role.manages_channels().then_some(Remote::Loading),
             emoji: target.my_role.manages_channels().then_some(Remote::Loading),
@@ -165,11 +189,56 @@ impl MembersPanel {
         panel
     }
 
+    /// Channels were added, renamed or removed: offer what's there now.
+    pub fn channels_changed(&mut self, cx: &mut Context<Self>) {
+        if self.target.my_role.manages_channels() {
+            self.refresh_landing_choices(cx);
+            cx.notify();
+        }
+    }
+
+    /// The landing picker's options, from the channels held here. If the picked channel
+    /// is gone, the pick goes back to the default and the form says so: then false.
+    fn refresh_landing_choices(&mut self, cx: &mut Context<Self>) -> bool {
+        let channels = self
+            .client
+            .workspaces()
+            .ok()
+            .and_then(|all| all.into_iter().find(|w| w.id == self.target.workspace))
+            .map(|w| w.channels)
+            .unwrap_or_default();
+        self.landing_choices = invite_form::landing_choices(&channels);
+        let kept = self.invite_form.keep_landing_among(&self.landing_choices);
+        if !kept {
+            self.invite_note = Some(Err(LANDING_GONE.to_owned()));
+        }
+        let options: Vec<DropdownOption> =
+            std::iter::once(DropdownOption::new("The app's default"))
+                .chain(
+                    self.landing_choices
+                        .iter()
+                        .map(|(_, name)| DropdownOption::new(format!("#{name}"))),
+                )
+                .collect();
+        let selected = self
+            .invite_form
+            .landing()
+            .and_then(|l| self.landing_choices.iter().position(|(id, _)| *id == l))
+            .map_or(0, |i| i + 1);
+        self.landing_picker
+            .update(cx, |d, cx| d.set_options(options, Some(selected), cx));
+        kept
+    }
+
     fn load(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let workspace = self.target.workspace;
         let channel = self.target.private_channel.as_ref().map(|(id, _)| *id);
         let manages = self.target.my_role.manages_channels();
+        let owner = self.target.my_role == Role::Owner;
+        if manages {
+            self.refresh_landing_choices(cx);
+        }
         let job = self.rt.spawn(async move {
             let members = client.members(workspace).await;
             let in_channel = match channel {
@@ -182,6 +251,15 @@ impl MembersPanel {
                     client.bans(workspace).await,
                     client.audit_log(workspace, None).await,
                     emoji::load(&client, workspace).await,
+                    match owner {
+                        // Not offered when the server can't say: making one would fail.
+                        true => client
+                            .may_make_sign_up_links(workspace)
+                            .await
+                            .inspect_err(|e| log::warn!("asking about sign-up links: {e}"))
+                            .unwrap_or(false),
+                        false => false,
+                    },
                 )),
                 false => None,
             };
@@ -194,7 +272,8 @@ impl MembersPanel {
                     Ok((members, in_channel, managed)) => {
                         this.members = Remote::from_result(Ok(members));
                         this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
-                        if let Some((invites, bans, log, emoji)) = managed {
+                        if let Some((invites, bans, log, emoji, sign_up)) = managed {
+                            this.invite_form.set_allowed(sign_up);
                             this.invites = Some(Remote::from_result(Ok(invites)));
                             this.bans = Some(Remote::from_result(Ok(bans)));
                             this.log = Some(Remote::from_result(Ok(log)));
@@ -316,14 +395,20 @@ impl MembersPanel {
         });
     }
 
-    /// Make a join link and put it on the clipboard (it is never shown or kept).
-    fn copy_join_link(&mut self, cx: &mut Context<Self>) {
+    /// Make the link the form describes and put it on the clipboard (it is never shown
+    /// or kept).
+    fn copy_invite_link(&mut self, cx: &mut Context<Self>) {
+        // The channel may have gone since it was picked: never make a link to nowhere.
+        if !self.refresh_landing_choices(cx) {
+            cx.notify();
+            return;
+        }
         let (client, ws) = (self.client.clone(), self.target.workspace);
-        let job = self.rt.spawn(async move {
-            client
-                .create_workspace_invite(ws, JOIN_LINK_USES, JOIN_LINK_HOURS)
-                .await
-        });
+        let invite = self.invite_form.request();
+        let note = invite_form::copied_note(&invite);
+        let job = self
+            .rt
+            .spawn(async move { client.create_workspace_invite(ws, &invite).await });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let created = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -331,10 +416,7 @@ impl MembersPanel {
                     Ok(Ok(created)) => {
                         let local = crate::settings::local_link_note(&created.link);
                         cx.write_to_clipboard(ClipboardItem::new_string(created.link));
-                        Ok(format!(
-                            "Link copied. People with an account on this server can join with \
-                             it: up to {JOIN_LINK_USES} people, for 7 days.{local}"
-                        ))
+                        Ok(format!("{note}{local}"))
                     }
                     Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
                     Err(e) => Err(e.to_string()),
@@ -429,15 +511,68 @@ impl MembersPanel {
         });
         Some(
             section("Invite people".into(), &t)
+                .when(self.invite_form.offers_sign_up(), |d| {
+                    d.child(self.sign_up_switch(cx))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Theme::space(2))
+                        .child(div().text_color(c.muted).child("Opens in"))
+                        .child(self.landing_picker.clone()),
+                )
                 .child(
                     div().flex().child(
                         button::primary_button("copy-join-link", "Copy invite link", true, &t)
-                            .on_click(cx.listener(|this, _, _, cx| this.copy_join_link(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_invite_link(cx))),
                     ),
                 )
                 .children(note)
                 .child(list),
         )
+    }
+
+    /// "Let people without an account sign up": the owner's, where the server allows it.
+    fn sign_up_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let on = self.invite_form.sign_up();
+        const LABEL: &str = "Let people without an account sign up";
+        const DETAIL: &str = "Anyone with the link can make an account on this server.";
+        div()
+            .id("invite-sign-up")
+            .role(AriaRole::CheckBox)
+            .aria_label(format!("{LABEL}: {DETAIL}"))
+            .aria_toggled(if on {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .focusable()
+            .tab_stop(true)
+            .flex()
+            .items_start()
+            .gap(Theme::space(3))
+            .px(Theme::space(2))
+            .py(px(6.0))
+            .rounded(px(t.radius.sm))
+            .cursor_pointer()
+            .hover(|s| s.bg(c.hover))
+            .focus_visible(|s| s.bg(c.hover))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.invite_form.toggle_sign_up();
+                cx.notify();
+            }))
+            .child(crate::ui::check_box::check_box(&t, on).mt(px(2.0)))
+            .child(
+                div().flex().flex_col().child(div().child(LABEL)).child(
+                    div()
+                        .text_size(px(t.size.caption))
+                        .text_color(c.muted)
+                        .child(DETAIL),
+                ),
+            )
     }
 
     fn render_workspace(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -660,7 +795,8 @@ fn role_badge(role: Role) -> Option<&'static str> {
     match role {
         Role::Owner => Some("Owner"),
         Role::Admin => Some("Admin"),
-        Role::Member => None,
+        // A role a newer server knows shows as a member's.
+        Role::Member | Role::Unknown => None,
     }
 }
 

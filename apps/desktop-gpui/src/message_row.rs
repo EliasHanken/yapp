@@ -22,13 +22,11 @@ pub(crate) use toolbar::{RowMenu, bind_keys};
 use crate::composer::ComposeTarget;
 use crate::form;
 use crate::icons::{Icon, icon};
-use crate::mention_pills;
 use crate::message_actions::{can_delete, can_edit};
-use crate::message_list::{layout_for, now_ms, row_before, shows_pending, time_label};
+use crate::message_body::{OnSelect, Selecting};
+use crate::message_list::{MessageList, layout_for, now_ms, row_before, shows_pending, time_label};
 use crate::profile_card::Opener;
-use crate::rich_text::RichColors;
-use crate::selectable_text::SelectableText;
-use crate::shell::{Shell, input_colors};
+use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::tooltip::Tooltip;
@@ -38,8 +36,8 @@ use crate::unread;
 const ROW_GROUP: &str = "message-row";
 
 impl Shell {
-    /// Row `ix` of the channel's list or the open thread's (`pane`). Thread rows offer
-    /// quoting only, for now (ADR-0015); the rest comes with a later slice.
+    /// Row `ix` of the channel's list or the open thread's (`pane`): both offer what a
+    /// message does, except that only the channel's start threads (ADR-0015).
     pub(crate) fn render_row(
         &mut self,
         pane: ComposeTarget,
@@ -53,11 +51,7 @@ impl Shell {
             ComposeTarget::Channel => None,
             ComposeTarget::Thread => self.thread.as_ref().and_then(|t| t.root_row.clone()),
         };
-        let list = match pane {
-            ComposeTarget::Channel => self.list.as_mut(),
-            ComposeTarget::Thread => self.thread.as_mut().map(|t| &mut t.list),
-        };
-        let Some(list) = list else {
+        let Some(list) = self.list_of(pane) else {
             return div().into_any_element();
         };
         let Some(row) = list.row(ix) else {
@@ -74,6 +68,17 @@ impl Shell {
             && self
                 .new_after
                 .is_some_and(|after| unread::starts_new(prev.as_ref(), &row, after, me));
+        // Only a root with replies is shown deleted (ADR-0015): its thread still opens.
+        if row.deleted {
+            let t = self.theme;
+            return div()
+                .flex()
+                .flex_col()
+                .when(new_line, |d| d.child(new_divider(&t)))
+                .when_some(layout.day_separator, |d, day| d.child(day_divider(day, &t)))
+                .child(self.render_deleted_root(&row, pane, cx))
+                .into_any_element();
+        }
         let hairline = model::hairline_above(
             layout.header,
             prev.is_none(),
@@ -121,8 +126,12 @@ impl Shell {
             .flatten();
         // A poll's question is its card's heading.
         let has_poll = poll.is_some();
+        // A root's summary line, or under a reply also sent here, the way to its thread.
         let thread_summary = (in_channel && !collapsed)
-            .then(|| self.render_thread_summary(&row, cx))
+            .then(|| {
+                self.render_thread_summary(&row, pane, cx)
+                    .or_else(|| self.render_replied_in_thread(&row, cx))
+            })
             .flatten();
         let can = self.row_actions_for(pane, &row);
         // A send still in flight looks sent until it has taken noticeably long.
@@ -162,24 +171,20 @@ impl Shell {
             )
             .children(rich_body)
             .when(!has_rich, |d| {
-                let pills = mention_pills::pills(&shown.text, self.client.username());
-                d.child(
-                    SelectableText::new(shown.text, body_color, {
-                        let shell = cx.entity().downgrade();
-                        move |event, _, cx| {
-                            if !in_channel {
-                                return;
-                            }
-                            let _ = shell.update(cx, |s, cx| s.on_select(ix, event, cx));
-                        }
-                    })
-                    .highlight(highlight, input_colors(&t).selection)
-                    .formatted(shown.segments, RichColors::of(&t, body_color))
-                    .mentions(pills, &t)
-                    .drag_active(drag_active)
-                    .on_mention(self.mention_opens_card(cx))
-                    .on_link(self.link_opener(cx)),
-                )
+                let shell = cx.entity().downgrade();
+                let on_select: OnSelect = std::rc::Rc::new(move |event, _, cx| {
+                    if !in_channel {
+                        return;
+                    }
+                    let _ = shell.update(cx, |s, cx| s.on_select(ix, event, cx));
+                });
+                let selecting = Selecting {
+                    on_select,
+                    highlight,
+                    drag_active,
+                };
+                let key = local_id as u64 as usize;
+                d.child(self.render_message_text(shown, body_color, key, Some(selecting), cx))
             })
             .when(
                 edited_mark(row.edited, row.author.bot) == Some(Edited::Inline),
@@ -295,6 +300,14 @@ impl Shell {
             .into_any_element()
     }
 
+    /// The list of messages above `pane`'s composer, if it's open.
+    pub(crate) fn list_of(&mut self, pane: ComposeTarget) -> Option<&mut MessageList> {
+        match pane {
+            ComposeTarget::Channel => self.list.as_mut(),
+            ComposeTarget::Thread => self.thread.as_mut().map(|t| &mut t.list),
+        }
+    }
+
     /// Someone you blocked: their message stays folded until you ask to see it.
     pub(crate) fn is_collapsed(&self, row: &MessageView) -> bool {
         self.client.is_blocked(row.author.id) && !self.shown_anyway.contains(&row.local_id)
@@ -307,16 +320,17 @@ impl Shell {
         let reactable = Self::can_react(row) && !collapsed && !self.fixture;
         let me = self.client.user_id();
         RowActions {
-            react: in_channel && reactable,
+            react: reactable,
             reply: reactable,
-            save: in_channel && reactable,
-            pin: in_channel && reactable && self.may_pin(),
+            save: reactable,
+            pin: reactable && self.may_pin(),
+            // No threads in threads (ADR-0015).
             thread: in_channel
                 && !collapsed
                 && !self.fixture
                 && crate::thread_summary::can_start_thread(row, self.client.server_has_threads()),
-            edit: in_channel && can_edit(row, me),
-            delete: in_channel && can_delete(row, me, self.moderator_role()),
+            edit: can_edit(row, me),
+            delete: can_delete(row, me, self.moderator_role()),
             copy: !collapsed && !row.body.trim().is_empty(),
         }
     }
@@ -499,9 +513,11 @@ fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool) -> Stri
         Some(g) => format!(" (GIF: {})", g.title.trim()),
         None => String::new(),
     };
+    // As it shows: a screen reader reads no markup or code block fences.
+    let text = format::rendered(&row.body).text;
     format!(
         "{name}, {time}: {}{files}{gif}",
-        row.body.chars().take(280).collect::<String>()
+        text.chars().take(280).collect::<String>()
     )
 }
 

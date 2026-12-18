@@ -1,0 +1,6 @@
+{
+  "creates_accounts": true,
+  "expires_in_hours": 168,
+  "landing_channel_id": "01900000-0000-7000-8000-000000000003",
+  "max_uses": 25
+}

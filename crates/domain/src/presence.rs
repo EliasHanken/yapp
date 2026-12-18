@@ -15,6 +15,11 @@ pub enum Presence {
     DoNotDisturb,
     /// Connected, but shown to others as offline.
     Invisible,
+    /// A choice a newer app made: its status is unknown while connected (never drawn as
+    /// online, which would claim availability nobody knows). Never offered, stored,
+    /// sent or accepted.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What others see.
@@ -26,6 +31,10 @@ pub enum Status {
     DoNotDisturb,
     #[default]
     Offline,
+    /// A status a newer server shows: neither online nor offline. Drawn with no dot,
+    /// and said as "Status unknown".
+    #[serde(other)]
+    Unknown,
 }
 
 impl Presence {
@@ -41,6 +50,7 @@ impl Presence {
         match (self, connected) {
             (_, false) | (Presence::Invisible, true) => Status::Offline,
             (Presence::Online, true) => Status::Online,
+            (Presence::Unknown, true) => Status::Unknown,
             (Presence::Idle, true) => Status::Idle,
             (Presence::DoNotDisturb, true) => Status::DoNotDisturb,
         }
@@ -53,6 +63,7 @@ impl Presence {
             Presence::Idle => "idle",
             Presence::DoNotDisturb => "do_not_disturb",
             Presence::Invisible => "invisible",
+            Presence::Unknown => "unknown",
         }
     }
 
@@ -60,6 +71,8 @@ impl Presence {
         Presence::ALL.into_iter().find(|p| p.as_str() == s)
     }
 }
+
+crate::known::known_unless_unknown!(Presence, Status);
 
 #[cfg(test)]
 mod tests {
@@ -87,5 +100,6 @@ mod tests {
         }
         assert_eq!(Presence::DoNotDisturb.as_str(), "do_not_disturb");
         assert_eq!(Presence::parse("away"), None);
+        assert_eq!(Presence::parse("unknown"), None, "never read from storage");
     }
 }

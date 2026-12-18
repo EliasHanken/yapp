@@ -184,6 +184,8 @@ impl Bot {
             InteractionAction::Select { custom_id, .. } => {
                 self.selects.get(split_custom_id(custom_id).0)
             }
+            // Something a newer server lets people do: no handler knows it.
+            InteractionAction::Unknown => None,
         };
         match handler {
             Some(handler) => {

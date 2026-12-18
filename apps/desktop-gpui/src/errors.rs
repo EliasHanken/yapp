@@ -29,6 +29,9 @@ pub fn user_message(e: &ClientError, server: &str) -> String {
         ClientError::InvalidInvite => {
             "This invite can't be used. It may be used up, revoked or expired.".into()
         }
+        ClientError::InvalidRecovery => "That username and recovery code don't work. Check \
+                                         both; each code works only once."
+            .into(),
         ClientError::NotAnInvite => "That doesn't look like an invite link. Paste the whole \
                                      link, or the code starting with yapp_i_."
             .into(),
@@ -55,6 +58,7 @@ pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
         Some(RateLimitKind::Calls) => "Too many calls started",
         Some(RateLimitKind::Reactions) => "Too many reactions",
         Some(RateLimitKind::Votes) => "You're voting too fast",
+        Some(RateLimitKind::ForumPosts) => "Too many new posts",
         Some(RateLimitKind::Search) => "Too many searches",
         Some(RateLimitKind::Presence) => "Too many status changes",
         Some(RateLimitKind::Voice) => "Too many mute and share changes",
@@ -126,6 +130,11 @@ mod tests {
             (
                 ClientError::InvalidInvite,
                 "This invite can't be used. It may be used up, revoked or expired.",
+            ),
+            (
+                ClientError::InvalidRecovery,
+                "That username and recovery code don't work. Check both; each code works only \
+                 once.",
             ),
             (
                 ClientError::NotAnInvite,

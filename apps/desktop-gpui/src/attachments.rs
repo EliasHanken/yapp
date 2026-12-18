@@ -10,12 +10,14 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
     prelude::FluentBuilder as _, px,
 };
+use yapp_client_core::cache::Timeline;
 use yapp_client_core::composer::{Attached, Attachment};
 use yapp_client_core::error::ClientError;
 use yapp_client_core::{UploadKind, size_text};
 use yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE;
 use yapp_protocol::http::AttachmentDto;
 
+use crate::composer::ComposeTarget;
 use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -127,6 +129,14 @@ fn web_ready(image: &Image) -> (ImageFormat, Cow<'_, [u8]>) {
     }
 }
 
+/// The files among `paths` (not folders), as they are on disk.
+fn on_disk(paths: impl IntoIterator<Item = PathBuf>) -> impl Iterator<Item = PendingFile> {
+    paths
+        .into_iter()
+        .filter(|p| p.is_file())
+        .map(PendingFile::on_disk)
+}
+
 /// A file on its way into the draft. A pasted image is written to a temporary folder
 /// of its own, kept (in the shell's `pasted`) until it's sent or taken off the draft.
 pub struct PendingFile {
@@ -208,8 +218,12 @@ pub enum LocalFile {
 }
 
 impl Shell {
-    /// "Attach": pick files to send with the next message.
-    pub(crate) fn pick_files(&mut self, cx: &mut Context<Self>) {
+    /// "Attach": pick files to send with `target`'s next message.
+    pub(crate) fn pick_files(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+        // Where they were picked for, even if that has closed when they arrive.
+        let Some(timeline) = self.timeline_of(target) else {
+            return;
+        };
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -218,28 +232,35 @@ impl Shell {
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
-                let _ = this.update(cx, |s, cx| s.add_files(paths, cx));
+                let _ = this.update(cx, |s, cx| s.add_pending(timeline, on_disk(paths), cx));
             }
         })
         .detach();
     }
 
-    /// Files picked or dropped: they go with the next message.
+    /// Files picked or dropped: they go with `target`'s next message.
     pub(crate) fn add_files(
         &mut self,
+        target: ComposeTarget,
         paths: impl IntoIterator<Item = PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        let files = paths
-            .into_iter()
-            .filter(|p| p.is_file())
-            .map(PendingFile::on_disk);
-        self.add_pending(files, cx);
+        if let Some(timeline) = self.timeline_of(target) {
+            self.add_pending(timeline, on_disk(paths), cx);
+        }
     }
 
     /// Pasted into the composer: copied files go as they are; image data is written
     /// to a temporary file first (off the UI thread).
-    pub(crate) fn add_pasted(&mut self, pasted: Vec<PastedFile>, cx: &mut Context<Self>) {
+    pub(crate) fn add_pasted(
+        &mut self,
+        target: ComposeTarget,
+        pasted: Vec<PastedFile>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(timeline) = self.timeline_of(target) else {
+            return;
+        };
         let mut images = Vec::new();
         let mut paths = Vec::new();
         for file in pasted {
@@ -248,7 +269,7 @@ impl Shell {
                 PastedFile::Image(image) => images.push(image),
             }
         }
-        self.add_files(paths, cx);
+        self.add_pending(timeline, on_disk(paths), cx);
         if images.is_empty() {
             return;
         }
@@ -261,30 +282,44 @@ impl Shell {
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;
-            let _ = this.update(cx, |s, cx| match result {
-                Ok(Ok(files)) => s.add_pending(files, cx),
-                Ok(Err(e)) => s.show_composer_error(format!("Couldn't paste the image: {e}"), cx),
-                Err(e) => s.show_composer_error(format!("Couldn't paste the image: {e}"), cx),
+            let _ = this.update(cx, |s, cx| {
+                let why = match result {
+                    Ok(Ok(files)) => return s.add_pending(timeline, files, cx),
+                    Ok(Err(e)) => e.to_string(),
+                    Err(e) => e.to_string(),
+                };
+                // Said where it was pasted, if that's still open.
+                if let Some(at) = s.composer_showing(timeline) {
+                    s.show_composer_error(at, format!("Couldn't paste the image: {why}"), cx)
+                }
             });
         })
         .detach();
     }
 
+    /// Files for `timeline`'s draft: in the composer showing it, or, if it closed while
+    /// they were on their way (a thread), in its kept draft for when it opens again.
     fn add_pending(
         &mut self,
+        timeline: Timeline,
         files: impl IntoIterator<Item = PendingFile>,
         cx: &mut Context<Self>,
     ) {
         let limit = self.client.upload_limit();
+        let max = MAX_ATTACHMENTS_PER_MESSAGE;
         for file in files {
             let attachment = file.attachment();
             let over = too_large(&attachment.name, attachment.bytes, limit);
-            let draft = self.composer.model_mut();
-            match draft.attach(attachment, MAX_ATTACHMENTS_PER_MESSAGE) {
+            let showing = self.composer_showing(timeline);
+            let attached = match showing.and_then(|t| self.composer_mut(t)) {
+                Some(composer) => composer.model_mut().attach(attachment, max),
+                None => self.parked_drafts.attach(timeline, attachment, max),
+            };
+            match attached {
                 Attached::Added => {
                     // Said at once, and the chip stays marked until it's removed.
-                    if let Some(why) = over {
-                        self.show_problem(why);
+                    if let (Some(why), Some(target)) = (over, showing) {
+                        self.show_problem_in(target, why);
                     }
                     if let Some(temp) = file.temp {
                         self.pasted.insert(file.path, temp);
@@ -292,9 +327,14 @@ impl Shell {
                 }
                 Attached::AlreadyThere => {}
                 Attached::Full => {
-                    self.show_problem(format!(
-                        "A message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
-                    ));
+                    if let Some(target) = showing {
+                        self.show_problem_in(
+                            target,
+                            format!(
+                                "A message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
+                            ),
+                        );
+                    }
                     break;
                 }
             }
@@ -302,22 +342,25 @@ impl Shell {
         cx.notify();
     }
 
-    /// Why the draft's files can't all go, naming the first too-large one.
-    pub(crate) fn draft_too_large(&self) -> Option<String> {
+    /// Why `target`'s draft's files can't all go, naming the first too-large one.
+    pub(crate) fn draft_too_large(&self, target: ComposeTarget) -> Option<String> {
         let limit = self.client.upload_limit();
-        self.composer
-            .model()
-            .attachments()
-            .iter()
+        (self.composer(target)?.model().attachments().iter())
             .find_map(|f| too_large(&f.name, f.bytes, limit))
     }
 
-    /// Take the draft's file at `index` off it.
-    pub(crate) fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.sending {
+    /// Take the file at `index` off `target`'s draft.
+    pub(crate) fn remove_attachment(
+        &mut self,
+        target: ComposeTarget,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_sending(target) {
             return;
         }
-        if let Some(file) = self.composer.model_mut().detach(index) {
+        let removed = (self.composer_mut(target)).and_then(|c| c.model_mut().detach(index));
+        if let Some(file) = removed {
             self.forget_pasted(&[file.path]);
             cx.notify();
         }
@@ -330,8 +373,13 @@ impl Shell {
         }
     }
 
-    fn show_composer_error(&mut self, message: String, cx: &mut Context<Self>) {
-        self.show_problem(message);
+    fn show_composer_error(
+        &mut self,
+        target: ComposeTarget,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_problem_in(target, message);
         cx.notify();
     }
 
@@ -653,12 +701,19 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The draft's files as cards: a thumbnail (or a file icon), the name and size, and
-    /// a way to take each off.
-    pub(crate) fn render_pending_files(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// `target`'s draft's files as cards: a thumbnail (or a file icon), the name and
+    /// size, and a way to take each off.
+    pub(crate) fn render_pending_files(
+        &self,
+        target: ComposeTarget,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let sending = self.sending;
+        let sending = self.is_sending(target);
+        let files = (self.composer(target))
+            .map(|c| c.model().attachments().to_vec())
+            .unwrap_or_default();
         let limit = self.client.upload_limit();
         div()
             .id("draft-files")
@@ -670,98 +725,82 @@ impl Shell {
             .gap(Theme::space(2))
             .px(Theme::space(3))
             .pb(px(10.0))
-            .children(
-                self.composer
-                    .model()
-                    .attachments()
-                    .iter()
-                    .enumerate()
-                    .map(|(i, file)| {
-                        let over = too_large(&file.name, file.bytes, limit);
-                        let picture = if file.image {
-                            img(file.path.clone())
-                                .size(px(34.0))
-                                .rounded(px(t.radius.sm))
-                                .object_fit(ObjectFit::Cover)
-                                .into_any_element()
-                        } else {
-                            div()
-                                .size(px(34.0))
-                                .flex_none()
-                                .rounded(px(t.radius.sm))
-                                .bg(c.hover)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon(Icon::File, 16.0, c.soft))
-                                .into_any_element()
-                        };
+            .children(files.iter().enumerate().map(|(i, file)| {
+                let over = too_large(&file.name, file.bytes, limit);
+                let picture = if file.image {
+                    img(file.path.clone())
+                        .size(px(34.0))
+                        .rounded(px(t.radius.sm))
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element()
+                } else {
+                    div()
+                        .size(px(34.0))
+                        .flex_none()
+                        .rounded(px(t.radius.sm))
+                        .bg(c.hover)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(Icon::File, 16.0, c.soft))
+                        .into_any_element()
+                };
+                div()
+                    .id(("draft-file", i))
+                    .role(Role::ListItem)
+                    .aria_label(SharedString::from(over.clone().unwrap_or_else(|| {
+                        format!("{}, {}", file.name, format_size(file.bytes))
+                    })))
+                    .group("draft-file")
+                    .w(px(196.0))
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .pl(px(5.0))
+                    .pr(px(4.0))
+                    .py(px(5.0))
+                    .rounded(px(t.radius.md))
+                    .border_1()
+                    // A file the server is known to refuse is marked until
+                    // it's taken off.
+                    .border_color(if over.is_some() { c.danger } else { c.line })
+                    .bg(c.bg)
+                    .child(picture)
+                    .child(
                         div()
-                            .id(("draft-file", i))
-                            .role(Role::ListItem)
-                            .aria_label(SharedString::from(over.clone().unwrap_or_else(|| {
-                                format!("{}, {}", file.name, format_size(file.bytes))
-                            })))
-                            .group("draft-file")
-                            .w(px(196.0))
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .items_center()
-                            .gap(Theme::space(2))
-                            .pl(px(5.0))
-                            .pr(px(4.0))
-                            .py(px(5.0))
-                            .rounded(px(t.radius.md))
-                            .border_1()
-                            // A file the server is known to refuse is marked until
-                            // it's taken off.
-                            .border_color(if over.is_some() { c.danger } else { c.line })
-                            .bg(c.bg)
-                            .child(picture)
+                            .flex_col()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(t.size.small))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(file.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(t.size.caption - 0.5))
-                                            .text_color(if over.is_some() {
-                                                c.danger
-                                            } else {
-                                                c.muted
-                                            })
-                                            .child(match over {
-                                                Some(_) => {
-                                                    format!("{}, too large", size_text(file.bytes))
-                                                }
-                                                None => format_size(file.bytes),
-                                            }),
-                                    ),
+                                    .truncate()
+                                    .text_size(px(t.size.small))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(file.name.clone()),
                             )
-                            .when(!sending, |d| {
-                                d.child(
-                                    icon_button(
-                                        ("draft-file-remove", i),
-                                        Icon::Close,
-                                        "Remove file",
-                                        &t,
-                                    )
-                                    .size(px(22.0))
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| this.remove_attachment(i, cx),
-                                    )),
-                                )
-                            })
-                    }),
-            )
+                            .child(
+                                div()
+                                    .text_size(px(t.size.caption - 0.5))
+                                    .text_color(if over.is_some() { c.danger } else { c.muted })
+                                    .child(match over {
+                                        Some(_) => {
+                                            format!("{}, too large", size_text(file.bytes))
+                                        }
+                                        None => format_size(file.bytes),
+                                    }),
+                            ),
+                    )
+                    .when(!sending, |d| {
+                        d.child(
+                            icon_button(("draft-file-remove", i), Icon::Close, "Remove file", &t)
+                                .size(px(22.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_attachment(target, i, cx)
+                                })),
+                        )
+                    })
+            }))
             .when(sending, |d| {
                 d.child(
                     div()

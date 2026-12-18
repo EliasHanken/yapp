@@ -7,8 +7,8 @@ use gpui::{
 };
 
 use super::SettingsPanel;
-use crate::icons::{Icon, icon};
 use crate::theme::Theme;
+use crate::ui::check_box::check_box;
 
 /// A setting that is on or off.
 pub(super) struct Check {
@@ -61,23 +61,7 @@ impl SettingsPanel {
                     .focus_visible(|s| s.bg(c.hover))
                     .on_click(cx.listener(move |this, _, _, cx| toggle(this, !checked, cx)))
             })
-            .child(
-                div()
-                    .mt(px(2.0))
-                    .flex_none()
-                    .size(px(14.0))
-                    .rounded(px(3.0))
-                    .border_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .border_color(if checked { c.accent_strong } else { c.muted })
-                    // A tick on the fill, so on reads as on alone and greyed out (#119).
-                    .when(checked, |d| {
-                        d.bg(c.accent_strong)
-                            .child(icon(Icon::Check, 12.0, c.on_strong))
-                    }),
-            )
+            .child(check_box(&t, checked).mt(px(2.0)))
             .child(
                 div()
                     .flex()

@@ -176,15 +176,7 @@ impl Composer {
 
     /// Attach `file`, unless it is already or the draft has `max` files.
     pub fn attach(&mut self, file: Attachment, max: usize) -> Attached {
-        let files = &mut self.draft.attachments;
-        if files.iter().any(|f| f.path == file.path) {
-            Attached::AlreadyThere
-        } else if files.len() >= max {
-            Attached::Full
-        } else {
-            files.push(file);
-            Attached::Added
-        }
+        attach(&mut self.draft.attachments, file, max)
     }
 
     /// Take the file at `index` off the draft.
@@ -254,6 +246,23 @@ impl Composer {
         // The text that comes back names its command, if it has one.
         self.command = None;
     }
+
+    /// A composer for `timeline` opening again (a thread's, ADR-0015): with the draft
+    /// kept for it, taken out of `drafts`.
+    pub fn resumed(drafts: &mut Drafts, timeline: Timeline) -> Composer {
+        let draft = drafts.take(timeline);
+        Composer {
+            cursor: draft.text.len(),
+            draft,
+            ..Composer::default()
+        }
+    }
+
+    /// The composer for `timeline` closes (its thread does): its draft is kept in
+    /// `drafts` for when it opens again.
+    pub fn park(self, drafts: &mut Drafts, timeline: Timeline) {
+        drafts.put(timeline, self.draft);
+    }
 }
 
 /// The drafts of the places you're not writing in now.
@@ -281,6 +290,13 @@ impl Drafts {
         self.by_timeline.get(&timeline)
     }
 
+    /// [`Composer::attach`] to `timeline`'s kept draft: a file picked or pasted for it
+    /// that arrived after it closed.
+    pub fn attach(&mut self, timeline: Timeline, file: Attachment, max: usize) -> Attached {
+        let draft = self.by_timeline.entry(timeline).or_default();
+        attach(&mut draft.attachments, file, max)
+    }
+
     /// The files at `paths` were sent from `timeline`'s draft while you were elsewhere.
     pub fn forget_files(&mut self, timeline: Timeline, paths: &[PathBuf]) {
         self.change(timeline, |draft| forget_files(draft, paths));
@@ -305,6 +321,18 @@ fn forget_files(draft: &mut Draft, paths: &[PathBuf]) {
     draft
         .attachments
         .retain(|f| !paths.iter().any(|p| Path::new(p) == f.path));
+}
+
+/// Add `file` to `files` unless it's there already or they number `max`.
+fn attach(files: &mut Vec<Attachment>, file: Attachment, max: usize) -> Attached {
+    if files.iter().any(|f| f.path == file.path) {
+        Attached::AlreadyThere
+    } else if files.len() >= max {
+        Attached::Full
+    } else {
+        files.push(file);
+        Attached::Added
+    }
 }
 
 #[cfg(test)]
@@ -511,6 +539,60 @@ mod tests {
             Some("in the thread")
         );
         assert_eq!(drafts.get(b), None, "an empty draft isn't kept");
+    }
+
+    #[test]
+    fn a_closed_threads_draft_comes_back_when_it_opens_again() {
+        let thread = Timeline::Thread {
+            channel: ChannelId::new(),
+            root: MessageId::new(),
+        };
+        let mut drafts = Drafts::default();
+        let mut composer = Composer::resumed(&mut drafts, thread);
+        assert_eq!(composer.attachments(), [], "nothing kept yet");
+        let file = Attachment {
+            path: "/tmp/route.gpx".into(),
+            name: "route.gpx".into(),
+            bytes: 10,
+            image: false,
+        };
+        composer.attach(file.clone(), 10);
+        let reply = reply_to("Markus");
+        composer.set_chip(Some(reply.clone()));
+        composer.park(&mut drafts, thread);
+
+        let back = Composer::resumed(&mut drafts, thread);
+        assert_eq!(back.attachments(), [file]);
+        assert_eq!(back.chip(), Some(&reply));
+        assert_eq!(drafts.get(thread), None, "taken out, not copied");
+        Composer::default().park(&mut drafts, thread);
+        assert_eq!(drafts.get(thread), None, "an empty draft isn't kept");
+    }
+
+    /// Review of #210: files picked or pasted for a thread that closed before they
+    /// arrived wait in its draft, not in whatever is open by then.
+    #[test]
+    fn files_for_a_closed_thread_wait_in_its_draft() {
+        let thread = Timeline::Thread {
+            channel: ChannelId::new(),
+            root: MessageId::new(),
+        };
+        let file = |name: &str| Attachment {
+            path: format!("/tmp/{name}").into(),
+            name: name.into(),
+            bytes: 10,
+            image: false,
+        };
+        let mut drafts = Drafts::default();
+        assert_eq!(drafts.attach(thread, file("a.png"), 2), Attached::Added);
+        assert_eq!(
+            drafts.attach(thread, file("a.png"), 2),
+            Attached::AlreadyThere
+        );
+        assert_eq!(drafts.attach(thread, file("b.png"), 2), Attached::Added);
+        assert_eq!(drafts.attach(thread, file("c.png"), 2), Attached::Full);
+        let back = Composer::resumed(&mut drafts, thread);
+        assert_eq!(back.attachments(), [file("a.png"), file("b.png")]);
     }
 
     #[test]

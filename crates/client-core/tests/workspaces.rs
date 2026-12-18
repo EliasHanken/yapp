@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually};
-use yapp_client_core::{ClientError, ConnectionState};
+use yapp_client_core::{ClientError, ConnectionState, WorkspaceInvite};
 use yapp_domain::{ChannelKind, ChannelMedium, Role};
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -184,7 +184,7 @@ async fn an_invite_link_joins_an_existing_account_to_a_workspace(pool: PgPool) {
     let carol = env.client("carol").await;
     let bob = env.client("bob").await;
     let invite = carol
-        .create_workspace_invite(env.s.ws_b, 5, 24)
+        .create_workspace_invite(env.s.ws_b, &WorkspaceInvite::join_link(5, 24))
         .await
         .unwrap();
     assert_eq!(carol.workspace_invites(env.s.ws_b).await.unwrap().len(), 1);
@@ -204,7 +204,7 @@ async fn an_invite_link_joins_an_existing_account_to_a_workspace(pool: PgPool) {
         Err(ClientError::Refused(_))
     ));
 
-    let ws = bob.join_workspace(&invite.link).await.unwrap();
+    let ws = bob.join_workspace(&invite.link).await.unwrap().workspace;
     assert_eq!(ws, env.s.ws_b);
     assert!(
         bob.workspaces().unwrap().iter().any(|w| w.id == ws),
@@ -246,7 +246,7 @@ async fn invite_links_name_the_servers_public_origin(pool: PgPool) {
     );
 
     let invite = carol
-        .create_workspace_invite(env.s.ws_b, 5, 24)
+        .create_workspace_invite(env.s.ws_b, &WorkspaceInvite::join_link(5, 24))
         .await
         .unwrap();
     assert!(
@@ -265,9 +265,12 @@ async fn invite_links_name_the_servers_public_origin(pool: PgPool) {
         ),
         "another server's link is still refused"
     );
-    assert_eq!(bob.join_workspace(&invite.link).await.unwrap(), env.s.ws_b);
     assert_eq!(
-        bob.join_workspace(&local).await.unwrap(),
+        bob.join_workspace(&invite.link).await.unwrap().workspace,
+        env.s.ws_b
+    );
+    assert_eq!(
+        bob.join_workspace(&local).await.unwrap().workspace,
         env.s.ws_b,
         "the address the app uses still counts as this server"
     );

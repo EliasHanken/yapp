@@ -547,6 +547,7 @@ mod tests {
         EphemeralMessage {
             interaction_id: InteractionId::new(),
             message: MessageDto {
+                forum_post: None,
                 id: MessageId::new(),
                 channel_id: ch,
                 seq: None,

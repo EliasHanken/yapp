@@ -7,10 +7,10 @@
 use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_app_manifest::Manifest;
 use yapp_domain::{UserId, WorkspaceId};
 use yapp_protocol::apps::{AppCommandDto, WorkspaceAppDto};
 
+use crate::apps::registry;
 use crate::error::AppError;
 use crate::profiles::user_dto;
 use crate::workspaces;
@@ -64,13 +64,12 @@ pub async fn for_members(
         .bind(workspace.as_uuid())
         .fetch_all(&mut *conn)
         .await?;
-    rows.into_iter().map(Row::into_dto).collect()
+    Ok(registry::readable(rows, Row::into_dto))
 }
 
 impl Row {
     fn into_dto(self) -> Result<WorkspaceAppDto, AppError> {
-        let manifest = Manifest::from_json(&self.manifest)
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("a stored manifest: {e}")))?;
+        let manifest = registry::shown(&self.manifest)?;
         // Commands work only when they were approved.
         let commands = match self.scopes.iter().any(|s| s == "commands") {
             true => manifest

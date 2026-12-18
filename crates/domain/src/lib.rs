@@ -2,9 +2,12 @@
 //!
 //! This crate has no IO, UI or database dependencies (see docs/architecture.md).
 
+mod code_block;
 pub mod command_option;
 mod custom_emoji;
+mod forum;
 mod ids;
+mod known;
 mod mention;
 mod model;
 mod poll;
@@ -16,15 +19,20 @@ mod sticker;
 mod text;
 pub mod when;
 
+pub use code_block::{CodeBlock, code_blocks};
 pub use custom_emoji::{
     CustomEmojiName, CustomEmojiNameError, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE,
 };
+pub use forum::{MAX_POST_TITLE_CHARS, PostTitle, PostTitleError};
 pub use ids::{
     AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId, IdParseError,
     InstallationId, InteractionId, InviteId, MessageId, PollOptionId, ProfileImageId,
-    ScheduledMessageId, SessionId, StickerId, UserId, WorkspaceId,
+    RecoveryBatchId, ScheduledMessageId, SessionId, StickerId, UserId, WorkspaceId,
 };
-pub use mention::{mention_at, mention_being_typed, mention_spans, mentions};
+pub use known::Known;
+pub use mention::{
+    MAX_MENTIONED, mention_at, mention_being_typed, mention_spans, mentioned_names, mentions,
+};
 pub use model::{
     ChannelKind, ChannelMedium, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DIRECT_MEMBERS,
     MAX_VOICE_PARTICIPANTS, Message, Role, Seq, SeqError,

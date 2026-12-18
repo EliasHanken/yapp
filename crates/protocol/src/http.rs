@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
-    CustomEmojiName, InviteId, MessageId, Presence, ProfileImageId, ReactionEmoji, Role, Seq,
-    SessionId, StickerId, StickerName, UserId, WorkspaceId,
+    CustomEmojiName, InviteId, MessageId, Presence, ProfileImageId, ReactionEmoji, RecoveryBatchId,
+    Role, Seq, SessionId, StickerId, StickerName, UserId, WorkspaceId,
 };
 
 /// Writes `<redacted>` in place of a secret field in `Debug` output.
@@ -39,6 +39,15 @@ pub struct LoginResponse {
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: OffsetDateTime,
     pub user: UserDto,
+    /// After signing up with an invite that names one: the channel to open first (a
+    /// public channel of the invite's workspace). Only to apps with `onboarding.v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing_channel_id: Option<ChannelId>,
+    /// After signing up: the account's ten recovery codes, said this once and never
+    /// again, waiting to be confirmed like any new ones ([`ConfirmRecoveryCodesRequest`]).
+    /// Made only for apps with `onboarding.v1`, which show them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_codes: Option<RecoveryCodesResponse>,
 }
 
 impl std::fmt::Debug for LoginResponse {
@@ -47,8 +56,75 @@ impl std::fmt::Debug for LoginResponse {
             .field("token", &Redacted)
             .field("expires_at", &self.expires_at)
             .field("user", &self.user)
+            .field("landing_channel_id", &self.landing_channel_id)
+            .field("recovery_codes", &Redacted)
             .finish()
     }
+}
+
+/// `POST /v1/account/recover`, with no session: set a new password with a recovery
+/// code. Answered with a [`LoginResponse`]; every other session of the account ends.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoverRequest {
+    pub username: String,
+    pub recovery_code: String,
+    pub new_password: String,
+}
+
+impl std::fmt::Debug for RecoverRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecoverRequest")
+            .field("username", &self.username)
+            .field("recovery_code", &Redacted)
+            .field("new_password", &Redacted)
+            .finish()
+    }
+}
+
+/// `POST /v1/account/recovery-codes`: ten new recovery codes for the caller. Needs the
+/// current password. They work only once confirmed, which also ends the old ones; until
+/// then the old ones keep working.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewRecoveryCodesRequest {
+    pub password: String,
+}
+
+impl std::fmt::Debug for NewRecoveryCodesRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewRecoveryCodesRequest")
+            .field("password", &Redacted)
+            .finish()
+    }
+}
+
+/// New recovery codes, said this once and never again: the answer to
+/// [`NewRecoveryCodesRequest`], and part of a sign-up's [`LoginResponse`].
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryCodesResponse {
+    /// Names these codes for [`ConfirmRecoveryCodesRequest`]; not a secret.
+    pub batch: RecoveryBatchId,
+    pub recovery_codes: Vec<String>,
+}
+
+impl std::fmt::Debug for RecoveryCodesResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecoveryCodesResponse")
+            .field("batch", &self.batch)
+            .field("recovery_codes", &Redacted)
+            .finish()
+    }
+}
+
+/// `POST /v1/account/recovery-codes/confirm`, answered 204: the person saved these codes,
+/// so they now work and the account's earlier unused ones end. Confirming them again is
+/// fine. New codes wait 15 minutes, and only the latest; after that this is
+/// [`ErrorCode::RecoveryCodesExpired`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmRecoveryCodesRequest {
+    pub batch: RecoveryBatchId,
 }
 
 /// One of the caller's own live sessions (`GET /v1/sessions`).
@@ -93,6 +169,9 @@ pub struct AccountDto {
     pub user: UserDto,
     /// May create and revoke invites for this instance.
     pub instance_admin: bool,
+    /// Recovery codes not yet used. Only to apps with `onboarding.v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_codes_left: Option<u8>,
 }
 
 /// `POST /v1/invites` (instance admins). Omitted fields take the server's defaults.
@@ -126,6 +205,9 @@ pub struct InviteDto {
     /// Who made it; missing for the operator's (CLI) invites or a deleted account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<UserDto>,
+    /// The channel people who use it open first. Only to apps with `onboarding.v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing_channel_id: Option<ChannelId>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +239,14 @@ pub struct CreateWorkspaceInviteRequest {
     pub max_uses: Option<u32>,
     #[serde(default)]
     pub expires_in_hours: Option<u32>,
+    /// A sign-up link: it also creates accounts. The owner only, and only where the
+    /// workspace says so (`WorkspaceDto::sign_up_allowed`). Read only with `onboarding.v1`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub creates_accounts: bool,
+    /// The channel people who use it open first: a public channel of the workspace.
+    /// Read only with `onboarding.v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing_channel_id: Option<ChannelId>,
 }
 
 /// `POST /v1/invites/join`: join the invite's workspace with your account.
@@ -174,9 +264,40 @@ impl std::fmt::Debug for JoinWorkspaceRequest {
     }
 }
 
+/// `POST /v1/invites/preview`, with or without a session: what an invite is for, so the
+/// app can ask "Join <workspace>?" before it does anything (beta slice 4). The same rule
+/// and per-address limit as the invite page; it never uses the invite. Every unusable
+/// code gets the same `InvalidInvite`. The code is in the body so it stays out of logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvitePreviewRequest {
+    pub code: String,
+}
+
+impl std::fmt::Debug for InvitePreviewRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InvitePreviewRequest")
+            .field("code", &Redacted)
+            .finish()
+    }
+}
+
+/// The answer to [`InvitePreviewRequest`]: what the invite page shows, no more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvitePreviewResponse {
+    /// `None` for an invite to the server with no workspace.
+    pub workspace_name: Option<String>,
+    /// It makes accounts (else it's for people who have one here).
+    pub creates_accounts: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinWorkspaceResponse {
     pub workspace_id: WorkspaceId,
+    /// The channel to open first, if the invite names one. Only to apps with
+    /// `onboarding.v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing_channel_id: Option<ChannelId>,
 }
 
 /// `GET /v1/invites` (instance admins: invites that create accounts) and
@@ -237,6 +358,7 @@ pub struct ProfileDto {
 /// `PUT /v1/account/presence`: the status you show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetPresenceRequest {
+    #[serde(deserialize_with = "crate::strict::known")]
     pub presence: Presence,
 }
 
@@ -271,6 +393,11 @@ pub struct WorkspaceDto {
     pub name: String,
     pub role: Role,
     pub channels: Vec<ChannelDto>,
+    /// You may make sign-up links here: you're the owner, the operator allows them
+    /// (`--workspace-sign-up`) and an instance admin allowed this workspace. Only to apps
+    /// with `onboarding.v1`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sign_up_allowed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,9 +478,14 @@ pub struct CreateWorkspaceResponse {
 #[serde(deny_unknown_fields)]
 pub struct CreateChannelRequest {
     pub name: String,
+    #[serde(deserialize_with = "crate::strict::known")]
     pub kind: ChannelKind,
     /// Text (the default) or voice (M2a).
-    #[serde(default, skip_serializing_if = "ChannelMedium::is_text")]
+    #[serde(
+        default,
+        skip_serializing_if = "ChannelMedium::is_text",
+        deserialize_with = "crate::strict::known"
+    )]
     pub medium: ChannelMedium,
 }
 
@@ -379,6 +511,7 @@ pub struct ListMembersResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetRoleRequest {
+    #[serde(deserialize_with = "crate::strict::known")]
     pub role: Role,
 }
 
@@ -407,6 +540,11 @@ pub struct PostMessageRequest {
     /// that thread. A server from before threads refuses the field (`invalid_request`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_root: Option<MessageId>,
+    /// With `thread_root`: post it in the channel too, as one message with both a seq and
+    /// a thread seq (ADR-0015). Then `reply_to` must be a message the channel shows. A
+    /// server from before this refuses the field (`invalid_request`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub also_in_channel: bool,
     /// Post it as a poll (#161): then `body` must be blank (the question becomes the
     /// text), and it carries no files or GIF. A server from before polls refuses the
     /// field (`invalid_request`).
@@ -540,6 +678,9 @@ pub struct MessageDto {
     /// unread.
     #[serde(default, skip_serializing_if = "is_false")]
     pub silent: bool,
+    /// On a forum post's root (`forum.v1`): its title and when it was last active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forum_post: Option<crate::forum::ForumPostDto>,
 }
 
 /// A thread's summary (ADR-0015): what the line under its root shows.
@@ -558,6 +699,39 @@ pub struct ThreadDto {
     /// The channel revision of the summary's last change: keep the newest.
     pub rev: u64,
 }
+
+/// Your state in one thread (ADR-0015, `threads.v1`): whether you follow it, and how far
+/// you've read it (its `thread_seq`, 0 before any). Starting a thread, replying in it or
+/// being mentioned in it follows you; `PUT`/`DELETE
+/// /v1/channels/{id}/threads/{root}/follow` sets it. Sent as `thread.state` to your own
+/// connections only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadStateDto {
+    pub channel_id: ChannelId,
+    pub root_id: MessageId,
+    pub following: bool,
+    /// Moves forward only, never past the thread's `last_seq`: `PUT
+    /// /v1/channels/{id}/threads/{root}/read` with a [`MarkReadRequest`].
+    pub read_seq: Seq,
+}
+
+/// A thread you follow, in `GET /v1/account/threads`: its root (carrying the summary)
+/// and how far you've read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowedThreadDto {
+    pub root: MessageDto,
+    pub read_seq: Seq,
+}
+
+/// `GET /v1/account/threads`: the threads you follow in channels you can read, the most
+/// recently active first (at most [`MAX_FOLLOWED_LISTED`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowedThreadsResponse {
+    pub threads: Vec<FollowedThreadDto>,
+}
+
+/// The most threads `GET /v1/account/threads` lists.
+pub const MAX_FOLLOWED_LISTED: usize = 200;
 
 /// `GET /v1/channels/{id}/threads/{root}/messages[?before_seq=|after_seq=][&limit=]`: a
 /// page of a thread, ascending by `thread_seq` (at most 100). `root` carries the
@@ -788,6 +962,14 @@ pub enum ErrorCode {
     Forbidden,
     /// The invite code is unknown, revoked, used up or expired (one answer for all).
     InvalidInvite,
+    /// Links that create accounts aren't allowed here: the server is off for them, or no
+    /// instance admin allowed this workspace.
+    SignUpOff,
+    /// A recovery didn't work: the same for an unknown user, a wrong code or a used one.
+    InvalidRecovery,
+    /// New recovery codes weren't confirmed in time, or newer ones replaced them: the
+    /// account's earlier codes still work, and the app makes new ones.
+    RecoveryCodesExpired,
     UsernameTaken,
     /// A workspace already has a channel with that name.
     NameTaken,
@@ -946,6 +1128,8 @@ pub enum RateLimitKind {
     Interactions,
     /// Voting in polls, and taking votes back (#161).
     Votes,
+    /// Starting forum posts (forums slice 1), on top of `Messages`.
+    ForumPosts,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

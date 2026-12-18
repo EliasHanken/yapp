@@ -1,7 +1,7 @@
 //! The shell's toast (`ui::toast`): showing one, letting it go when its time is up,
 //! and Undo from its button or ⌘Z.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window,
@@ -23,7 +23,18 @@ impl Shell {
         undo: Option<OnUndo<Self>>,
         cx: &mut Context<Self>,
     ) {
-        let shown = self.toasts.show(text, undo, Instant::now());
+        self.show_toast_for(text, undo, None, cx);
+    }
+
+    /// [`Self::show_toast`], staying `shown_for` when given.
+    pub(crate) fn show_toast_for(
+        &mut self,
+        text: impl Into<SharedString>,
+        undo: Option<OnUndo<Self>>,
+        shown_for: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.toasts.show_for(text, undo, shown_for, Instant::now());
         // Detached on purpose: it only clears this toast if it is still the one showing,
         // and does nothing once the shell is gone.
         cx.spawn(async move |this, cx| {
