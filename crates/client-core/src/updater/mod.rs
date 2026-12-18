@@ -13,6 +13,8 @@
 //! //! made from different addresses. Bodies are capped, and a check that fails returns at
 //! once or at its timeout; when to try again is [`yapp_updater::Schedule`]'s.
 
+pub mod swap;
+
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;

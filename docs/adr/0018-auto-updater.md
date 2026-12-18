@@ -52,7 +52,9 @@ tested without a network. `client-core` fetches, stores and calls it:
    - checked against the signed `sha256`;
    - a partial download is thrown away.
 5. **Swap:**
-   - macOS: `codesign --verify --strict` on the new bundle, then atomic `rename`. A
+   - macOS: `codesign --verify --strict` on the new bundle, requiring our team ID and
+     bundle id (a release built without a team ID doesn't update itself), then atomic
+     `rename`. A
      translocated or unwritable app gets a download link instead, never a password
      prompt.
    - Linux: `rename` over the AppImage.
