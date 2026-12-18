@@ -616,6 +616,8 @@ impl Shell {
                 .role(Role::Button)
                 .aria_label(format!("Open {}", file.name))
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    // The row under it would take the keys back for the list.
+                    cx.stop_propagation();
                     this.open_image_viewer(opened.clone(), window, cx)
                 }))
                 // An id lets an animated image play (GPUI keeps its frame there).

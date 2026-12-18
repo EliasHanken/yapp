@@ -55,6 +55,7 @@ mod icons;
 mod id_set;
 mod idle;
 mod image_viewer;
+mod image_zoom;
 mod invite_offer;
 mod lifecycle;
 mod links;
