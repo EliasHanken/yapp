@@ -32,7 +32,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
 use crate::composer::ComposeTarget;
 use crate::form;
 use crate::icons::{Icon, icon};
-use crate::message_actions::{can_delete, can_edit};
+use crate::message_actions::{can_edit, can_report};
 use crate::message_body::{OnSelect, Selecting};
 use crate::message_list::{MessageList, layout_for, now_ms, row_before, shows_pending, time_label};
 use crate::profile_card::Opener;
@@ -353,11 +353,12 @@ impl Shell {
                 && !self.fixture
                 && crate::thread_summary::can_start_thread(row, self.client.server_has_threads()),
             edit: can_edit(row, me),
-            delete: can_delete(row, me, self.moderator_role()),
+            delete: self.may_delete(row),
             copy: !collapsed && !row.body.trim().is_empty(),
             forward: !collapsed
                 && !self.fixture
                 && crate::message_actions::can_forward(row, self.client.server_has_forward()),
+            report: !self.fixture && self.client.server_has_moderation() && can_report(row, me),
         }
     }
 

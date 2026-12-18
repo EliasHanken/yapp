@@ -91,8 +91,12 @@ impl Shell {
             }
             PersonAction::Block => self.ask_to_block(&user, window, cx),
             PersonAction::Unblock => self.toggle_block(user.id, cx),
-            // Only the members panel offers these: it knows each person's role.
-            PersonAction::SetRole(_) | PersonAction::Remove | PersonAction::Ban => {}
+            // Only the members panel offers these: it knows each person's role and
+            // workspace.
+            PersonAction::Report
+            | PersonAction::SetRole(_)
+            | PersonAction::Remove
+            | PersonAction::Ban => {}
         }
         cx.notify();
     }

@@ -1,0 +1,314 @@
+//! The report sheet (beta slice 5a): tell a workspace's moderators about a message or a
+//! person, with a reason and, if you like, a note. The server keeps what the message
+//! says now, so deleting it later doesn't hide it from them.
+
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
+    prelude::FluentBuilder, px,
+};
+use yapp_client_core::ClientHandle;
+use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId};
+use yapp_protocol::reports::{MAX_REPORT_NOTE_CHARS, ReportReason};
+
+use crate::errors;
+use crate::form;
+use crate::icons::Icon;
+use crate::segmented::{segment, segmented};
+use crate::shell::input_colors;
+use crate::text_input::{Cancel, Changed, Submit, TextInput};
+use crate::theme::Theme;
+use crate::ui::button;
+use crate::ui::icon_button::icon_button;
+
+/// What's being reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReportSubject {
+    Message {
+        channel: ChannelId,
+        message: MessageId,
+        /// Whose it is, as shown.
+        author: String,
+    },
+    Person {
+        workspace: WorkspaceId,
+        user: UserId,
+        name: String,
+    },
+}
+
+impl ReportSubject {
+    pub fn title(&self) -> String {
+        match self {
+            ReportSubject::Message { author, .. } => format!("Report {author}'s message"),
+            ReportSubject::Person { name, .. } => format!("Report {name}"),
+        }
+    }
+}
+
+/// The reasons offered, in order, with their labels.
+pub const REASONS: [(ReportReason, &str); 8] = [
+    (ReportReason::Spam, "Spam"),
+    (ReportReason::Harassment, "Harassment"),
+    (ReportReason::Hate, "Hate"),
+    (ReportReason::Sexual, "Sexual"),
+    (ReportReason::Violence, "Violence"),
+    (ReportReason::SelfHarm, "Self-harm"),
+    (ReportReason::Illegal, "Illegal"),
+    (ReportReason::Other, "Other"),
+];
+
+/// What's wrong with `note` to send, if anything.
+pub fn note_problem(note: &str) -> Option<String> {
+    let used = note.trim().chars().count();
+    (used > MAX_REPORT_NOTE_CHARS)
+        .then(|| format!("{} characters too long", used - MAX_REPORT_NOTE_CHARS))
+}
+
+pub enum ReportSheetEvent {
+    Dismiss,
+    Sent,
+}
+
+pub struct ReportSheet {
+    theme: Theme,
+    rt: tokio::runtime::Handle,
+    client: ClientHandle,
+    subject: ReportSubject,
+    /// None until one is picked: a report says why.
+    reason: Option<ReportReason>,
+    note: Entity<TextInput>,
+    error: Option<String>,
+    busy: bool,
+    focus: FocusHandle,
+    _subs: Vec<Subscription>,
+    _task: Option<Task<()>>,
+}
+
+impl EventEmitter<ReportSheetEvent> for ReportSheet {}
+
+impl ReportSheet {
+    pub fn new(
+        rt: tokio::runtime::Handle,
+        client: ClientHandle,
+        theme: Theme,
+        subject: ReportSubject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let note = cx.new(|cx| {
+            TextInput::new(
+                "Anything the moderators should know",
+                input_colors(&theme),
+                cx,
+            )
+            .multiline(4)
+        });
+        let subs = vec![
+            cx.subscribe_in(&note, window, |this, _, _: &Submit, window, cx| {
+                this.submit(window, cx)
+            }),
+            cx.subscribe(&note, |_, _, _: &Cancel, cx| {
+                cx.emit(ReportSheetEvent::Dismiss)
+            }),
+            cx.subscribe(&note, |this, _, _: &Changed, cx| {
+                this.error = None;
+                cx.notify();
+            }),
+        ];
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        ReportSheet {
+            theme,
+            rt,
+            client,
+            subject,
+            reason: None,
+            note,
+            error: None,
+            busy: false,
+            focus,
+            _subs: subs,
+            _task: None,
+        }
+    }
+
+    fn pick(&mut self, reason: ReportReason, cx: &mut Context<Self>) {
+        self.reason = Some(reason);
+        self.error = None;
+        cx.notify();
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(reason) = self.reason else {
+            self.error = Some("Pick what's wrong first.".into());
+            return cx.notify();
+        };
+        let note = self.note.read(cx).text().trim().to_owned();
+        if let Some(why) = note_problem(&note) {
+            self.error = Some(why);
+            return cx.notify();
+        }
+        let (client, subject) = (self.client.clone(), self.subject.clone());
+        let job = self.rt.spawn(async move {
+            match subject {
+                ReportSubject::Message {
+                    channel, message, ..
+                } => client.report_message(channel, message, reason, &note).await,
+                ReportSubject::Person {
+                    workspace, user, ..
+                } => {
+                    client
+                        .report_person(workspace, user, reason, &note, false)
+                        .await
+                }
+            }
+        });
+        self.busy = true;
+        self.error = None;
+        self._task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = match job.await {
+                Ok(r) => r.map_err(|e| errors::user_message(&e, "the server")),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(()) => cx.emit(ReportSheetEvent::Sent),
+                    Err(e) => this.error = Some(e),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+}
+
+impl Focusable for ReportSheet {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for ReportSheet {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let c = t.colors;
+        let title: SharedString = self.subject.title().into();
+        let problem = note_problem(self.note.read(cx).text());
+        let button: SharedString = if self.busy { "Sending…" } else { "Report" }.into();
+        let can_send = !self.busy && self.reason.is_some() && problem.is_none();
+        let reasons = REASONS.iter().enumerate().map(|(i, &(reason, label))| {
+            segment(("report-reason", i), label, self.reason == Some(reason), &t)
+                .min_w(px(88.0))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(reason, cx)))
+        });
+        form::trap_focus(div().id("report-sheet"), &self.focus)
+            .role(Role::Dialog)
+            .aria_label(title.clone())
+            .w(px(460.0))
+            .p(Theme::space(5))
+            .flex()
+            .flex_col()
+            .gap(Theme::space(4))
+            .rounded(px(t.radius.md))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.bg)
+            .text_color(c.text)
+            .text_size(px(t.size.small))
+            .child(form::dialog_header(
+                title,
+                Some("The workspace's moderators see it, and that it came from you.".into()),
+                icon_button("report-close", Icon::Close, "Close (Esc)", &t)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ReportSheetEvent::Dismiss))),
+                &t,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(Theme::space(2))
+                    .child(div().font_weight(FontWeight::MEDIUM).child("What's wrong"))
+                    .child(
+                        segmented("report-reasons", "What's wrong", &t)
+                            .flex_wrap()
+                            .children(reasons),
+                    ),
+            )
+            .child(form::field("Note (optional)", &self.note, &t, window, cx))
+            .when_some(problem, |d, why| {
+                d.child(div().text_color(c.danger).child(why))
+            })
+            .when_some(self.error.clone(), |d, e| {
+                d.child(
+                    div()
+                        .id("report-error")
+                        .role(Role::Alert)
+                        .text_color(c.danger)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(e),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(Theme::space(2))
+                    .child(
+                        button::secondary_button("report-cancel", "Cancel", &t).on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(ReportSheetEvent::Dismiss)),
+                        ),
+                    )
+                    .child(
+                        button::primary_button("report-send", button, can_send, &t)
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_known_reason_is_offered_once() {
+        let mut seen: Vec<_> = REASONS.iter().map(|(r, _)| r.as_str()).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), REASONS.len());
+        assert!(REASONS.iter().all(|(r, _)| *r != ReportReason::Unknown));
+    }
+
+    #[test]
+    fn a_note_may_be_up_to_the_server_s_limit() {
+        assert_eq!(note_problem(""), None);
+        assert_eq!(note_problem(&"é".repeat(MAX_REPORT_NOTE_CHARS)), None);
+        assert_eq!(
+            note_problem(&"x".repeat(MAX_REPORT_NOTE_CHARS + 3)),
+            Some("3 characters too long".into())
+        );
+    }
+
+    #[test]
+    fn the_title_says_what_is_reported() {
+        let message = ReportSubject::Message {
+            channel: ChannelId::new(),
+            message: MessageId::new(),
+            author: "Markus".into(),
+        };
+        assert_eq!(message.title(), "Report Markus's message");
+        let person = ReportSubject::Person {
+            workspace: WorkspaceId::new(),
+            user: UserId::new(),
+            name: "Markus".into(),
+        };
+        assert_eq!(person.title(), "Report Markus");
+    }
+}

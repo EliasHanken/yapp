@@ -73,6 +73,7 @@ icons! {
     Download => "arrow-down-to-line",
     Edit => "pencil",
     Failed => "circle-alert",
+    Report => "circle-alert",
     File => "file",
     Invites => "ticket",
     Call => "phone",

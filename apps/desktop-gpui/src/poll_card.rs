@@ -22,7 +22,6 @@ use yapp_protocol::polls::{OptionVoters, PollDto};
 use crate::command_form::FormFor;
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
-use crate::message_actions::can_delete;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -86,7 +85,7 @@ impl Shell {
             })
             .collect::<Vec<_>>();
         let author = row.author.id == self.client.user_id();
-        let menu = (author || can_delete(row, self.client.user_id(), self.moderator_role()))
+        let menu = (author || self.may_delete(row))
             .then(|| self.render_poll_menu_button(row, pane, at, &poll, closed, author, cx));
         let footer = self.render_poll_footer(at, &poll, cx);
         Some(
@@ -316,7 +315,7 @@ impl Shell {
     ) -> AnyElement {
         let t = self.theme;
         let open = self.poll_menu == Some(at.message);
-        let deletable = can_delete(row, self.client.user_id(), self.moderator_role());
+        let deletable = self.may_delete(row);
         let mut menu = Menu::new(format!("poll-menu-{}", at.message), "Poll");
         if author && !closed {
             menu = menu.item(MenuItem::new(PollAction::Close, "Close poll").icon(Icon::Limited));

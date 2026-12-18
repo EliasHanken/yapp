@@ -749,6 +749,25 @@ pub async fn workers(pool: &PgPool, workspace: WorkspaceId) -> Result<Vec<Worker
         .collect())
 }
 
+/// The workspaces whose reports `user` works, with them as their worker.
+pub async fn queues_of(
+    pool: &PgPool,
+    user: UserId,
+) -> Result<Vec<(WorkspaceId, Worker)>, AppError> {
+    let rows: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT workspace_id, role FROM memberships WHERE user_id = $1")
+            .bind(user.as_uuid())
+            .fetch_all(pool)
+            .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(ws, role)| {
+            let role = Role::parse(&role).filter(|r| r.may(Power::WorkReports))?;
+            Some((WorkspaceId::from_uuid(ws), worker(user, role)))
+        })
+        .collect())
+}
+
 /// Forget snapshots whose 90 days ran out by `now`. Returns how many.
 pub async fn sweep_snapshots(pool: &PgPool, now: OffsetDateTime) -> Result<u64, AppError> {
     Ok(

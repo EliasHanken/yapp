@@ -173,8 +173,10 @@ pub async fn next_matching<T>(
     loop {
         let frame = tokio::time::timeout_at(deadline, ws.next())
             .await
-            .unwrap_or_else(|_| panic!("{what} in time"));
-        if let Some(Ok(Message::Text(t))) = frame
+            .unwrap_or_else(|_| panic!("{what} in time"))
+            // A closed socket would otherwise answer at once, forever: a hang, not a failure.
+            .unwrap_or_else(|| panic!("{what}, but the connection closed"));
+        if let Ok(Message::Text(t)) = frame
             && let Ok(Some(frame)) = ServerFrame::decode(&t)
             && let Some(picked) = pick(frame)
         {

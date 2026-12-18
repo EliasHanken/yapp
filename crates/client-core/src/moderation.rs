@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 use yapp_domain::{UserId, WorkspaceId};
-use yapp_protocol::http::{AuditLogResponse, BanDto, RateLimitHitDto};
+use yapp_protocol::http::{AuditAction, AuditLogResponse, BanDto, RateLimitHitDto};
 
 use crate::client::{ClientEvent, ClientHandle};
 use crate::error::ClientError;
@@ -93,13 +93,21 @@ impl ClientHandle {
         Ok(self.shared.api.bans(workspace).await?)
     }
 
-    /// What moderators did in `workspace`, newest first (owner and admins).
+    /// What moderators did in `workspace`, newest first (owner, admins and moderators):
+    /// only `kinds` of it, if any are given and the server can filter (`moderation.v1`;
+    /// an older one gets no filter, which it wouldn't know).
     pub async fn audit_log(
         &self,
         workspace: WorkspaceId,
         before: Option<i64>,
+        kinds: &[AuditAction],
     ) -> Result<AuditLogResponse, ClientError> {
-        Ok(self.shared.api.audit_log(workspace, before).await?)
+        let kinds = if self.server_has_moderation() {
+            kinds
+        } else {
+            &[]
+        };
+        Ok(self.shared.api.audit_log(workspace, before, kinds).await?)
     }
 
     /// Who hit a rate limit lately (instance admins).

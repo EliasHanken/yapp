@@ -726,6 +726,8 @@ pub async fn set_role(
         workspaces::set_role(&state.pool, session.user.id, workspace, target, req.role).await?;
     // Roles don't change what anyone can read: only the channel list's roles refresh.
     state.access_grew(&[changed], &[], as_of);
+    // Their reports badge follows the role: a count if they now work reports, else none.
+    crate::reports::tell_role_changed(&state, workspace, target).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

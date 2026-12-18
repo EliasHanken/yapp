@@ -15,7 +15,7 @@ use yapp_domain::{ChannelId, ClientMessageId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AuditAction, AuditLogResponse, MessageDto};
 use yapp_protocol::reports::{ReportGroupDto, ReportStatus, ReportsResponse};
-use yapp_protocol::version::{MODERATION, THREADS};
+use yapp_protocol::version::{DIRECTORY, MODERATION, THREADS};
 use yapp_server::auth::hash_password;
 use yapp_server::testing::{add_channel_member, add_member, insert_user};
 
@@ -117,6 +117,51 @@ async fn a_report_reaches_only_that_workspace_s_moderators(pool: PgPool) {
         c.queue(&carol, c.s.ws_b).await.is_empty(),
         "not another workspace's"
     );
+}
+
+/// A moderator's app hears how many wait as it connects (its badge isn't empty after a
+/// start or a reconnect), and hears none wait once they're no longer a moderator.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_moderator_hears_the_count_on_connect_and_none_once_demoted(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ws = c.s.ws_a;
+    let (dave_id, dave) = c.member("dave", ws, "moderator").await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let m = c.say(&bob, c.s.a_general, "you are all fools").await;
+    assert_eq!(
+        c.report_message(&alice, &m, "harassment").await,
+        StatusCode::NO_CONTENT
+    );
+    // As the app connects: with the directory, a role change doesn't drop the connection.
+    let mut dave_ws = c.gateway_with(&dave, &[MODERATION, DIRECTORY]).await;
+    let open = support::next_matching(&mut dave_ws, "reports.changed", |f| match f {
+        ServerFrame::ReportsChanged { workspace_id, open } => Some((workspace_id, open)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(open, (ws, 1));
+    // A member isn't told on connect.
+    let mut bob_ws = c.gateway_with(&bob, &[MODERATION]).await;
+    c.say(&alice, c.s.a_general, "later").await;
+    let heard = support::next_matching(&mut bob_ws, "the later message", |f| match f {
+        ServerFrame::ReportsChanged { .. } => Some(true),
+        ServerFrame::MessageCreated { .. } => Some(false),
+        _ => None,
+    })
+    .await;
+    assert!(!heard);
+    // Demoted: nothing waits for dave any more.
+    let r = c
+        .http
+        .put(c.url(&format!("/v1/workspaces/{ws}/members/{dave_id}/role")))
+        .bearer_auth(&alice)
+        .json(&json!({ "role": "member" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(heard_open(&mut dave_ws).await, 0);
 }
 
 #[sqlx::test(migrations = "./migrations")]

@@ -197,6 +197,20 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
             .await
             .map_err(|_| close::BAD_FRAME)?;
         }
+        if wants_moderation {
+            // Like presence: counted after registering, so changes since are queued
+            // behind it. Only a badge: a failure leaves it to the next change.
+            match crate::reports::counts_on_connect(&state.pool, user).await {
+                Ok(frames) => {
+                    for frame in &frames {
+                        send_frame(socket, frame, state.config.send_timeout)
+                            .await
+                            .map_err(|_| close::BAD_FRAME)?;
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "counting open reports failed"),
+            }
+        }
         // A connection killed while resuming (its access changed) gets no snapshot of
         // channels it may no longer read; it reconnects and gets a fresh one.
         if wants_voice && !kill.is_killed() {
