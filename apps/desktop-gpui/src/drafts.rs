@@ -219,6 +219,7 @@ mod tests {
                     id: ws,
                     name: "W".into(),
                     role: Role::Member,
+                    sign_up_allowed: false,
                     channels: vec![ChannelDto {
                         id: channel,
                         workspace_id: ws,
