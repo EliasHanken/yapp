@@ -9,9 +9,9 @@
 
 use gpui::{
     AnyElement, AppContext as _, Context, CursorStyle, DragMoveEvent, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
-    relative,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 use std::time::Instant;
 
@@ -378,7 +378,8 @@ impl Shell {
     }
 
     /// A quiet tile: their face (ringed while they speak), their name, and a line of
-    /// status; faded for someone who isn't in the call.
+    /// status; faded for someone who isn't in the call. A right-click opens their menu
+    /// (#144).
     fn render_stage_tile(&mut self, tile: Tile, face: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
@@ -387,8 +388,16 @@ impl Shell {
             true => c.accent,
             false => c.line,
         };
+        let menu_for = tile.person.clone();
         div()
             .id(SharedString::from(format!("stage-{}", tile.person.id)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, press, window, cx| {
+                    cx.stop_propagation();
+                    this.open_person_menu(menu_for.clone(), press, window, cx)
+                }),
+            )
             .role(Role::ListItem)
             .aria_label(SharedString::from(tile.label))
             .w(px(face + 96.0))
@@ -438,6 +447,14 @@ impl Shell {
                 let level = self.speaking_level(state.user_id);
                 let picture = self.render_avatar(&person, 28.0, cx);
                 div()
+                    .id(SharedString::from(format!("strip-{}", person.id)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, press, window, cx| {
+                            cx.stop_propagation();
+                            this.open_person_menu(person.clone(), press, window, cx)
+                        }),
+                    )
                     .m(px(3.0))
                     .child(speaking_ring(picture, 28.0, level, &t))
                     .into_any_element()

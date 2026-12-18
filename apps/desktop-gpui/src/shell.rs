@@ -161,6 +161,10 @@ pub struct Shell {
     /// The composer's Aa (formatting) menu and its keys.
     pub(crate) format_menu: crate::popover::PopoverToggle,
     pub(crate) format_menu_keys: crate::ui::menu::MenuState,
+    /// The menu for a person right-clicked outside the members panel (#144) and its
+    /// keys.
+    pub(crate) person_menu: Option<crate::person_menu::OpenPersonMenu>,
+    pub(crate) person_menu_keys: crate::ui::menu::MenuState,
     /// Whose + or Aa menu is open: the channel's composer's, or the thread's.
     pub(crate) tools_for: ComposeTarget,
     /// A person's profile card, when one is open (#145).
@@ -424,6 +428,8 @@ impl Shell {
             add_menu_keys: crate::ui::menu::MenuState::new(cx),
             format_menu: Default::default(),
             format_menu_keys: crate::ui::menu::MenuState::new(cx),
+            person_menu: None,
+            person_menu_keys: crate::ui::menu::MenuState::new(cx),
             tools_for: ComposeTarget::Channel,
             profile_card: Default::default(),
             poll_menu: None,
@@ -884,6 +890,7 @@ impl Shell {
             self.hovered_row = None;
             self.over_toolbar = None;
             self.row_menu = None;
+            self.person_menu = None;
         }
         let client = &self.client;
         // Keep the view being left, so a revisit refreshes instead of rebuilding.
@@ -1702,6 +1709,7 @@ impl Shell {
                         muted: ch.muted,
                         // A voice room lists who's in it instead.
                         in_call: false,
+                        person: None,
                     },
                     cx,
                 );
@@ -1739,6 +1747,10 @@ impl Shell {
                         mentions: 0,
                         muted: d.muted,
                         in_call: !self.client.voice_in(d.id).is_empty(),
+                        person: match d.others.as_slice() {
+                            [one] => Some(one.clone()),
+                            _ => None,
+                        },
                     },
                     cx,
                 )
@@ -1919,6 +1931,7 @@ impl Shell {
             mentions,
             muted,
             in_call,
+            person,
         } = item;
         let t = self.theme;
         let c = t.colors;
@@ -1967,6 +1980,15 @@ impl Shell {
             .role(Role::ListItem)
             .aria_label(SharedString::from(aria))
             .on_click(cx.listener(move |this, _, _, cx| this.select_channel(channel, cx)))
+            .when_some(person, |row, person| {
+                row.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, press, window, cx| {
+                        cx.stop_propagation();
+                        this.open_person_menu(person.clone(), press, window, cx)
+                    }),
+                )
+            })
     }
 
     /// The open channel's name, or a conversation's people. A channel's heading puts
@@ -2302,6 +2324,7 @@ impl Render for Shell {
         let root = root
             .children(self.render_incoming_calls(cx))
             .children(self.render_profile_card(cx))
+            .children(self.render_person_menu(cx))
             .children(self.render_toast(cx))
             .children(self.render_selection_bar(window, cx));
         let confirm = self.render_confirm(cx);
@@ -2383,6 +2406,8 @@ struct SidebarItem {
     muted: bool,
     /// A conversation with a call going: a phone mark after its name.
     in_call: bool,
+    /// The other person in a one-to-one conversation: a right-click opens their menu.
+    person: Option<yapp_protocol::http::UserDto>,
 }
 
 /// What starts a sidebar row.

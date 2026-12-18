@@ -7,7 +7,7 @@
 
 use gpui::{
     AnyElement, AppContext as _, Context, ExternalPaths, FocusHandle, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, list,
     prelude::FluentBuilder as _, px,
 };
@@ -581,6 +581,18 @@ impl Shell {
                 .into_any_element();
         }
         let picture = self.render_avatar(&row.author, t.layout.avatar_size, cx);
+        // A right-click on the author's picture or name opens their menu (#144).
+        let picture = div()
+            .id("thread-root-author-picture")
+            .flex_none()
+            .on_mouse_down(MouseButton::Right, {
+                let author = row.author.clone();
+                cx.listener(move |this, press, window, cx| {
+                    cx.stop_propagation();
+                    this.open_person_menu(author.clone(), press, window, cx)
+                })
+            })
+            .child(picture);
         let time = time_label(row.created_at_ms, &self.tz);
         let body = match (
             row.body.trim().is_empty(),
@@ -645,7 +657,15 @@ impl Shell {
                             .gap(Theme::space(2))
                             .child(
                                 div()
+                                    .id("thread-root-author")
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .on_mouse_down(MouseButton::Right, {
+                                        let author = row.author.clone();
+                                        cx.listener(move |this, press, window, cx| {
+                                            cx.stop_propagation();
+                                            this.open_person_menu(author.clone(), press, window, cx)
+                                        })
+                                    })
                                     .child(row.author.display_name.clone()),
                             )
                             .when(row.author.bot, |d| d.child(crate::ui::pill::bot_tag(&t)))
