@@ -1,0 +1,206 @@
+//! Settings › Account › Delete account (beta slice 7): your username typed, your
+//! password, and whether your messages go too. Asking signs every device out at once,
+//! this one too; the account is deleted 7 days later unless you sign in before then.
+//! The shell signs out and the sign-in screen says when.
+
+use gpui::{
+    AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+};
+use jiff::tz::TimeZone;
+use yapp_client_core::ClientError;
+
+use super::check::Check;
+use super::{SettingsEvent, SettingsPanel, section};
+use crate::errors;
+use crate::form;
+use crate::shell::input_colors;
+use crate::text_input::TextInput;
+use crate::theme::Theme;
+use crate::ui::button;
+
+pub(super) struct DeleteSection {
+    pub(super) username: Entity<TextInput>,
+    pub(super) password: Entity<TextInput>,
+    delete_messages: bool,
+    busy: bool,
+    problem: Option<String>,
+}
+
+impl DeleteSection {
+    pub(super) fn new(theme: &Theme, cx: &mut Context<SettingsPanel>) -> DeleteSection {
+        let colors = input_colors(theme);
+        DeleteSection {
+            username: cx.new(|cx| TextInput::new("Your username", colors, cx)),
+            password: cx.new(|cx| TextInput::new("Your password", colors, cx).masked()),
+            delete_messages: false,
+            busy: false,
+            problem: None,
+        }
+    }
+}
+
+/// Is `typed` your `username` (any case, spaces around it ignored)? Deleting waits for
+/// it, so a stray click can't. The server checks it again.
+pub(super) fn username_matches(typed: &str, username: &str) -> bool {
+    !username.is_empty() && typed.trim().eq_ignore_ascii_case(username)
+}
+
+/// What the sign-in screen says after asking: when it happens, and how to stop it.
+pub(crate) fn deletion_notice(delete_at: time::OffsetDateTime, tz: &TimeZone) -> String {
+    let day = jiff::Timestamp::from_second(delete_at.unix_timestamp())
+        .map(|ts| ts.to_zoned(tz.clone()).strftime("%-d %b").to_string())
+        .unwrap_or_else(|_| "in 7 days".into());
+    format!("Your account will be deleted on {day}. Sign in before then to keep it.")
+}
+
+fn problem_text(e: &ClientError) -> String {
+    match e {
+        ClientError::WrongPassword => "That password is wrong.".into(),
+        other => errors::user_message(other, "the server"),
+    }
+}
+
+impl SettingsPanel {
+    fn set_delete_messages(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.delete_account.delete_messages = on;
+        cx.notify();
+    }
+
+    pub(super) fn delete_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let username = self.client.user().username.clone();
+        let state = &mut self.delete_account;
+        if state.busy {
+            return;
+        }
+        let typed = state.username.read(cx).text().to_owned();
+        let password = state.password.read(cx).text().to_owned();
+        if !username_matches(&typed, &username) {
+            state.problem = Some("Type your username to confirm.".into());
+            cx.notify();
+            return;
+        }
+        if password.is_empty() {
+            state.problem = Some("Enter your password.".into());
+            cx.notify();
+            return;
+        }
+        state.busy = true;
+        state.problem = None;
+        let delete_messages = state.delete_messages;
+        // The server ends this session as it answers: the shell waits for the answer
+        // instead of saying "signed out from another device".
+        cx.emit(SettingsEvent::DeletingAccount);
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move {
+            client
+                .delete_account(&password, &typed, delete_messages)
+                .await
+        });
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let state = &mut this.delete_account;
+                state.busy = false;
+                state.password.update(cx, |p, cx| p.clear(window, cx));
+                match result {
+                    Ok(Ok(delete_at)) => {
+                        let notice = deletion_notice(delete_at, &this.tz);
+                        cx.emit(SettingsEvent::AccountDeletionAsked { notice });
+                    }
+                    failed => {
+                        state.problem = Some(match failed {
+                            Ok(Err(e)) => problem_text(&e),
+                            Err(e) => e.to_string(),
+                            Ok(Ok(_)) => unreachable!(),
+                        });
+                        cx.emit(SettingsEvent::AccountDeletionRefused);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn render_delete_account(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let state = &self.delete_account;
+        let problem = state.problem.clone().map(|e| {
+            div()
+                .text_color(c.danger)
+                .font_weight(FontWeight::MEDIUM)
+                .child(e)
+        });
+        let typed = state.username.read(cx).text().to_owned();
+        let ready = username_matches(&typed, &self.client.user().username) && !state.busy;
+        let label = if state.busy {
+            "Deleting…"
+        } else {
+            "Delete account"
+        };
+        let messages = self.check_row(
+            Check {
+                id: "delete-my-messages",
+                label: "Also delete my messages",
+                detail: "Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}.",
+                checked: state.delete_messages,
+                enabled: !state.busy,
+            },
+            |this, on, cx| this.set_delete_messages(on, cx),
+            cx,
+        );
+        section(&t, "Delete account")
+            .child(div().text_color(c.muted).child(
+                "Every device signs out at once, this one too. Your account is deleted 7 \
+                 days later; signing in before then cancels it. Your username is kept from \
+                 others for 90 days. If you own a workspace or made apps, hand them over or \
+                 delete them first.",
+            ))
+            .child(form::field("Username", &state.username, &t, window, cx))
+            .child(form::field("Password", &state.password, &t, window, cx))
+            .child(messages)
+            .children(problem)
+            .child(
+                div().flex().child(
+                    button::danger_button("delete-account", label, &t)
+                        .when(!ready, |d| d.opacity(0.6).cursor_default())
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.delete_account(window, cx)),
+                        ),
+                ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::macros::datetime;
+
+    #[test]
+    fn delete_needs_your_username_typed() {
+        assert!(username_matches("alice", "alice"));
+        assert!(
+            username_matches("  Alice ", "alice"),
+            "any case, spaces around"
+        );
+        assert!(!username_matches("", "alice"));
+        assert!(!username_matches("alic", "alice"));
+        assert!(!username_matches("alice2", "alice"));
+        assert!(!username_matches("", ""), "never for no name at all");
+    }
+
+    #[test]
+    fn the_sign_in_screen_says_when_it_happens() {
+        assert_eq!(
+            deletion_notice(datetime!(2026-12-25 10:00:00 UTC), &TimeZone::UTC),
+            "Your account will be deleted on 25 Dec. Sign in before then to keep it."
+        );
+    }
+}

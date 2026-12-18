@@ -224,6 +224,7 @@ impl Root {
         let fixture = self.config.is_none();
         appearance::choose(client.appearance(), cx);
         let shell = cx.new(|cx| Shell::new(rt, client.clone(), fixture, bench, probe, window, cx));
+        shell.update(cx, |s, cx| s.welcome_back_if_staying(cx));
         let sub = cx.subscribe_in(&shell, window, |this, _, e: &SignedOut, window, cx| {
             this.show_sign_in(Some(e.username.clone()), e.notice.clone(), window, cx)
         });

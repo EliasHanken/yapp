@@ -1,5 +1,6 @@
-//! Account panel (⌘, or click your name): change your password, see and sign out the
-//! devices signed in to your account, see who you blocked (`safety`), this device's voice,
+//! Account panel (⌘, or click your name): change your password, export your data or
+//! delete your account, see and sign out the devices signed in to your account, see who
+//! you blocked (`safety`), this device's voice,
 //! screen sharing, sounds and notifications, and, for instance admins, invite people and
 //! see who hit rate limits.
 
@@ -32,6 +33,7 @@ mod about;
 mod appearance;
 mod apps;
 mod check;
+mod delete_account;
 mod messages;
 mod notifications;
 pub(crate) mod privacy;
@@ -40,6 +42,7 @@ mod safety;
 mod sharing;
 mod sounds;
 mod voice;
+mod your_data;
 
 /// The settings window's tabs, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,6 +169,15 @@ pub enum SettingsEvent {
     RestartToUpdate,
     /// Show this version's notes again (Settings › About).
     WhatsNew,
+    /// Deleting the account was asked for: the server ends this session as it answers,
+    /// so the shell waits for that answer before signing out.
+    DeletingAccount,
+    /// It was asked for: sign out, and the sign-in screen says `notice`.
+    AccountDeletionAsked {
+        notice: String,
+    },
+    /// The server said no (why is shown in Settings): this session goes on.
+    AccountDeletionRefused,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
@@ -198,6 +210,10 @@ pub struct SettingsPanel {
     changing: bool,
     /// Recovery codes: how many are left, and making new ones.
     recovery: recovery::RecoveryCodesState,
+    /// Exporting your data.
+    your_data: your_data::ExportSection,
+    /// Deleting your account.
+    delete_account: delete_account::DeleteSection,
     voice: voice::VoicePage,
     /// Why the last sound setting didn't save.
     sounds_result: Option<String>,
@@ -317,6 +333,31 @@ impl SettingsPanel {
             window,
             |this, _, _: &Submit, window, cx| this.make_new_codes(window, cx),
         ));
+        let your_data = your_data::ExportSection::new(&theme, cx);
+        subs.push(cx.subscribe_in(
+            &your_data.password,
+            window,
+            |this, _, _: &Submit, window, cx| this.request_export(window, cx),
+        ));
+        let delete_account = delete_account::DeleteSection::new(&theme, cx);
+        for input in [&delete_account.username, &delete_account.password] {
+            subs.push(
+                cx.subscribe_in(input, window, |this, _, _: &Submit, window, cx| {
+                    this.delete_account(window, cx)
+                }),
+            );
+            // The button wakes as the username is typed.
+            subs.push(cx.observe(input, |_, _, cx| cx.notify()));
+        }
+        for input in [
+            &your_data.password,
+            &delete_account.username,
+            &delete_account.password,
+        ] {
+            subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| {
+                cx.emit(SettingsEvent::Dismiss)
+            }));
+        }
         let mut panel = SettingsPanel {
             theme,
             rt,
@@ -334,6 +375,8 @@ impl SettingsPanel {
             password_result: None,
             changing: false,
             recovery,
+            your_data,
+            delete_account,
             voice,
             sounds_result: None,
             notifications_result: None,
@@ -352,6 +395,8 @@ impl SettingsPanel {
         panel.load_codes_left(cx);
         panel.load_invites_if_admin(cx);
         panel.load_blocked(cx);
+        panel.load_export(cx);
+        panel.listen_for_export(cx);
         panel
     }
 
@@ -363,9 +408,14 @@ impl SettingsPanel {
         for input in self.fields() {
             input.update(cx, |i, cx| i.set_colors(colors, cx));
         }
-        self.recovery
-            .password
-            .update(cx, |i, cx| i.set_colors(colors, cx));
+        for input in [
+            &self.recovery.password,
+            &self.your_data.password,
+            &self.delete_account.username,
+            &self.delete_account.password,
+        ] {
+            input.update(cx, |i, cx| i.set_colors(colors, cx));
+        }
         self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
         self.voice.set_theme(theme, cx);
         if let Some(apps) = &self.apps {
@@ -1032,6 +1082,8 @@ impl Render for SettingsPanel {
                 .gap(Theme::space(6))
                 .child(self.render_password(window, cx))
                 .child(self.render_recovery(window, cx))
+                .child(self.render_your_data(window, cx))
+                .child(self.render_delete_account(window, cx))
                 .into_any_element(),
             SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
             SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),

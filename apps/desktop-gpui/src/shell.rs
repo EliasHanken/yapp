@@ -155,6 +155,8 @@ pub struct Shell {
     pub(crate) client: ClientHandle,
     pub(crate) fixture: bool,
     signing_out: bool,
+    /// Asking to delete the account (`leaving`).
+    pub(crate) leaving: crate::leaving::Leaving,
     /// The status menu above the user card is open.
     pub(crate) status_menu: crate::popover::PopoverToggle,
     /// The status menu's highlight and keys.
@@ -462,6 +464,7 @@ impl Shell {
             client,
             fixture,
             signing_out: false,
+            leaving: Default::default(),
             status_menu: Default::default(),
             status_menu_keys: crate::ui::menu::MenuState::new(cx),
             send_menu: Default::default(),
@@ -662,7 +665,7 @@ impl Shell {
     /// Delete this device's session and data, then hand back to the sign-in screen. Also
     /// used when the server ends the session (signed out elsewhere, password changed):
     /// a device that was signed out remotely keeps nothing.
-    fn end_session(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn end_session(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
         if self.signing_out || self.fixture {
             return;
         }
@@ -800,7 +803,7 @@ impl Shell {
             Some(ClientEvent::RemindersChanged { newly_due, cleared }) => {
                 self.reminders_changed(&newly_due, &cleared, cx)
             }
-            // Nothing shows exports yet: Settings › Account will.
+            // Settings › Account listens for it itself, while it's open.
             Some(ClientEvent::ExportChanged(_)) => {}
             // Who is in voice is read while rendering; it may call for a sound. A share
             // that ended isn't watched any more: its last picture goes.
@@ -858,8 +861,7 @@ impl Shell {
             Some(ClientEvent::StickersChanged(which)) => self.stickers_changed(Some(which), cx),
             Some(ClientEvent::Connection(ConnectionState::AuthExpired)) => {
                 self.connection = ConnectionState::AuthExpired;
-                let notice = "You were signed out: your session ended or was signed out from another device.";
-                self.end_session(Some(notice.into()), cx);
+                self.session_ended(cx);
             }
             Some(ClientEvent::Connection(state)) => {
                 // Stickers may have changed while we weren't listening.
@@ -1327,6 +1329,12 @@ impl Shell {
                     this.close_modal(window, cx);
                     this.open_whats_new(window, cx);
                 }
+                SettingsEvent::DeletingAccount => this.asking_to_leave(),
+                SettingsEvent::AccountDeletionAsked { notice } => {
+                    this.close_modal(window, cx);
+                    this.left(notice.clone(), cx);
+                }
+                SettingsEvent::AccountDeletionRefused => this.stayed(cx),
             },
         );
         self.open_modal(ModalKind::Settings, panel.clone(), sub, window, cx);
