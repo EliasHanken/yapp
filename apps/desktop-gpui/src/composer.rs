@@ -385,11 +385,14 @@ impl Shell {
         };
         composer.input.update(cx, |c, cx| c.clear(window, cx));
         let replying_to = composer.take_reply();
+        // Undo Send: held as long as this device says, with Undo meanwhile.
+        let hold = self.client.undo_send().hold();
         let options = SendOptions {
             reply_to: replying_to.as_ref().map(|r| r.id),
             thread_root: timeline.thread_root(),
             also_in_channel,
             silent,
+            hold,
         };
         let client = self.client.clone();
         let channel = timeline.channel();
@@ -401,7 +404,12 @@ impl Shell {
             let _ = this.update(cx, |s, cx| {
                 let at = notice_line(s.composer_showing(timeline));
                 match result {
-                    Ok(Ok(_)) => return s.also_send_done(timeline),
+                    Ok(Ok(message)) => {
+                        if let Some(hold) = hold {
+                            s.offer_undo_send(timeline, message, hold, cx);
+                        }
+                        return s.also_send_done(timeline);
+                    }
                     Ok(Err(e)) => s.show_failure_in(at, "Not queued", &e, cx),
                     Err(e) => s.show_problem_in(at, format!("Not queued: {e}")),
                 }
@@ -451,11 +459,13 @@ impl Shell {
         let sent_files = files.clone();
         let client = self.client.clone();
         let channel = timeline.channel();
+        // Files and GIFs go at once: Undo Send holds text alone.
         let options = SendOptions {
             reply_to,
             thread_root: timeline.thread_root(),
             also_in_channel: self.also_send_wanted(target),
             silent,
+            hold: None,
         };
         let sent_gif = gif.clone();
         let job = self.rt.spawn(async move {

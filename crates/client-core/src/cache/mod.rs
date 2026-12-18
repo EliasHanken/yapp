@@ -38,7 +38,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 25;
+const SCHEMA_VERSION: i64 = 26;
 
 /// Whether the queued message `o` (its row `m`) is first in line: in its channel's queue
 /// if it shows in the channel (not a reply only in a thread), and in its thread's queue
@@ -154,6 +154,15 @@ pub enum MentionScope {
     Thread(MessageId),
 }
 
+/// A message taken back during its hold (Undo Send): where it was, and its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakenBack {
+    pub channel: ChannelId,
+    pub thread_root: Option<MessageId>,
+    pub also_in_channel: bool,
+    pub body: String,
+}
+
 /// What an outgoing message carries.
 pub(crate) struct Draft {
     pub(crate) body: String,
@@ -166,6 +175,8 @@ pub(crate) struct Draft {
     pub(crate) also_in_channel: bool,
     /// Sent without notifying (#165).
     pub(crate) silent: bool,
+    /// Not sent before this time (Undo Send): until then it can be taken back.
+    pub(crate) held_until_ms: Option<i64>,
 }
 
 impl Draft {
@@ -178,6 +189,7 @@ impl Draft {
             thread_root: Some(root),
             also_in_channel: also,
             silent: false,
+            held_until_ms: None,
         }
     }
 }
@@ -344,6 +356,17 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        25 => {
+            // v26: Undo Send (beta slice 9): until when a queued message is held, so it
+            // can still be taken back.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE outbox ADD COLUMN held_until_ms INTEGER;
+                 PRAGMA user_version = 26;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         24 => {
@@ -998,8 +1021,90 @@ impl Cache {
             thread_root: None,
             also_in_channel: false,
             silent: false,
+            held_until_ms: None,
         };
         self.enqueue_text(channel, client_message_id, draft, author, now_ms)
+            .await
+    }
+
+    /// [`Cache::enqueue_send`], held until `held_until_ms` (Undo Send): it can be taken
+    /// back ([`Cache::take_back`]) until then.
+    pub async fn enqueue_held(
+        &self,
+        channel: ChannelId,
+        client_message_id: ClientMessageId,
+        body: MessageBody,
+        author: UserDto,
+        now_ms: i64,
+        held_until_ms: i64,
+    ) -> Result<i64> {
+        let draft = Draft {
+            body: body.as_str().to_owned(),
+            attachments: Vec::new(),
+            reply_to: None,
+            thread_root: None,
+            also_in_channel: false,
+            silent: false,
+            held_until_ms: Some(held_until_ms),
+        };
+        self.enqueue_text(channel, client_message_id, draft, author, now_ms)
+            .await
+    }
+
+    /// Take back the message sent as `client_message_id` while it is held: it is
+    /// removed, and what it was is given back. `None` once its hold is over (it may be
+    /// on its way), or if it never was held. Checked against the clock inside the
+    /// write, so a message the outbox has picked up (only once its hold is over) is
+    /// never taken back as well.
+    pub async fn take_back(&self, client_message_id: ClientMessageId) -> Result<Option<TakenBack>> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let tx = conn.transaction()?;
+                let held = tx
+                    .query_row(
+                        "SELECT m.local_id, m.channel_id, m.thread_root, m.also_in_channel, m.body
+                         FROM outbox o JOIN messages m ON m.local_id = o.local_id
+                         WHERE m.client_message_id = ?1 AND o.held_until_ms > ?2",
+                        params![blob(client_message_id.as_uuid()), crate::engine::now_ms()],
+                        |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                TakenBack {
+                                    channel: ChannelId::from_uuid(uuid_at(r, 1)?),
+                                    thread_root: opt_uuid_at(r, 2)?.map(MessageId::from_uuid),
+                                    also_in_channel: r.get(3)?,
+                                    body: r.get(4)?,
+                                },
+                            ))
+                        },
+                    )
+                    .optional()?;
+                let Some((local_id, taken)) = held else {
+                    return Ok(None);
+                };
+                // The outbox row goes with it (ON DELETE CASCADE).
+                tx.execute("DELETE FROM messages WHERE local_id = ?1", [local_id])?;
+                tx.commit()?;
+                Ok(Some(taken))
+            })
+            .await
+    }
+
+    /// Let every hold go (when the app starts): its Undo is gone with the window that
+    /// showed it, so what was held goes out now.
+    pub async fn release_holds(&self, now_ms: i64) -> Result<()> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                conn.execute(
+                    "UPDATE outbox SET held_until_ms = NULL,
+                     next_attempt_ms = min(next_attempt_ms, ?1)
+                     WHERE held_until_ms IS NOT NULL",
+                    [now_ms],
+                )?;
+                Ok(())
+            })
             .await
     }
 
@@ -1049,6 +1154,7 @@ impl Cache {
             thread_root,
             also_in_channel,
             silent,
+            held_until_ms,
         } = draft;
         self.inner
             .writer
@@ -1080,9 +1186,16 @@ impl Cache {
                 )?;
                 let local_id = tx.last_insert_rowid();
                 tx.execute(
-                    "INSERT INTO outbox (local_id, channel_id, thread_root, next_attempt_ms)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![local_id, blob(channel.as_uuid()), thread_root, now_ms],
+                    "INSERT INTO outbox (local_id, channel_id, thread_root, next_attempt_ms,
+                     held_until_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        local_id,
+                        blob(channel.as_uuid()),
+                        thread_root,
+                        held_until_ms.map_or(now_ms, |until| until.max(now_ms)),
+                        held_until_ms
+                    ],
                 )?;
                 tx.commit()?;
                 Ok(local_id)
@@ -1164,14 +1277,15 @@ impl Cache {
             .await
     }
 
-    /// Make every queued send due now (on reconnect), except rate-limited ones.
+    /// Make every queued send due now (on reconnect), except rate-limited and held ones.
     pub async fn make_outbox_due(&self, now_ms: i64) -> Result<()> {
         self.inner
             .writer
             .run(move |conn| {
                 conn.execute(
                     "UPDATE outbox SET next_attempt_ms = ?1
-                     WHERE next_attempt_ms > ?1 AND coalesce(last_error, '') != 'rate_limited'",
+                     WHERE next_attempt_ms > ?1 AND coalesce(last_error, '') != 'rate_limited'
+                       AND coalesce(held_until_ms, 0) <= ?1",
                     [now_ms],
                 )?;
                 Ok(())

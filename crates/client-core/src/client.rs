@@ -276,6 +276,10 @@ pub struct SendOptions {
     pub also_in_channel: bool,
     /// Without notifying anyone (#165): no ping or mention badge; still unread.
     pub silent: bool,
+    /// Undo Send: held in the outbox this long, during which
+    /// [`take_back`](ClientHandle::take_back) can still stop it. Text alone: a message
+    /// with files goes at once.
+    pub hold: Option<Duration>,
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
@@ -835,6 +839,9 @@ impl ClientHandle {
                 "a message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
             )));
         }
+        let held_until_ms = options.hold.filter(|_| attachments.is_empty()).map(|hold| {
+            now_ms().saturating_add(i64::try_from(hold.as_millis()).unwrap_or(i64::MAX))
+        });
         let draft = crate::cache::Draft {
             body: body.map(MessageBody::into_string).unwrap_or_default(),
             attachments,
@@ -842,6 +849,7 @@ impl ClientHandle {
             thread_root: options.thread_root,
             also_in_channel: options.thread_root.is_some() && options.also_in_channel,
             silent: options.silent,
+            held_until_ms,
         };
         self.enqueue(channel, draft).await
     }
@@ -1087,6 +1095,7 @@ impl ClientHandle {
             thread_root: None,
             also_in_channel: false,
             silent: false,
+            held_until_ms: None,
         };
         self.enqueue(channel, draft).await
     }

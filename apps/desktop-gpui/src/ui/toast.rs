@@ -36,15 +36,17 @@ pub struct Toast<V> {
     text: SharedString,
     undo: Option<OnUndo<V>>,
     shown_at: Instant,
+    /// How long it stays, when that's set by what it undoes (a send's hold).
+    shown_for: Option<Duration>,
 }
 
 impl<V> Toast<V> {
     /// How long this one stays.
     fn lifetime(&self) -> Duration {
-        if self.undo.is_some() {
-            UNDO_SHOWN_FOR
-        } else {
-            SHOWN_FOR
+        match (self.shown_for, &self.undo) {
+            (Some(shown_for), _) => shown_for,
+            (None, Some(_)) => UNDO_SHOWN_FOR,
+            (None, None) => SHOWN_FOR,
         }
     }
 }
@@ -72,11 +74,13 @@ pub struct Shown {
 }
 
 impl<V> Toasts<V> {
-    /// Show `text` from `now`, replacing any toast showing.
-    pub fn show(
+    /// Show `text` from `now`, replacing any toast showing; it stays `shown_for` when
+    /// that's given (Undo only works that long), else as long as its kind does.
+    pub fn show_for(
         &mut self,
         text: impl Into<SharedString>,
         undo: Option<OnUndo<V>>,
+        shown_for: Option<Duration>,
         now: Instant,
     ) -> Shown {
         self.next_id += 1;
@@ -85,6 +89,7 @@ impl<V> Toasts<V> {
             text: text.into(),
             undo,
             shown_at: now,
+            shown_for,
         };
         let shown = Shown {
             id: toast.id,
@@ -186,7 +191,7 @@ mod tests {
     fn a_toast_goes_once_its_time_is_up_and_not_before() {
         let mut toasts = Toasts::<View>::default();
         let t0 = Instant::now();
-        let shown = toasts.show("Muted #general", None, t0);
+        let shown = toasts.show_for("Muted #general", None, None, t0);
         assert_eq!(shown.after, SHOWN_FOR);
         assert!(!toasts.expire(shown.id, t0 + SHOWN_FOR - Duration::from_millis(1)));
         assert!(toasts.showing().is_some());
@@ -198,7 +203,7 @@ mod tests {
     fn one_with_undo_stays_longer() {
         let mut toasts = Toasts::<View>::default();
         let t0 = Instant::now();
-        let shown = toasts.show("Muted #general", Some(undo(Rc::default())), t0);
+        let shown = toasts.show_for("Muted #general", Some(undo(Rc::default())), None, t0);
         assert_eq!(shown.after, UNDO_SHOWN_FOR);
         assert!(UNDO_SHOWN_FOR > SHOWN_FOR);
         assert!(!toasts.expire(shown.id, t0 + SHOWN_FOR));
@@ -206,11 +211,22 @@ mod tests {
     }
 
     #[test]
+    fn one_whose_undo_has_a_deadline_goes_at_it() {
+        let mut toasts = Toasts::<View>::default();
+        let t0 = Instant::now();
+        let hold = Duration::from_secs(10);
+        let shown = toasts.show_for("Sending", Some(undo(Rc::default())), Some(hold), t0);
+        assert_eq!(shown.after, hold);
+        assert!(!toasts.expire(shown.id, t0 + UNDO_SHOWN_FOR));
+        assert!(toasts.expire(shown.id, t0 + hold));
+    }
+
+    #[test]
     fn a_newer_toast_is_not_closed_by_the_older_ones_timer() {
         let mut toasts = Toasts::<View>::default();
         let t0 = Instant::now();
-        let old = toasts.show("Muted #general", None, t0);
-        let new = toasts.show("Unmuted #general", None, t0 + Duration::from_secs(3));
+        let old = toasts.show_for("Muted #general", None, None, t0);
+        let new = toasts.show_for("Unmuted #general", None, None, t0 + Duration::from_secs(3));
         assert!(!toasts.expire(old.id, t0 + SHOWN_FOR));
         assert_eq!(
             toasts.showing().map(|s| s.0),
@@ -223,7 +239,12 @@ mod tests {
     fn undo_hands_over_the_action_once_and_closes_the_toast() {
         let mut toasts = Toasts::<View>::default();
         let ran = Rc::new(Cell::new(false));
-        toasts.show("Muted #general", Some(undo(ran.clone())), Instant::now());
+        toasts.show_for(
+            "Muted #general",
+            Some(undo(ran.clone())),
+            None,
+            Instant::now(),
+        );
         assert_eq!(toasts.showing(), Some(("Muted #general".into(), true)));
         assert!(toasts.take_undo(false).is_some());
         assert!(toasts.showing().is_none());
@@ -233,7 +254,12 @@ mod tests {
     #[test]
     fn a_covered_toast_is_not_undone() {
         let mut toasts = Toasts::<View>::default();
-        toasts.show("Muted #general", Some(undo(Rc::default())), Instant::now());
+        toasts.show_for(
+            "Muted #general",
+            Some(undo(Rc::default())),
+            None,
+            Instant::now(),
+        );
         assert!(toasts.take_undo(true).is_none(), "a panel covers it");
         assert_eq!(toasts.showing(), Some(("Muted #general".into(), true)));
         assert!(
@@ -245,7 +271,7 @@ mod tests {
     #[test]
     fn a_toast_without_undo_ignores_undo() {
         let mut toasts = Toasts::<View>::default();
-        toasts.show("Copied", None, Instant::now());
+        toasts.show_for("Copied", None, None, Instant::now());
         assert!(toasts.take_undo(false).is_none());
         assert!(toasts.showing().is_some(), "it stays until its time is up");
     }

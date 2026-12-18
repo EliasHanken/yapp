@@ -741,6 +741,10 @@ async fn reset_channel(
 // ---- outbox ---------------------------------------------------------------------------
 
 pub(crate) async fn outbox_loop(sh: Arc<Shared>) {
+    // Messages held for Undo Send when the app last quit go now: their Undo went with it.
+    if let Err(e) = sh.cache.release_holds(now_ms()).await {
+        tracing::warn!(error = %e, "releasing held sends failed");
+    }
     let mut state_rx = sh.state.subscribe();
     loop {
         if sh.auth_expired() {

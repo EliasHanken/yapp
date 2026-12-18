@@ -32,6 +32,7 @@ mod about;
 mod appearance;
 mod apps;
 mod check;
+mod messages;
 mod notifications;
 mod recovery;
 mod safety;
@@ -47,6 +48,7 @@ pub enum SettingsTab {
     Devices,
     Blocked,
     Appearance,
+    Messages,
     Voice,
     Sharing,
     Sounds,
@@ -82,6 +84,7 @@ impl SettingsTab {
                 title: "This device",
                 tabs: vec![
                     SettingsTab::Appearance,
+                    SettingsTab::Messages,
                     SettingsTab::Voice,
                     SettingsTab::Sharing,
                     SettingsTab::Sounds,
@@ -116,6 +119,7 @@ impl SettingsTab {
             SettingsTab::Devices => Icon::Devices,
             SettingsTab::Blocked => Icon::Block,
             SettingsTab::Appearance => Icon::Appearance,
+            SettingsTab::Messages => Icon::Message,
             SettingsTab::Voice => Icon::Mic,
             SettingsTab::Sharing => Icon::Share,
             SettingsTab::Sounds => Icon::Voice,
@@ -134,6 +138,7 @@ impl SettingsTab {
             SettingsTab::Devices => "Devices",
             SettingsTab::Blocked => "Blocked",
             SettingsTab::Appearance => "Appearance",
+            SettingsTab::Messages => "Messages",
             SettingsTab::Voice => "Voice",
             SettingsTab::Sharing => "Sharing",
             SettingsTab::Sounds => "Sounds",
@@ -193,6 +198,8 @@ pub struct SettingsPanel {
     notifications_result: Option<String>,
     /// Why the last appearance choice didn't save.
     appearance_result: Option<String>,
+    /// Why the last Undo Send choice didn't save.
+    undo_send_result: Option<String>,
     tab: SettingsTab,
     profile: Entity<ProfileEditor>,
     /// The open workspace's apps; `None` unless you own or administer it.
@@ -322,6 +329,7 @@ impl SettingsPanel {
             sounds_result: None,
             notifications_result: None,
             appearance_result: None,
+            undo_send_result: None,
             tab: SettingsTab::Profile,
             profile,
             apps,
@@ -863,6 +871,7 @@ impl SettingsPanel {
             }
             SettingsTab::Account
             | SettingsTab::Appearance
+            | SettingsTab::Messages
             | SettingsTab::Voice
             | SettingsTab::Sharing
             | SettingsTab::Sounds
@@ -1013,6 +1022,7 @@ impl Render for SettingsPanel {
             SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
             SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),
             SettingsTab::Appearance => self.render_appearance(cx).into_any_element(),
+            SettingsTab::Messages => self.render_messages(cx).into_any_element(),
             SettingsTab::Voice => self.render_voice(cx).into_any_element(),
             SettingsTab::Sharing => self.render_sharing().into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
@@ -1096,7 +1106,15 @@ mod tests {
         };
         let device = TabGroup {
             title: "This device",
-            tabs: vec![Appearance, Voice, Sharing, Sounds, Notifications, About],
+            tabs: vec![
+                Appearance,
+                Messages,
+                Voice,
+                Sharing,
+                Sounds,
+                Notifications,
+                About,
+            ],
         };
         let workspace = TabGroup {
             title: "This workspace",

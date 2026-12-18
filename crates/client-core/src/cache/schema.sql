@@ -118,7 +118,9 @@ CREATE TABLE outbox (
     thread_root     BLOB,
     attempts        INTEGER NOT NULL DEFAULT 0,
     next_attempt_ms INTEGER NOT NULL,
-    last_error      TEXT
+    last_error      TEXT,
+    -- Undo Send: not sent before this time, and until then it can be taken back.
+    held_until_ms   INTEGER
 );
 
 -- Each thread's summary as the server last sent it (ADR-0015), shown under its root.

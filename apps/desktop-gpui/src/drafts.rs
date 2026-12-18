@@ -80,7 +80,37 @@ impl DraftStore {
     }
 }
 
+/// A message taken back (Undo Send) and what has been typed since, as one draft: the
+/// message first, then the newer text on its own line.
+pub(crate) fn put_back(taken: &str, typed: &str) -> String {
+    match typed.trim().is_empty() {
+        true => taken.to_owned(),
+        false => format!("{taken}\n{typed}"),
+    }
+}
+
 impl Shell {
+    /// Put the text of a message taken back into `timeline`'s draft: in its composer if
+    /// one shows it, else in the draft kept for it.
+    pub(crate) fn put_back_draft(
+        &mut self,
+        timeline: Timeline,
+        taken: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(composer) = self
+            .composer_showing(timeline)
+            .and_then(|t| self.composer(t))
+        {
+            let input = composer.input.clone();
+            let draft = put_back(taken, input.read(cx).text());
+            input.update(cx, |c, cx| c.set_text(draft, cx));
+            return;
+        }
+        let draft = put_back(taken, &self.drafts.get(&self.client, timeline));
+        self.drafts.put(timeline, draft);
+    }
+
     /// `target`'s composer changed to `text`: keep it as the draft of what it writes in.
     /// Returns false if this change only put a restored draft in place (so it isn't
     /// typing).
@@ -265,5 +295,12 @@ mod tests {
             Cache::open(&cache).unwrap().draft(channel).unwrap(),
             "half a thought"
         );
+    }
+
+    #[test]
+    fn a_message_taken_back_comes_first_and_newer_typing_stays() {
+        assert_eq!(put_back("oops", ""), "oops");
+        assert_eq!(put_back("oops", "  "), "oops");
+        assert_eq!(put_back("oops", "and then"), "oops\nand then");
     }
 }

@@ -339,6 +339,7 @@ mod tests {
             thread_root: Some(root),
             also_in_channel: true,
             silent: false,
+            hold: None,
         };
         let sent = draft("hike", Some("hike")).message("this", Vec::new(), options);
         assert_eq!(

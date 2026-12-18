@@ -46,7 +46,7 @@ The beta has **two gates**, so friends can test long before strangers arrive:
 | ⬜ | 6 | Templates and the welcome/rules page | Not started |
 | ⬜ | 7 | Export and delete your account | Not started |
 | ⬜ | 8 | Opt-in crash reports | Not started |
-| ⬜ | 9 | What's new, Undo Send, Remind me, Forward | Not started |
+| 🔨 | 9 | What's new, Undo Send, Remind me, Forward | Undo Send in review; Forward, Remind me and What's new next, each its own PR |
 | ⬜ | 10 | Measure on the box, rehearse a restore, the founder's walk | After 1–9 |
 | ⬜ | 11 | Soft launch (founder: the go, moderators, the first link) | Last |
 
@@ -158,6 +158,7 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | Long lines in a code block (#252) | Wrap, whitespace kept | Message text already wraps everywhere and is selectable across rows; a sideways scroller per block would need its own non-wrapping layout and scroll state | Wrapped code is harder to read where indentation matters (deep nesting, ASCII tables) | People paste wide code and complain |
 | The Code key (#252) | ⌘⇧C, as in the issue (Slack's key); ⌘E still works with a selection | One smart Code action, so one key; ⌘E kept so nobody's habit breaks | Two keys for one action is a little clutter | When the keyboard shortcuts page is written |
 | Mentions and custom emoji in a code block (#252) | Not drawn in a block; a message with a block shows custom emoji as text | Nothing in a block is formatting, as the design says; drawing emoji images around a box needs the emoji renderer to learn blocks | The server still notifies `@name` inside a block (it reads mentions from the whole text); custom emoji in the words of a message with a block show as `:name:` | Someone is pinged by code, or asks for emoji next to code |
+| Undo Send's hold | In the outbox (`outbox.held_until_ms`, cache v26), text alone, the device's choice (Off, 5 s, 10 s; 5 s until changed). Undo takes it back only while the hold lasts, checked against the clock inside the write, so a message the outbox has picked up is never also taken back; its text goes back into the composer (first, with anything typed since after it). Quitting during the hold sends it on the next start. The toast goes 0.4 s before the hold ends | The outbox already makes sends durable and offline-safe; a hold there needs no server change and reaches nobody before it ends | A reply or "also in the channel" choice isn't restored with the text, only the text. A second send replaces the first's toast, so only the latest can be undone from it. The hold also delays a message when offline would have queued it anyway | People ask to undo older sends, or for the reply to come back too |
 
 ## Ideas to build, borrowed from the best apps (founder 2026-12-17: "we should have all these")
 
