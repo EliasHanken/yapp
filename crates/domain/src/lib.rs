@@ -2,6 +2,7 @@
 //!
 //! This crate has no IO, UI or database dependencies (see docs/architecture.md).
 
+mod code_block;
 pub mod command_option;
 mod custom_emoji;
 mod forum;
@@ -18,6 +19,7 @@ mod sticker;
 mod text;
 pub mod when;
 
+pub use code_block::{CodeBlock, code_blocks};
 pub use custom_emoji::{
     CustomEmojiName, CustomEmojiNameError, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE,
 };

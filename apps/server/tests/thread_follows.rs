@@ -108,6 +108,23 @@ async fn starting_replying_or_being_mentioned_follows_you(pool: PgPool) {
     assert_eq!(c.followed(&alice).await.len(), 2);
 }
 
+/// An `@name` in a code block is code: it follows no one into the thread.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_mention_inside_a_code_block_notifies_no_one(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let root = c.say(&alice, ch, "root").await;
+    c.replied(&alice, ch, root.id, "the command:\n```\nssh @bob\n```")
+        .await;
+    assert_eq!(c.followed(&bob).await, [], "only code named him");
+    c.replied(&alice, ch, root.id, "```\nnever closed @bob")
+        .await;
+    assert_eq!(c.followed(&bob).await, []);
+    c.replied(&alice, ch, root.id, "@bob, outside it").await;
+    assert_eq!(c.followed(&bob).await, [pair("root", 0)]);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn unfollowing_sticks_until_you_reply_or_are_mentioned(pool: PgPool) {
     let c = Ctx::new(pool).await;
