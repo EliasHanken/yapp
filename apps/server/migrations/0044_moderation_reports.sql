@@ -23,8 +23,9 @@ CREATE TABLE reports (
     handled_by      uuid REFERENCES users (id) ON DELETE SET NULL,
     handled_at      timestamptz,
     outcome         text NOT NULL DEFAULT '',
-    created_at      timestamptz NOT NULL DEFAULT now(),
-    CHECK (message_id IS NOT NULL OR target_user_id IS NOT NULL)
+    -- A report is about a message or a person, checked when it's made: no CHECK here,
+    -- so that the person's account can still be deleted (target_user_id goes NULL).
+    created_at      timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX reports_open ON reports (workspace_id, created_at) WHERE status = 'open';
 CREATE INDEX reports_by_message ON reports (message_id) WHERE message_id IS NOT NULL;

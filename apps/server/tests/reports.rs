@@ -852,3 +852,80 @@ async fn an_old_deleted_message_entry_without_a_channel_is_hidden_from_moderator
     assert_eq!(entries(dave).await, 0);
     assert_eq!(entries(erin).await, 1, "admins manage channels");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_reported_person_can_still_delete_their_account(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ws = c.s.ws_a;
+    let (_, dave) = c.member("dave", ws, "moderator").await;
+    let (zed_id, _) = c.member("zed", ws, "member").await;
+    let bob = c.login("bob").await;
+    let person = json!({ "user": { "user_id": zed_id, "workspace_id": ws }, "reason": "spam" });
+    assert_eq!(
+        c.report(&bob, person).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(zed_id.as_uuid())
+        .execute(&c.pool)
+        .await
+        .expect("the report doesn't hold the account");
+    // The report stays, about an account that's gone; it can still be dismissed.
+    let group = c.queue(&dave, ws).await.remove(0);
+    assert!(group.target.is_none());
+    let r = c
+        .resolve(&dave, &group, json!({ "action": "dismiss" }))
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn two_moderators_resolving_at_once_act_once(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ws = c.s.ws_a;
+    let (_, dave) = c.member("dave", ws, "moderator").await;
+    let (_, mia) = c.member("mia", ws, "moderator").await;
+    let bob = c.login("bob").await;
+    for round in 0..5 {
+        let (_, spammer) = c.member(&format!("spammer{round}"), ws, "member").await;
+        let m = c.say(&spammer, c.s.a_general, "spam").await;
+        assert_eq!(
+            c.report_message(&bob, &m, "spam").await,
+            StatusCode::NO_CONTENT
+        );
+        let group = c.queue(&dave, ws).await.remove(0);
+        let ban = json!({ "action": "ban", "reason": "spam" });
+        let (a, b) = tokio::join!(
+            c.resolve(&dave, &group, ban.clone()),
+            c.resolve(&mia, &group, ban.clone()),
+        );
+        let mut statuses = [a.status(), b.status()];
+        statuses.sort();
+        assert_eq!(
+            statuses,
+            [StatusCode::NO_CONTENT, StatusCode::CONFLICT],
+            "round {round}"
+        );
+    }
+    let alice = c.login("alice").await;
+    let log: AuditLogResponse = c
+        .get(
+            &alice,
+            &format!("/v1/workspaces/{ws}/audit?action=member_banned,report_resolved"),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+    let banned = log
+        .entries
+        .iter()
+        .filter(|e| e.action == AuditAction::MemberBanned)
+        .count();
+    let resolved = log
+        .entries
+        .iter()
+        .filter(|e| e.action == AuditAction::ReportResolved)
+        .count();
+    assert_eq!((banned, resolved), (5, 5), "one ban and one entry each");
+}

@@ -510,41 +510,99 @@ struct OpenRow {
     status: String,
 }
 
-/// Report `id`, if `actor` works its queue (`NotFound` otherwise, so ids can't be
-/// probed) and it is open (`Conflict` if it closed).
-pub async fn open_report(
+/// A report's group, closed by one worker so nobody else acts on it meanwhile.
+#[derive(Debug, Clone)]
+pub struct Claimed {
+    pub report: OpenReport,
+    /// The reports it closed.
+    ids: Vec<Uuid>,
+}
+
+/// Close report `id` and every open report in its group (the same message, or the same
+/// person) as `actor`'s doing, before acting on it, so two workers can't both act:
+/// the second waits for the first and gets `Conflict`. `NotFound` unless `actor` works
+/// its queue and is shown it, so ids can't be probed. Its snapshots' 90 days start;
+/// [`reopen`] undoes it all if the action then fails.
+pub async fn claim(
     pool: &PgPool,
     actor: UserId,
     id: ReportId,
-) -> Result<OpenReport, AppError> {
-    let mut conn = pool.acquire().await?;
+    action: ResolveAction,
+) -> Result<Claimed, AppError> {
+    let mut tx = pool.begin().await?;
     let row: OpenRow = sqlx::query_as(
         "SELECT workspace_id, channel_id, message_id, target_user_id, status \
-         FROM reports WHERE id = $1",
+         FROM reports WHERE id = $1 FOR UPDATE",
     )
     .bind(id.as_uuid())
-    .fetch_optional(&mut *conn)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
     let queue = match row.workspace_id {
         Some(ws) => Queue::Workspace(WorkspaceId::from_uuid(ws)),
         None => Queue::Instance,
     };
-    let worker = ensure_works(&mut conn, actor, queue)
+    let worker = ensure_works(&mut tx, actor, queue)
         .await
         .map_err(|_| AppError::NotFound)?;
-    if !shown(&mut conn, worker, id).await? {
+    if !shown(&mut tx, worker, id).await? {
         return Err(AppError::NotFound);
     }
     if row.status != "open" {
         return Err(AppError::Conflict("this report was closed already"));
     }
-    Ok(OpenReport {
+    let report = OpenReport {
         queue,
         channel: row.channel_id.map(ChannelId::from_uuid),
         message: row.message_id.map(MessageId::from_uuid),
         target: row.target_user_id.map(UserId::from_uuid),
-    })
+    };
+    let status = match action {
+        ResolveAction::Dismiss | ResolveAction::Unknown => "dismissed",
+        _ => "actioned",
+    };
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE reports SET status = $5, handled_by = $6, handled_at = now(), outcome = $7 \
+         WHERE status = 'open' AND workspace_id IS NOT DISTINCT FROM $1 \
+         AND message_id IS NOT DISTINCT FROM $2 \
+         AND ($2::uuid IS NOT NULL OR target_user_id IS NOT DISTINCT FROM $3) \
+         AND ($2::uuid IS NULL OR channel_id IS NOT DISTINCT FROM $4) \
+         RETURNING id",
+    )
+    .bind(report.queue.workspace())
+    .bind(report.message.map(|m| m.as_uuid()))
+    .bind(report.target.map(|t| t.as_uuid()))
+    .bind(report.channel.map(|c| c.as_uuid()))
+    .bind(status)
+    .bind(actor.as_uuid())
+    .bind(outcome(action))
+    .fetch_all(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE report_snapshots SET delete_after = now() + $2 WHERE report_id = ANY($1)")
+        .bind(&ids)
+        .bind(KEEP_CLOSED)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Claimed { report, ids })
+}
+
+/// Open `claimed`'s reports again: its action failed, so nothing was done.
+pub async fn reopen(pool: &PgPool, claimed: &Claimed) -> Result<(), AppError> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE reports SET status = 'open', handled_by = NULL, handled_at = NULL, \
+         outcome = '' WHERE id = ANY($1)",
+    )
+    .bind(&claimed.ids)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE report_snapshots SET delete_after = NULL WHERE report_id = ANY($1)")
+        .bind(&claimed.ids)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Succeeds if `actor` outranks whom `report` is about, as closing it needs (the
@@ -580,75 +638,44 @@ pub fn outcome(action: ResolveAction) -> &'static str {
     }
 }
 
-/// Close every open report in `report`'s group (the same message, or the same person)
-/// as `actor`'s doing, start their snapshots' 90 days, and audit it. `Conflict` if
-/// someone closed them meanwhile.
-pub async fn close(
+/// Record in the audit log that `actor` resolved `claimed` with `action`, once it's done.
+pub async fn record_resolution(
     pool: &PgPool,
     actor: UserId,
-    report: &OpenReport,
+    claimed: &Claimed,
     action: ResolveAction,
 ) -> Result<(), AppError> {
-    let outcome = outcome(action);
-    let status = match action {
-        ResolveAction::Dismiss | ResolveAction::Unknown => "dismissed",
-        _ => "actioned",
+    let report = &claimed.report;
+    let Queue::Workspace(ws) = report.queue else {
+        return Ok(());
     };
-    let mut tx = pool.begin().await?;
-    let closed: Vec<Uuid> = sqlx::query_scalar(
-        "UPDATE reports SET status = $5, handled_by = $6, handled_at = now(), outcome = $7 \
-         WHERE status = 'open' AND workspace_id IS NOT DISTINCT FROM $1 \
-         AND message_id IS NOT DISTINCT FROM $2 \
-         AND ($2::uuid IS NOT NULL OR target_user_id IS NOT DISTINCT FROM $3) \
-         AND ($2::uuid IS NULL OR channel_id IS NOT DISTINCT FROM $4) \
-         RETURNING id",
-    )
-    .bind(report.queue.workspace())
-    .bind(report.message.map(|m| m.as_uuid()))
-    .bind(report.target.map(|t| t.as_uuid()))
-    .bind(report.channel.map(|c| c.as_uuid()))
-    .bind(status)
-    .bind(actor.as_uuid())
-    .bind(outcome)
-    .fetch_all(&mut *tx)
-    .await?;
-    if closed.is_empty() {
-        return Err(AppError::Conflict("this report was closed already"));
-    }
-    sqlx::query("UPDATE report_snapshots SET delete_after = now() + $2 WHERE report_id = ANY($1)")
-        .bind(&closed)
-        .bind(KEEP_CLOSED)
-        .execute(&mut *tx)
-        .await?;
-    if let Queue::Workspace(ws) = report.queue {
-        match report.channel.filter(|_| report.message.is_some()) {
-            Some(channel) => {
-                moderation::record_in_channel(
-                    &mut tx,
-                    ws,
-                    actor,
-                    AuditAction::ReportResolved,
-                    report.target,
-                    outcome,
-                    channel,
-                )
-                .await?
-            }
-            None => {
-                moderation::record(
-                    &mut tx,
-                    ws,
-                    actor,
-                    AuditAction::ReportResolved,
-                    report.target,
-                    outcome,
-                )
-                .await?
-            }
+    let outcome = outcome(action);
+    let mut conn = pool.acquire().await?;
+    match report.channel.filter(|_| report.message.is_some()) {
+        Some(channel) => {
+            moderation::record_in_channel(
+                &mut conn,
+                ws,
+                actor,
+                AuditAction::ReportResolved,
+                report.target,
+                outcome,
+                channel,
+            )
+            .await
+        }
+        None => {
+            moderation::record(
+                &mut conn,
+                ws,
+                actor,
+                AuditAction::ReportResolved,
+                report.target,
+                outcome,
+            )
+            .await
         }
     }
-    tx.commit().await?;
-    Ok(())
 }
 
 /// Whether report `id` is [shown to](shown_to) `worker`.

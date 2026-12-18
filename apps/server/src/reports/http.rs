@@ -95,10 +95,16 @@ pub async fn resolve_report(
     let id = parse_id::<ReportId>(&id)?;
     let Json(req) = body.map_err(json_error)?;
     let actor = session.user.id;
-    let report = store::open_report(&state.pool, actor, id).await?;
-    act(&state, actor, &report, &req).await?;
-    store::close(&state.pool, actor, &report, req.action).await?;
-    tell_workers(&state, report.queue).await;
+    // Claimed before acting, so two workers resolving at once can't both act.
+    let claimed = store::claim(&state.pool, actor, id, req.action).await?;
+    if let Err(e) = act(&state, actor, &claimed.report, &req).await {
+        if let Err(again) = store::reopen(&state.pool, &claimed).await {
+            tracing::warn!(error = %again, "reopening a report whose action failed");
+        }
+        return Err(e);
+    }
+    store::record_resolution(&state.pool, actor, &claimed, req.action).await?;
+    tell_workers(&state, claimed.report.queue).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
