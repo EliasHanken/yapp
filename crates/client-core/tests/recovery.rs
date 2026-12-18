@@ -258,6 +258,7 @@ async fn a_failed_local_save_doesnt_undo_a_confirm(pool: PgPool) {
     assert_eq!(client.recovery_codes_needed().await, Some(false));
 }
 
+#[cfg(unix)]
 fn find_session_file(dir: &std::path::Path) -> std::path::PathBuf {
     let mut dirs = vec![dir.to_owned()];
     while let Some(dir) = dirs.pop() {
