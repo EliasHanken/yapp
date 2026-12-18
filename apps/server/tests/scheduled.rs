@@ -6,6 +6,8 @@
 //! flag everywhere it's read.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/peace.rs"]
+mod peace;
 mod support;
 
 use std::time::Duration;
@@ -594,4 +596,71 @@ async fn a_silent_message_says_so_to_everyone_reading_it(pool: PgPool) {
     })
     .await;
     assert!(later.silent);
+}
+
+/// Keeping the peace (beta slice 5b): a message due while its author is timed out fails
+/// and says why, rather than being tried every round for a week.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_timed_out_authors_scheduled_message_fails_and_says_why(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let waiting = c.scheduled(&bob, ch, "after the break", in_ms(300)).await;
+    assert_eq!(
+        c.time_out(&alice, c.s.ws_a, c.s.bob, 60).await,
+        StatusCode::NO_CONTENT
+    );
+    eventually(5, || async {
+        c.mine(&bob).await.iter().any(|m| {
+            m.id == waiting.id && m.failed.as_deref().is_some_and(|f| f.contains("timed out"))
+        })
+    })
+    .await;
+    assert!(
+        c.history(&alice, ch)
+            .await
+            .iter()
+            .all(|m| m.body != "after the break")
+    );
+}
+
+/// Under slow mode a scheduled message waits for its author's turn, then goes out.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_scheduled_message_waits_its_turn_under_slow_mode(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    assert_eq!(c.set_slow_mode(&alice, ch, 5).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.say(&bob, ch, "first").await.status(), StatusCode::CREATED);
+    let waiting = c.scheduled(&bob, ch, "second", in_ms(200)).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        c.history(&alice, ch)
+            .await
+            .iter()
+            .all(|m| m.body != "second")
+    );
+    let mine = c.mine(&bob).await;
+    assert_eq!(mine.len(), 1, "still waiting");
+    assert_eq!(mine[0].id, waiting.id);
+    assert!(mine[0].failed.is_none(), "{mine:?}");
+    // Due again at its turn, not tried every round until then.
+    assert!(
+        mine[0].send_at > waiting.send_at + time::Duration::seconds(2),
+        "{mine:?}"
+    );
+    let sent = async {
+        while c
+            .history(&alice, ch)
+            .await
+            .iter()
+            .all(|m| m.body != "second")
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(8), sent)
+        .await
+        .expect("sent in its turn");
+    assert!(c.mine(&bob).await.is_empty());
 }

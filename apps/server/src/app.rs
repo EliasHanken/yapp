@@ -208,6 +208,8 @@ pub struct AppState {
     pub gateway_tasks: Arc<std::sync::atomic::AtomicUsize>,
     /// Who was last announced typing where (`typing.v1`).
     pub typing: Arc<crate::typing::Throttle>,
+    /// When each workspace was last suggested a lockdown (beta slice 5b).
+    pub lockdown_suggested: Arc<crate::peace::Suggested>,
 }
 
 impl AppState {
@@ -284,6 +286,7 @@ impl AppState {
             shutdown: CancellationToken::new(),
             gateway_tasks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             typing: Arc::default(),
+            lockdown_suggested: Arc::default(),
         }
     }
 
@@ -472,6 +475,19 @@ pub fn router(state: AppState) -> Router {
             get(crate::reports::workspace_reports),
         )
         .route("/v1/reports", post(crate::reports::file_report))
+        .route(
+            "/v1/channels/{id}/slow-mode",
+            axum::routing::put(crate::peace::set_slow_mode),
+        )
+        .route("/v1/workspaces/{id}/timeouts", get(crate::peace::timeouts))
+        .route(
+            "/v1/workspaces/{id}/timeouts/{user}",
+            axum::routing::put(crate::peace::time_out).delete(crate::peace::lift_timeout),
+        )
+        .route(
+            "/v1/workspaces/{id}/lockdown",
+            axum::routing::put(crate::peace::start_lockdown).delete(crate::peace::lift_lockdown),
+        )
         .route(
             "/v1/reports/{id}/resolve",
             post(crate::reports::resolve_report),
@@ -770,6 +786,7 @@ async fn spawn_inner(
     let token = state.shutdown.clone();
     crate::attachments::spawn_sweeper(state.clone());
     crate::reports::spawn_sweeper(state.clone());
+    crate::peace::spawn_sweeper(state.clone());
     crate::media::spawn_revoker(state.clone());
     crate::apps::delivery::spawn(state.clone());
     crate::scheduled::spawn_sender(state.clone());

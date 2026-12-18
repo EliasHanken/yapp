@@ -77,16 +77,29 @@ async fn send_one(state: &AppState, id: Uuid) -> Result<(), AppError> {
     .await?;
     let Some(row) = row else { return Ok(()) };
     let author = UserId::from_uuid(row.author_id);
-    // What went out, if it did (else it's marked failed).
+    // What went out, if it did (else it's marked failed, or waits its turn).
     let sent = match post(&mut tx, &row).await? {
-        Ok(posted) => {
+        Attempt::Later(wait_s) => {
+            // Slow mode (beta slice 5b): due again when its author's turn comes.
+            sqlx::query(
+                "UPDATE scheduled_messages SET send_at = now() + make_interval(secs => $2) \
+                 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(f64::from(u32::try_from(wait_s).unwrap_or(u32::MAX)))
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            return Ok(());
+        }
+        Attempt::Sent(posted) => {
             sqlx::query("DELETE FROM scheduled_messages WHERE id = $1")
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
             Some((ChannelId::from_uuid(row.channel_id), posted))
         }
-        Err(reason) => {
+        Attempt::Refused(reason) => {
             sqlx::query("UPDATE scheduled_messages SET failed = $2 WHERE id = $1")
                 .bind(id)
                 .bind(reason)
@@ -104,18 +117,24 @@ async fn send_one(state: &AppState, id: Uuid) -> Result<(), AppError> {
     Ok(())
 }
 
+/// What came of trying to send a due message.
+enum Attempt {
+    Sent(messaging::Posted),
+    /// The rules refuse it now, said for the author.
+    Refused(String),
+    /// Not yet: its author's turn under slow mode comes in this many seconds.
+    Later(u64),
+}
+
 /// Post `row` as its author's message, in a savepoint so a refused post leaves `tx` as it
-/// was. `Ok(Err(reason))`: the rules refuse it now, said for the author.
-async fn post(
-    tx: &mut PgConnection,
-    row: &Row,
-) -> Result<Result<messaging::Posted, String>, AppError> {
+/// was.
+async fn post(tx: &mut PgConnection, row: &Row) -> Result<Attempt, AppError> {
     let content = match Content::new(&row.body, Vec::new()) {
         Ok(content) => content
             .replying_to(row.reply_to.map(MessageId::from_uuid))
             .in_thread(row.thread_root.map(MessageId::from_uuid))
             .silently(row.silent),
-        Err(e) => return Ok(Err(refusal(&e).unwrap_or_default())),
+        Err(e) => return Ok(Attempt::Refused(refusal(&e).unwrap_or_default())),
     };
     let mut savepoint = tx.begin().await?;
     let posted = messaging::post_in(
@@ -130,12 +149,19 @@ async fn post(
         // A replay: a send that committed before a crash took it off the queue.
         Ok(PostOutcome::Created(p) | PostOutcome::Replayed(p)) => {
             savepoint.commit().await?;
-            Ok(Ok(p))
+            Ok(Attempt::Sent(p))
+        }
+        Err(AppError::RateLimited {
+            retry_after_s,
+            limit: Some(yapp_protocol::http::RateLimitKind::SlowMode),
+        }) => {
+            savepoint.rollback().await?;
+            Ok(Attempt::Later(retry_after_s.max(1)))
         }
         Err(e) => match refusal(&e) {
             Some(reason) => {
                 savepoint.rollback().await?;
-                Ok(Err(reason))
+                Ok(Attempt::Refused(reason))
             }
             None => Err(e),
         },
@@ -148,6 +174,7 @@ fn refusal(e: &AppError) -> Option<String> {
         AppError::NotFound => Some("You can no longer post there.".into()),
         AppError::Forbidden => Some("You can't send messages to this person now.".into()),
         AppError::InvalidRequest(why) => Some(format!("It couldn't be sent: {why}.")),
+        AppError::TimedOut(_) => Some("You were timed out here when it was due.".into()),
         _ => None,
     }
 }

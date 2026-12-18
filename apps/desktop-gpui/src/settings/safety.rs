@@ -171,6 +171,7 @@ pub fn limit_name(kind: RateLimitKind) -> &'static str {
         RateLimitKind::Calls => "call",
         RateLimitKind::Voice => "voice change",
         RateLimitKind::Interactions => "app use",
+        RateLimitKind::SlowMode => "slow mode",
         RateLimitKind::Unknown => "other",
     }
 }

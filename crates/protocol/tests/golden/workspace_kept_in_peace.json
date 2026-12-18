@@ -1,0 +1,20 @@
+{
+  "channels": [
+    {
+      "id": "01900000-0000-7000-8000-000000000003",
+      "kind": "public",
+      "latest_seq": 42,
+      "name": "general",
+      "slow_mode_s": 30,
+      "workspace_id": "01900000-0000-7000-8000-000000000002"
+    }
+  ],
+  "id": "01900000-0000-7000-8000-000000000002",
+  "lockdown": {
+    "reason": "raid",
+    "since": "2026-12-18T14:05:00Z"
+  },
+  "name": "Acme",
+  "role": "member",
+  "timed_out_until": "2026-12-18T14:05:00Z"
+}

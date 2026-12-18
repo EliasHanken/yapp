@@ -80,6 +80,7 @@ async fn fixture() -> Fx {
         topic: String::new(),
         muted: false,
         muted_until: None,
+        slow_mode_s: 0,
     };
     cache
         .upsert_directory(
@@ -89,6 +90,8 @@ async fn fixture() -> Fx {
                 role: Role::Member,
                 sign_up_allowed: false,
                 channels: vec![chan(x, "x"), chan(y, "y")],
+                lockdown: None,
+                timed_out_until: None,
             }],
             vec![],
         )
@@ -532,6 +535,7 @@ async fn upsert_removing_channel_purges_its_messages() {
         topic: String::new(),
         muted: false,
         muted_until: None,
+        slow_mode_s: 0,
     };
     f.cache
         .upsert_directory(
@@ -541,6 +545,8 @@ async fn upsert_removing_channel_purges_its_messages() {
                 role: Role::Member,
                 sign_up_allowed: false,
                 channels: vec![chan],
+                lockdown: None,
+                timed_out_until: None,
             }],
             vec![],
         )
@@ -1290,6 +1296,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         topic: String::new(),
         muted: false,
         muted_until: None,
+        slow_mode_s: 0,
     };
     let ws = WorkspaceDto {
         id: f.ws,
@@ -1297,6 +1304,8 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         role: Role::Member,
         sign_up_allowed: false,
         channels: vec![only_x],
+        lockdown: None,
+        timed_out_until: None,
     };
     f.cache.upsert_directory(vec![ws], vec![]).await.unwrap();
     assert_eq!(

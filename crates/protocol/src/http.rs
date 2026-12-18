@@ -398,6 +398,17 @@ pub struct WorkspaceDto {
     /// with `onboarding.v1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sign_up_allowed: bool,
+    /// A lockdown going on (beta slice 5b); only to apps with `moderation.v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lockdown: Option<crate::peace::LockdownDto>,
+    /// You are timed out here until then (beta slice 5b): you may read but not post,
+    /// react or vote. Only to apps with `moderation.v1`.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub timed_out_until: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,6 +438,14 @@ pub struct ChannelDto {
         skip_serializing_if = "Option::is_none"
     )]
     pub muted_until: Option<OffsetDateTime>,
+    /// Seconds between one person's posts here (beta slice 5b); 0, left out, is off.
+    /// Only to apps with `moderation.v1`.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub slow_mode_s: u32,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A direct-message conversation: its members (you included) name it.
@@ -1041,8 +1060,12 @@ pub enum ErrorCode {
     PollClosed,
     /// Someone has voted, so the poll's options can't change any more; its question can.
     PollLocked,
-    /// It was done already: the report was closed (beta slice 5a).
+    /// It was done already: the report was closed (beta slice 5a), the lockdown started
+    /// or lifted (5b).
     Conflict,
+    /// You are timed out in this workspace (beta slice 5b): you may read, not act. The
+    /// workspace's `timed_out_until` says until when.
+    TimedOut,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -1092,6 +1115,14 @@ pub enum AuditAction {
     /// A report was closed; `detail` is what was done (`dismissed`, `message_deleted`,
     /// `removed` or `banned`), `target` whom it was about (beta slice 5a).
     ReportResolved,
+    /// Beta slice 5b: someone was timed out (the detail says how long, and why), or
+    /// their time-out lifted early.
+    TimedOut,
+    TimeoutLifted,
+    /// A channel's slow mode changed; the detail says to what.
+    SlowModeChanged,
+    LockdownStarted,
+    LockdownLifted,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -1180,6 +1211,8 @@ pub enum RateLimitKind {
     ForumPosts,
     /// Reporting messages and people to moderators (beta slice 5a).
     Reports,
+    /// A channel's slow mode (beta slice 5b): wait `Retry-After` before posting there.
+    SlowMode,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

@@ -466,6 +466,11 @@ async fn post_within(
     {
         return Err(PostError::App(AppError::Forbidden));
     }
+    // Time-outs, a lockdown's read-only hour and slow mode (beta slice 5b); a replay
+    // above went through them already.
+    crate::peace::before_post(&mut *tx, author, channel)
+        .await
+        .map_err(PostError::App)?;
 
     // What's in the channel quotes only a channel message: one in a thread only has no
     // seq to show older apps (ADR-0015).
@@ -1177,19 +1182,38 @@ struct ChannelRow {
     topic: String,
     muted: bool,
     muted_until: Option<time::OffsetDateTime>,
+    slow_mode_s: i32,
+}
+
+/// A workspace as listed for its viewer.
+#[derive(sqlx::FromRow)]
+struct WorkspaceRow {
+    id: Uuid,
+    name: String,
+    role: String,
+    sign_up_allowed: bool,
+    lockdown_since: Option<time::OffsetDateTime>,
+    lockdown_reason: Option<String>,
+    timed_out_until: Option<time::OffsetDateTime>,
 }
 
 /// Workspaces `viewer` belongs to, each with only the channels `viewer` may read.
 /// `sign_up` is whether to say where `viewer` may make sign-up links (the operator allows
-/// them, and the app knows what they are).
+/// them, and the app knows what they are); `moderation` whether the app speaks
+/// `moderation.v1`, and so is told of slow mode, lockdowns and time-outs.
 pub async fn list_workspaces(
     pool: &PgPool,
     viewer: UserId,
     sign_up: bool,
+    moderation: bool,
 ) -> Result<Vec<WorkspaceDto>, AppError> {
-    let workspaces: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
-        "SELECT w.id, w.name, m.role, w.sign_up_allowed FROM workspaces w \
+    let workspaces: Vec<WorkspaceRow> = sqlx::query_as(
+        "SELECT w.id, w.name, m.role, w.sign_up_allowed, l.started_at AS lockdown_since, \
+         l.reason AS lockdown_reason, t.until AS timed_out_until FROM workspaces w \
          JOIN memberships m ON m.workspace_id = w.id \
+         LEFT JOIN workspace_lockdowns l ON l.workspace_id = w.id \
+         LEFT JOIN member_timeouts t ON t.workspace_id = w.id AND t.user_id = $1 \
+             AND t.until > now() \
          WHERE m.user_id = $1 ORDER BY w.name, w.id",
     )
     .bind(viewer.as_uuid())
@@ -1197,7 +1221,7 @@ pub async fn list_workspaces(
     .await?;
     let channels: Vec<ChannelRow> = sqlx::query_as(concat!(
         "SELECT c.id, c.workspace_id, c.name, c.kind, c.medium, c.last_seq, \
-         coalesce(rs.seq, 0) AS last_read, c.topic, \
+         coalesce(rs.seq, 0) AS last_read, c.topic, c.slow_mode_s, \
          cm.user_id IS NOT NULL AS muted, cm.until AS muted_until \
          FROM channels c \
          LEFT JOIN read_states rs ON rs.channel_id = c.id AND rs.user_id = $1 \
@@ -1213,7 +1237,8 @@ pub async fn list_workspaces(
 
     workspaces
         .into_iter()
-        .map(|(id, name, role, allowed)| {
+        .map(|w| {
+            let WorkspaceRow { id, name, role, .. } = w;
             let role = Role::parse(&role).ok_or_else(|| {
                 AppError::Internal(anyhow::anyhow!("unknown role {role:?} in database"))
             })?;
@@ -1238,15 +1263,26 @@ pub async fn list_workspaces(
                         topic: c.topic.clone(),
                         muted: c.muted,
                         muted_until: c.muted_until,
+                        slow_mode_s: match moderation {
+                            true => u32::try_from(c.slow_mode_s).unwrap_or(0),
+                            false => 0,
+                        },
                     })
                 })
                 .collect::<Result<Vec<_>, AppError>>()?;
             Ok(WorkspaceDto {
                 id: WorkspaceId::from_uuid(id),
                 name,
-                sign_up_allowed: sign_up && allowed && role == Role::Owner,
+                sign_up_allowed: sign_up && w.sign_up_allowed && role == Role::Owner,
                 role,
                 channels: chans,
+                lockdown: w.lockdown_since.filter(|_| moderation).map(|since| {
+                    yapp_protocol::peace::LockdownDto {
+                        since,
+                        reason: w.lockdown_reason.unwrap_or_default(),
+                    }
+                }),
+                timed_out_until: w.timed_out_until.filter(|_| moderation),
             })
         })
         .collect()

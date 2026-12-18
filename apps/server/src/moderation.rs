@@ -44,6 +44,11 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::AppKilled => "app_killed",
         AuditAction::AppUnkilled => "app_unkilled",
         AuditAction::ReportResolved => "report_resolved",
+        AuditAction::TimedOut => "timed_out",
+        AuditAction::TimeoutLifted => "timeout_lifted",
+        AuditAction::SlowModeChanged => "slow_mode_changed",
+        AuditAction::LockdownStarted => "lockdown_started",
+        AuditAction::LockdownLifted => "lockdown_lifted",
         AuditAction::Unknown => "unknown",
     }
 }

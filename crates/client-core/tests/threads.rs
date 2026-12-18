@@ -118,6 +118,7 @@ async fn fixture() -> Fx {
         topic: String::new(),
         muted: false,
         muted_until: None,
+        slow_mode_s: 0,
     };
     cache
         .upsert_directory(
@@ -127,6 +128,8 @@ async fn fixture() -> Fx {
                 role: Role::Member,
                 sign_up_allowed: false,
                 channels: vec![chan(x, "x"), chan(y, "y")],
+                lockdown: None,
+                timed_out_until: None,
             }],
             vec![],
         )

@@ -163,6 +163,34 @@ pub enum ServerFrame {
     /// Sent only to your own devices that speak reminders.
     #[serde(rename = "reminders.changed")]
     RemindersChanged,
+    /// A lockdown of a workspace you're in started (`lockdown`) or was lifted (none)
+    /// (beta slice 5b). To everyone in it, on `moderation.v1` connections.
+    #[serde(rename = "workspace.lockdown")]
+    WorkspaceLockdown {
+        workspace_id: WorkspaceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lockdown: Option<crate::peace::LockdownDto>,
+    },
+    /// You were timed out in a workspace until `timed_out_until`, or your time-out was
+    /// lifted (none) (beta slice 5b). To your own `moderation.v1` connections.
+    #[serde(rename = "moderation.you")]
+    ModerationYou {
+        workspace_id: WorkspaceId,
+        #[serde(
+            default,
+            with = "time::serde::rfc3339::option",
+            skip_serializing_if = "Option::is_none"
+        )]
+        timed_out_until: Option<time::OffsetDateTime>,
+    },
+    /// More people joined a workspace in the last 10 minutes than it usually sees (beta
+    /// slice 5b): a lockdown may be wise. Only a suggestion, to those who may start one,
+    /// on `moderation.v1` connections; at most once an hour.
+    #[serde(rename = "moderation.suggest_lockdown")]
+    SuggestLockdown {
+        workspace_id: WorkspaceId,
+        joins: u32,
+    },
     /// A workspace you're in gained or lost a custom emoji (M1.5): fetch its list again.
     #[serde(rename = "emoji.changed")]
     EmojiChanged { workspace_id: WorkspaceId },
@@ -336,6 +364,9 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "emoji.changed",
     "stickers.changed",
     "reports.changed",
+    "workspace.lockdown",
+    "moderation.you",
+    "moderation.suggest_lockdown",
     "call.rings",
     "call.ringing",
     "call.ring_ended",

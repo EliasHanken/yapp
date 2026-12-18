@@ -368,6 +368,11 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::MemberBanned if entry.detail.is_empty() => format!("{actor} banned {target}"),
         AuditAction::MemberBanned => format!("{actor} banned {target}: “{}”", entry.detail),
         AuditAction::MemberUnbanned => format!("{actor} lifted {target}'s ban"),
+        AuditAction::TimedOut => format!("{actor} timed {target} out for {}", entry.detail),
+        AuditAction::TimeoutLifted => format!("{actor} lifted {target}'s time-out"),
+        AuditAction::SlowModeChanged => format!("{actor} set slow mode to {}", entry.detail),
+        AuditAction::LockdownStarted => format!("{actor} locked the workspace down"),
+        AuditAction::LockdownLifted => format!("{actor} lifted the lockdown"),
         AuditAction::RoleChanged => {
             let role = match entry.detail.as_str() {
                 "admin" => "an admin",

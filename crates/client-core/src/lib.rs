@@ -29,6 +29,7 @@ mod landing;
 mod moderation;
 mod notification_prefs;
 pub mod paths;
+mod peace;
 pub mod polls;
 mod presence;
 mod profiles;

@@ -58,6 +58,8 @@ pub async fn set(
     if blocks::blocks_direct(&mut tx, actor, channel).await? {
         return Err(AppError::Forbidden);
     }
+    // Timed out, or read-only in a lockdown (beta slice 5b): reactions too.
+    crate::peace::ensure_may_act(&mut tx, actor, channel).await?;
     if on && let Some(name) = emoji.custom_name() {
         // A custom emoji only where its workspace's messages are, and only while it
         // exists (taking back one added before it was removed is fine).

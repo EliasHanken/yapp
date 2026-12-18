@@ -77,6 +77,12 @@ pub async fn open(
             .await?;
     if !exists {
         may_start()?;
+        let others: Vec<Uuid> = members
+            .iter()
+            .copied()
+            .filter(|m| *m != me.as_uuid())
+            .collect();
+        crate::peace::may_start_direct(&mut tx, me, &others).await?;
     }
     let new_id = ChannelId::new();
     let created = sqlx::query(

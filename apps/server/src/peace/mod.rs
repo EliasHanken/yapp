@@ -1,0 +1,263 @@
+//! Keeping the peace (beta slice 5b, docs/plans/2026-12-17-beta-slice5.md): slow mode,
+//! time-outs and a raid lockdown, all enforced here, never by the apps.
+//!
+//! [`Gate`] is the one place for "may this person act in this channel now": read access
+//! is checked first by the caller ([`crate::authz`]); the gate adds a time-out, a
+//! lockdown's read-only hour, and slow mode. Posting, thread replies, reactions, votes,
+//! app commands and buttons, voice speaking and new conversations all ask it.
+
+mod http;
+mod lockdown;
+mod timeouts;
+
+pub use http::{lift_lockdown, lift_timeout, set_slow_mode, start_lockdown, time_out, timeouts};
+pub use lockdown::{Suggested, current as lockdown_of, suggest_after_join};
+pub use timeouts::{may_start_direct, timed_out_until};
+
+use sqlx::PgConnection;
+use time::OffsetDateTime;
+use yapp_domain::{ChannelId, Power, Role, UserId};
+use yapp_protocol::http::RateLimitKind;
+use yapp_protocol::peace::LOCKDOWN_SLOW_MODE_S;
+
+use crate::error::AppError;
+
+/// How long before a lockdown someone must have joined to keep posting during it.
+const LOCKDOWN_READ_ONLY_HOUR: time::Duration = time::Duration::HOUR;
+
+/// What decides whether someone may act in a workspace channel now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Gate {
+    /// Their role there; `None` outside a workspace (a conversation) or for outsiders.
+    pub role: Option<Role>,
+    /// An app's bot: apps aren't timed out, slowed or locked down (uninstall them).
+    pub bot: bool,
+    pub timed_out_until: Option<OffsetDateTime>,
+    pub lockdown_since: Option<OffsetDateTime>,
+    pub joined_at: Option<OffsetDateTime>,
+    /// The channel's own slow mode, in seconds.
+    pub slow_mode_s: u32,
+}
+
+impl Gate {
+    /// The gate for `user` in `channel`: an open one for a conversation, which has no
+    /// workspace, and for a channel that doesn't exist (the caller checked access).
+    pub async fn of(
+        conn: &mut PgConnection,
+        user: UserId,
+        channel: ChannelId,
+    ) -> Result<Gate, AppError> {
+        let row: Option<GateRow> = sqlx::query_as(
+            "SELECT m.role, u.kind = 'bot' AS bot, t.until, l.started_at, m.created_at, \
+             c.slow_mode_s \
+             FROM channels c \
+             JOIN users u ON u.id = $2 \
+             LEFT JOIN memberships m ON m.workspace_id = c.workspace_id AND m.user_id = $2 \
+             LEFT JOIN member_timeouts t ON t.workspace_id = c.workspace_id \
+                 AND t.user_id = $2 AND t.until > now() \
+             LEFT JOIN workspace_lockdowns l ON l.workspace_id = c.workspace_id \
+             WHERE c.id = $1 AND c.workspace_id IS NOT NULL",
+        )
+        .bind(channel.as_uuid())
+        .bind(user.as_uuid())
+        .fetch_optional(conn)
+        .await?;
+        let Some(row) = row else {
+            return Ok(Gate::default());
+        };
+        Ok(Gate {
+            role: row.role.as_deref().and_then(Role::parse),
+            bot: row.bot,
+            timed_out_until: row.until,
+            lockdown_since: row.started_at,
+            joined_at: row.created_at,
+            slow_mode_s: u32::try_from(row.slow_mode_s).unwrap_or(0),
+        })
+    }
+
+    /// Whether they may act at all: `TimedOut` while timed out; `Forbidden` for someone
+    /// who joined in the hour before a lockdown, until it's lifted.
+    pub fn may_act(&self) -> Result<(), AppError> {
+        if self.bot {
+            return Ok(());
+        }
+        if let Some(until) = self.timed_out_until {
+            return Err(AppError::TimedOut(until));
+        }
+        if let (Some(since), Some(joined)) = (self.lockdown_since, self.joined_at)
+            && joined > since - LOCKDOWN_READ_ONLY_HOUR
+            && !self.role.is_some_and(|r| r.may(Power::Lockdown))
+        {
+            return Err(AppError::Forbidden);
+        }
+        Ok(())
+    }
+
+    /// Seconds they must leave between posts here: the channel's slow mode, at least
+    /// [`LOCKDOWN_SLOW_MODE_S`] during a lockdown; 0 for those who may set slow mode,
+    /// and for bots.
+    pub fn slow_mode(&self) -> u32 {
+        if self.bot || self.role.is_some_and(|r| r.may(Power::SetSlowMode)) {
+            return 0;
+        }
+        match self.lockdown_since {
+            Some(_) => self.slow_mode_s.max(LOCKDOWN_SLOW_MODE_S),
+            None => self.slow_mode_s,
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct GateRow {
+    role: Option<String>,
+    bot: bool,
+    until: Option<OffsetDateTime>,
+    started_at: Option<OffsetDateTime>,
+    created_at: Option<OffsetDateTime>,
+    slow_mode_s: i32,
+}
+
+/// [`Gate::may_act`] for `user` in `channel`, for actions other than posting.
+pub async fn ensure_may_act(
+    conn: &mut PgConnection,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    Gate::of(conn, user, channel).await?.may_act()
+}
+
+/// Everything a post needs from the gate, in the posting transaction `tx` (which holds
+/// the channel's row lock, so one person's posts are taken in turn): may they act, and
+/// is it their turn under slow mode. Takes the turn; the transaction rolling back gives
+/// it back.
+pub async fn before_post(
+    tx: &mut PgConnection,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    let gate = Gate::of(&mut *tx, user, channel).await?;
+    gate.may_act()?;
+    let slow = gate.slow_mode();
+    if slow == 0 {
+        return Ok(());
+    }
+    let wait: Option<f64> = sqlx::query_scalar(
+        "SELECT extract(epoch FROM posted_at + make_interval(secs => $3) - now())::float8 \
+         FROM slow_mode_posts WHERE channel_id = $1 AND user_id = $2",
+    )
+    .bind(channel.as_uuid())
+    .bind(user.as_uuid())
+    .bind(f64::from(slow))
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(wait) = wait.filter(|w| *w > 0.0) {
+        return Err(AppError::RateLimited {
+            // Whole seconds, rounded up, so a retry then is in time.
+            retry_after_s: wait.ceil() as u64,
+            limit: Some(RateLimitKind::SlowMode),
+        });
+    }
+    sqlx::query(
+        "INSERT INTO slow_mode_posts (channel_id, user_id, posted_at) VALUES ($1, $2, now()) \
+         ON CONFLICT (channel_id, user_id) DO UPDATE SET posted_at = now()",
+    )
+    .bind(channel.as_uuid())
+    .bind(user.as_uuid())
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
+}
+
+/// How often old slow-mode turns and ended time-outs are swept.
+const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Forget slow-mode turns older than the longest slow mode, and time-outs that ended.
+pub async fn sweep(pool: &sqlx::PgPool) -> Result<u64, AppError> {
+    let turns = sqlx::query(
+        "DELETE FROM slow_mode_posts WHERE posted_at < now() - make_interval(secs => $1)",
+    )
+    .bind(f64::from(yapp_protocol::peace::SLOW_MODE_MAX_S))
+    .execute(pool)
+    .await?
+    .rows_affected();
+    let ended = sqlx::query("DELETE FROM member_timeouts WHERE until <= now()")
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(turns + ended)
+}
+
+/// Sweep now and then, until shutdown.
+pub fn spawn_sweeper(state: crate::app::AppState) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(SWEEP_EVERY);
+        loop {
+            tokio::select! {
+                _ = every.tick() => {}
+                () = state.shutdown.cancelled() => return,
+            }
+            if let Err(e) = sweep(&state.pool).await {
+                tracing::warn!(error = %e, "sweeping slow mode and time-outs failed");
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(minutes: i64) -> OffsetDateTime {
+        OffsetDateTime::UNIX_EPOCH + time::Duration::minutes(minutes)
+    }
+
+    #[test]
+    fn a_time_out_stops_everyone_but_bots() {
+        let gate = Gate {
+            role: Some(Role::Admin),
+            timed_out_until: Some(at(10)),
+            ..Gate::default()
+        };
+        assert!(matches!(gate.may_act(), Err(AppError::TimedOut(_))));
+        let bot = Gate { bot: true, ..gate };
+        assert!(bot.may_act().is_ok());
+    }
+
+    #[test]
+    fn a_lockdown_makes_only_the_last_hours_joiners_read_only() {
+        let locked = |joined, role| Gate {
+            role: Some(role),
+            lockdown_since: Some(at(120)),
+            joined_at: Some(at(joined)),
+            ..Gate::default()
+        };
+        assert!(matches!(
+            locked(61, Role::Member).may_act(),
+            Err(AppError::Forbidden)
+        ));
+        assert!(
+            locked(59, Role::Member).may_act().is_ok(),
+            "before the hour"
+        );
+        assert!(
+            locked(130, Role::Moderator).may_act().is_ok(),
+            "a new moderator keeps working"
+        );
+    }
+
+    #[test]
+    fn slow_mode_is_at_least_30_s_in_a_lockdown_and_spares_moderators() {
+        let gate = |slow, role, locked: bool| Gate {
+            role: Some(role),
+            slow_mode_s: slow,
+            lockdown_since: locked.then(|| at(0)),
+            ..Gate::default()
+        };
+        assert_eq!(gate(0, Role::Member, false).slow_mode(), 0);
+        assert_eq!(gate(10, Role::Member, false).slow_mode(), 10);
+        assert_eq!(gate(10, Role::Member, true).slow_mode(), 30);
+        assert_eq!(gate(600, Role::Member, true).slow_mode(), 600);
+        assert_eq!(gate(600, Role::Moderator, true).slow_mode(), 0);
+        assert_eq!(gate(600, Role::Owner, false).slow_mode(), 0);
+    }
+}

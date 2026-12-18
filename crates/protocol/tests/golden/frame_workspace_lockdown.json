@@ -1,0 +1,10 @@
+{
+  "d": {
+    "lockdown": {
+      "reason": "raid",
+      "since": "2026-12-18T14:05:00Z"
+    },
+    "workspace_id": "01900000-0000-7000-8000-000000000002"
+  },
+  "t": "workspace.lockdown"
+}
